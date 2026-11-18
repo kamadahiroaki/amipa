@@ -210,9 +210,13 @@ for pid, (path, L) in paths.items():
     fr = frags[(acc, seqid)]; a0 = pstart[pid]; a1 = next(e_ for s_, e_, p_ in fr if p_ == pid)
     # この断片に丸ごと入る行（GFF は 1 始まり両端含む → 0 始まり [start-1, end)）。断片をまたぐ行は捨てる（数える）
     allf = load_gff(acc)[1].get(seqid, [])
-    # 断片が 1 本だけなら従来どおり全部（環状ゲノムの原点をまたぐ遺伝子は end がコンティグ長を超える。ecoli50 で 14 遺伝子）
-    feats = allf if len(fr) == 1 else [r for r in allf if a0 <= r.start - 1 and r.end <= a1]
-    if len(fr) > 1 and pid == fr[0][2]:
+    # 断片が 1 本だけなら、開始がその断片の中にある行を全部（環状ゲノムの原点をまたぐ遺伝子は end がコンティグ長を超える。ecoli50 で 14 遺伝子）。
+    # ★11-18: 開始が断片の外の行は捨てる。minigraph-cactus の clip 版はコンティグの端を切り落とし、W 行が 1 本でもコンティグの一部
+    #   （イネ 15Os の GP680_032 は 0–12.23 Mb）しか無いことがある。以前は外の遺伝子を最後のトークンに押し込み、偽の nostart・trunc になった
+    feats = [r for r in allf if a0 <= r.start - 1 < a1] if len(fr) == 1 else [r for r in allf if a0 <= r.start - 1 and r.end <= a1]
+    if len(fr) == 1:
+        n_cross += sum(1 for r in allf if not (a0 <= r.start - 1 < a1))
+    elif pid == fr[0][2]:
         n_cross += sum(1 for r in allf if not any(s_ <= r.start - 1 and r.end <= e_ for s_, e_, _ in fr))
     for r in feats: fid2pid[r.fid] = pid
     cds = collections.defaultdict(list); rows = []
@@ -279,7 +283,7 @@ def tok_range(cum, n_, s, e, toks=None, ori=None):
         if not ori[k0]: so = L0 - 1 - so
         if not ori[k1 - 1]: eo = L1 - 1 - eo
     return k0, k1, so, eo
-if n_cross: print(f"断片をまたぐので捨てた GFF の行 {n_cross:,}", file=sys.stderr)
+if n_cross: print(f"断片をまたぐ・パスの覆う範囲の外にあるので捨てた GFF の行 {n_cross:,}（clip 版のグラフはコンティグの端を持たない）", file=sys.stderr)
 for pid, (path, L) in paths.items():
     i = dpid(pid, path); lst = genes_by_pid.get(pid, []); fl = feat_by_pid.get(pid, []); a0 = pstart.get(pid, 0)
     if i is None or not (lst or fl): continue
