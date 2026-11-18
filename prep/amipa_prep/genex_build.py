@@ -38,7 +38,7 @@ def bin_of(x0, x1):
     return offsets[-1]
 
 g = sqlite3.connect(f"file:{genes}?mode=ro", uri=True)
-has_proj = any(c[1] == "proj" for c in g.execute("PRAGMA table_info(gene)"))
+_gcols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}; has_proj = "proj" in _gcols; has_orth = "orth" in _gcols
 # 子（全ゲノムで約 4,900 万行）: Python の組で持つとメモリが足りないので、SQL で整数に直して numpy に溜め、gid・s0 の順に並べる
 cq = ("SELECT f.gid, CASE WHEN f.type IN ('CDS','cds') THEN 0 WHEN f.type = 'exon' THEN 1 ELSE 2 END, "
       "CASE WHEN f.phase GLOB '[0-9]*' THEN CAST(f.phase AS INT) ELSE -1 END, CASE f.strand WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END, "
@@ -73,16 +73,20 @@ for f in A_.lof:
         if c_ or gid_ not in summ: summ[gid_] = v
 if A_.lof: log(f"機能喪失の目安の要約 {len(summ):,}")
 proj_all = dict(g.execute("SELECT gid, proj FROM gene WHERE proj IS NOT NULL")) if has_proj else {}
+# 11-18: orth（ハプロタイプ別の注釈の遺伝子が対応する参照の遺伝子）も、写しと同じく参照の遺伝子と比べる。自分の注釈の pseudo・partial も判定しない
+orth_all = dict(g.execute("SELECT gid, orth FROM gene WHERE orth IS NOT NULL")) if has_orth else {}
 def lof_raw(gid, proj):
     sm = summ.get(gid)
     if sm is None: return (4, None, None, None)
     L_, aa_, start_, np_, qc_, par_ = sm
+    own = 0
+    if proj is None and gid in orth_all: proj = orth_all[gid]; own = qc_
     ref = (summ_par.get((proj, par_)) or summ.get(proj)) if proj is not None else None
     if ref is not None:
-        if (qc_ & 2) or (ref[4] & 1) or np_ < ref[3]: return (5, aa_, ref[1], None)
+        if (qc_ & 2) or (own & 1) or (ref[4] & 1) or np_ < ref[3]: return (5, aa_, ref[1], None)
         if (L_ - ref[0]) % 3 != 0: return (1, aa_, ref[1], ('fs', L_ - ref[0]))
         if aa_ < 0.9 * ref[1]: return (2, aa_, ref[1], ('trunc', aa_))
-        if ref[2] and not start_ and not (ref[4] & 4): return (3, aa_, ref[1], ('nostart', L_ - ref[0]))
+        if ref[2] and not start_ and not (ref[4] & 4) and not (own & 4): return (3, aa_, ref[1], ('nostart', L_ - ref[0]))
         return (0, aa_, ref[1], None)
     if qc_ & 5: return (5, aa_, None, None)
     exp = L_ // 3 - 1
@@ -93,6 +97,7 @@ if A_.lof:
     byproj = defaultdict(list)
     for gid_ in summ:
         pj = proj_all.get(gid_); r_ = lof_raw(gid_, pj); LOF[gid_] = r_
+        if pj is None: pj = orth_all.get(gid_)
         if pj is not None: byproj[pj].append(gid_)
     nref = 0
     for pj, gs_ in byproj.items():
@@ -113,8 +118,8 @@ def lof_of(gid, proj):
     return r_[:3]
 
 out_rows = []; ninterp = 0
-q = f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, {'g.proj, g.frac' if has_proj else 'NULL, 1.0'}, k.s0, k.e0, x.x0, x.x1 FROM gene g JOIN gene_tok k ON k.gid = g.gid JOIN gene_x x ON x.gid = g.gid"
-for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, s0, e0, x0, x1 in g.execute(q):
+q = f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, {'g.proj, g.frac' if has_proj else 'NULL, 1.0'}, {'g.orth' if has_orth else 'NULL'}, k.s0, k.e0, x.x0, x.x1 FROM gene g JOIN gene_tok k ON k.gid = g.gid JOIN gene_x x ON x.gid = g.gid"
+for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, orth, s0, e0, x0, x1 in g.execute(q):
     anchored = 1
     if x0 is None or x0 < 0 or x1 < 0:
         best = None; bo = 0
@@ -128,13 +133,13 @@ for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, s0,
         x0 = int(np.floor(rx0 + u0 * span + 0.5)); x1 = int(np.floor(rx0 + u1 * span + 0.5)); anchored = 0; ninterp += 1
     c = children(gid)
     blob = zlib.compress(np.ascontiguousarray(c).tobytes(), 6) if c is not None else None
-    out_rows.append((bin_of(min(x0, x1), max(x0, x1)), min(x0, x1), gid, max(x0, x1), pid, hid_of.get(pid, -1), s0, e0, st, en, strand, typ, name, locus, product, pseudo, proj, frac, anchored, blob, *lof_of(gid, proj)))
+    out_rows.append((bin_of(min(x0, x1), max(x0, x1)), min(x0, x1), gid, max(x0, x1), pid, hid_of.get(pid, -1), s0, e0, st, en, strand, typ, name, locus, product, pseudo, proj, frac, anchored, blob, *lof_of(gid, proj), orth))
 log(f"遺伝子 {len(out_rows):,}（錨が無く補間 {ninterp:,}）")
 out_rows.sort(key=lambda r: (r[0], r[1], r[2]))
 if os.path.exists(out): os.remove(out)
 o = sqlite3.connect(out); o.execute("PRAGMA journal_mode=OFF"); o.execute("PRAGMA synchronous=OFF")
-o.execute("CREATE TABLE g_b(bin INT, x0 INT, gid INT, x1 INT, pid INT, hid INT, s0 INT, e0 INT, start INT, end INT, strand TEXT, type TEXT, name TEXT, locus TEXT, product TEXT, pseudo INT, proj INT, frac REAL, anchored INT, ch BLOB, lof_st INT, lof_aa INT, lof_ref INT, PRIMARY KEY(bin, x0, gid)) WITHOUT ROWID")
-o.executemany(f"INSERT INTO g_b VALUES ({','.join('?' * 23)})", out_rows)
+o.execute("CREATE TABLE g_b(bin INT, x0 INT, gid INT, x1 INT, pid INT, hid INT, s0 INT, e0 INT, start INT, end INT, strand TEXT, type TEXT, name TEXT, locus TEXT, product TEXT, pseudo INT, proj INT, frac REAL, anchored INT, ch BLOB, lof_st INT, lof_aa INT, lof_ref INT, orth INT, PRIMARY KEY(bin, x0, gid)) WITHOUT ROWID")
+o.executemany(f"INSERT INTO g_b VALUES ({','.join('?' * 24)})", out_rows)
 o.execute("CREATE INDEX g_bx ON g_b(bin, x0, x1)")   # 件数（多すぎるかの判定）を子の塊を読まずに数える
 st_ = os.stat(genes); st2 = os.stat(trav)
 o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")

@@ -71,16 +71,17 @@ graph.amipa/
 
 ## 遺伝子
 
-`graph.db.genes`。株ごとの GFF3 をそのまま持ち、閲覧側が行ごとに遺伝子・CDS・エキソンを置くための表。入力の GFF のうち、グラフのパスにある seqid の行と `#` の行は 1 行も落とさず、`GET /api/trav/gff?db=&acc=` で入力どおりに書き出せる（`acc` は GFF のファイル名＝パス名のサンプル）。グラフに無い seqid の行は読まない。
+`graph.db.genes`。株ごとの GFF3 をそのまま持ち、閲覧側が行ごとに遺伝子・CDS・エキソンを置くための表。入力の GFF のうち、グラフのパスにある seqid の行と `#` の行は 1 行も落とさず、`GET /api/trav/gff?db=&acc=` で入力どおりに書き出せる（`acc` は注釈ファイルの名前＝パス名のサンプル、ハプロタイプごとのファイルは `サンプル#hap`）。グラフに無い seqid の行は読まない。`--gff-attrs compact` で作ったとき（`meta.gff_attrs`）は、親のある行の属性が入力より少なく、`--gff-skip-types` の型（`meta.gff_skip_types`）の行は無い。
 
 | 表 | 内容 |
 |---|---|
 | `feature` | GFF の全データ行。9 列をそのまま（`attrs` は第 9 列の原文）、`id`・`parent`（最初の Parent の行）・`gid`（属する遺伝子）・`lineno` |
 | `feature_tok` | 各行のパス上の範囲（グラフのパスにある seqid の行だけ） |
 | `gff_header` | `#` で始まる行（`##gff-version`、`##sequence-region` など） |
-| `gene` / `gene_tok` | 閲覧側が描く単位（gene・pseudogene・RNA など。CDS は gene に併合）と、そのパス上の範囲。注釈の無いパスへノードの共有で写した遺伝子は `proj`（写した元）と `frac`（一致率）を持つ |
+| `gene` / `gene_tok` | 閲覧側が描く単位（gene・pseudogene・RNA など。CDS は gene に併合）と、そのパス上の範囲。注釈の無いパスへノードの共有で写した遺伝子は `proj`（写した元）と `frac`（一致率）を持つ。ハプロタイプ自身の注釈で、参照の遺伝子に `source_gene` で結び付いたものは `orth`（参照の遺伝子の `gid`）を持つ |
+| `path_gff` | 注釈ファイルのあるパス（`pid`、注釈の名前 `src`、ファイル名 `file`）。ここに無いパスにだけ写す |
 
-`meta.format` が 2 以上なら `feature` 以下がある。1 のサイドカーでも遺伝子単位の表示は動く。
+`meta.format` が 2 以上なら `feature` 以下がある。4 以上なら `orth` と `path_gff` がある。1 のサイドカーでも遺伝子単位の表示は動く。
 
 写しには `gene_qc(gid, unanch)` が付く（CDS の端を元に揃えられなかった数。1 以上なら機能喪失の目安は判定しない）。
 

@@ -33,7 +33,7 @@ import { naReason, naTag, AvailMap } from '../avail'
 import { mountOverview, computePeaks, OvBand, OvPoint, OvPeak, OverviewHandle } from './travOverview'
 import { buildTree, compareTrees, medoid, Clade } from './travTree'
 import { fitBar } from '../fitBar'
-type Gene = { proj?: number | null; frac?: number; gid: number; pid: number; hid: number; tr: number; x0: number; x1: number; s0: number; e0: number; start: number; end: number; strand: string; fwd: boolean; type: string; name: string; locus: string; product: string; pseudo: boolean; anchored: boolean; og: number; ch?: [string, number, number][]; nodes?: { names: string[]; cds: { names: string[]; phase: number; strand: string; so: number; eo: number; first: boolean }[]; exon: string[][]; t0: number; t1: number } }   // ch = 子（'cds'|'exon'|'utr', x0, x1）、nodes = 塩基の段用（ノード名）
+type Gene = { proj?: number | null; orth?: number | null; frac?: number; gid: number; pid: number; hid: number; tr: number; x0: number; x1: number; s0: number; e0: number; start: number; end: number; strand: string; fwd: boolean; type: string; name: string; locus: string; product: string; pseudo: boolean; anchored: boolean; og: number; ch?: [string, number, number][]; nodes?: { names: string[]; cds: { names: string[]; phase: number; strand: string; so: number; eo: number; first: boolean }[]; exon: string[][]; t0: number; t1: number } }   // ch = 子（'cds'|'exon'|'utr', x0, x1）、nodes = 塩基の段用（ノード名）
 type Pres = { cover: number; n0: number; n1: number; n2: number; part: number; absent: number[]; multi: number[]; partial: number[] }
 type OGroup = { para?: string[] | null; og: number; x0: number; x1: number; n: number; nhap: number; name: string; fwd: number; npseudo: number; kind: string; pres?: Pres }   // 見出しの遺伝子トラック（オルソログ群＝錨の共有で結んだ遺伝子）
 export interface TravCallbacks {
@@ -2089,7 +2089,7 @@ function renderGpres() {
   const rowsG = base0.filter(o => o.pres && o.pres.cover && (o.pres.n0 || o.pres.n2 || o.pres.part || lofCount(o))).sort((a, b) => (b.pres!.n0 + b.pres!.n2 + b.pres!.part) - (a.pres!.n0 + a.pres!.n2 + a.pres!.part))
   if (!showGenes()) { el.textContent = '「遺伝子」が切れている。入れると一覧を作る'; return }
   if (!ogroups.length) { el.textContent = genesNote ? `${genesNote}（一覧は遺伝子を読める範囲で作る。数 Mb 以下に狭める）` : '遺伝子を読み込み中、またはこの範囲に遺伝子が無い'; return }
-  if (!rowsG.length) { el.textContent = `表示範囲の${srcPres ? '遺伝子' : '遺伝子群'} ${(srcPres ? new Set(genes.map(g => (g as any).proj ?? g.gid)).size : ogroups.length).toLocaleString()} 個は、範囲を通る全株で 1 コピーずつ（有無・コピー数の違いは無い）`; return }
+  if (!rowsG.length) { el.textContent = `表示範囲の${srcPres ? '遺伝子' : '遺伝子群'} ${(srcPres ? new Set(genes.map(g => (g as any).proj ?? (g as any).orth ?? g.gid)).size : ogroups.length).toLocaleString()} 個は、範囲を通る全株で 1 コピーずつ（有無・コピー数の違いは無い）`; return }
   const esc = (t: string) => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]!))
   const hn = (hs: number[]) => esc(hs.slice(0, 8).map(h => root!.haps[h].hap).join(', ') + (hs.length > 8 ? ` ほか ${hs.length - 8}` : ''))
   el.innerHTML = `<div style="color:#555;margin-bottom:2px">表示範囲の${srcPres ? '遺伝子（参照の注釈を各株に写したもの）' : '遺伝子群'}のうち、株によって有無・コピー数が違うもの ${rowsG.length} 個（違いの大きい順）</div>` +

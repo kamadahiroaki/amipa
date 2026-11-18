@@ -64,7 +64,7 @@ travRouter.get('/trav/ann', (req, res) => {
 })
 
 // ---- 1 株の GFF を入力どおりに書き出す（<db>.genes の gff_header と feature を元の行番号の順に）。11-02 に Blocks の /api/blocks/gff から移した ----
-//   GET /api/trav/gff?db&acc   acc = パス名の # の前（GFF のファイル名）。写した注釈（genes_project.py、acc が空）は含めない
+//   GET /api/trav/gff?db&acc   acc = パス名の # の前（GFF のファイル名）、ハプロタイプ別の注釈は sample#hap。写した注釈（genes_project.py、acc が空）は含めない
 function genesFileOf(db: string): string | null { const base = path.join(getDbDir(), path.basename(db)); const cands = [base + '.genes']; try { cands.push(fs.realpathSync(base) + '.genes') } catch { /* ignore */ } return cands.find(c => { try { return fs.existsSync(c) } catch { return false } }) ?? null }
 travRouter.get('/trav/gff', async (req, res) => {
   const q = req.query as Record<string, string>
@@ -75,7 +75,8 @@ travRouter.get('/trav/gff', async (req, res) => {
   try {
     if (!d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feature'").get()) { res.status(404).json({ error: 'この遺伝子サイドカーは GFF の行を持っていません（format 1）' }); return }
     // 株の名前は genes_build.py と同じ規則（# の前。# の無い GRCh38.chr1 は最初の . の前）。パス名をそのまま渡されても引けるように直す（11-03）
-    let acc = q.acc; if (!d.prepare('SELECT 1 FROM feature WHERE acc = ? LIMIT 1').get(acc)) { const a2 = acc.includes('#') ? acc.split('#')[0] : acc.split('.')[0]; if (d.prepare('SELECT 1 FROM feature WHERE acc = ? LIMIT 1').get(a2)) acc = a2 }
+    //   11-18: ハプロタイプ別の注釈（genes_build.py）は acc = sample#hap。パス名 sample#hap#contig なら先に sample#hap を試す
+    let acc = q.acc; if (!d.prepare('SELECT 1 FROM feature WHERE acc = ? LIMIT 1').get(acc)) { const f = acc.split('#'); const cands = acc.includes('#') ? (f.length >= 3 ? [f[0] + '#' + f[1], f[0]] : [f[0]]) : [acc.split('.')[0]]; for (const a2 of cands) if (d.prepare('SELECT 1 FROM feature WHERE acc = ? LIMIT 1').get(a2)) { acc = a2; break } }
     const hdr = (d.prepare('SELECT lineno, line FROM gff_header WHERE acc=? ORDER BY lineno').all(acc) as { lineno: number; line: string }[])
     if (!hdr.length && !d.prepare('SELECT 1 FROM feature WHERE acc = ? LIMIT 1').get(acc)) { res.status(404).json({ error: 'その株の GFF がありません: ' + q.acc }); return }
     res.setHeader('Content-Type', 'text/plain; charset=utf-8'); res.setHeader('Content-Disposition', 'attachment; filename="' + acc.replace(/[^A-Za-z0-9._-]/g, '_') + '.gff"')

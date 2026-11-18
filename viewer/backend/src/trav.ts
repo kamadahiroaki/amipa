@@ -663,8 +663,9 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   const X = t.xOfDense!, K = t.kindOfDense!, dist = t.dist!
   x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1))
   const rows = t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ? AND nanch >= ? ORDER BY hid, pid, i0').all(x1, x0, effFloor(minAnchors, x0, x1)) as TravRow[]
-  const hasProj = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'proj')   // 参照の注釈を写した遺伝子（genes_project.py）: proj＝元の gid、frac＝一致率
-  const q = gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0${hasProj ? ', g.proj, g.frac' : ''} FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ?`)
+  const gcols = new Set((gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).map(c => c.name)); const hasProj = gcols.has('proj')   // 参照の注釈を写した遺伝子（genes_project.py）: proj＝元の gid、frac＝一致率
+  // 11-18: orth ＝ ハプロタイプ別の注釈（HPRC の CAT など）の遺伝子が対応する参照の遺伝子の gid（genes_build.py）。写しでなく株自身の注釈だが、株の間で束ねるときは proj と同じに使う
+  const q = gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0${hasProj ? ', g.proj, g.frac' : ''}${gcols.has('orth') ? ', g.orth' : ''} FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ?`)
   const idmapG = withNodes ? idOf(t) : null
   const out: any[] = []; let n = 0; const T0 = Date.now()
   // まず件数だけ数え、多すぎる範囲（全景など）はトークンを読まずに断る
@@ -729,7 +730,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
         }
         if (per.size) { ch = []; for (const [kind, iv] of per) { iv.sort((u, v) => u[0] - v[0]); let cur: [number, number] | null = null; for (const [lo, hi] of iv) { if (cur && lo <= cur[1] + 1) cur[1] = Math.max(cur[1], hi); else { if (cur) ch.push([kind, cur[0], cur[1]]); cur = [lo, hi] } } if (cur) ch.push([kind, cur[0], cur[1]]) } }
       }
-      out.push({ proj: g.proj ?? null, frac: g.frac ?? 1, gid: g.gid, pid: g.pid, hid: r.hid, tr: r.id, x0: gx0, x1: gx1, s0: g.s0, e0: g.e0, start: g.start, end: g.end, strand: g.strand, fwd: ((g.strand === '-' ? -1 : 1) * (r.dir >= 0 ? 1 : -1)) > 0, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, anchored: A[1] >= 0 || B[1] >= 0, og: -1, ch, nodes: nodesOut })
+      out.push({ proj: g.proj ?? null, orth: g.orth ?? null, frac: g.frac ?? 1, gid: g.gid, pid: g.pid, hid: r.hid, tr: r.id, x0: gx0, x1: gx1, s0: g.s0, e0: g.e0, start: g.start, end: g.end, strand: g.strand, fwd: ((g.strand === '-' ? -1 : 1) * (r.dir >= 0 ? 1 : -1)) > 0, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, anchored: A[1] >= 0 || B[1] >= 0, og: -1, ch, nodes: nodesOut })
       geneAnch.push(acc)
     }
   }
@@ -792,8 +793,8 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
         if (per.size) { ch = []; for (const [kind, iv] of per) { iv.sort((u, v) => u[0] - v[0]); let cur: [number, number] | null = null; for (const [lo, hi] of iv) { if (cur && lo <= cur[1] + 1) cur[1] = Math.max(cur[1], hi); else { if (cur) ch.push([kind, cur[0], cur[1]]); cur = [lo, hi] } } if (cur) ch.push([kind, cur[0], cur[1]]) } }
       }
       // 機能喪失の目安（前計算、genelof_build.py）。/genelof と同じ形 { st, aa, ref, src }
-      const lof = g.lof_st != null ? { st: LOF_ST[g.lof_st] ?? 'ok', aa: g.lof_aa ?? undefined, ref: g.lof_ref ?? null, src: g.proj ?? null } : undefined
-      out.push({ proj: g.proj ?? null, frac: g.frac ?? 1, gid: g.gid, pid: g.pid, hid: r.hid, tr: r.id, x0: gx0, x1: gx1, s0: g.s0, e0: g.e0, start: g.start, end: g.end, strand: g.strand, fwd: ((g.strand === '-' ? -1 : 1) * (r.dir >= 0 ? 1 : -1)) > 0, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, anchored: !!g.anchored, og: -1, ch, nodes: nodesOut, lof })
+      const lof = g.lof_st != null ? { st: LOF_ST[g.lof_st] ?? 'ok', aa: g.lof_aa ?? undefined, ref: g.lof_ref ?? null, src: g.proj ?? g.orth ?? null } : undefined
+      out.push({ proj: g.proj ?? null, orth: g.orth ?? null, frac: g.frac ?? 1, gid: g.gid, pid: g.pid, hid: r.hid, tr: r.id, x0: gx0, x1: gx1, s0: g.s0, e0: g.e0, start: g.start, end: g.end, strand: g.strand, fwd: ((g.strand === '-' ? -1 : 1) * (r.dir >= 0 ? 1 : -1)) > 0, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, anchored: !!g.anchored, og: -1, ch, nodes: nodesOut, lof })
       geneAnch.push(acc)
     }
   }
@@ -821,7 +822,7 @@ function genesGroups(out: any[], geneAnch: number[][], rows: TravRow[], hasProj:
     G.x0 = Math.min(G.x0, g.x0); G.x1 = Math.max(G.x1, g.x1); G.n++; G.haps.add(g.hid); if (g.name) G.names.set(g.name, (G.names.get(g.name) || 0) + 1); if (g.fwd) G.fwd++; if (g.pseudo) G.npseudo++; G.members.push(g.gid); g.og = G.og })
   // 有無とコピー数（10-27）: 群の座標範囲を通る株（通過が掛かる株）ごとに、その群の遺伝子の数と最大の一致率。通らない株は「範囲外」で数えない
   // 参照を写した注釈（proj）があるときは、群でなく「元の遺伝子」ごとに数える（群は重なる別の遺伝子を結ぶので、POLR2F と SOX10 が 1 群になり全株 2 コピーに見えた）
-  const srcOf = (g: any) => hasProj ? (g.proj ?? g.gid) : null
+  const srcOf = (g: any) => hasProj ? (g.proj ?? g.orth ?? g.gid) : null
   const presOf = (G: { x0: number; x1: number; members: number[]; src?: number | null }) => { const per = new Map<number, { n: number; f: number }>(); const memSet = new Set(G.members)
     const seenG = new Set<number>(); for (const g of out) if ((G.src != null ? srcOf(g) === G.src : memSet.has(g.gid)) && !seenG.has(g.gid)) { seenG.add(g.gid); const e = per.get(g.hid) || { n: 0, f: 0 }; e.n++; e.f = Math.max(e.f, g.frac ?? 1); per.set(g.hid, e) }   // 同じ遺伝子が 2 本の通過に掛かると 2 回出るので gid で数える
     const cover = new Set<number>(); for (const r of rows) if (r.x0 <= G.x1 && r.x1 >= G.x0) cover.add(r.hid)
@@ -913,9 +914,10 @@ export function travFindGene(t: Trav, q: string, limit = 60): any {
     const canon = gdb.prepare("SELECT gid FROM gene_name WHERE name LIKE ? COLLATE NOCASE OR locus LIKE ? COLLATE NOCASE OR product LIKE ? COLLATE NOCASE ORDER BY (name LIKE ? COLLATE NOCASE) DESC, name, pid LIMIT ?")
       .raw().all(qq + '%', qq + '%', '%' + qq + '%', qq + '%', limit) as [number][]
     const one = gdb.prepare('SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.gid = ?')
-    const copies = hasProj ? gdb.prepare('SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.proj = ? ORDER BY g.pid') : null
+    const hasOrth = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'orth')
+    const copies = hasProj ? gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE ${hasOrth ? 'g.gid IN (SELECT gid FROM gene WHERE proj = ? UNION SELECT gid FROM gene WHERE orth = ?)' : 'g.proj = ?'} ORDER BY g.pid`) : null
     const rows2: any[] = []
-    for (const [gid] of canon) { if (rows2.length >= limit) break; const r = one.get(gid); if (r) rows2.push(r); if (copies) for (const c of copies.all(gid) as any[]) { if (rows2.length >= limit) break; rows2.push(c) } }
+    for (const [gid] of canon) { if (rows2.length >= limit) break; const r = one.get(gid); if (r) rows2.push(r); if (copies) for (const c of (hasOrth ? copies.all(gid, gid) : copies.all(gid)) as any[]) { if (rows2.length >= limit) break; rows2.push(c) } }
     const hits = rows2.map(g => ({ gid: g.gid, pid: g.pid, hid: hidOf.get(g.pid), hap: t.haps[hidOf.get(g.pid) ?? 0], path: t.paths[g.pid].path, start: g.start, end: g.end, strand: g.strand, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, x0: g.x0, x1: g.x1 }))
     return { q: qq, n: hits.length, truncated: canon.length >= limit || rows2.length >= limit, ms: Date.now() - T0, hits }
   }
@@ -943,8 +945,8 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
   if (!D && gdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gene_x'").get()) {
     const meta = Object.fromEntries((gdb.prepare("SELECT key, value FROM meta WHERE key LIKE 'gene_x_%'").all() as { key: string; value: string }[]).map(r => [r.key, r.value]))
     if (Number(meta.gene_x_minanch) === minAnchors) {
-      const T0 = Date.now(); const hasProj = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'proj')
-      const rs = gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${hasProj ? ' WHERE g.proj IS NULL' : ''}`).raw().all() as [number, number][]
+      const T0 = Date.now(); const gc = new Set((gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).map(c => c.name)); const hasProj = gc.has('proj')
+      const rs = gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${hasProj ? ' WHERE g.proj IS NULL' + (gc.has('orth') ? ' AND g.orth IS NULL' : '') : ''}`).raw().all() as [number, number][]
       const xs = new Float64Array(rs.length), vf = new Uint8Array(rs.length); rs.forEach((r, i) => { xs[i] = r[0]; vf[i] = r[1] })
       D = { x: xs, nPerHap: hasProj ? 1 : Math.max(1, Number(meta.gene_x_nperhap) || 1), varFlag: vf }; (t as any).__gdens = D
       console.log(`[trav/genedensity] gene_x から ${rs.length} 遺伝子 ${Date.now() - T0} ms`)
@@ -952,8 +954,8 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
   }
   if (!D) {
     const T0 = Date.now(); const X = t.xOfDense!, K = t.kindOfDense!, dist = t.dist!
-    const hasProj = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'proj')
-    const gs = gdb.prepare(`SELECT g.gid, g.pid, k.s0, k.e0 FROM gene g JOIN gene_tok k ON k.gid = g.gid${hasProj ? ' WHERE g.proj IS NULL' : ''} ORDER BY g.pid, k.s0`).all()   /* パスの前から読む（distill のランダム読みを減らす） */ as { gid: number; pid: number; s0: number; e0: number }[]
+    const gc = new Set((gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).map(c => c.name)); const hasProj = gc.has('proj'); const SRC = gc.has('orth') ? 'coalesce(proj, orth)' : 'proj'
+    const gs = gdb.prepare(`SELECT g.gid, g.pid, k.s0, k.e0 FROM gene g JOIN gene_tok k ON k.gid = g.gid${hasProj ? ' WHERE g.proj IS NULL' + (gc.has('orth') ? ' AND g.orth IS NULL' : '') : ''} ORDER BY g.pid, k.s0`).all()   /* パスの前から読む（distill のランダム読みを減らす） */ as { gid: number; pid: number; s0: number; e0: number }[]
     const xs = new Float64Array(gs.length).fill(-1)
     gs.forEach((g, i) => { const pi = (dist.names[g.pid] === t.paths[g.pid]?.path) ? g.pid : dist.pidx.get(t.paths[g.pid]?.path); if (pi == null) return
       const tk = dist.read(pi, g.s0, Math.min(g.e0, g.s0 + 300)); for (let k = 0; k < tk.length; k++) { const d = tk[k]; const kd = K[d]; if ((kd === 1 || kd === 2) && X[d] >= 0) { xs[i] = X[d]; break } } })
@@ -961,7 +963,7 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
     const varFlag = new Uint8Array(gs.length)
     if (hasProj) {
       const cnt = new Map<number, Map<number, number>>(); const part = new Set<number>()
-      for (const r of gdb.prepare('SELECT proj, pid, frac FROM gene WHERE proj IS NOT NULL').iterate() as Iterable<{ proj: number; pid: number; frac: number }>) {
+      for (const r of gdb.prepare(`SELECT ${SRC} AS proj, pid, coalesce(frac, 1.0) AS frac FROM gene WHERE ${SRC} IS NOT NULL`).iterate() as Iterable<{ proj: number; pid: number; frac: number }>) {
         const h = t.paths[r.pid]?.hid; if (h == null) continue; let m = cnt.get(r.proj); if (!m) { m = new Map(); cnt.set(r.proj, m) } m.set(h, (m.get(h) || 0) + 1); if (r.frac < 0.8) part.add(r.proj) }
       // 座標 x を覆うハプロタイプ（11-03）: 以前は遺伝子ごとに SELECT DISTINCT hid FROM trav WHERE x0 <= x AND x1 >= x を投げ、索引が x0 側しか絞れず
       //   1 回に最大 23 万行をなめた（全ゲノム 6.3 万遺伝子で 360 秒）。ハプロタイプごとに x0 順の区間と x1 の累積最大を持ち、二分探索で引く（結果は同じ）
@@ -1149,11 +1151,12 @@ export function travGeneLof(t: Trav, gids: number[]): any {
   const qParts = gdb.prepare("SELECT f.parent, f.pid, t.s0, t.e0, t.so, t.eo, f.start, f.end FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.gid = ? AND f.type IN ('CDS','cds') ORDER BY f.fid")
   const qAttrs = gdb.prepare("SELECT parent, attrs FROM feature WHERE gid = ? AND type IN ('CDS','cds') ORDER BY fid")
   const qSec = gdb.prepare("SELECT 1 FROM feature WHERE gid = ? AND coalesce(parent, -1) = ? AND type = 'stop_codon_redefined_as_selenocysteine' LIMIT 1")
-  const qGene = gdb.prepare(`SELECT gid, strand, pseudo${hasProj ? ', proj' : ', NULL AS proj'} FROM gene WHERE gid = ?`)
+  const hasOrth = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'orth')
+  const qGene = gdb.prepare(`SELECT gid, strand, pseudo${hasProj ? ', proj' : ', NULL AS proj'}${hasOrth ? ', orth' : ', NULL AS orth'} FROM gene WHERE gid = ?`)
   const qQc = hasQc ? gdb.prepare('SELECT unanch FROM gene_qc WHERE gid = ?') : null
   const piOf = (pid: number) => (dist.names[pid] === t.paths[pid]?.path ? pid : dist.pidx.get(t.paths[pid]?.path ?? ''))
-  const ginfo = new Map<number, { strand: string; pseudo: boolean; proj: number | null }>()
-  const gi = (gid: number) => { let v = ginfo.get(gid); if (!v) { const r = qGene.get(gid) as any; if (!r) return null; v = { strand: r.strand, pseudo: !!r.pseudo, proj: r.proj ?? null }; ginfo.set(gid, v) } return v }
+  const ginfo = new Map<number, { strand: string; pseudo: boolean; proj: number | null; orth: number | null }>()
+  const gi = (gid: number) => { let v = ginfo.get(gid); if (!v) { const r = qGene.get(gid) as any; if (!r) return null; v = { strand: r.strand, pseudo: !!r.pseudo, proj: r.proj ?? null, orth: r.orth ?? null }; ginfo.set(gid, v) } return v }
   const attrCache = new Map<number, Map<string, string>>()
   const attrsOf = (gid: number) => { let m = attrCache.get(gid); if (!m) { m = new Map(); for (const r of qAttrs.all(gid) as any[]) { const k = String(r.parent); if (!m.has(k)) m.set(k, r.attrs || '') } attrCache.set(gid, m) } return m }
   const flagsOf = (src: number, par: string): [number, boolean, boolean] => { const f = annFlags(attrsOf(src).get(par) ?? '', !!gi(src)?.pseudo); return [f[0], f[1] || !!qSec.get(src, par === 'null' ? -1 : Number(par)), f[2]] }
@@ -1207,14 +1210,16 @@ export function travGeneLof(t: Trav, gids: number[]): any {
   // 状態と、refdiff を決めるための違いの印
   const raw = (gid: number): { st: string; aa?: number; ref: number | null; src: number | null; sig: string | null } => {
     const inf = gi(gid); if (!inf) return { st: 'nocds', ref: null, src: null, sig: null }
-    const s = summary(gid, null); const src = inf.proj
+    const s = summary(gid, null); const src = inf.proj ?? inf.orth
     if (!s) return { st: 'nocds', ref: null, src, sig: null }
-    const ref = src != null ? (summary(src, s.par) ?? summary(src, null)) : null
+    // 11-18: orth（株自身の注釈で、参照の遺伝子に対応するもの）は親の番号が参照と違うので、参照の選んだ親と比べる。自分の注釈の pseudo・partial も判定しない（genex_build.py と同じ）
+    const own = inf.proj == null && inf.orth != null ? s.qc : 0
+    const ref = src != null ? ((inf.proj != null ? summary(src, s.par) : null) ?? summary(src, null)) : null
     if (ref) {
-      if ((s.qc & 2) || (ref.qc & 1) || s.npiece < ref.npiece) return { st: 'partial', aa: s.aa, ref: ref.aa, src, sig: null }
+      if ((s.qc & 2) || (own & 1) || (ref.qc & 1) || s.npiece < ref.npiece) return { st: 'partial', aa: s.aa, ref: ref.aa, src, sig: null }
       if ((((s.L - ref.L) % 3) + 3) % 3 !== 0) return { st: 'fs', aa: s.aa, ref: ref.aa, src, sig: 'fs:' + (s.L - ref.L) }
       if (s.aa < 0.9 * ref.aa) return { st: 'trunc', aa: s.aa, ref: ref.aa, src, sig: 'trunc:' + s.aa }
-      if (ref.start && !s.start && !(ref.qc & 4)) return { st: 'nostart', aa: s.aa, ref: ref.aa, src, sig: 'nostart:' + (s.L - ref.L) }
+      if (ref.start && !s.start && !(ref.qc & 4) && !(own & 4)) return { st: 'nostart', aa: s.aa, ref: ref.aa, src, sig: 'nostart:' + (s.L - ref.L) }
       return { st: 'ok', aa: s.aa, ref: ref.aa, src, sig: null }
     }
     if (s.qc & 5) return { st: 'partial', aa: s.aa, ref: null, src, sig: null }
@@ -1227,7 +1232,7 @@ export function travGeneLof(t: Trav, gids: number[]): any {
     const r = raw(gid); if (!gi(gid)) continue
     if (r.sig && r.src != null) {
       // refdiff: 同じ元の遺伝子の写し全部（判定できるもの）のうち 9 割以上が同じ違いなら、参照の側が外れ値
-      if (!pc) { pc = new Map(); if (hasProj) for (const x of gdb.prepare('SELECT gid, proj FROM gene WHERE proj IS NOT NULL').iterate() as Iterable<any>) { const a = pc.get(x.proj); if (a) a.push(x.gid); else pc.set(x.proj, [x.gid]) } projCopies.set(gdb, pc) }
+      if (!pc) { pc = new Map(); if (hasProj) for (const x of gdb.prepare(`SELECT gid, ${hasOrth ? 'coalesce(proj, orth)' : 'proj'} AS proj FROM gene WHERE ${hasOrth ? 'coalesce(proj, orth)' : 'proj'} IS NOT NULL`).iterate() as Iterable<any>) { const a = pc.get(x.proj); if (a) a.push(x.gid); else pc.set(x.proj, [x.gid]) } projCopies.set(gdb, pc) }
       const cs = pc.get(r.src) ?? []; let nj = 0, same = 0
       if (cs.length <= 2000) for (const c of cs) { const q = c === gid ? r : raw(c); if (q.st === 'ok' || q.st === 'fs' || q.st === 'trunc' || q.st === 'nostart') { nj++; if (q.sig === r.sig) same++ } }
       if (nj >= 5 && same >= 0.9 * nj) r.st = 'refdiff'

@@ -604,17 +604,26 @@ def build_stages(b: Bundle, a) -> dict:
     # 遺伝子（--gff-dir のとき）: パス名の先頭を名前にした <gff-dir>/<名前>.gff を各パスのトークン範囲に写す（genes_build.py）。
     #   続けて、注釈の無いパスへ注釈のあるパスの遺伝子をノードの共有で写す（genes_project.py。全株に注釈があれば何も足さない）
     #   11-17: パスの無いグラフでは作らない（trav と同じ）。座標に .trav を使うので trav も要る（--no-trav なら飛ばす）
-    if getattr(a, "gff_dir", None) and not (has_paths and ("trav" in st or b.trav.exists())):
+    use_gff = bool(getattr(a, "gff_dir", None) or getattr(a, "gff_index", None))   # 11-18: 索引だけでもよい（場所は索引から相対）
+    if use_gff and not (has_paths and ("trav" in st or b.trav.exists())):
         if not getattr(a, "_genes_skip_logged", False):
             log("[genes] " + ("パスが無いグラフなので --gff-dir は使えない → 飛ばす" if not has_paths else "--no-trav のときは遺伝子の段を作れない（.trav の座標を使う）→ 飛ばす"))
             a._genes_skip_logged = True
-    if getattr(a, "gff_dir", None) and has_paths and ("trav" in st or b.trav.exists()):
+    if use_gff and has_paths and ("trav" in st or b.trav.exists()):
         raw = b.work / "genes.raw"
+        # 11-18: ハプロタイプ別の注釈（<sample>.<hap>.….gff3.gz）と索引（--gff-index、HPRC の配布のまま）。gff_sources.py
+        gopt = (["--gff-dir", str(a.gff_dir)] if getattr(a, "gff_dir", None) else []) \
+            + (["--gff-index", str(a.gff_index)] if getattr(a, "gff_index", None) else []) \
+            + (["--gff-index-ref", a.gff_index_ref] if getattr(a, "gff_index_ref", None) else []) \
+            + (["--gff-attrs", a.gff_attrs] if getattr(a, "gff_attrs", "full") != "full" else []) \
+            + (["--gff-skip-types", a.gff_skip_types] if getattr(a, "gff_skip_types", None) else []) \
+            + ["--ref-key", ref]
+        gins = ([Path(a.gff_dir)] if getattr(a, "gff_dir", None) else []) + ([Path(a.gff_index)] if getattr(a, "gff_index", None) else [])
         st["genes"] = Stage(
             "genes",
             [["rm", "-f", str(raw)],
-             [py, str(PKG / "genes_build.py"), "--distill", str(b.distill), "--gff-dir", str(a.gff_dir), "--out", str(raw)],
-             [py, str(PKG / "genes_project.py"), str(raw), str(b.distill), str(b.genes) + ".tmp"],
+             [py, str(PKG / "genes_build.py"), "--distill", str(b.distill)] + gopt + ["--out", str(raw)],
+             [py, str(PKG / "genes_project.py"), str(raw), str(b.distill), str(b.genes) + ".tmp", "--ref-key", ref],
              # 11-04: viewer が初回に計算していた遺伝子の座標・密度の印・名前の表を前計算（genes_index.py）。.trav の座標を使うので trav を入力に
              [py, str(PKG / "genes_index.py"), str(b.genes) + ".tmp", str(b.trav), str(b.distill)],
              # 11-12: 遺伝子検索の索引（1 遺伝子 1 行の要約・検索語・写しの座標）。viewer は検索で .genes を読まない
@@ -626,7 +635,7 @@ def build_stages(b: Bundle, a) -> dict:
              ["mv", "-f", str(b.genes) + ".tmp", str(b.genes)],
              ["mv", "-f", str(b.gsearch) + ".tmp", str(b.gsearch)],
              ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)]],
-            inputs=[b.distill, Path(a.gff_dir)] + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex], env=thread_env(1),
+            inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex], env=thread_env(1),
             cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz"],
             note="株ごとの遺伝子（GFF → パスのトークン範囲、参照の注釈を写す）",
         )
@@ -986,9 +995,29 @@ def gfa_has_paths(gfa, limit_bytes: float = 4e9) -> bool:
         return True
 
 
-def gff_plain_bytes(gff_dir) -> int:
-    """--gff-dir のファイルの伸長後の大きさの目安（圧縮は 25 倍とみなす。GENCODE v50 の GFF3 は gz で 29 倍）"""
+def gff_plain_bytes(gff_dir, gff_index=None, gff_index_ref=None) -> int:
+    """--gff-dir のファイルの伸長後の大きさの目安（圧縮は 25 倍とみなす。GENCODE v50 の GFF3 は gz で 29 倍）。
+    11-18: 索引があれば索引の（--gff-index-ref で絞った）ファイルと、置き場の索引に無いファイル"""
     tot = 0
+    if gff_index:
+        from gff_sources import read_index
+        try:
+            rows, _ = read_index(gff_index, gff_dir, gff_index_ref)
+        except SystemExit:
+            rows = []
+        seen = set()
+        for _s, _h, f, _l in rows:
+            if f and f not in seen:
+                seen.add(f); tot += Path(f).stat().st_size * (25 if f.endswith((".gz", ".zst")) else 1)
+        if gff_dir and Path(gff_dir).is_dir():   # 索引に無い sample 全体用のファイル（参照の GENCODE など）。ハプロタイプ別（2 語目が整数）は索引に任せる
+            for f in Path(gff_dir).iterdir():
+                stem = f.name.split(".")
+                if str(f) in seen or not any(f.name.endswith(e + z) for e in (".gff", ".gff3", ".gtf") for z in ("", ".gz", ".zst")):
+                    continue
+                if len(stem) > 2 and stem[1].isdigit():
+                    continue
+                tot += f.stat().st_size * (25 if f.name.endswith((".gz", ".zst")) else 1)
+        return tot
     if gff_dir and Path(gff_dir).is_dir():
         for f in Path(gff_dir).iterdir():
             n = f.name
@@ -1065,7 +1094,7 @@ def show_plan(b: Bundle, a) -> None:
         pth = Path(spec.split("=", 1)[1]) if "=" in spec else None
         if pth and pth.exists():
             gaf_bytes += pth.stat().st_size
-    gff_bytes = gff_plain_bytes(getattr(a, "gff_dir", None))
+    gff_bytes = gff_plain_bytes(getattr(a, "gff_dir", None), getattr(a, "gff_index", None), getattr(a, "gff_index_ref", None))
     size = sizing(gfa_bytes, a.threads, gaf_bytes, getattr(a, "decomposer", DEFAULT_DECOMPOSER), gff_bytes)
     if not (b.distill / "p_names.txt").exists():
         a._assume_paths = gfa_has_paths(a.gfa)   # パスの無い GFA では trav・genes・annot を見積らない（11-17）
@@ -1104,8 +1133,16 @@ def add_common(p, need_gfa=False):
                         "ノードが 4〜6 倍減り、SNP が画素を食わなくなる。"
                         "アレルの差分と元ノードとの対応は <db>.collapse に入る")
     p.add_argument("--gff-dir", default=None,
-                   help="株ごとの GFF の置き場。ファイル名は <sample>.{gff,gff3,gtf}[.gz|.zst]（sample はパス名の # の前）、"
+                   help="株ごとの GFF の置き場。ファイル名は <sample>.{gff,gff3,gtf}[.gz|.zst]（sample はパス名の # の前）か、"
+                        "ハプロタイプ別に <sample>.<hap>[.<語>…].gff3.gz（例 HG00438.1.hg38.gff3.gz）。"
                         "seqid はパス名のコンティグ。<name>.db.genes を作る（Linear の遺伝子）")
+    p.add_argument("--gff-index", default=None,
+                   help="注釈ファイルの索引（HPRC の配布の索引をそのまま。列 sample/sample_id・haplotype・reference・file_location/location）。"
+                        "ファイルは名前で --gff-dir（無ければ索引の置き場）から探す")
+    p.add_argument("--gff-index-ref", default=None, help="索引の reference の列がこれの行だけ使う（例 hg38）。置き場に同じハプロタイプの注釈が複数あるときはファイル名の語で選ぶ")
+    p.add_argument("--gff-attrs", choices=["full", "compact"], default="full",
+                   help="compact: 子の行（exon・CDS など）の属性から親と同じものを落とす（HPRC の CAT で 4 分の 1。GFF の書き出しは元どおりにならない）")
+    p.add_argument("--gff-skip-types", default=None, help="読まない GFF の型（カンマ区切り。例 intron,start_codon,stop_codon）")
     p.add_argument("--ann-rmsk", default=None, help="RepeatMasker の表（UCSC rmsk.txt[.gz]、--ref-key の参照の座標）。<name>.db.ann に入れる")
     p.add_argument("--ann-vcf", action="append", default=None, metavar="SAMPLE=VCF", help="サンプルの変異（参照の座標。GIAB ベンチマークなど）。複数可")
     p.add_argument("--ann-bed", action="append", default=None, metavar="SAMPLE=BED", help="サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可")
