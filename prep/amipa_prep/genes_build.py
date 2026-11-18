@@ -105,11 +105,30 @@ def _attrs(raw):
     if '"' in raw and "=" not in raw.split('"', 1)[0]:
         a = dict(_GTF_ATTR.findall(raw)); return a, True
     return dict(kv.split("=", 1) for kv in raw.split(";") if "=" in kv), False
+def load_alias(acc, want):
+    """<gff-dir>/<sample>.chromAlias.txt（11-18）: 1 行 = 同じ配列の別名をタブ区切りで並べた表（UCSC の chromAlias.txt。
+    NCBI の assembly_report.txt もそのまま使える）。行の中にグラフのコンティグ名があれば、その行の他の名前をそれに読み替える。
+    GFF の seqid（RefSeq の NC_016088.4 など）とパス名のコンティグ（chr1 など）が違う参照の注釈を、GFF を書き換えずに写すため"""
+    f = None
+    for e in ("", ".gz", ".zst"):
+        if os.path.exists(f"{G}/{acc}.chromAlias.txt{e}"): f = f"{G}/{acc}.chromAlias.txt{e}"; break
+    if not f: return {}
+    m = {}
+    with open_text(f) as fh:
+        for line in fh:
+            if not line.strip() or line.startswith("#"): continue
+            toks = [t.strip() for t in line.rstrip("\n").split("\t") if t.strip()]
+            hit = [t for t in toks if t in want]
+            if len(hit) == 1:
+                for t in toks:
+                    if t != hit[0]: m.setdefault(t, hit[0])
+    print(f"別名の表 {f}: グラフのコンティグに読み替える名前 {len(m):,}", file=sys.stderr)
+    return m
 def load_gff(acc):
     global fid_next
     if acc in acc_recs: return acc_recs[acc]
     f = find_gff(acc); recs = []; feats = collections.defaultdict(list); hdr = []
-    want = want_seqids.get(acc, set()); n_skip = 0
+    want = want_seqids.get(acc, set()); n_skip = 0; alias = load_alias(acc, want) if f else {}; n_alias = 0
     if f:
         with open_text(f) as fh:
             for ln, line in enumerate(fh, 1):
@@ -119,7 +138,9 @@ def load_gff(acc):
                 if line.startswith("#"): hdr.append((acc, ln, line)); continue
                 p = line.split("\t")
                 if len(p) < 9: hdr.append((acc, ln, line)); continue   # 9 列に満たない行も捨てずに header 側へ（再現のため）
-                if p[0] not in want: n_skip += 1; continue           # グラフのパスに無い seqid（11-17）
+                if p[0] not in want:
+                    if p[0] in alias: p[0] = alias[p[0]]; n_alias += 1    # 別名の表で読み替える（11-18。feature.seqid も読み替えた名前）
+                    else: n_skip += 1; continue                       # グラフのパスに無い seqid（11-17）
                 r = Rec(); fid_next += 1; r.fid = fid_next; r.lineno = ln
                 r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs = p[0], p[1], p[2], int(p[3]), int(p[4]), p[5], p[6], p[7], "\t".join(p[8:])
                 r.a, gtf = _attrs(r.attrs); r.parent = None; r.gid = None
@@ -135,9 +156,10 @@ def load_gff(acc):
         for r in recs:
             pa = r.a.get("Parent"); q = id2.get(pa.split(",")[0]) if pa else None
             r.parent = q.fid if q else None
-        print(f"GFF {f}: 行 {len(recs):,}（グラフのパスに無い seqid の行 {n_skip:,} は読み飛ばした。使う seqid {sorted(want)[:6]}{' …' if len(want) > 6 else ''}）", file=sys.stderr)
+        print(f"GFF {f}: 行 {len(recs):,}{f'（うち別名の表で seqid を読み替えた行 {n_alias:,}）' if n_alias else ''}（グラフのパスに無い seqid の行 {n_skip:,} は読み飛ばした。使う seqid {sorted(want)[:6]}{' …' if len(want) > 6 else ''}）", file=sys.stderr)
         if not recs:
-            print(f"  ★{f} にグラフの seqid（{sorted(want)[:6]}）の行が 1 行も無い。GFF の seqid（第 1 列）とパス名のコンティグが一致しているか確認する", file=sys.stderr)
+            print(f"  ★{f} にグラフの seqid（{sorted(want)[:6]}）の行が 1 行も無い。GFF の seqid（第 1 列）とパス名のコンティグが一致しているか確認する"
+                  f"（名前の体系が違うだけなら {G}/{acc}.chromAlias.txt に別名の表を置くと読み替える）", file=sys.stderr)
     cur.executemany("INSERT INTO gff_header VALUES (?,?,?)", hdr)
     acc_recs[acc] = (recs, feats); return acc_recs[acc]
 KEEP = {"gene", "pseudogene", "rRNA", "tRNA", "ncRNA", "tmRNA", "SRP_RNA", "RNase_P_RNA", "antisense_RNA", "riboswitch", "mobile_element", "repeat_region", "regulatory_region"}
