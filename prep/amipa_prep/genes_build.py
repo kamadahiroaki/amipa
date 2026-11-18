@@ -105,6 +105,10 @@ def _attrs(raw):
     if '"' in raw and "=" not in raw.split('"', 1)[0]:
         a = dict(_GTF_ATTR.findall(raw)); return a, True
     return dict(kv.split("=", 1) for kv in raw.split(";") if "=" in kv), False
+def _norm_seqid(t):
+    """染色体名の表記ゆれをそろえる（11-18）: 頭の chr/Chr を外し、数字だけなら先頭の 0 を落とす（chr01・Chr1・1 → 1）"""
+    u = t[3:] if t[:3].lower() == "chr" else t
+    return str(int(u)) if u.isdigit() else u.lower()
 def load_alias(acc, want):
     """<gff-dir>/<sample>.chromAlias.txt（11-18）: 1 行 = 同じ配列の別名をタブ区切りで並べた表（UCSC の chromAlias.txt。
     NCBI の assembly_report.txt もそのまま使える）。行の中にグラフのコンティグ名があれば、その行の他の名前をそれに読み替える。
@@ -114,14 +118,21 @@ def load_alias(acc, want):
         if os.path.exists(f"{G}/{acc}.chromAlias.txt{e}"): f = f"{G}/{acc}.chromAlias.txt{e}"; break
     if not f: return {}
     m = {}
+    wn = collections.defaultdict(set)
+    for w in want: wn[_norm_seqid(w)].add(w)
     with open_text(f) as fh:
-        for line in fh:
-            if not line.strip() or line.startswith("#"): continue
-            toks = [t.strip() for t in line.rstrip("\n").split("\t") if t.strip()]
-            hit = [t for t in toks if t in want]
-            if len(hit) == 1:
-                for t in toks:
-                    if t != hit[0]: m.setdefault(t, hit[0])
+        rows = [[t.strip() for t in line.rstrip("\n").split("\t") if t.strip()] for line in fh if line.strip() and not line.startswith("#")]
+    nrow = collections.Counter(x for toks in rows for x in {_norm_seqid(t) for t in toks})   # 正規化した名前が何行に出るか
+    for toks in rows:
+        hit = [t for t in toks if t in want]
+        if not hit:   # 表の名前とパス名が表記ゆれだけ違う（NCBI の assembly_report の「1」とパスの「chr01」）。
+            # そろえた名前がこの表の 1 行にしか出ず（assembly_report の Assigned-Molecule のように複数行に出る「1」は使わない）、
+            # パス名の 1 つに決まるときだけ
+            cand = {w for t in toks if nrow[_norm_seqid(t)] == 1 for w in wn.get(_norm_seqid(t), ()) if len(wn[_norm_seqid(t)]) == 1}
+            hit = sorted(cand)
+        if len(hit) == 1:
+            for t in toks:
+                if t != hit[0]: m.setdefault(t, hit[0])
     print(f"別名の表 {f}: グラフのコンティグに読み替える名前 {len(m):,}", file=sys.stderr)
     return m
 def load_gff(acc):

@@ -122,7 +122,8 @@ amipa prep run --gfa graph.gfa --out graph.amipa --threads 16 --ref-key GRCh38 \
   どの sample のファイルも見つからなければ、期待したファイル名を表示して止まる。一部の sample だけに無いときはログに名前を出して続ける。
   GFF の seqid の体系がパス名と違うとき（参照のパスは `chr1`、RefSeq の GFF は `NC_016088.4` など）は、同じ置き場に
   `<sample>.chromAlias.txt`（1 行に同じ配列の別名をタブ区切りで並べた表。UCSC の `*.chromAlias.txt` や NCBI の
-  `*_assembly_report.txt` をそのまま置ける）を置くと、行の中にパス名のコンティグがあれば他の名前をそれに読み替える。GFF は書き換えない
+  `*_assembly_report.txt` をそのまま置ける）を置くと、行の中にパス名のコンティグがあれば他の名前をそれに読み替える。GFF は書き換えない。
+  表の名前とパス名が `chr` の有無や先頭の 0 だけ違うとき（表の `1` とパスの `chr01`）も、その名前が表の 1 行にしか出なければ同じとみなす
   参照だけに注釈がある場合は、ほかのパスへノードの共有で写す
 - リードがあれば、合意座標ごとのリードの深さ（`graph.db.xdepth`）も作る
 - あとから足すときは `--only trav` / `--only genes` / `--only ann` / `--only xdepth` で、その段だけを走らせる
