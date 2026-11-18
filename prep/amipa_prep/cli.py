@@ -989,7 +989,16 @@ def gff_plain_bytes(gff_dir) -> int:
     return tot
 
 
-def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "bubblefinder", gff_bytes: int = 0) -> dict:
+# ノード数あたりの目安（11-18。distill が済んでいればこちらも使い、GFA の大きさからの値と大きい方を採る）。
+#   GFA の大きさは塩基とパスの量で決まり、ノード数とは比例しない。作物の MC グラフ（ノードが多く配列が短い）で
+#   バイト基準の見積りが 2〜4 倍足りなかった（ダイズ MC 17 本 3,386 万ノード: lod 45 GB・emit 93 GB に対し 21 GB・24 GB と出た）。
+#   実測（GB / 100 万ノード）: lod ダイズ 1.32・マウス 1.27・HPRC 1.35、emit ダイズ 2.73・HPRC 1.42、layout 0.44〜0.58、trav 0.53〜0.57、tiled 0.57
+PER_MNODE = {"decompose": (0.5, 0.004), "lod": (1.8, 0.04), "layout": (0.75, 0.025), "emit": (3.0, 0.05),
+             "trav": (0.8, 0.03), "tiled": (0.8, 0.02)}   # 段 → (GB, 時間) / 100 万ノード（実測に 1.3〜1.5 倍の余裕）
+
+
+def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "bubblefinder", gff_bytes: int = 0,
+           n_nodes: int = 0) -> dict:
     """段ごとの資源の目安。**HPRC MC-GRCh38 v1.0（GFA 48.3GB）の実測に合わせて較正**してある。
 
     実測 maxvmem / 実時間（= スケジューラのメモリ上限が縛る量。RSS ではない。2026-08-18 の通し）:
@@ -1010,6 +1019,16 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
     g = gfa_bytes / 1e9
     q = gaf_bytes / 1e9          # リード整列(GAF.gz)の合計。reads 段だけはこちらに比例する
     t = max(1, threads)
+    out = _sizing_bytes(g, q, t, decomposer, gff_bytes)
+    if n_nodes:
+        m = n_nodes / 1e6
+        for k, (gb, h) in PER_MNODE.items():
+            if k in out:
+                out[k] = dict(out[k], total=max(out[k]["total"], clamp(gb * m, 4, 2000)), hours=max(out[k]["hours"], 0.1 + h * m))
+    return out
+
+
+def _sizing_bytes(g, q, t, decomposer, gff_bytes):
     return {
         "distill":   dict(slots=1, total=clamp(1.0 * g, 8, 320), hours=0.2 + g / 140),
         # collapse は distill 中間をメモリに載せて全パスを 1 周する。
@@ -1064,7 +1083,12 @@ def show_plan(b: Bundle, a) -> None:
         if pth and pth.exists():
             gaf_bytes += pth.stat().st_size
     gff_bytes = gff_plain_bytes(getattr(a, "gff_dir", None))
-    size = sizing(gfa_bytes, a.threads, gaf_bytes, getattr(a, "decomposer", DEFAULT_DECOMPOSER), gff_bytes)
+    n_nodes = 0
+    try:
+        n_nodes = int(json.loads((b.distill / "meta.json").read_text()).get("N", 0))
+    except (OSError, ValueError):
+        pass
+    size = sizing(gfa_bytes, a.threads, gaf_bytes, getattr(a, "decomposer", DEFAULT_DECOMPOSER), gff_bytes, n_nodes)
     if not (b.distill / "p_names.txt").exists():
         a._assume_paths = gfa_has_paths(a.gfa)   # パスの無い GFA では trav・genes・annot を見積らない（11-17）
     stages = [n for n in STAGES if n in build_stages(b, a)]
@@ -1086,6 +1110,11 @@ def show_plan(b: Bundle, a) -> None:
     print("  ・HPRC MC-GRCh38 v1.0(GFA 48.3GB / GAF 60.1GB)の実測に 1.3-1.5 倍の余裕を掛けた値。"
           "グラフの密度で変わるので出発点として使い、1 度流したら実測で詰めること")
     print("  ・スロットあたりで指定する環境（例: AGE の s_vmem）では「/スロット」の列を使う")
+    if n_nodes:
+        print(f"  ・distill 済み（ノード {n_nodes:,}）なので、ノード数からの目安と大きい方を出している")
+    else:
+        print("  ・GFA の大きさだけからの目安。ノードが多く配列の短いグラフ（作物の MC など）では足りないことがある。"
+              "先に `run --only distill` を流してからもう一度 plan すると、ノード数からも見積る")
     if "genes" in stages:
         print("  ・genes は --gff-dir の GFF が全部グラフにあるときの上限（グラフに無い seqid の行は読み飛ばすので、通常はずっと小さい）")
     print("  ・ジョブスクリプトの雛形は examples/hpc/ を参照（中で `amipa prep run --only <段>` を呼ぶ）")

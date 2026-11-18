@@ -178,6 +178,10 @@ amipa prep run --gfa big.gfa --out big.amipa \
 段ごとに必要な資源は大きく違う。`amipa prep plan` が入力サイズから目安を出す。
 遺伝子の段（`--gff-dir`）のメモリは GFA でなく GFF の大きさで決まる（グラフにある seqid の行だけを載せ、伸長 1 GB 分の行あたり約 9 GB）。
 `plan` に `--gff-dir` も渡すと、その上限を含めた目安が出る。パスの無い GFA では通過・遺伝子・注釈の段は出ない。
+`plan` は最初は GFA の大きさ（圧縮されていれば伸長 4.5 倍とみなす）から見積る。GFA の大きさは塩基とパスの量で決まり、
+ノード数とは比例しないので、ノードが多く配列の短いグラフ（作物の minigraph-cactus など）では足りないことがある
+（ダイズ 17 本・3,386 万ノードで、lod と emit が見積りの 2〜4 倍）。先に `run --only distill` を流してから `plan` を
+もう一度実行すると、ノード数からの目安と大きい方を出す。
 
 ```bash
 amipa prep plan --gfa graph.gfa --out graph.amipa --threads 24
