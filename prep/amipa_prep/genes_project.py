@@ -14,10 +14,12 @@ import sys, os, shutil, sqlite3, argparse, time
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cds_rules import pick_parent
+from pathnames import resolve_ref_distill, sample_of
 
 ap = argparse.ArgumentParser()
 ap.add_argument("genes"); ap.add_argument("distill"); ap.add_argument("out")
 ap.add_argument("--min-frac", type=float, default=0.3); ap.add_argument("--gap", type=float, default=0.5)
+ap.add_argument("--ref-key", default="", help="写す元の参照の sample（既定は pathnames.resolve_ref の規則）。.genes に path_gff があるときだけ使う")
 a = ap.parse_args()
 T0 = time.time()
 def log(m): print(f"[{time.time()-T0:7.1f}s] {m}", flush=True)
@@ -37,15 +39,25 @@ con = sqlite3.connect(a.out); cur = con.cursor()
 cols = [r[1] for r in cur.execute("PRAGMA table_info(gene)")]
 if "proj" not in cols: cur.execute("ALTER TABLE gene ADD COLUMN proj INTEGER"); cur.execute("ALTER TABLE gene ADD COLUMN frac REAL")
 ref_pids = sorted(r[0] for r in cur.execute("SELECT DISTINCT pid FROM gene"))
-log(f"注釈のあるパス {ref_pids}")
+# 11-18: 注釈のあるパス（genes_build.py の path_gff）には写さない。写す元は参照の sample のパス（参照に注釈が無ければ注釈のある全パス）。
+#   以前は遺伝子の無いパス全部へ、遺伝子のある全パスから写していた（全株に注釈があると、遺伝子の無い小さなコンティグに株の数だけ重なった写しが付く）
+annotated = set()
+if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='path_gff'").fetchone():
+    annotated = {r[0] for r in cur.execute("SELECT pid FROM path_gff")}
+    REF, _why = resolve_ref_distill(a.distill, a.ref_key or None)
+    rp_ = [p for p in ref_pids if sample_of(p_names[p]).lower() == REF.lower()]
+    if rp_ and len(rp_) < len(ref_pids): log(f"写す元は参照 {REF} のパス {len(rp_)} 本（注釈のある他のパス {len(ref_pids) - len(rp_)} 本は写す元にしない）")
+    if rp_: ref_pids = rp_
+log(f"写す元のパス {ref_pids[:20]}{' …' if len(ref_pids) > 20 else ''}、注釈のあるパス {len(annotated):,}（そこには写さない）")
 
-genes = cur.execute("SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0, k.so, k.eo FROM gene g JOIN gene_tok k ON k.gid = g.gid").fetchall()
+_rin = ",".join(str(int(p)) for p in ref_pids) or "-1"   # 写す元のパスの遺伝子だけ読む（11-18: 全株に注釈があると他の行は数百万）
+genes = cur.execute(f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0, k.so, k.eo FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid IN ({_rin})").fetchall()
 # 子: 遺伝子ごとに最長の転写産物（CDS があれば CDS の bp、無ければエキソンの bp が最大の親）
-feats = cur.execute("SELECT f.fid, f.gid, f.type, f.parent, f.phase, f.strand, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.type IN ('CDS','exon','five_prime_UTR','three_prime_UTR') ORDER BY f.fid").fetchall()
+feats = cur.execute(f"SELECT f.fid, f.gid, f.type, f.parent, f.phase, f.strand, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.pid IN ({_rin}) AND f.type IN ('CDS','exon','five_prime_UTR','three_prime_UTR') ORDER BY f.fid").fetchall()
 # 11-17: CDS のある遺伝子は cds_rules.pick_parent（MANE_Select ＞ Ensembl_canonical ＞ CDS の bp、LoF・NMD・_NF の転写産物を除く）で選ぶ。
 #   genelof_build.py・trav.ts の travGeneLof と同じ規則（写しと元の遺伝子で同じ転写産物を比べる）
 cds_attrs = {}
-for gid_, par_, at_ in cur.execute("SELECT gid, parent, attrs FROM feature WHERE type IN ('CDS','cds') ORDER BY fid"):
+for gid_, par_, at_ in cur.execute(f"SELECT gid, parent, attrs FROM feature WHERE pid IN ({_rin}) AND type IN ('CDS','cds') ORDER BY fid"):
     cds_attrs.setdefault((gid_, par_), at_ or "")
 byg = {}
 for f in feats: byg.setdefault(f[1], []).append(f)
@@ -80,7 +92,7 @@ if 0 < len(ref_pids) <= 64:
     for k_, rp in enumerate(ref_pids):
         u_ = np.unique(np.asarray(p_tok[int(p_off[rp]):int(p_off[rp + 1])]).astype(np.int64)); rmask[u_] |= np.uint64(1 << k_)
     for pi in range(len(p_names)):
-        if pi in refset: continue
+        if pi in refset or pi in annotated: continue
         pa, pb = int(p_off[pi]), int(p_off[pi + 1])
         if pb - pa < 50: continue
         bits = int(np.bitwise_or.reduce(rmask[np.asarray(p_tok[pa:pb])]))
@@ -95,7 +107,7 @@ else:
     pr_n = np.concatenate(pr_n) if pr_n else np.zeros(0, np.int64); pr_r = np.concatenate(pr_r) if pr_r else np.zeros(0, np.int64)
     o_ = np.lexsort((pr_r, pr_n)); pr_n = pr_n[o_]; pr_r = pr_r[o_]
     for pi in range(len(p_names)):
-        if pi in refset: continue
+        if pi in refset or pi in annotated: continue
         pa, pb = int(p_off[pi]), int(p_off[pi + 1])
         if pb - pa < 50 or pr_n.size == 0: continue
         u_ = np.unique(np.asarray(p_tok[pa:pb]).astype(np.int64)); lo_ = np.searchsorted(pr_n, u_, "left"); hi_ = np.searchsorted(pr_n, u_, "right"); m_ = hi_ > lo_

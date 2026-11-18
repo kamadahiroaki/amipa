@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """遺伝子サイドカー <db>.genes を作る（株ごとの GFF をパスのトークン範囲に写す）。plans/msa-annotation.md §5、decisions/0006。
   python3 genes_build.py --distill <db>.distill --gff-dir <GFF の置き場> --out <db>.genes [--synteny <db>.synteny]
+         [--gff-index <索引> --gff-index-ref hg38] [--gff-attrs compact] [--gff-skip-types intron,...] [--ref-key GRCh38]
   GFF はパス名の先頭（# の前。GRCh38#chr20 → GRCh38、GCF_000148365.1#1#NC_017631.1 → GCF_000148365.1）を名前にした
   <gff-dir>/<名前>.{gff,gff3,gtf}[.gz|.zst]（11-17: 拡張子と圧縮を広げた。GTF は gene_id/transcript_id から ID/Parent を補う）。
+  ★11-18: ハプロタイプ別の <名前>.<hap>[.<語>…].gff3.gz（HPRC の HG00438.1.hg38.gff3.gz）と、索引 --gff-index（HPRC の配布の索引）も読む
+    （対応づけは gff_sources.py。鍵は (sample, hap, seqid)。T2T のアセンブリは両ハプロタイプに同じ chr1 がある）。注釈ファイルは 1 つずつ読んで書き、捨てる。
+    参照の注釈があれば、他の注釈の遺伝子のうち source_gene（CAT が書く元の遺伝子 id。版番号は無視して当てる）が参照の遺伝子に当たるものに orth を付ける。
+    path_gff(pid, src, file) … 注釈のあるパス（genes_project.py は、ここに無いパスにだけ参照の遺伝子を写す）
   seqid はパス名のコンティグ（pathnames.split_path: 3 項目目。4 項目の PanSN の位相ブロックと部分範囲 [a-b] は落とす）。
   ★11-17: GFF は流し読みし、グラフのパスに無い seqid の行は読まない（全ゲノムの注釈を染色体 1 本のグラフに渡すと
     全行を載せて 40 GB・出力 6 GB になった）。feature 表に残るのはグラフにある seqid の行と '#' の行だけ。
@@ -10,8 +15,8 @@
   ★11-02 に functions/msa_lod/annot/build_genes.py から prep へ移した。古い木（.synteny）は任意: あれば原子（gene_atom）と接合×遺伝子（junc_gene。古い Blocks パネルの接合カード用）も作る。
     Traversals は gene・gene_tok・feature・feature_tok・gff_header だけを使う
 表:
-  gene(gid, pid, start, end, strand, type, name, locus, product, pseudo, fid) … コンティグ bp（1-based、両端含む）。CDS は gene ごとに併合。
-                                                                              fid = この行の元になった GFF の行（feature.fid）
+  gene(gid, pid, start, end, strand, type, name, locus, product, pseudo, fid, orth) … コンティグ bp（1-based、両端含む）。CDS は gene ごとに併合。
+                                                                              fid = この行の元になった GFF の行（feature.fid）。orth = 対応する参照の遺伝子の gid（11-18）
   gene_tok(gid, s0, e0, so, eo)                                            … その株のパスのトークン範囲 [s0, e0)（distill p_tok の添字）と、開始塩基のトークン s0 の
                                                                               ノード内オフセット so・終了塩基のトークン e0-1 のノード内オフセット eo（★ノードの格納向きで 0-based。
                                                                               逆向きに通るトークンは len-1-o に直してある。backend はこれで塩基の列を特定する。inst.pos は
@@ -25,15 +30,23 @@
         gid = 属する gene 行（自分か祖先が gene 行なら）。pid = seqid がグラフのパスなら、そのパス。lineno = ファイルの行番号（1-based）
   feature_tok(fid, s0, e0, so, eo)                                         … feature のトークン範囲とノード内オフセット（gene_tok と同じ）（pid のあるものだけ）
   gff_header(acc, lineno, line)                                            … '#' で始まる行（##gff-version、##sequence-region など）そのまま
+      acc は注釈ファイルの名前: sample 全体のファイルは sample、ハプロタイプ別は sample#hap（11-18）
   → 1 株の GFF は gff_header ∪ feature を lineno 順に並べれば元のとおりに戻る（backend GET /api/blocks/gff）。
 閾値: 分断・片端は 1 bp（2026-10-08 決定）。near は距離を持ち既定 1,000 bp。"""
 import sys, os, re, json, sqlite3, glob, collections, time, argparse
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from pathnames import acc_seqid   # 11-17: パス名の解釈は pathnames に 1 つ（`GRCh38#chr20`・`GCF#1#NZ_…`・4 項目の `HG00438#2#MT#0`・`GRCh38.chr1`・部分範囲 [a-b]）
+from pathnames import acc_seqid, split_path, resolve_ref_distill
+from gff_sources import resolve as gff_resolve, source_of as gff_source_of, source_label, GFF_EXTS   # 11-18: ハプロタイプ別の注釈と索引
+# 11-17: パス名の解釈は pathnames に 1 つ（`GRCh38#chr20`・`GCF#1#NZ_…`・4 項目の `HG00438#2#MT#0`・`GRCh38.chr1`・部分範囲 [a-b]）
 from textio import open_text
-ap = argparse.ArgumentParser(); ap.add_argument("--distill", required=True); ap.add_argument("--gff-dir", required=True); ap.add_argument("--out", required=True)
+ap = argparse.ArgumentParser(); ap.add_argument("--distill", required=True); ap.add_argument("--gff-dir", default=""); ap.add_argument("--out", required=True)
 ap.add_argument("--gfa", default="", help="W 行の開始位置（SeqStart）を読む GFA（distill に p_start.npy が無いとき。既定は distill の meta.json の gfa）"); ap.add_argument("--synteny", default="", help="古い木 <db>.synteny（任意）。あれば gene_atom と junc_gene も作る")
+ap.add_argument("--gff-index", default="", help="注釈ファイルの索引（HPRC の配布の索引をそのまま。sample・haplotype・reference・場所の列。gff_sources.py）")
+ap.add_argument("--gff-index-ref", default="", help="索引の reference の列（またはファイル名の . 区切りの語）がこれの行だけ使う（例 hg38）")
+ap.add_argument("--gff-attrs", choices=["full", "compact"], default="full", help="compact: 親のある行の属性から親と同じ key=value を落とす（GFF の書き出しは元どおりにならない）")
+ap.add_argument("--gff-skip-types", default="", help="読まない第 3 列の型（カンマ区切り。例 intron,start_codon,stop_codon）")
+ap.add_argument("--ref-key", default="", help="参照の sample（既定は pathnames.resolve_ref の規則）。他の注釈の source_gene をこの注釈の遺伝子に対応づける")
 A = ap.parse_args(); G = A.gff_dir; NEAR = 1000
 t0 = time.time()
 syn = sqlite3.connect(f"file:{A.synteny}?mode=ro", uri=True) if A.synteny else None
@@ -81,7 +94,7 @@ if os.path.exists(tmp): os.remove(tmp)
 con = sqlite3.connect(tmp); cur = con.cursor()
 cur.executescript("""
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE gene(gid INTEGER PRIMARY KEY, pid INTEGER, start INTEGER, end INTEGER, strand TEXT, type TEXT, name TEXT, locus TEXT, product TEXT, pseudo INTEGER, fid INTEGER);
+CREATE TABLE gene(gid INTEGER PRIMARY KEY, pid INTEGER, start INTEGER, end INTEGER, strand TEXT, type TEXT, name TEXT, locus TEXT, product TEXT, pseudo INTEGER, fid INTEGER, orth INTEGER);
 CREATE TABLE gene_tok(gid INTEGER PRIMARY KEY, s0 INTEGER, e0 INTEGER, so INTEGER, eo INTEGER);
 CREATE TABLE gene_atom(gid INTEGER PRIMARY KEY, a0 INTEGER, a1 INTEGER);
 CREATE TABLE junc_gene(jid INTEGER, pid INTEGER, gid INTEGER, cls TEXT, left INTEGER, right INTEGER, mid INTEGER, dist INTEGER);
@@ -92,13 +105,10 @@ CREATE TABLE gff_header(acc TEXT, lineno INTEGER, line TEXT);
 # ---- GFF: 全行を読む。データ行は 9 列そのまま＋属性の辞書、'#' の行は gff_header へ ----
 class Rec:
     __slots__ = ("fid", "lineno", "seqid", "source", "type", "start", "end", "score", "strand", "phase", "attrs", "a", "parent", "gid")
-fid_next = 0; acc_recs = {}                       # acc → (recs, feats_by_seqid)
-GFF_EXTS = [e + z for e in (".gff", ".gff3", ".gtf") for z in ("", ".gz", ".zst")]
-def find_gff(acc):
-    for e in GFF_EXTS:
-        f = f"{G}/{acc}{e}"
-        if os.path.exists(f): return f
-    return None
+fid_next = 0
+SKIP_TYPES = {t.strip() for t in (A.gff_skip_types or "").split(",") if t.strip()}
+# --gff-attrs compact でも子の行に残す属性（cds_rules.py・genes_project.py・viewer が CDS の行から読むもの）
+KEEP_ATTR = {"ID", "Parent", "Name", "tag", "transcript_type", "transcript_biotype", "pseudo", "partial", "start_range", "end_range", "transl_except", "transl_table", "product"}
 _GTF_ATTR = re.compile(r'\s*([^\s"]+)\s+"([^"]*)"\s*;?')
 def _attrs(raw):
     """第 9 列 → 属性の辞書。GFF3（key=value;）はそのまま、GTF（key "value";）は ID/Parent/Name を補う（11-17）"""
@@ -150,139 +160,104 @@ def _synth_gtf_genes(recs, feats):
             recs.append(g); feats[sq].append(g); n += 1
     for sq in feats: feats[sq].sort(key=lambda r: (r.start, -r.end))
     return n
-def load_gff(acc):
+def _compact(recs, id2):
+    """--gff-attrs compact: 親のある行の第 9 列から、親と同じ key=value を落とす（KEEP_ATTR は残す。GFF3 の行だけ）。
+    HPRC の CAT は子（exon・CDS・intron）が転写産物の属性 40 個近くを繰り返し、1 ハプロタイプの染色体 3 本で 190 MB → 45 MB になる"""
+    n0 = n1 = 0
+    for r in recs:
+        pa = r.a.get("Parent")
+        if not pa or '"' in r.attrs: continue
+        q = id2.get(pa.split(",")[0])
+        if q is None: continue
+        n0 += len(r.attrs)
+        r.attrs = ";".join(kv for kv in r.attrs.split(";") if (lambda k, v: k in KEEP_ATTR or q.a.get(k) != v)(*kv.partition("=")[::2]))
+        n1 += len(r.attrs)
+    return n0, n1
+def load_gff(key):
+    """注釈ファイル 1 つ（鍵 key = (sample, hap)）を流し読みし、グラフにある seqid の行だけ Rec にする。'#' の行は gff_header へ"""
     global fid_next
-    if acc in acc_recs: return acc_recs[acc]
-    f = find_gff(acc); recs = []; feats = collections.defaultdict(list); hdr = []
-    want = want_seqids.get(acc, set()); n_skip = 0
-    if f:
-        with open_text(f) as fh:
-            for ln, line in enumerate(fh, 1):
-                line = line.rstrip("\n")
-                if not line.strip(): continue
-                if line.startswith("##FASTA"): break                 # GFF3 の末尾の配列（SGD など）は注釈でない
-                if line.startswith("#"): hdr.append((acc, ln, line)); continue
-                p = line.split("\t")
-                if len(p) < 9: hdr.append((acc, ln, line)); continue   # 9 列に満たない行も捨てずに header 側へ（再現のため）
-                if p[0] not in want: n_skip += 1; continue           # グラフのパスに無い seqid（11-17）
-                r = Rec(); fid_next += 1; r.fid = fid_next; r.lineno = ln
-                r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs = p[0], p[1], p[2], int(p[3]), int(p[4]), p[5], p[6], p[7], "\t".join(p[8:])
-                r.a, gtf = _attrs(r.attrs); r.parent = None; r.gid = None
-                if gtf:   # GTF: gene 行 → ID=gene_id、transcript 行 → ID=transcript_id・Parent=gene_id、その他 → Parent=transcript_id（無ければ gene_id）
-                    gi, ti = r.a.get("gene_id"), r.a.get("transcript_id")
-                    if r.type == "gene" and gi: r.a["ID"] = gi
-                    elif r.type in ("transcript", "mRNA") and ti: r.a["ID"] = ti; r.a["Parent"] = gi or ""
-                    elif ti or gi: r.a["Parent"] = ti or gi
-                    if "gene_name" in r.a and r.type == "gene": r.a.setdefault("Name", r.a["gene_name"])
-                    if "gene_type" not in r.a and "gene_biotype" in r.a: r.a["gene_type"] = r.a["gene_biotype"]
-                recs.append(r); feats[r.seqid].append(r)
-        n_syn = _synth_gtf_genes(recs, feats)
-        if n_syn: print(f"GTF {f}: gene 行が無い gene_id {n_syn:,} 個は、転写産物の範囲から gene を補った", file=sys.stderr)
-        id2 = {r.a["ID"]: r for r in recs if "ID" in r.a}
-        for r in recs:
-            pa = r.a.get("Parent"); q = id2.get(pa.split(",")[0]) if pa else None
-            r.parent = q.fid if q else None
-        print(f"GFF {f}: 行 {len(recs):,}（グラフのパスに無い seqid の行 {n_skip:,} は読み飛ばした。使う seqid {sorted(want)[:6]}{' …' if len(want) > 6 else ''}）", file=sys.stderr)
-        if not recs:
-            print(f"  ★{f} にグラフの seqid（{sorted(want)[:6]}）の行が 1 行も無い。GFF の seqid（第 1 列）とパス名のコンティグが一致しているか確認する", file=sys.stderr)
+    f = files[key]; acc = source_label(key); recs = []; feats = collections.defaultdict(list); hdr = []
+    want = want_seqids.get(key, set()); n_skip = 0; n_type = 0
+    with open_text(f) as fh:
+        for ln, line in enumerate(fh, 1):
+            if line[:1] != "#" and line.split("\t", 1)[0] not in want:   # グラフのパスに無い seqid（11-17）。行全体を割る前に捨てる
+                if line.strip(): n_skip += 1
+                continue
+            line = line.rstrip("\n")
+            if not line.strip(): continue
+            if line.startswith("##FASTA"): break                 # GFF3 の末尾の配列（SGD など）は注釈でない
+            if line.startswith("#"): hdr.append((acc, ln, line)); continue
+            p = line.split("\t")
+            if len(p) < 9: hdr.append((acc, ln, line)); continue   # 9 列に満たない行も捨てずに header 側へ（再現のため）
+            if p[2] in SKIP_TYPES: n_type += 1; continue
+            r = Rec(); fid_next += 1; r.fid = fid_next; r.lineno = ln
+            r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs = p[0], p[1], p[2], int(p[3]), int(p[4]), p[5], p[6], p[7], "\t".join(p[8:])
+            r.a, gtf = _attrs(r.attrs); r.parent = None; r.gid = None
+            if gtf:   # GTF: gene 行 → ID=gene_id、transcript 行 → ID=transcript_id・Parent=gene_id、その他 → Parent=transcript_id（無ければ gene_id）
+                gi, ti = r.a.get("gene_id"), r.a.get("transcript_id")
+                if r.type == "gene" and gi: r.a["ID"] = gi
+                elif r.type in ("transcript", "mRNA") and ti: r.a["ID"] = ti; r.a["Parent"] = gi or ""
+                elif ti or gi: r.a["Parent"] = ti or gi
+                if "gene_name" in r.a and r.type == "gene": r.a.setdefault("Name", r.a["gene_name"])
+                if "gene_type" not in r.a and "gene_biotype" in r.a: r.a["gene_type"] = r.a["gene_biotype"]
+            recs.append(r); feats[r.seqid].append(r)
+    n_syn = _synth_gtf_genes(recs, feats)
+    if n_syn: print(f"GTF {f}: gene 行が無い gene_id {n_syn:,} 個は、転写産物の範囲から gene を補った", file=sys.stderr)
+    id2 = {r.a["ID"]: r for r in recs if "ID" in r.a}
+    for r in recs:
+        pa = r.a.get("Parent"); q = id2.get(pa.split(",")[0]) if pa else None
+        r.parent = q.fid if q else None
+    cmp_ = _compact(recs, id2) if A.gff_attrs == "compact" else None
+    print(f"GFF {f}（{acc}）: 行 {len(recs):,}（グラフのパスに無い seqid の行 {n_skip:,}"
+          + (f"、--gff-skip-types の行 {n_type:,}" if n_type else "") + " は読み飛ばした"
+          + (f"。属性 {cmp_[0]/1e6:.1f} → {cmp_[1]/1e6:.1f} MB" if cmp_ and cmp_[0] else "")
+          + f"。使う seqid {sorted(want)[:6]}{' …' if len(want) > 6 else ''}）", file=sys.stderr)
+    if not recs:
+        print(f"  ★{f} にグラフの seqid（{sorted(want)[:6]}）の行が 1 行も無い。GFF の seqid（第 1 列）とパス名のコンティグが一致しているか確認する", file=sys.stderr)
     cur.executemany("INSERT INTO gff_header VALUES (?,?,?)", hdr)
-    acc_recs[acc] = (recs, feats); return acc_recs[acc]
+    return recs, feats
 KEEP = {"gene", "pseudogene", "rRNA", "tRNA", "ncRNA", "tmRNA", "SRP_RNA", "RNase_P_RNA", "antisense_RNA", "riboswitch", "mobile_element", "repeat_region", "regulatory_region"}
-gid = 0; genes_by_pid = {}; n_cds = 0; fid2gid = {}; fid2pid = {}; n_cross = 0
 def dpid(pid, path): return pid if syn is None else pidx.get(path)   # distill の添字（★名前は重複しうるので、distill 由来の一覧なら pid そのもの）
-# 同じコンティグの断片（11-04）: (acc, seqid) → [(開始, 終わり, pid)]。注釈の行は、自分を丸ごと含む断片にだけ付ける（座標は断片の開始を引いて使う）
-frags = collections.defaultdict(list); pstart = {}
-# GFF の対応づけ（11-17）: パスの sample ごとにファイルを探し、無ければ期待した名前を出す。1 つも無ければ止める
+# ---- 注釈ファイルとパスの対応（11-18: sample 単位に加えてハプロタイプ単位。gff_sources.py） ----
+ppart = {pid: split_path(path) for pid, (path, L) in paths.items()}
+samples = {s for s, h, c in ppart.values()}
+RS = gff_resolve(G, samples, A.gff_index or None, A.gff_index_ref or None)
+files = RS["files"]
+for m in RS["notes"]: print(m, file=sys.stderr)
+if RS["missing"]:
+    mm = RS["missing"]
+    print(f"★索引 {A.gff_index} にあるが見つからないファイル {len(mm)} 個（そのハプロタイプは参照から写す）: "
+          + ", ".join(f"{s}{'' if h is None else '#' + str(h)} {os.path.basename(l)}" for s, h, l in mm[:10]) + (" …" if len(mm) > 10 else "")
+          + f"\n  探した場所: --gff-dir {G} と索引のあるディレクトリ", file=sys.stderr)
+src_of = {pid: gff_source_of(files, s, h) for pid, (s, h, c) in ppart.items()}
 want_seqids = collections.defaultdict(set)
-for pid, (path, L) in paths.items():
-    _acc, _sq = acc_seqid(path); want_seqids[_acc].add(_sq)
-_found = {acc: find_gff(acc) for acc in want_seqids}
-_miss = sorted(acc for acc, f in _found.items() if f is None)
+for pid, k in src_of.items():
+    if k is not None: want_seqids[k].add(ppart[pid][2])
+_miss = sorted({(s, h) for pid, (s, h, c) in ppart.items() if src_of[pid] is None})
 if _miss:
-    print(f"GFF の無い sample {len(_miss)}（期待したファイル名の例: {', '.join(f'{G}/{x}.gff' for x in _miss[:5])}{' …' if len(_miss) > 5 else ''}。"
-          f"拡張子は {'/'.join(GFF_EXTS)} のどれでもよい）", file=sys.stderr)
-if not any(_found.values()):
-    _have = sorted(os.listdir(G))[:10] if os.path.isdir(G) else []
-    sys.exit(f"[genes] --gff-dir {G} に、どのパスの GFF も無い。\n"
-             f"  ファイル名はパス名の sample（# の前）: 例えばパス {paths[next(iter(paths))][0] if paths else '?'} なら {G}/{acc_seqid(paths[next(iter(paths))][0])[0] if paths else '?'}.gff"
-             f"（.gff3・.gtf・.gz・.zst も可）。\n  置き場にあるファイル: {_have}")
-annotated = [pid for pid, (path, L) in paths.items() if _found.get(acc_seqid(path)[0])]
-ann_idx = [dpid(pid, paths[pid][0]) for pid in annotated]; ann_idx = [i for i in ann_idx if i is not None]
-if annotated:
-    p_start = path_starts()
-    for pid in annotated:
-        path = paths[pid][0]; i = dpid(pid, path)
-        if i is None: continue
-        off = int(p_off[i]); n_ = int(p_off[i + 1] - p_off[i]); blen = int(s_bp[np.asarray(p_tok[off:off + n_], dtype=np.int64) - 1].sum())
-        a0 = int(p_start[i]); frags[acc_seqid(path)].append((a0, a0 + blen, pid)); pstart[pid] = a0
-for k in frags: frags[k].sort()
-nfr = sum(1 for v in frags.values() if len(v) > 1)
-if nfr: print(f"断片に分かれたコンティグ {nfr}（断片 {sum(len(v) for v in frags.values() if len(v) > 1):,}）", file=sys.stderr)
-for pid, (path, L) in paths.items():
-    acc, seqid = acc_seqid(path)
-    if pid not in pstart: genes_by_pid[pid] = []; continue
-    fr = frags[(acc, seqid)]; a0 = pstart[pid]; a1 = next(e_ for s_, e_, p_ in fr if p_ == pid)
-    # この断片に丸ごと入る行（GFF は 1 始まり両端含む → 0 始まり [start-1, end)）。断片をまたぐ行は捨てる（数える）
-    allf = load_gff(acc)[1].get(seqid, [])
-    # 断片が 1 本だけなら従来どおり全部（環状ゲノムの原点をまたぐ遺伝子は end がコンティグ長を超える。ecoli50 で 14 遺伝子）
-    feats = allf if len(fr) == 1 else [r for r in allf if a0 <= r.start - 1 and r.end <= a1]
-    if len(fr) > 1 and pid == fr[0][2]:
-        n_cross += sum(1 for r in allf if not any(s_ <= r.start - 1 and r.end <= e_ for s_, e_, _ in fr))
-    for r in feats: fid2pid[r.fid] = pid
-    cds = collections.defaultdict(list); rows = []
-    byid = {r.a["ID"]: r for r in feats if "ID" in r.a}
-    def gene_of(r):
-        """CDS の属する gene/pseudogene の ID（RefSeq: Parent が gene。GENCODE: Parent が転写産物 → その Parent が gene）"""
-        q = r
-        for _ in range(4):
-            pa = q.a.get("Parent"); q = byid.get(pa.split(",")[0]) if pa else None
-            if q is None: return r.a.get("Parent", "")
-            if q.type in ("gene", "pseudogene"): return q.a.get("ID", "")
-        return r.a.get("Parent", "")
-    for r in feats:
-        if r.type == "CDS": cds[gene_of(r)].append((r.start, r.end, r.a.get("product", ""), r.a.get("pseudo") == "true"))
-    for r in feats:
-        t = r.type; a = r.a; s, e, st_ = r.start, r.end, r.strand
-        if t not in KEEP: continue
-        if t == "gene":
-            bt = a.get("gene_biotype", "") or a.get("gene_type", ""); cl = cds.get(a.get("ID", ""), [])
-            if "pseudogene" in bt.lower() and a.get("pseudo") != "true": a = dict(a, pseudo="true")   # GENCODE: 擬似は gene_type で分かる
-            if cl: s, e = min(c[0] for c in cl), max(c[1] for c in cl)
-            typ = "cds" if cl else (bt or "gene")
-            if cl and not a.get("product"): a = dict(a, product=next((c[2] for c in cl if c[2]), ""))   # 産物は CDS 側に付く（RefSeq GFF）
-            if cl and any(c[3] for c in cl): a = dict(a, pseudo="true")
-        else: typ = t
-        rows.append((pid, s, e, st_, typ, a.get("Name") or a.get("gene_name") or a.get("gene") or a.get("locus_tag") or a.get("ID", ""), a.get("locus_tag", "") or a.get("gene_id", ""), a.get("product", "") or a.get("description", ""), 1 if (t == "pseudogene" or a.get("pseudo") == "true") else 0, r.fid))
-    rows.sort(key=lambda r: (r[1], r[2]))
-    lst = []
-    for r in rows:
-        gid += 1; lst.append((gid,) + r); n_cds += (r[4] == "cds"); fid2gid[r[9]] = gid
-    genes_by_pid[pid] = lst
-    cur.executemany("INSERT INTO gene VALUES (?,?,?,?,?,?,?,?,?,?,?)", lst)
-print(f"gene: {gid:,} 行（cds {n_cds:,}）, {time.time()-t0:.1f}s", file=sys.stderr)
-# ---- feature: 全データ行。gid は自分か祖先の gene 行 ----
-n_feat = 0; feat_by_pid = collections.defaultdict(list)
-for acc, (recs, feats) in acc_recs.items():
-    byfid = {r.fid: r for r in recs}
-    for r in recs:
-        q = r; g = None; hops = 0
-        while q is not None and hops < 8:
-            g = fid2gid.get(q.fid)
-            if g is not None: break
-            q = byfid.get(q.parent) if q.parent is not None else None; hops += 1
-        r.gid = g
-    rows_f = []
-    for r in recs:
-        pid = fid2pid.get(r.fid)
-        rows_f.append((r.fid, pid, acc, r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs, r.a.get("ID"), r.parent, r.gid, r.lineno))
-        if pid is not None: feat_by_pid[pid].append((r.fid, r.start, r.end))
-    cur.executemany("INSERT INTO feature VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows_f); n_feat += len(rows_f)
-print(f"feature: {n_feat:,} 行（{len(acc_recs)} ファイル）, {time.time()-t0:.1f}s", file=sys.stderr)
-# ---- トークン範囲と原子（gene と feature の両方） ----
+    print(f"注釈の無いハプロタイプ {len(_miss)}（期待したファイル名の例: "
+          f"{', '.join(f'{G}/{s}.gff3' if h is None else f'{G}/{s}.{h}.gff3' for s, h in _miss[:5])}{' …' if len(_miss) > 5 else ''}。"
+          f"拡張子は {'/'.join(GFF_EXTS)} のどれでもよい。ハプロタイプ別は <sample>.<hap>.…）", file=sys.stderr)
+if not want_seqids:
+    _have = sorted(os.listdir(G))[:10] if G and os.path.isdir(G) else []
+    _p0 = paths[next(iter(paths))][0] if paths else "?"; _s0 = split_path(_p0)
+    sys.exit(f"[genes] --gff-dir {G}{' と --gff-index ' + A.gff_index if A.gff_index else ''} に、どのパスの注釈も無い。\n"
+             f"  ファイル名はパス名の sample（# の前）: 例えばパス {_p0} なら {G}/{_s0[0]}.gff3"
+             + (f" か、ハプロタイプ別に {G}/{_s0[0]}.{_s0[1]}.gff3" if _s0[1] is not None else "")
+             + f"（.gff・.gtf・.gz・.zst も可）。\n  置き場にあるファイル: {_have}")
+print(f"注釈のあるパス {sum(1 for k in src_of.values() if k):,} / {len(src_of):,}、ファイル {len(want_seqids)}"
+      f"（ハプロタイプ別 {sum(1 for k in want_seqids if k[1] is not None)}）", file=sys.stderr)
+# 参照（11-18）: 参照の注釈の遺伝子 id → gid を作り、他の注釈の遺伝子のうち source_gene（HPRC の CAT が書く、写した元の遺伝子 id）が当たるものに orth を付ける。
+#   viewer は proj（写し）と同じく orth で株の間の同じ遺伝子を束ねる（有無・コピー数・機能喪失の比較）
+REF, _why = resolve_ref_distill(dist, A.ref_key or None)
+order = sorted(want_seqids, key=lambda k: (k[0].lower() != REF.lower(), k[0], -1 if k[1] is None else k[1]))
+def unver(x): return re.sub(r"\.\d+$", "", x) if x else x
+ref_gid = {}; n_orth = 0; n_orth_miss = 0
+gid = 0; genes_by_pid = {}; n_cds = 0; n_cross = 0; n_feat = 0
+rows_tok = []; rows_atom = []; rows_ftok = []; n_badlen = 0
 inst = collections.defaultdict(list)
 if syn:
     for pid, atom, s0, e0 in syn.execute("SELECT pid, atom, s0, e0 FROM inst"): inst[pid].append((s0, e0, atom))
-rows_tok = []; rows_atom = []; rows_ftok = []; n_badlen = 0
 def tok_range(cum, n_, s, e, toks=None, ori=None):
     """コンティグ bp [s, e)（0-based 半開）→ トークン範囲 [k0, k1) と、開始塩基の k0 内オフセット・終了塩基の k1-1 内オフセット（ノードの格納向き）"""
     k0 = int(np.searchsorted(cum, s, side="right") - 1); k1 = int(np.searchsorted(cum, e, side="left"))
@@ -293,25 +268,120 @@ def tok_range(cum, n_, s, e, toks=None, ori=None):
         if not ori[k0]: so = L0 - 1 - so
         if not ori[k1 - 1]: eo = L1 - 1 - eo
     return k0, k1, so, eo
+# 同じコンティグの断片（11-04）: (鍵, seqid) → [(開始, 終わり, pid)]。注釈の行は、自分を丸ごと含む断片にだけ付ける（座標は断片の開始を引いて使う）
+frags = collections.defaultdict(list); pstart = {}
+annotated = [pid for pid, k in src_of.items() if k is not None]
+ann_idx = [dpid(pid, paths[pid][0]) for pid in annotated]; ann_idx = [i for i in ann_idx if i is not None]
+if annotated:
+    p_start = path_starts()
+    for pid in annotated:
+        path = paths[pid][0]; i = dpid(pid, path)
+        if i is None: continue
+        off = int(p_off[i]); n_ = int(p_off[i + 1] - p_off[i]); blen = int(s_bp[np.asarray(p_tok[off:off + n_], dtype=np.int64) - 1].sum())
+        a0 = int(p_start[i]); frags[(src_of[pid], ppart[pid][2])].append((a0, a0 + blen, pid)); pstart[pid] = a0
+for k in frags: frags[k].sort()
+nfr = sum(1 for v in frags.values() if len(v) > 1)
+if nfr: print(f"断片に分かれたコンティグ {nfr}（断片 {sum(len(v) for v in frags.values() if len(v) > 1):,}）", file=sys.stderr)
+pids_of = collections.defaultdict(list)
+for pid in annotated: pids_of[src_of[pid]].append(pid)
+cur.execute("CREATE TABLE path_gff(pid INTEGER PRIMARY KEY, src TEXT, file TEXT)")
+cur.executemany("INSERT INTO path_gff VALUES (?,?,?)", [(pid, source_label(src_of[pid]), os.path.basename(files[src_of[pid]])) for pid in annotated if pid in pstart])
+# ---- 注釈ファイルごとに: 読む → gene → feature → トークン範囲 → 捨てる（11-18: 全部を載せると HPRC 89 本で数十 GB） ----
+for key in order:
+    recs, feats_all = load_gff(key); acc = source_label(key); is_ref = key[0].lower() == REF.lower()
+    fid2gid = {}; fid2pid = {}; feat_by_pid = collections.defaultdict(list)
+    for pid in pids_of[key]:
+        path = paths[pid][0]; seqid = ppart[pid][2]
+        if pid not in pstart: genes_by_pid[pid] = []; continue
+        fr = frags[(key, seqid)]; a0 = pstart[pid]; a1 = next(e_ for s_, e_, p_ in fr if p_ == pid)
+        # この断片に丸ごと入る行（GFF は 1 始まり両端含む → 0 始まり [start-1, end)）。断片をまたぐ行は捨てる（数える）
+        allf = feats_all.get(seqid, [])
+        # 断片が 1 本だけなら従来どおり全部（環状ゲノムの原点をまたぐ遺伝子は end がコンティグ長を超える。ecoli50 で 14 遺伝子）
+        feats = allf if len(fr) == 1 else [r for r in allf if a0 <= r.start - 1 and r.end <= a1]
+        if len(fr) > 1 and pid == fr[0][2]:
+            n_cross += sum(1 for r in allf if not any(s_ <= r.start - 1 and r.end <= e_ for s_, e_, _ in fr))
+        for r in feats: fid2pid[r.fid] = pid
+        cds = collections.defaultdict(list); rows = []
+        byid = {r.a["ID"]: r for r in feats if "ID" in r.a}
+        def gene_of(r):
+            """CDS の属する gene/pseudogene の ID（RefSeq: Parent が gene。GENCODE: Parent が転写産物 → その Parent が gene）"""
+            q = r
+            for _ in range(4):
+                pa = q.a.get("Parent"); q = byid.get(pa.split(",")[0]) if pa else None
+                if q is None: return r.a.get("Parent", "")
+                if q.type in ("gene", "pseudogene"): return q.a.get("ID", "")
+            return r.a.get("Parent", "")
+        for r in feats:
+            if r.type == "CDS": cds[gene_of(r)].append((r.start, r.end, r.a.get("product", ""), r.a.get("pseudo") == "true"))
+        for r in feats:
+            t = r.type; a = r.a; s, e, st_ = r.start, r.end, r.strand
+            if t not in KEEP: continue
+            if t == "gene":
+                bt = a.get("gene_biotype", "") or a.get("gene_type", ""); cl = cds.get(a.get("ID", ""), [])
+                if "pseudogene" in bt.lower() and a.get("pseudo") != "true": a = dict(a, pseudo="true")   # GENCODE: 擬似は gene_type で分かる
+                if cl: s, e = min(c[0] for c in cl), max(c[1] for c in cl)
+                typ = "cds" if cl else (bt or "gene")
+                if cl and not a.get("product"): a = dict(a, product=next((c[2] for c in cl if c[2]), ""))   # 産物は CDS 側に付く（RefSeq GFF）
+                if cl and any(c[3] for c in cl): a = dict(a, pseudo="true")
+            else: typ = t
+            orth = None
+            if t in ("gene", "pseudogene") and not is_ref:
+                sg = a.get("source_gene")
+                if sg:
+                    orth = ref_gid.get(sg) or ref_gid.get(unver(sg))
+                    if orth: n_orth += 1
+                    else: n_orth_miss += 1
+            rows.append([pid, s, e, st_, typ, a.get("Name") or a.get("gene_name") or a.get("gene") or a.get("locus_tag") or a.get("ID", ""), a.get("locus_tag", "") or a.get("gene_id", ""), a.get("product", "") or a.get("description", ""), 1 if (t == "pseudogene" or a.get("pseudo") == "true") else 0, r.fid, orth,
+                         (a.get("gene_id"), a.get("ID")) if (is_ref and t in ("gene", "pseudogene")) else None])
+        rows.sort(key=lambda r: (r[1], r[2]))
+        lst = []
+        for r in rows:
+            gid += 1; lst.append((gid,) + tuple(r[:11])); n_cds += (r[4] == "cds"); fid2gid[r[9]] = gid
+            if r[11]:   # 参照の遺伝子 id → gid（版番号つきと無し。先に出たもの）
+                for k_ in r[11]:
+                    if k_:
+                        if ref_gid.get(k_) is None: ref_gid[k_] = gid
+                        if ref_gid.get(unver(k_)) is None: ref_gid[unver(k_)] = gid
+        genes_by_pid[pid] = lst
+        cur.executemany("INSERT INTO gene VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", lst)
+    # feature: このファイルの全データ行。gid は自分か祖先の gene 行
+    byfid = {r.fid: r for r in recs}; rows_f = []
+    for r in recs:
+        q = r; g = None; hops = 0
+        while q is not None and hops < 8:
+            g = fid2gid.get(q.fid)
+            if g is not None: break
+            q = byfid.get(q.parent) if q.parent is not None else None; hops += 1
+        pid = fid2pid.get(r.fid)
+        rows_f.append((r.fid, pid, acc, r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs, r.a.get("ID"), r.parent, g, r.lineno))
+        if pid is not None: feat_by_pid[pid].append((r.fid, r.start, r.end))
+    cur.executemany("INSERT INTO feature VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows_f); n_feat += len(rows_f)
+    del recs, feats_all, byfid, rows_f, fid2gid, fid2pid
+    # トークン範囲と原子（gene と feature の両方）
+    for pid in pids_of[key]:
+        path, L = paths[pid]
+        i = dpid(pid, path); lst = genes_by_pid.get(pid, []); fl = feat_by_pid.get(pid, []); a0 = pstart.get(pid, 0)
+        if i is None or not (lst or fl): continue
+        off = int(p_off[i]); n_ = int(p_off[i + 1] - p_off[i]) if i + 1 < len(p_off) else int(len(p_tok) - off)
+        toks = np.asarray(p_tok[off:off + n_], dtype=np.int64); bp = s_bp[toks - 1]; ori = np.asarray(p_ori[off:off + n_])
+        cum = np.concatenate(([0], np.cumsum(bp)))                      # cum[k] = トークン k の 0-based 開始（ノード長は distill の s_bp。列の無いトークンも数える）
+        if L is not None and int(cum[-1]) != L: n_badlen += 1   # （断片のときは断片の長さ）
+        its = sorted(inst[pid]); its_s = np.array([x[0] for x in its]); its_e = np.array([x[1] for x in its]); its_a = np.array([x[2] for x in its])
+        for g in lst:
+            k0, k1, so, eo = tok_range(cum, n_, g[2] - 1 - a0, g[3] - a0, toks, ori)
+            rows_tok.append((g[0], k0, k1, so, eo))
+            sel = np.flatnonzero((its_s < k1) & (its_e > k0))
+            if sel.size: rows_atom.append((g[0], int(its_a[sel].min()), int(its_a[sel].max())))
+        for fid, s, e in fl:
+            k0, k1, so, eo = tok_range(cum, n_, s - 1 - a0, e - a0, toks, ori); rows_ftok.append((fid, k0, k1, so, eo))
+        if not syn: genes_by_pid[pid] = None   # 接合（古い木）が無ければ遺伝子の一覧は要らない
+    cur.executemany("INSERT INTO gene_tok VALUES (?,?,?,?,?)", rows_tok); cur.executemany("INSERT INTO gene_atom VALUES (?,?,?)", rows_atom)
+    cur.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", rows_ftok)
+    rows_tok = []; rows_atom = []; rows_ftok = []
+print(f"gene: {gid:,} 行（cds {n_cds:,}）、feature: {n_feat:,} 行（{len(order)} ファイル）, {time.time()-t0:.1f}s", file=sys.stderr)
+if n_orth or n_orth_miss: print(f"参照 {REF} の遺伝子に対応づけた（source_gene）遺伝子 {n_orth:,}、参照に無い {n_orth_miss:,}", file=sys.stderr)
 if n_cross: print(f"断片をまたぐので捨てた GFF の行 {n_cross:,}", file=sys.stderr)
-for pid, (path, L) in paths.items():
-    i = dpid(pid, path); lst = genes_by_pid.get(pid, []); fl = feat_by_pid.get(pid, []); a0 = pstart.get(pid, 0)
-    if i is None or not (lst or fl): continue
-    off = int(p_off[i]); n_ = int(p_off[i + 1] - p_off[i]) if i + 1 < len(p_off) else int(len(p_tok) - off)
-    toks = np.asarray(p_tok[off:off + n_], dtype=np.int64); bp = s_bp[toks - 1]; ori = np.asarray(p_ori[off:off + n_])
-    cum = np.concatenate(([0], np.cumsum(bp)))                      # cum[k] = トークン k の 0-based 開始（ノード長は distill の s_bp。列の無いトークンも数える）
-    if L is not None and int(cum[-1]) != L: n_badlen += 1   # （断片のときは断片の長さ）
-    its = sorted(inst[pid]); its_s = np.array([x[0] for x in its]); its_e = np.array([x[1] for x in its]); its_a = np.array([x[2] for x in its])
-    for g in lst:
-        k0, k1, so, eo = tok_range(cum, n_, g[2] - 1 - a0, g[3] - a0, toks, ori)
-        rows_tok.append((g[0], k0, k1, so, eo))
-        sel = np.flatnonzero((its_s < k1) & (its_e > k0))
-        if sel.size: rows_atom.append((g[0], int(its_a[sel].min()), int(its_a[sel].max())))
-    for fid, s, e in fl:
-        k0, k1, so, eo = tok_range(cum, n_, s - 1 - a0, e - a0, toks, ori); rows_ftok.append((fid, k0, k1, so, eo))
-cur.executemany("INSERT INTO gene_tok VALUES (?,?,?,?,?)", rows_tok); cur.executemany("INSERT INTO gene_atom VALUES (?,?,?)", rows_atom)
-cur.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", rows_ftok)
-print(f"gene_tok {len(rows_tok):,}, gene_atom {len(rows_atom):,}, feature_tok {len(rows_ftok):,}, 長さの検算 NG {n_badlen} パス, {time.time()-t0:.1f}s", file=sys.stderr)
+print(f"長さの検算 NG {n_badlen} パス, {time.time()-t0:.1f}s", file=sys.stderr)
 # ---- 接合 × 遺伝子 ----
 rows_jg = []; cnt = collections.Counter()
 for pid, (path, L) in (paths.items() if syn else []):
@@ -335,7 +405,7 @@ for pid, (path, L) in (paths.items() if syn else []):
 cur.executemany("INSERT INTO junc_gene VALUES (?,?,?,?,?,?,?,?)", rows_jg)
 cur.executescript("CREATE INDEX idx_gene_pid ON gene(pid, start); CREATE INDEX idx_jg_pid ON junc_gene(pid, jid); CREATE INDEX idx_jg_gid ON junc_gene(gid); CREATE INDEX idx_jg_jid ON junc_gene(jid);"
                   "CREATE INDEX idx_feat_pid ON feature(pid, start); CREATE INDEX idx_feat_gid ON feature(gid); CREATE INDEX idx_feat_parent ON feature(parent); CREATE INDEX idx_feat_acc ON feature(acc, lineno); CREATE INDEX idx_hdr_acc ON gff_header(acc, lineno);")   # jid: 接合カード・接合一覧・genes の接
-for k, v in [("format", 3), ("near_bp", NEAR), ("split_bp", 1), ("n_gene", gid), ("n_cds", n_cds), ("n_feature", n_feat), ("n_junc_gene", len(rows_jg)), ("gff_dir", os.path.abspath(G)), ("built", time.strftime("%Y-%m-%d %H:%M"))]: cur.execute("INSERT INTO meta VALUES (?,?)", (k, str(v)))
+for k, v in [("format", 4), ("gff_attrs", A.gff_attrs), ("gff_skip_types", ",".join(sorted(SKIP_TYPES))), ("ref", REF), ("n_orth", n_orth), ("near_bp", NEAR), ("split_bp", 1), ("n_gene", gid), ("n_cds", n_cds), ("n_feature", n_feat), ("n_junc_gene", len(rows_jg)), ("gff_dir", os.path.abspath(G) if G else ""), ("gff_index", os.path.abspath(A.gff_index) if A.gff_index else ""), ("built", time.strftime("%Y-%m-%d %H:%M"))]: cur.execute("INSERT INTO meta VALUES (?,?)", (k, str(v)))
 con.commit(); con.close(); os.replace(tmp, out)
 print(f"junc_gene {len(rows_jg):,}: " + ", ".join(f"{t}/{c} {n}" for (t, c), n in sorted(cnt.items())), file=sys.stderr)
 print(f"→ {out} ({os.path.getsize(out)/1e6:.1f} MB), {time.time()-t0:.1f}s", file=sys.stderr)

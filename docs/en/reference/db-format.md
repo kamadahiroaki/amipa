@@ -71,16 +71,17 @@ The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are
 
 ## Genes
 
-`graph.db.genes`. Keeps each strain's GFF3 as is, with tables the viewer uses to place genes, CDS and exons on each row. Of the input GFF, every line whose seqid is on a graph path and every `#` line is kept, and `GET /api/trav/gff?db=&acc=` writes it back unchanged (`acc` is the GFF file name, i.e. the path sample). Lines with seqids not in the graph are not read.
+`graph.db.genes`. Keeps each strain's GFF3 as is, with tables the viewer uses to place genes, CDS and exons on each row. Of the input GFF, every line whose seqid is on a graph path and every `#` line is kept, and `GET /api/trav/gff?db=&acc=` writes it back unchanged (`acc` is the annotation file name, i.e. the path sample, or `sample#hap` for a per-haplotype file). Lines with seqids not in the graph are not read. When built with `--gff-attrs compact` (`meta.gff_attrs`), lines with a parent have fewer attributes than the input, and lines of the types in `--gff-skip-types` (`meta.gff_skip_types`) are absent.
 
 | Table | Content |
 |---|---|
 | `feature` | Every GFF data line: the 9 columns as is (`attrs` is column 9 verbatim), `id`, `parent` (row of the first Parent), `gid` (owning gene), `lineno` |
 | `feature_tok` | Path range of each line (only lines whose seqid is on a graph path) |
 | `gff_header` | Lines starting with `#` (`##gff-version`, `##sequence-region`, ...) |
-| `gene` / `gene_tok` | Units the viewer draws (gene, pseudogene, RNA, ...; CDS merged into gene) and their path ranges. Genes projected to unannotated paths through shared nodes carry `proj` (source) and `frac` (match fraction) |
+| `gene` / `gene_tok` | Units the viewer draws (gene, pseudogene, RNA, ...; CDS merged into gene) and their path ranges. Genes projected to unannotated paths through shared nodes carry `proj` (source) and `frac` (match fraction). A haplotype's own gene linked to a reference gene through `source_gene` carries `orth` (the reference gene's `gid`) |
+| `path_gff` | Paths with an annotation file (`pid`, annotation name `src`, file name `file`). Only other paths receive projected genes |
 
-`meta.format` 2 or higher means `feature` and the tables after it exist. With format 1, gene-level display still works.
+`meta.format` 2 or higher means `feature` and the tables after it exist; 4 or higher adds `orth` and `path_gff`. With format 1, gene-level display still works.
 
 Projected genes have `gene_qc(gid, unanch)` (number of CDS ends that could not be aligned to the source; if 1 or more, no loss-of-function call is made).
 
