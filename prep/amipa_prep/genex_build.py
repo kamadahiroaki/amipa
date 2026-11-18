@@ -43,7 +43,7 @@ _gcols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}; has_proj = "proj"
 cq = ("SELECT f.gid, CASE WHEN f.type IN ('CDS','cds') THEN 0 WHEN f.type = 'exon' THEN 1 ELSE 2 END, "
       "CASE WHEN f.phase GLOB '[0-9]*' THEN CAST(f.phase AS INT) ELSE -1 END, CASE f.strand WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END, "
       "coalesce(f.parent, -1), coalesce(f.start, 0), coalesce(f.end, 0), t.s0, t.e0, coalesce(t.so, 0), coalesce(t.eo, 0) "
-      "FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.type IN ('CDS','cds','exon','five_prime_UTR','three_prime_UTR','UTR')")
+      "FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.type IN ('CDS','cds','exon','five_prime_UTR','three_prime_UTR','UTR') AND f.gid IS NOT NULL")   # 11-18: 遺伝子に属さない行は除く（gid が NULL で TypeError）
 parts = []; cur = g.execute(cq)
 while True:
     rs = cur.fetchmany(200000)
