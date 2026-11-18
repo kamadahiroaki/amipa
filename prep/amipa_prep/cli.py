@@ -957,10 +957,16 @@ def execute(b: Bundle, a, want: list[str]) -> None:
 
 # ─────────────────────── 資源の見積り（plan） ───────────────────────
 
+GFA_GZ_RATIO = 4.5   # 圧縮 GFA の伸長率の目安（ダイズ MC 4.5 倍）
+
+
 def gfa_has_paths(gfa, limit_bytes: float = 4e9) -> bool:
     """plan 用（11-17）: GFA に P・W 行があるか。大きい GFA は走査せず「ある」とみなす（P・W は末尾に来ることが多く全文を読むことになる）"""
     try:
-        if gfa is None or Path(gfa).stat().st_size > limit_bytes:
+        sz = Path(gfa).stat().st_size if gfa is not None else 0
+        if str(gfa).endswith((".gz", ".bgz", ".zst")):
+            sz *= GFA_GZ_RATIO
+        if gfa is None or sz > limit_bytes:
             return True
         from textio import open_text
         with open_text(gfa) as fh:
@@ -1046,6 +1052,12 @@ def show_plan(b: Bundle, a) -> None:
     スケジューラの構文には踏み込まない（サイトごとに違うため）。雛形は examples/hpc/ にある。
     """
     gfa_bytes = a.gfa.stat().st_size if a.gfa else 0
+    # 11-18: 見積りの較正は伸長した GFA の大きさ。圧縮のまま渡されたら伸長率で直す
+    #   （実測: ダイズ MC 17 本 1.51 GB → 6.83 GB = 4.5 倍。直さないと各段を 1/4.5 に見積った）
+    gz_note = ""
+    if a.gfa and str(a.gfa).endswith((".gz", ".bgz", ".zst")):
+        gz_note = f"（圧縮 {human(gfa_bytes)} を伸長 {GFA_GZ_RATIO} 倍とみなす）"
+        gfa_bytes = int(gfa_bytes * GFA_GZ_RATIO)
     gaf_bytes = 0
     for spec in (a.reads or []):
         pth = Path(spec.split("=", 1)[1]) if "=" in spec else None
@@ -1062,7 +1074,7 @@ def show_plan(b: Bundle, a) -> None:
                           "threads": a.threads, "stages": out},
                          indent=2, ensure_ascii=False))
         return
-    log(f"入力 GFA {human(gfa_bytes)}"
+    log(f"入力 GFA {human(gfa_bytes)}{gz_note}"
         + (f" / GAF {human(gaf_bytes)}" if gaf_bytes else "")
         + f" / --threads {a.threads} での目安")
     print(f"  {'段':<10} {'スロット':>7} {'メモリ合計':>10} {'/スロット':>9} {'見込み時間':>10}")
