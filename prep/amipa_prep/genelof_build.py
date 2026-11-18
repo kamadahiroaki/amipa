@@ -29,7 +29,9 @@ def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 g = sqlite3.connect(f"file:{a.genes}?mode=ro", uri=True)
 # CDS の片（gid, parent, pid, s0, e0, so, eo, start, end）。gid・行番号の順（viewer の問い合わせと同じ並び＝同点の親は先に出た方）
 cq = ("SELECT f.gid, coalesce(f.parent, -1), f.pid, t.s0, t.e0, coalesce(t.so, 0), coalesce(t.eo, 0), coalesce(f.start, 0), coalesce(f.end, 0) "
-      "FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.type IN ('CDS','cds') ORDER BY f.fid")
+      "FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.type IN ('CDS','cds') AND f.gid IS NOT NULL ORDER BY f.fid")
+# ★11-18: 遺伝子に属さない CDS（gid が NULL。親の gene 行が断片をまたいで捨てられた・親を辿れない等）は判定できないので除く。
+#   以前は None が混じって np.array(.., int64) が TypeError で落ちた（ダイズ MC 17 本の GenBank GFF）
 parts = []; cur = g.execute(cq)
 while True:
     rs = cur.fetchmany(200000)
