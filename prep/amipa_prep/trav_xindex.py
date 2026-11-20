@@ -102,20 +102,23 @@ rep = {}; trim = {}
 by_pid = defaultdict(list)
 for r in rows: by_pid[r[ci["pid"]]].append(r)
 nchk = 0; nread = 0; nbytes = 0; XNA = np.iinfo(np.int64).min   # 錨でないトークンの印（どの [a, b] にも入らない）
-# パスの順に、通過の掛かる区間 [最小の i0, 最大の i1] を 1 回だけ順に読み、トークンごとの「錨なら X、でなければ XNA」をメモリに置く（11-20 seqio §3.4）。
-# 以前は通過ごとに p_tok のスライスを読み直していた（全ゲノムで 121,750 回の飛び読み・待ち 231 s）。数え方（[a, b] に入る錨の数）は同じ
+# 11-20 seqio §3.4: pid の昇順に、判定に使う通過のスライスを通過ごとに 1 回だけ pread で読み、「錨なら X、でなければ印」の配列を
+# そのパスの間だけ持って使い回す。数え方（[a, b] に入る錨の数）は以前と同じ。
+# 実測（全ゲノム）: 以前も pid・i0 の順に mmap でスライスを読んでおり、触る量は和集合 2.18 GB・延べ 2.36 GB（読み直しは 8%）。
+# パスの区間を丸ごと読むと 13.0 GB になり、p_tok が 1 台の OST に載る（stripe 1）ので混雑時はかえって遅い。
 for pid in sorted(by_pid):
     trs = by_pid[pid]
     if len(trs) < 2: continue
     trs.sort(key=lambda r: r[ci["i0"]])
-    lo = min(r[ci["i0"]] for r in trs); hi = max(r[ci["i1"]] for r in trs); off = int(p_off[pid])
-    tk = p_tok_seq[off + lo: off + hi + 1]; nread += 1; nbytes += tk.nbytes; tk = tk.astype(np.int64)
-    xa = np.where(is_anchor[tk], X[tk], XNA); del tk
+    off = int(p_off[pid]); cache = {}
     def anchors_in(r, a, b):
-        global nchk
-        xs = xa[r[ci["i0"]] - lo: r[ci["i1"]] - lo + 1]
+        global nchk, nread, nbytes
+        xa = cache.get(r[ci["id"]])
+        if xa is None:
+            tk = p_tok_seq[off + r[ci["i0"]]: off + r[ci["i1"]] + 1]; nread += 1; nbytes += tk.nbytes; tk = tk.astype(np.int64)
+            xa = cache[r[ci["id"]]] = np.where(is_anchor[tk], X[tk], XNA)
         nchk += 1
-        return int(((xs >= a) & (xs <= b)).sum())
+        return int(((xa >= a) & (xa <= b)).sum())
     gx0, gx1 = trs[0][ci["x0"]], trs[0][ci["x1"]]; members = [trs[0]]
     for r in trs[1:]:
         rx0, rx1 = r[ci["x0"]], r[ci["x1"]]
@@ -132,7 +135,7 @@ for pid in sorted(by_pid):
             if nr < NEED: trim[r[ci["id"]]] = (a, b)
             elif ng < NEED: trim[members[-1][ci["id"]]] = (a, b)
         gx0, gx1 = rx0, rx1; members = [r]
-log(f"反復の判定 {len(rep):,} 行（数え {nchk:,} 回、パスの読み {nread:,} 回・{nbytes / 1e9:.2f} GB）、trim {len(trim):,}")
+log(f"反復の判定 {len(rep):,} 行（数え {nchk:,} 回、通過のスライスの読み {nread:,} 回・{nbytes / 1e9:.2f} GB）、trim {len(trim):,}")
 
 # ---- コンティグの情報（以前の addContigInfo）----
 ext = {}
