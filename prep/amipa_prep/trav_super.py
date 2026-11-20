@@ -8,11 +8,12 @@ import numpy as np
 ap = argparse.ArgumentParser(); ap.add_argument('db'); ap.add_argument('trav'); ap.add_argument('distill'); ap.add_argument('--bin', type=int, default=1000); ap.add_argument('--cache-dir', default=''); ap.add_argument('--no-cache', action='store_true'); ap.add_argument('--sql-scan', action='store_true', help='ノード表を SQLite の走査で読む（順読みの解読を使わない）')
 a = ap.parse_args(); t0 = time.time()
 T = sqlite3.connect(a.trav)
-X = np.frombuffer(T.execute("select blob from arrays where name='x_of_dense'").fetchone()[0], np.int32).copy()
+import os; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from trav_arrays import get_array
+X = get_array(T, 'x_of_dense').copy()   # 11-20: 分かれた行をつないで読む
 # 錨でない葉は x_fill（直前の錨の x の bp 加重多数）で補う（10-28: 錨を持たない葉だけからなるスーパーノード＝株固有の配列・可変領域が座標を持たず、
 # 高密度領域で灰になった。ecoli 原子 149–155 の層 8 で 2,854 個中 1,886 個）。x_fill が無い trav では従来どおり
-_xf = T.execute("select blob from arrays where name='x_fill'").fetchone()
-if _xf: XF = np.frombuffer(_xf[0], np.int32); m_ = (X < 0) & (XF[:len(X)] >= 0); X[m_] = XF[:len(X)][m_]; print(f'x_fill で補った葉 {int(m_.sum()):,}', file=sys.stderr)
+XF = get_array(T, 'x_fill')
+if XF is not None: m_ = (X < 0) & (XF[:len(X)] >= 0); X[m_] = XF[:len(X)][m_]; print(f'x_fill で補った葉 {int(m_.sum()):,}', file=sys.stderr)
 id_map = np.load(a.distill + '/id_map.npy'); N = len(id_map)
 sid = np.load(a.distill + '/s_id.npy'); sbp = np.load(a.distill + '/s_bp.npy'); bp = np.zeros(N + 1, np.int64); bp[sid] = sbp
 print(f'trav/distill 読み込み {time.time()-t0:.1f}s', file=sys.stderr)
