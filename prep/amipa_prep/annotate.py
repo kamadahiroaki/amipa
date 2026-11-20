@@ -95,6 +95,39 @@ _ANNOT_COLS = (("band_id", "INTEGER"), ("band_multi", "INTEGER"),
                ("gene_cnt", "INTEGER"), ("gene_blob", "BLOB"),
                ("region_class", "INTEGER"))
 
+# node_annot の id が指す辞書の表（サイドカーに同梱する。写す順もこの順）
+DICT_TABLES = ("band_dict", "feature_dict", "region_dict", "gene_exons",
+               "annot_track", "track_dict", "annot_meta")
+
+
+def open_dict_db(main_path, sidecar_path):
+    """辞書の表を作る一時 DB（ノードローカルの $TMPDIR）を開き、前回の辞書を引き継ぐ（11-20 seqio §3.5）。
+
+    以前は辞書を本体 DB に作り（DROP/DELETE/INSERT）、最後にサイドカーへ写していた。本体を書き換えるので
+    「本体は不変」の約束（manifest のハッシュ・配信中の読み手）が破れ、本体の freelist も増えていた。
+    今は本体を読み取り専用で開き、辞書はここに作る。引き継ぎ元は node_annot の列（load_existing）と同じ:
+    既存のサイドカーがあればそこ、無ければ本体（古い DB の中に残っている表）。今回走らせないトラックの辞書を残すため。
+    写すのは以前と同じ `INSERT INTO t SELECT * FROM s.t`（SQLite の転送最適化で rowid も保たれる）。索引も写す（以前は本体に残っていた）"""
+    import tempfile
+    fd, path = tempfile.mkstemp(prefix="annot_dict.", suffix=".db", dir=os.environ.get("TMPDIR") or None)
+    os.close(fd); os.unlink(path)
+    d = sqlite3.connect(f"file:{path}", uri=True)
+    d.execute("PRAGMA journal_mode=OFF"); d.execute("PRAGMA synchronous=OFF")
+    src_path = sidecar_path if sidecar_path and os.path.exists(sidecar_path) else main_path
+    d.execute("ATTACH DATABASE ? AS s", (f"file:{os.path.abspath(src_path)}?mode=ro",))
+    for t in DICT_TABLES:
+        ddl = d.execute("SELECT sql FROM s.sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
+        if not ddl or not ddl[0]:
+            continue
+        d.execute(ddl[0])
+        d.execute(f"INSERT INTO main.{t} SELECT * FROM s.{t}")
+    for (sql,) in d.execute("SELECT sql FROM s.sqlite_master WHERE type='index' AND sql IS NOT NULL AND tbl_name IN (%s)"
+                            % ",".join("?" * len(DICT_TABLES)), DICT_TABLES).fetchall():
+        d.execute(sql)
+    d.commit()
+    d.execute("DETACH DATABASE s")
+    return d, path
+
 
 class AnnotAccum:
     """3 トラックの結果を **rowid をそのまま添字にした配列**へ貯め、最後に `node_annot` を
@@ -120,9 +153,11 @@ class AnnotAccum:
     + blob 実体(chr22 からの外挿で 4-10GB) ≒ 8-13GB。旧実装の maxvmem 82.5GB より小さい。
     """
 
-    def __init__(self, con, con_path=None):
+    def __init__(self, con, con_path=None, dcon=None, dcon_path=None):
         self.con = con
         self.con_path = con_path
+        self.dcon = dcon         # 辞書の表（band_dict など）を持つ一時 DB。最後にサイドカーへ写す（11-20: 本体には書かない）
+        self.dcon_path = dcon_path
         self.n = int(con.execute("SELECT MAX(rowid) FROM nodes").fetchone()[0] or 0)
         self.band_id = None      # int32, -1 = 無し（band_id は 0 始まりなので 0 は有効値）
         self.band_multi = None   # int8,  -1 = 無し
@@ -241,67 +276,7 @@ class AnnotAccum:
         """
         if sidecar_path is not None:
             return self._write_sidecar(sidecar_path)
-        cur = self.con.cursor()
-        cols = []
-        if self.band_id is not None:
-            cols += ["band_id", "band_multi"]
-        if self.gene_cnt is not None:
-            cols += ["gene_cnt", "gene_blob"]
-        if self.region is not None:
-            cols += ["region_class"]
-        if not cols:
-            return 0
-        typ = dict(_ANNOT_COLS)
-        # ★先に DROP せず **一時表へ書き切ってから差し替える**。途中で落ちても既存の
-        #   node_annot が残る（先に DROP する版だと、書き込み中の失敗で全消失する）。
-        cur.execute("DROP TABLE IF EXISTS node_annot_new")
-        cur.execute("CREATE TABLE node_annot_new(node_rowid INTEGER PRIMARY KEY, "
-                    + ", ".join(f"{c} {typ[c]}" for c in cols) + ")")
-        # 「どれか 1 つでも値がある行」だけ書く（旧実装の UPSERT と同じ集合になる）
-        mask = np.zeros(self.n + 1, bool)
-        if self.band_id is not None:
-            mask |= self.band_id >= 0
-            mask |= self.band_multi >= 0
-        if self.gene_cnt is not None:
-            mask |= self.gene_cnt > 0
-        if self.region is not None:
-            mask |= self.region >= 0
-        mask[0] = False
-        rids = np.nonzero(mask)[0]
-        sql = (f"INSERT INTO node_annot_new(node_rowid, {', '.join(cols)}) VALUES ("
-               + ",".join("?" * (len(cols) + 1)) + ")")
-        total = 0
-        for i0 in range(0, rids.size, _WRITE_CHUNK):
-            chunk = rids[i0:i0 + _WRITE_CHUNK]
-            batch = []
-            for rid in chunk.tolist():
-                rec = [rid]
-                if self.band_id is not None:
-                    b = int(self.band_id[rid]); m = int(self.band_multi[rid])
-                    rec.append(None if b < 0 else b)
-                    rec.append(None if m < 0 else m)
-                if self.gene_cnt is not None:
-                    c = int(self.gene_cnt[rid]); p = int(self.gene_ptr[rid])
-                    rec.append(None if c <= 0 else c)
-                    rec.append(None if p == 0 else
-                               bytes(self.gene_buf[p - 1:p - 1 + 4 + 13 * c]))
-                if self.region is not None:
-                    g = int(self.region[rid])
-                    rec.append(None if g < 0 else g)
-                batch.append(rec)
-            cur.executemany(sql, batch)
-            total += len(batch)
-            self.con.commit()
-        # ★被覆索引 idx_na_cov は **ここでは作らない**（別ジョブ prep/amipa_prep/annot_index.py）。
-        #   viewer の高速経路は node_annot を rowid で点引きするので索引は必須だが、
-        #   作成自体は速い（chr22 2,779,533 行で temp_store=MEMORY なら 0.98s）。
-        #   分離したのは時間のためではなく、この実装が最後まで DB に書かないので
-        #   段を長くすると途中失敗で全トラック分を失うため。
-        # 書き切ってから差し替え（ここまで来なければ旧 node_annot がそのまま残る）
-        cur.execute("DROP TABLE IF EXISTS node_annot")
-        cur.execute("ALTER TABLE node_annot_new RENAME TO node_annot")
-        self.con.commit()
-        return total
+        raise RuntimeError("主 DB 内への書き込み（--into-db）は廃止した（11-20。本体は読み取り専用で開く）")
 
 
     def _write_sidecar(self, path):
@@ -347,21 +322,20 @@ class AnnotAccum:
         #   同じファイルに同居していれば、サイドカーを差し替えるだけで整合が保たれ、
         #   複数バージョンを並べて置ける（ファイル名で切り替え）。
         #   辞書は小さい（chr22 で最大 9,164 行 / WG でも feature_dict 78,733 + gene_exons 423,778）。
-        dst.execute("ATTACH DATABASE ? AS m", (self.con_path,))
+        #   11-20: 辞書は本体 DB に作らず、メモリ上の dcon に作ってここで写す（本体は読み取り専用で開く）。
+        #   写し方は以前（本体を ATTACH して INSERT … SELECT *、転送最適化で rowid も保つ）と同じ。索引は写さない
         n_dict = {}
-        for t in ("band_dict", "feature_dict", "region_dict", "gene_exons",
-                  "annot_track", "track_dict", "annot_meta"):
-            try:
-                ddl = dst.execute(
-                    "SELECT sql FROM m.sqlite_master WHERE type='table' AND name=?", (t,)
-                ).fetchone()
-                if not ddl or not ddl[0]:
-                    continue
-                dst.execute(ddl[0])
-                dst.execute(f"INSERT INTO {t} SELECT * FROM m.{t}")
-                n_dict[t] = dst.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-            except sqlite3.Error:
-                pass                     # その辞書は今回作られていない
+        self.dcon.commit()
+        dst.execute("ATTACH DATABASE ? AS m", (self.dcon_path,))
+        for t in DICT_TABLES:
+            ddl = dst.execute(
+                "SELECT sql FROM m.sqlite_master WHERE type='table' AND name=?", (t,)
+            ).fetchone()
+            if not ddl or not ddl[0]:
+                continue                 # その辞書は今回作られていない
+            dst.execute(ddl[0])
+            dst.execute(f"INSERT INTO {t} SELECT * FROM m.{t}")
+            n_dict[t] = dst.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
         dst.commit()
         dst.execute("DETACH DATABASE m")
         if n_dict:
@@ -468,7 +442,7 @@ def load_cytoband(path, name2cid):
 # ---------------------------------------------------------------------------
 # band (cytoBand): 各 rowid(=node×layer) に band_id/band_multi。GROUP BY 不要=順次スキャン。
 # ---------------------------------------------------------------------------
-def annotate_band(con, band_path, ref_key, source, acc):
+def annotate_band(con, dcon, band_path, ref_key, source, acc):
     name2cid, cid2name = load_ref_contigs(con, ref_key)
     per = load_cytoband(band_path, name2cid)
     if not per:
@@ -485,7 +459,7 @@ def annotate_band(con, band_path, ref_key, source, acc):
         bid += len(rows)
         contig_bands[cid] = (starts, ids)
 
-    cur = con.cursor()
+    cur = dcon.cursor()                  # 辞書は dcon（本体には書かない）
     cur.execute("DROP TABLE IF EXISTS band_dict")
     cur.execute("CREATE TABLE band_dict("
                 "band_id INTEGER PRIMARY KEY, contig_id INTEGER, name TEXT, gie_stain TEXT)")
@@ -535,7 +509,7 @@ def annotate_band(con, band_path, ref_key, source, acc):
     cur.execute("DELETE FROM annot_track WHERE track='band'")
     cur.execute("INSERT INTO annot_track VALUES (?,?,?,?,?)",
                 ("band", "band", ref_key, source, f"{n} rows / {len(band_rows)} bands"))
-    con.commit()
+    dcon.commit()
     print(f"[annotate band] node_annot rows(band)={n} band_dict={len(band_rows)} "
           f"(ref={ref_key}, skipped {counters['skipped']} w/o band-ref contig)")
 
@@ -609,7 +583,7 @@ def load_gtf(path, name2cid, gene_types=None):
     return genes, exons
 
 
-def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
+def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
                   distill_dir=None, ref_path_key="grch38"):
     name2cid, cid2name = load_ref_contigs(con, ref_key)
     genes, exons = load_gtf(gtf_path, name2cid, gene_types)
@@ -628,7 +602,7 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
         fid += 1
     nfeat = fid
 
-    cur = con.cursor()
+    cur = dcon.cursor()                  # 辞書は dcon（本体には書かない）
     cur.execute("CREATE TABLE IF NOT EXISTS track_dict("
                 "track_id INTEGER PRIMARY KEY, kind TEXT, name TEXT, ref_key TEXT, source TEXT)")
     cur.execute("CREATE TABLE IF NOT EXISTS feature_dict("
@@ -930,7 +904,7 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
     # max(gene_cnt) を meta に保存(viewer の密度ランプ正規化用。WG では node_annot 全走査が重いため)
     cur.execute("CREATE TABLE IF NOT EXISTS annot_meta(key TEXT PRIMARY KEY, value INTEGER)")
     cur.execute("INSERT OR REPLACE INTO annot_meta VALUES ('max_gene_cnt', ?)", (stats["maxcnt"],))
-    con.commit()
+    dcon.commit()
 
     print(f"[annotate gene] track_id={track_id} genes={len(feat_rows)} exons={len(ge_rows)} "
           f"assoc(gene-node)={stats['assoc']} (exonic={stats['exonic']}) "
@@ -1019,7 +993,7 @@ def _rowid_is_layer_major(con):
     return cum == int(con.execute("SELECT MAX(rowid) FROM nodes").fetchone()[0] or 0)
 
 
-def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
+def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
                     dry_run=False, min_frac=0.5):
     names, p_off, p_tok, bp_by_dense, id_map = _load_distill(distill_dir)
     bed = _load_region_bed(bed_path)
@@ -1072,7 +1046,7 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
     # 新: nodes を layer 深→浅で順次1回読み、rng[node_name]=[cmin,cmax] 辞書(=CHM13 被覆部分木のみ)で
     #     child→parent 伝播。DB ランダムアクセス無し。木サイズはグラフ上限(パス数非依存)でメモリ許容範囲。
     present = np.nonzero(cmax >= 0)[0]
-    cur = con.cursor()
+    cur = dcon.cursor()                  # 辞書は dcon（本体には書かない）
     rng = {}
     for d in present.tolist():
         rng["n" + str(int(id_map[d - 1]))] = [int(cmin[d]), int(cmax[d])]   # dense 1-based
@@ -1191,7 +1165,7 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
     cur.execute("INSERT INTO annot_track VALUES (?,?,?,?,?)",
                 ("region", "region", ref_key, source,
                  f"{n_rows} rows (climb frac>={min_frac}) / {len(classes)} classes"))
-    con.commit()
+    dcon.commit()
     print(f"  in-mem climb: covered node_name={len(rng)} -> marked {n_marks} "
           f"-> node_annot rows(region)={n_rows} (overlap frac >= {min_frac})")
 
@@ -1227,13 +1201,13 @@ def main():
                          "既存のアノテを壊さずに作り直せ、複数バージョンを並べて置ける。"
                          "viewer に見せるものは <db>.annot に rename/symlink で切り替える")
     ap.add_argument("--into-db", action="store_true",
-                    help="旧挙動: 主 DB 内に node_annot を作る。既定は <db>.annot サイドカーへ直接書く"
-                         "（主 DB の freelist で物理配置が散るのを避ける。annotate.py の"
-                         "読み戻し段が不要になる）")
+                    help="廃止（11-20）。主 DB は読み取り専用で開く。node_annot と辞書は <db>.annot サイドカーにだけ書く")
     args = ap.parse_args()
 
     if not (args.band or args.gene or args.region):
         ap.error("--band / --gene / --region のいずれかが必要")
+    if args.into_db:
+        ap.error("--into-db は廃止した（11-20）。主 DB は読み取り専用で開き、<db>.annot サイドカーにだけ書く")
     if args.region and not args.distill:
         ap.error("--region には --distill が必要")
     gene_types = [s.strip() for s in args.gene_type.split(",")] if args.gene_type else None
@@ -1246,17 +1220,17 @@ def main():
                  "distill を渡すか、旧・範囲射影(近似)を使うなら --gene-range-fallback を明示せよ")
 
     need_db = bool(args.band or args.gene or (args.region and not args.dry_run))
-    con = sqlite3.connect(args.db) if need_db else None
+    # 11-20: 主 DB は読み取り専用で開く（以前は辞書の表をここに書いていた。今は dcon に作ってサイドカーへ）
+    con = sqlite3.connect(f"file:{os.path.abspath(args.db)}?mode=ro", uri=True) if need_db else None
     # アノテの置き場: 既定は `<db>.annot` サイドカー（新規ファイル＝追記＝物理連続）。
-    # 主 DB は freelist が巨大で、そこに書くと rowid 昇順でも物理配置が散る（--into-db で旧挙動）。
     sc_path = args.annot_out or (args.db + ".annot")
     if con is not None:
-        con.execute("PRAGMA synchronous=NORMAL")
         con.execute("PRAGMA cache_size=-2000000")
-        con.execute("PRAGMA temp_store=FILE")
     acc = None
+    dcon = dcon_path = None
     if con is not None:
-        acc = AnnotAccum(con, con_path=args.db)
+        dcon, dcon_path = open_dict_db(args.db, sc_path)
+        acc = AnnotAccum(con, con_path=args.db, dcon=dcon, dcon_path=dcon_path)
         # 今回書き換える列は既存値を読む必要が無い。特に gene_blob は WG で 10GB 級なので、
         # --gene を走らせる時にそれを読まないだけで大きく違う。
         skip = set()
@@ -1271,26 +1245,25 @@ def main():
             print(f"[annotate] 既存 node_annot から {nprev:,} 行を引き継ぎ"
                   f"（今回書く列 {sorted(skip)} は読み飛ばし）")
     if args.band:
-        annotate_band(con, args.band, args.band_ref, args.source, acc)
+        annotate_band(con, dcon, args.band, args.band_ref, args.source, acc)
     if args.gene:
-        annotate_gene(con, args.gene, args.gene_ref, args.gene_source, acc, gene_types,
+        annotate_gene(con, dcon, args.gene, args.gene_ref, args.gene_source, acc, gene_types,
                       distill_dir=gene_distill, ref_path_key=args.gene_ref_path)
     if args.region:
-        annotate_region(con, args.region, args.region_ref, args.distill,
+        annotate_region(con, dcon, args.region, args.region_ref, args.distill,
                         args.region_source, acc, dry_run=args.dry_run,
                         min_frac=args.region_min_frac)
     if acc is not None:
         import time
         t0 = time.time()
-        if args.into_db:
-            n = acc.write()      # 旧挙動: 主 DB 内に node_annot を作り直す
-            where = f"主 DB 内 node_annot（★freelist で物理配置が散る）"
-        else:
-            n = acc.write(sidecar_path=sc_path)   # 既定: <db>.annot へ直接（物理連続）
-            where = f"{sc_path}（新規ファイル＝追記＝物理連続, 索引 idx_na_cov 込み）"
+        n = acc.write(sidecar_path=sc_path)   # <db>.annot へ直接（物理連続）
+        where = f"{sc_path}（新規ファイル＝追記＝物理連続, 索引 idx_na_cov 込み）"
         print(f"[annotate] node_annot を書き出し: {n:,} 行 / {time.time() - t0:.1f}s → {where}")
     if con is not None:
         con.close()
+    if dcon is not None:
+        dcon.close()
+        os.unlink(dcon_path)
 
 
 if __name__ == "__main__":
