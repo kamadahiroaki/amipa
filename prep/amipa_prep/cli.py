@@ -625,22 +625,23 @@ def build_stages(b: Bundle, a) -> dict:
             "genes",
             [["rm", "-f", str(raw)],
              [py, str(PKG / "genes_build.py"), "--distill", str(b.distill)] + gopt + ["--out", str(raw)],
-             [py, str(PKG / "genes_project.py"), str(raw), str(b.distill), str(b.genes) + ".tmp", "--ref-key", ref] + (["--into-annotated"] if "proj" in gene_sets else []),
+             [py, str(PKG / "genes_project.py"), str(raw), str(b.distill), str(b.genes) + ".tmp", "--ref-key", ref, "--gcol-out", str(b.work / "genes.gcol"), "--tmp", str(tmp)] + (["--into-annotated"] if "proj" in gene_sets else []),
              # 11-04: viewer が初回に計算していた遺伝子の座標・密度の印・名前の表を前計算（genes_index.py）。.trav の座標を使うので trav を入力に
              [py, str(PKG / "genes_index.py"), str(b.genes) + ".tmp", str(b.trav), str(b.distill)],
              # 11-12: 遺伝子検索の索引（1 遺伝子 1 行の要約・検索語・写しの座標）。viewer は検索で .genes を読まない
              [py, str(PKG / "gsearch_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.gsearch) + ".tmp"],
              # 11-12: 遺伝子レーンの索引（合意座標の階層ビンに遺伝子と子を並べる）。viewer の /genes は .genes を読まない
              # 11-12: 遺伝子の写しごとの機能喪失の目安（CDS を組み立てて翻訳）を前計算し、genex の行に入れる
-             [py, str(PKG / "genelof_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genelof.npz")],
+             [py, str(PKG / "genelof_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genelof.npz"), "--gcol", str(b.work / "genes.gcol")],
              # 11-20: 写しごとの配列の違いの効果（参照の転写産物と整列してコドンごとに分類）と、株自身の注釈の妥当性（genevar_build.py）
-             [py, str(PKG / "genevar_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genevar.npz")],
-             [py, str(PKG / "genex_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.genex) + ".tmp", "--lof", str(b.work / "genelof.npz"), "--vfx", str(b.work / "genevar.npz")],
+             [py, str(PKG / "genevar_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genevar.npz"), "--gcol", str(b.work / "genes.gcol")],
+             [py, str(PKG / "genex_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.genex) + ".tmp", "--lof", str(b.work / "genelof.npz"), "--vfx", str(b.work / "genevar.npz"), "--gcol", str(b.work / "genes.gcol"), "--tmp", str(tmp)],
              ["mv", "-f", str(b.genes) + ".tmp", str(b.genes)],
              ["mv", "-f", str(b.gsearch) + ".tmp", str(b.gsearch)],
              ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)]],
             inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex], env=thread_env(1),
-            cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz"],
+            cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz", b.work / "genes.gcol"],
+            key_exclude=["--tmp"],   # 一時領域の場所は出力を変えない
             note="株ごとの遺伝子（GFF → パスのトークン範囲、参照の注釈を写す）",
         )
 

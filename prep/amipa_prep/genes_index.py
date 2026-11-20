@@ -91,7 +91,8 @@ else:
     nperhap = len({hid_of.get(int(p), -1) for p in np.unique(pid)}) or 1
 
 g.executescript("DROP TABLE IF EXISTS gene_x; CREATE TABLE gene_x(gid INTEGER PRIMARY KEY, x0 INTEGER, x1 INTEGER, xd INTEGER, var INTEGER);")
-g.executemany("INSERT INTO gene_x VALUES (?,?,?,?,?)", zip(gid.tolist(), x0.tolist(), x1.tolist(), xd.tolist(), var.tolist()))
+_o = np.argsort(gid, kind="stable")   # 11-20 seqio: gid の順に挿入する（表の頁が gid の順に並び、genex が順に読める。中身は同じ）
+g.executemany("INSERT INTO gene_x VALUES (?,?,?,?,?)", zip(gid[_o].tolist(), x0[_o].tolist(), x1[_o].tolist(), xd[_o].tolist(), var[_o].tolist()))
 g.executescript(f"""DROP TABLE IF EXISTS gene_name;
 CREATE TABLE gene_name AS SELECT gid, pid, name, locus, product FROM gene g WHERE {CANON};
 CREATE INDEX IF NOT EXISTS idx_gene_proj ON gene(proj);{' CREATE INDEX IF NOT EXISTS idx_gene_orth ON gene(orth);' if has_orth else ''}""" if has_proj else """DROP TABLE IF EXISTS gene_name;

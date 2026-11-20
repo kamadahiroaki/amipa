@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """遺伝子レーンの索引 <db>.genex（2026-11-12、genes 段の最後）。設計 amipa-lab/plans/viewer-cold-bounded.md ⑤。
 
-使い方: genex_build.py <db>.genes <db>.trav <out>.genex [--lof <genelof_build.py の npz>...]
+使い方: genex_build.py <db>.genes <db>.trav <out>.genex [--gcol <gcol>] [--lof <genelof_build.py の npz>...] [--vfx <genevar の npz>...]
+11-20 seqio: 子・写しの元・組は遺伝子の列ファイル（gcol.py）から、遺伝子の行は gene 表と gene_x を 1 回ずつ順に読む（SQL の結合をしない）。
+  出力はノードローカル（--tmp）に主キーの順に書いて写す（Lustre 上の VACUUM をしない）
 
 以前の viewer は /genes のたびに、窓の通過ごとに .genes（全ゲノム 8.7 GB）の gene × gene_tok をトークン範囲で引き（通過 90 本で数千回の読み）、
 遺伝子の座標を distill のトークンと全ゲノムの配列から計算し直していた（gene_x に前計算があるのに使っていなかった）。
@@ -15,12 +17,16 @@ g_b(bin, x0, gid, ...) WITHOUT ROWID … 遺伝子（写しを含む全行）。
   配列の違いの効果（genevar_build.py、--vfx）: pair（対の遺伝子）, va（A の状態 | 機能喪失の種類 << 4。genevar の a_st・a_ty）, va_aa, vb（B の状態）, vb_aa, v_ref（参照のアミノ酸数）,
     vcnt（8 種類の数を , で）, vcat（CAT の属性）, vev（事象の zlib: int32 × 6 列 ty, pos, ref, alt, tok, fl。注釈の遺伝子は対の写しの事象）
 """
-import json, os, sqlite3, sys, time, zlib
+import json, os, shutil, sqlite3, sys, tempfile, time, zlib
 from collections import defaultdict
 import numpy as np
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import gcol
 
 import argparse
 ap = argparse.ArgumentParser(); ap.add_argument("genes"); ap.add_argument("trav"); ap.add_argument("out"); ap.add_argument("--lof", nargs="*", default=[])
+ap.add_argument("--gcol", default="", help="遺伝子の列ファイル（genes_project.py --gcol-out）。無ければ .genes から作る")
+ap.add_argument("--tmp", default=os.environ.get("TMPDIR", ""), help="出力を書く場所（ノードローカル。書き終えてから写す）")
 ap.add_argument("--vfx", nargs="*", default=[], help="genevar_build.py の npz（配列の違いの効果。分割したときは全部）")
 A_ = ap.parse_args(); genes, trav, out = A_.genes, A_.trav, A_.out
 t0 = time.time()
@@ -46,17 +52,11 @@ g = sqlite3.connect(f"file:{genes}?mode=ro", uri=True)
 _gcols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}; has_proj = "proj" in _gcols; has_orth = "orth" in _gcols; has_gset = "gset" in _gcols
 _gmeta = dict(g.execute("SELECT key, value FROM meta")); REFS = (_gmeta.get("ref") or "").lower()
 ref_pids = {r[0] for r in tr.execute("SELECT pid, path FROM paths") if REFS and (r[1].split("#")[0].lower() == REFS or r[1].split(".")[0].lower() == REFS)}
-# 子（全ゲノムで約 4,900 万行）: Python の組で持つとメモリが足りないので、SQL で整数に直して numpy に溜め、gid・s0 の順に並べる
-cq = ("SELECT f.gid, CASE WHEN f.type IN ('CDS','cds') THEN 0 WHEN f.type = 'exon' THEN 1 ELSE 2 END, "
-      "CASE WHEN f.phase GLOB '[0-9]*' THEN CAST(f.phase AS INT) ELSE -1 END, CASE f.strand WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END, "
-      "coalesce(f.parent, -1), coalesce(f.start, 0), coalesce(f.end, 0), t.s0, t.e0, coalesce(t.so, 0), coalesce(t.eo, 0) "
-      "FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.type IN ('CDS','cds','exon','five_prime_UTR','three_prime_UTR','UTR') AND f.gid IS NOT NULL")   # 11-18: 遺伝子に属さない行は除く（gid が NULL で TypeError）
-parts = []; cur = g.execute(cq)
-while True:
-    rs = cur.fetchmany(200000)
-    if not rs: break
-    parts.append(np.array(rs, np.int64))
-CH = np.concatenate(parts) if parts else np.zeros((0, 11), np.int64); del parts
+# 子（全ゲノムで約 4,900 万行）: 11-20 seqio §3.2 遺伝子の列ファイル（gcol.py）から。gid・s0 の順に並べる
+#   （以前は feature ⋈ feature_tok を SQL で結合して読んでいた。値は同じ: 種類 0 CDS・1 exon・2 UTR、phase は数字で始まれば CAST・他は -1、鎖 1/-1/0、無い値は -1・0）
+D, M = gcol.load(genes, A_.gcol or None, log)
+_m = D["f_ty"] <= 2
+CH = np.stack([D[k][_m].astype(np.int64) for k in ("f_gid", "f_ty", "f_phase", "f_strand", "f_par", "f_start", "f_end", "f_s0", "f_e0", "f_so", "f_eo")], 1) if _m.any() else np.zeros((0, 11), np.int64)
 CH = CH[np.lexsort((CH[:, 7], CH[:, 0]))]; nch = len(CH)
 cg = CH[:, 0]; CHV = CH[:, 1:].astype(np.int32); del CH
 def children(gid):
@@ -79,9 +79,10 @@ for f in A_.lof:
         v = (L_, aa_, st_, np_, q_, p_); summ_par[(gid_, p_)] = v
         if c_ or gid_ not in summ: summ[gid_] = v
 if A_.lof: log(f"機能喪失の目安の要約 {len(summ):,}")
-proj_all = dict(g.execute("SELECT gid, proj FROM gene WHERE proj IS NOT NULL")) if has_proj else {}
+_gg = D["g_gid"]
+proj_all = dict(zip(_gg[D["g_proj"] >= 0].tolist(), D["g_proj"][D["g_proj"] >= 0].tolist())) if has_proj else {}
 # 11-18: orth（ハプロタイプ別の注釈の遺伝子が対応する参照の遺伝子）も、写しと同じく参照の遺伝子と比べる。自分の注釈の pseudo・partial も判定しない
-orth_all = dict(g.execute("SELECT gid, orth FROM gene WHERE orth IS NOT NULL")) if has_orth else {}
+orth_all = dict(zip(_gg[D["g_orth"] >= 0].tolist(), D["g_orth"][D["g_orth"] >= 0].tolist())) if has_orth else {}
 def lof_raw(gid, proj):
     sm = summ.get(gid)
     if sm is None: return (4, None, None, None)
@@ -100,7 +101,7 @@ def lof_raw(gid, proj):
     st = 3 if not start_ else 2 if aa_ < 0.9 * exp else 0
     return (st, aa_, None, None)
 LOF = {}
-set2 = {r[0] for r in g.execute("SELECT gid FROM gene WHERE gset = 2")} if has_gset else set()
+set2 = set(_gg[D["g_gset"] == 2].tolist()) if has_gset else set()
 if A_.lof:
     byproj = defaultdict(list)
     for gid_ in summ:
@@ -150,13 +151,24 @@ def lof_of(gid, proj):
     return r_[:3]
 
 out_rows = []; ninterp = 0
-q = f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, {'g.proj, g.frac' if has_proj else 'NULL, 1.0'}, {'g.orth' if has_orth else 'NULL'}, {'coalesce(g.gset, 0)' if has_gset else '-1'}, k.s0, k.e0, x.x0, x.x1 FROM gene g JOIN gene_tok k ON k.gid = g.gid JOIN gene_x x ON x.gid = g.gid"
+# 遺伝子の行: gene 表を 1 回だけ順に読み、トークンの範囲は gcol（gene_tok）、座標は gene_x を 1 回順に読んで合わせる
+#   （以前は gene ⋈ gene_tok ⋈ gene_x の結合。結合と同じく、gene_tok と gene_x の両方にある遺伝子だけ）
+_ht = D["g_has_tok"] == 1; TOK = dict(zip(_gg[_ht].tolist(), zip(D["g_s0"][_ht].tolist(), D["g_e0"][_ht].tolist())))
+del D, _gg
+GX = {}
+for gid_, a_, b_ in g.execute("SELECT gid, x0, x1 FROM gene_x ORDER BY gid"): GX[gid_] = (a_, b_)
+q = f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, {'g.proj, g.frac' if has_proj else 'NULL, 1.0'}, {'g.orth' if has_orth else 'NULL'}, {'coalesce(g.gset, 0)' if has_gset else '-1'} FROM gene g ORDER BY g.gid"
+def gene_rows():
+    for r in g.execute(q):
+        t_ = TOK.get(r[0]); x_ = GX.get(r[0])
+        if t_ is None or x_ is None: continue
+        yield r + t_ + x_
 def gs_of(pid, proj, orth, gset):
     if gset == 2: return 2
     if gset == 1: return 3
     if gset == 0: return 3 if (pid in ref_pids or not ref_pids) and orth is None else 1
     return 3 if proj is not None or orth is None else 1   # gset 列の無い古い .genes
-for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, orth, gset, s0, e0, x0, x1 in g.execute(q):
+for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, orth, gset, s0, e0, x0, x1 in gene_rows():
     anchored = 1
     if x0 is None or x0 < 0 or x1 < 0:
         best = None; bo = 0
@@ -173,8 +185,9 @@ for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, ort
     out_rows.append((bin_of(min(x0, x1), max(x0, x1)), min(x0, x1), gid, max(x0, x1), pid, hid_of.get(pid, -1), s0, e0, st, en, strand, typ, name, locus, product, pseudo, proj, frac, anchored, blob, *lof_of(gid, proj), orth, gs_of(pid, proj, orth, gset), *vfx_of(gid)))
 log(f"遺伝子 {len(out_rows):,}（錨が無く補間 {ninterp:,}）")
 out_rows.sort(key=lambda r: (r[0], r[1], r[2]))
-if os.path.exists(out): os.remove(out)
-o = sqlite3.connect(out); o.execute("PRAGMA journal_mode=OFF"); o.execute("PRAGMA synchronous=OFF")
+# 11-20 seqio §3.6: ノードローカルの新しいファイルに主キーの順に挿入し、索引は後で張って、VACUUM せずに写す（以前は Lustre の上で書いて VACUUM）
+tdir = tempfile.mkdtemp(prefix="genex.", dir=A_.tmp or None); tmpdb = os.path.join(tdir, "out.genex")
+o = sqlite3.connect(tmpdb); o.execute("PRAGMA journal_mode=OFF"); o.execute("PRAGMA synchronous=OFF")
 o.execute("CREATE TABLE g_b(bin INT, x0 INT, gid INT, x1 INT, pid INT, hid INT, s0 INT, e0 INT, start INT, end INT, strand TEXT, type TEXT, name TEXT, locus TEXT, product TEXT, pseudo INT, proj INT, frac REAL, anchored INT, ch BLOB, lof_st INT, lof_aa INT, lof_ref INT, orth INT, "
           "gs INT, pair INT, va INT, va_aa INT, vb INT, vb_aa INT, v_ref INT, vcnt TEXT, vcat TEXT, vev BLOB, PRIMARY KEY(bin, x0, gid)) WITHOUT ROWID")
 o.executemany(f"INSERT INTO g_b VALUES ({','.join('?' * 34)})", out_rows)
@@ -183,5 +196,6 @@ st_ = os.stat(genes); st2 = os.stat(trav)
 o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
 o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "1"), ("R", str(R)), ("shifts", json.dumps(shifts)), ("offsets", json.dumps(offsets)), ("has_proj", "1" if has_proj else "0"),
                ("genes_size", str(st_.st_size)), ("trav_size", str(st2.st_size)), ("n_gene", str(len(out_rows))), ("has_lof", "1" if A_.lof else "0"), ("has_vfx", "1" if A_.vfx else "0"), ("gene_sets", _gmeta.get("gene_sets", "annot")), ("lof_states", ",".join(LOF_ST)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
-o.commit(); o.execute("VACUUM"); o.close()
+o.commit(); o.close()
+shutil.copyfile(tmpdb, out + ".copying"); os.replace(out + ".copying", out); shutil.rmtree(tdir, ignore_errors=True)
 log(f"→ {out}（{os.path.getsize(out) / 1e9:.2f} GB）")

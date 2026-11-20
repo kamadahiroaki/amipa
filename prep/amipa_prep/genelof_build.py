@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """遺伝子の写しごとの機能喪失の目安を前計算する（2026-11-12）。設計 amipa-lab/plans/viewer-cold-bounded.md ⑤。
 
-使い方: genelof_build.py <db>.genes <db>.distill <out>.npz [--part K --nparts N]
+使い方: genelof_build.py <db>.genes <db>.distill <out>.npz [--gcol <gcol>] [--part K --nparts N]
   N 分割のときは gid の順に N 等分した K 番目だけを計算し、<out> に書く（genex_build.py --lof で全部を読む）
 
 viewer の /genelof（trav.ts の travGeneLof）と同じ規則: 遺伝子ごとに CDS の合計 bp が最大の転写産物（親）の片をトークンの順に並べ、
@@ -17,33 +17,30 @@ viewer の /genelof（trav.ts の travGeneLof）と同じ規則: 遺伝子ごと
 出力（npz）: gid, par, L, aa, stop, start, npiece, qc, chosen（CDS の無い遺伝子は含めない）
 11-20 seqio §3.3: 写し × 親の仕事を先に全部決め、パス（pid）の順に処理する。パスのトークンと向きは pid ごとに 1 回だけ順に読み、
   s_seq は最初にメモリへ読む（cds_extract.py）。以前は CDS の片ごとに p_tok・p_ori・s_seq を飛び飛びに読んでいた（全ゲノムで待ち 45 分）。
-  計算の式・出力（行の順も）は以前と同じ。--cds-out <prefix> で組み立てた CDS も書き出す（genevar が後で使う。既定では書かない）
+  計算の式・出力（行の順も）は以前と同じ。--cds-out <prefix> で組み立てた CDS も書き出す（既定では書かない）
+11-20 seqio §3.2: CDS の片・遺伝子の鎖・写しの元・親ごとの印（attrs）を .genes の SQL（feature ⋈ feature_tok ほか 6 回の問い合わせ）でなく gcol から
 """
-import argparse, os, sqlite3, sys, time
+import argparse, os, sys, time
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cds_rules import pick_parent, ann_flags, STARTS, STARTS11
+from cds_rules import pick_parent_rk, STARTS, STARTS11
+import gcol
 from cds_extract import SeqStore, PathReader, assemble
 
 ap = argparse.ArgumentParser(); ap.add_argument("genes"); ap.add_argument("distill"); ap.add_argument("out")
 ap.add_argument("--part", type=int, default=0); ap.add_argument("--nparts", type=int, default=1)
 ap.add_argument("--seq-mem-gb", type=float, default=48.0, help="s_seq をメモリに読む上限（超えるなら mmap のまま。結果は同じ）")
+ap.add_argument("--gcol", default="", help="遺伝子の列ファイル（genes_project.py --gcol-out）。無ければ .genes から作る")
 ap.add_argument("--cds-out", default="", help="組み立てた CDS を <prefix>.bin と <prefix>_idx.npy（gid, par, 位置, 長さ）にも書く")
 a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 
-g = sqlite3.connect(f"file:{a.genes}?mode=ro", uri=True)
-# CDS の片（gid, parent, pid, s0, e0, so, eo, start, end）。gid・行番号の順（viewer の問い合わせと同じ並び＝同点の親は先に出た方）
-cq = ("SELECT f.gid, coalesce(f.parent, -1), f.pid, t.s0, t.e0, coalesce(t.so, 0), coalesce(t.eo, 0), coalesce(f.start, 0), coalesce(f.end, 0) "
-      "FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.type IN ('CDS','cds') AND f.gid IS NOT NULL ORDER BY f.fid")
-# ★11-18: 遺伝子に属さない CDS（gid が NULL。親の gene 行が断片をまたいで捨てられた・親を辿れない等）は判定できないので除く。
-#   以前は None が混じって np.array(.., int64) が TypeError で落ちた（ダイズ MC 17 本の GenBank GFF）
-parts = []; cur = g.execute(cq)
-while True:
-    rs = cur.fetchmany(200000)
-    if not rs: break
-    parts.append(np.array(rs, np.int64))
-C = np.concatenate(parts); del parts
+# 11-20 seqio §3.2: .genes を SQL で結合して読む代わりに、遺伝子の列ファイル（gcol.py）を順に読む（--gcol が無ければ .genes から作る）
+D, M = gcol.load(a.genes, a.gcol or None, log)
+# CDS の片（gid, parent, pid, s0, e0, so, eo, start, end）。fid の順（viewer の問い合わせと同じ並び＝同点の親は先に出た方）
+# ★11-18: 遺伝子に属さない CDS（gid が NULL。親の gene 行が断片をまたいで捨てられた・親を辿れない等）は判定できないので除く（gcol に入っていない）
+_m = D["f_ty"] == 0
+C = np.stack([D[k][_m].astype(np.int64) for k in ("f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end")], 1) if _m.any() else np.zeros((0, 9), np.int64)
 C = C[np.argsort(C[:, 0], kind="stable")]
 gids_all = np.unique(C[:, 0])
 lo_g, hi_g = 0, len(gids_all)
@@ -52,19 +49,15 @@ if a.nparts > 1:
 mine = gids_all[lo_g:hi_g]
 sel = (C[:, 0] >= mine[0]) & (C[:, 0] <= mine[-1]) if len(mine) else np.zeros(len(C), bool)
 C = C[sel]
-strand = dict(g.execute("SELECT gid, strand FROM gene"))
-has_proj = any(c[1] == "proj" for c in g.execute("PRAGMA table_info(gene)"))
-proj_of = dict(g.execute("SELECT gid, proj FROM gene WHERE proj IS NOT NULL")) if has_proj else {}
-gpseudo = {r[0] for r in g.execute("SELECT gid FROM gene WHERE pseudo = 1")}
-# 元の遺伝子（写しでない）の CDS の attrs（親ごとに最初の行）と、セレノシステインの転写産物
-attrs = {}
-aq = ("SELECT f.gid, coalesce(f.parent, -1), f.attrs FROM feature f JOIN gene g ON g.gid = f.gid WHERE f.type IN ('CDS','cds') AND g.proj IS NULL ORDER BY f.fid" if has_proj
-      else "SELECT gid, coalesce(parent, -1), attrs FROM feature WHERE type IN ('CDS','cds') ORDER BY fid")
-for gid_, par_, at_ in g.execute(aq): attrs.setdefault((gid_, par_), at_ or "")
-sec = {(r[0], r[1]) for r in g.execute("SELECT gid, coalesce(parent, -1) FROM feature WHERE type = 'stop_codon_redefined_as_selenocysteine'")}
-unanch = dict(g.execute("SELECT gid, unanch FROM gene_qc")) if g.execute("SELECT 1 FROM sqlite_master WHERE name = 'gene_qc'").fetchone() else {}
+gminus = set(D["g_gid"][D["g_strand"] == -1].tolist())
+has_proj = M["has_proj"]
+proj_of = dict(zip(D["g_gid"][D["g_proj"] >= 0].tolist(), D["g_proj"][D["g_proj"] >= 0].tolist())) if has_proj else {}
+gpseudo = set(D["g_gid"][D["g_pseudo"] == 1].tolist())
+FL = gcol.Flags(D)   # 元の遺伝子（写しでない）の CDS の親ごとの印（attrs の最初の行から）
+sec = set(zip(D["s_gid"].tolist(), D["s_par"].tolist()))
+unanch = dict(zip(D["g_gid"][D["g_unanch"] != 0].tolist(), D["g_unanch"][D["g_unanch"] != 0].tolist()))
 def flags(gid, par):   # (qc のビット 1 pseudo・4 partial, Sec か, transl_table 11 か)。写しは元の遺伝子の同じ親で
-    src = proj_of.get(gid, gid); sk, se, t11 = ann_flags(attrs.get((src, par), ""), src in gpseudo)
+    src = proj_of.get(gid, gid); sk, se, t11 = FL.ann(src, par, src in gpseudo)
     return sk, se or (src, par) in sec, t11
 log(f"CDS の片 {len(C):,}、遺伝子 {len(mine):,}（全 {len(gids_all):,} の {a.part + 1}/{a.nparts}）")
 
@@ -101,7 +94,7 @@ for j, (s_, e_) in enumerate(zip(starts, ends)):
             cbp[p_] = cbp.get(p_, 0) + int(r[8] - r[7] + 1)
         own = gid not in proj_of
         src = proj_of.get(gid, gid)
-        best = pick_parent(seen, cbp, {p_: attrs.get((src, p_), "") for p_ in seen})
+        best = pick_parent_rk(seen, cbp, {p_: FL.rank(src, p_) for p_ in seen})
         # 元の遺伝子は親ごとに（写しが別の親を写していても比べられるように）。写しは選んだ親だけ
         mine_ = []
         for par in (seen if (own and has_proj) else [best]):
@@ -125,7 +118,7 @@ for pid, lo, tok, ori in pr.spans(reqs):
     for k in by_pid[pid]:
         gid, par, _, m = tasks[k]
         try:
-            cds, npc = assemble(m, tok, ori, lo, st, strand.get(gid) == "-")
+            cds, npc = assemble(m, tok, ori, lo, st, gid in gminus)
             out[k] = (summarize(gid, cds, npc, par) if cds is not None else None, cds if a.cds_out else None)
         except Exception as e:
             out[k] = ("err", e)

@@ -31,12 +31,16 @@ import argparse, os, re, sqlite3, sys, time, zlib
 from collections import defaultdict, Counter
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cds_rules import pick_parent, ann_flags, kv, STARTS, STARTS11
+from cds_rules import pick_parent_rk, STARTS, STARTS11
+from cds_extract import SeqStore, PathReader
+import gcol
 from pathnames import sample_of, resolve_ref_distill
 
 ap = argparse.ArgumentParser(); ap.add_argument("genes"); ap.add_argument("distill"); ap.add_argument("out")
 ap.add_argument("--part", type=int, default=0); ap.add_argument("--nparts", type=int, default=1)
 ap.add_argument("--band", type=int, default=32, help="整列の帯の半幅の初期値（端に触れたら倍にして解き直す）")
+ap.add_argument("--gcol", default="", help="遺伝子の列ファイル（genes_project.py --gcol-out）。無ければ .genes から作る")
+ap.add_argument("--seq-mem-gb", type=float, default=48.0, help="s_seq をメモリに読む上限（超えるなら mmap のまま。結果は同じ）")
 ap.add_argument("--max-cells", type=float, default=2e8, help="整列の格子の上限（超える写しは状態 5）")
 a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
@@ -46,17 +50,19 @@ SYN, MIS, SG, SL, STL, INS, DEL, FS = range(8)
 FS_RESTORE = 20      # frameshift がこのコドン数以内に戻れば機能喪失としない
 TRUNC = 0.9          # 参照のタンパク質のこの割合より前の終止は機能喪失
 
-g = sqlite3.connect(f"file:{a.genes}?mode=ro", uri=True)
-gcols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}
-has_proj = "proj" in gcols; has_orth = "orth" in gcols
+# 11-20 seqio §3.2: .genes を SQL で結合して読む（feature ⋈ feature_tok、feature を 3 回）代わりに、遺伝子の列ファイル（gcol.py）を順に読む
+D, M = gcol.load(a.genes, a.gcol or None, log)
+has_proj = M["has_proj"]; has_orth = M["has_orth"]
 if not (has_proj or has_orth): sys.exit("[genevar] gene に proj も orth も無い（参照に対応づいた遺伝子が無い）→ 何もしない")
-meta = dict(g.execute("SELECT key, value FROM meta"))
+g = sqlite3.connect(f"file:{a.genes}?mode=ro", uri=True)
+meta = dict(g.execute("SELECT key, value FROM meta")); g.close()
 p_names = open(f"{a.distill}/p_names.txt").read().splitlines()
 REF = meta.get("ref") or resolve_ref_distill(a.distill, None)[0]
 ref_pids = {i for i, nm in enumerate(p_names) if REF and sample_of(nm).lower() == REF.lower()}
 G = {}   # gid → (pid, strand, proj, orth, pseudo)
-for gid, pid, strand, proj, orth, pseudo in g.execute(f"SELECT gid, pid, strand, {'proj' if has_proj else 'NULL'}, {'orth' if has_orth else 'NULL'}, pseudo FROM gene"):
-    G[gid] = (pid, strand, proj, orth, pseudo)
+_SD = {1: "+", -1: "-", 0: "."}
+for gid, pid, sd, proj, orth, pseudo in zip(D["g_gid"].tolist(), D["g_pid"].tolist(), D["g_strand"].tolist(), D["g_proj"].tolist(), D["g_orth"].tolist(), D["g_pseudo"].tolist()):
+    G[gid] = (pid, _SD[sd], proj if proj >= 0 else None, orth if orth >= 0 else None, pseudo)
 src_of = {gid: (v[2] if v[2] is not None else v[3]) for gid, v in G.items() if (v[2] is not None or v[3] is not None)}
 srcs = sorted(set(src_of.values()))
 mine_src = set(srcs[a.part::a.nparts]) if a.nparts > 1 else set(srcs)   # 元の遺伝子を順に配る（隣り合う遺伝子が同じ組に偏らない）
@@ -64,31 +70,24 @@ want = {x for x, s in src_of.items() if s in mine_src} | mine_src
 log(f"遺伝子 {len(G):,}、参照に対応づいた遺伝子 {len(src_of):,}（元の遺伝子 {len(srcs):,}、この組 {len(mine_src):,}）、参照 {REF} のパス {len(ref_pids)}")
 
 # CDS の片（gid, parent, pid, s0, e0, so, eo, start, end）。fid の順
-cq = ("SELECT f.gid, coalesce(f.parent, -1), f.pid, t.s0, t.e0, coalesce(t.so, 0), coalesce(t.eo, 0), coalesce(f.start, 0), coalesce(f.end, 0) "
-      "FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.type IN ('CDS','cds') AND f.gid IS NOT NULL ORDER BY f.fid")
-parts = []; cur = g.execute(cq)
 wa = np.array(sorted(want), np.int64)
-while True:
-    rs = cur.fetchmany(200000)
-    if not rs: break
-    x = np.array(rs, np.int64); x = x[np.isin(x[:, 0], wa)]
-    if len(x): parts.append(x)
-C = np.concatenate(parts) if parts else np.zeros((0, 9), np.int64); del parts
+_m = (D["f_ty"] == 0) & np.isin(D["f_gid"], wa)
+C = np.stack([D[k][_m].astype(np.int64) for k in ("f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end")], 1) if _m.any() else np.zeros((0, 9), np.int64)
 C = C[np.argsort(C[:, 0], kind="stable")]
 cstart = {};
 if len(C):
     st_ = np.flatnonzero(np.r_[True, C[1:, 0] != C[:-1, 0]]); en_ = np.r_[st_[1:], len(C)]
     for s_, e_ in zip(st_, en_): cstart[int(C[s_, 0])] = (int(s_), int(e_))
 log(f"CDS の片 {len(C):,}（遺伝子 {len(cstart):,}）")
-# 元の注釈（写しでない）の CDS の attrs（親ごとに最初の行）、セレノシステイン、写しの端の点検
-attrs = {}
-aq = ("SELECT f.gid, coalesce(f.parent, -1), f.attrs FROM feature f JOIN gene g ON g.gid = f.gid WHERE f.type IN ('CDS','cds') AND g.proj IS NULL ORDER BY f.fid" if has_proj
-      else "SELECT gid, coalesce(parent, -1), attrs FROM feature WHERE type IN ('CDS','cds') ORDER BY fid")
-for gid_, par_, at_ in g.execute(aq):
-    if gid_ in want: attrs.setdefault((gid_, par_), at_ or "")
-sec = {(r[0], r[1]) for r in g.execute("SELECT gid, coalesce(parent, -1) FROM feature WHERE type = 'stop_codon_redefined_as_selenocysteine'")}
-unanch = dict(g.execute("SELECT gid, unanch FROM gene_qc")) if g.execute("SELECT 1 FROM sqlite_master WHERE name = 'gene_qc'").fetchone() else {}
+# 元の注釈（写しでない）の CDS の親ごとの印（attrs の最初の行から）、セレノシステイン、写しの端の点検
+FL = gcol.Flags(D)
+sec = set(zip(D["s_gid"].tolist(), D["s_par"].tolist()))
+unanch = dict(zip(D["g_gid"][D["g_unanch"] != 0].tolist(), D["g_unanch"][D["g_unanch"] != 0].tolist()))
 gpseudo = {gid for gid, v in G.items() if v[4]}
+_ht = D["g_has_tok"] == 1
+tokr = {gid_: (s0_, e0_) for gid_, s0_, e0_ in zip(D["g_gid"][_ht].tolist(), D["g_s0"][_ht].tolist(), D["g_e0"][_ht].tolist()) if gid_ in want}
+catv = gcol.cat_of(D)
+del D
 
 def pieces_of(gid):
     """遺伝子の選んだ転写産物の CDS の片 (parent, rows)。写しは 1 つの親しか持たない"""
@@ -101,15 +100,14 @@ def pieces_of(gid):
         if p_ not in seen: seen.append(p_)
         cbp[p_] = cbp.get(p_, 0) + int(r[8] - r[7] + 1)
     src = G[gid][2] if G[gid][2] is not None else gid
-    best = pick_parent(seen, cbp, {p_: attrs.get((src, p_), "") for p_ in seen})
+    best = pick_parent_rk(seen, cbp, {p_: FL.rank(src, p_) for p_ in seen})
     return best, R[R[:, 1] == best]
 
-# ---- 配列 ----
-p_off = np.load(f"{a.distill}/p_off.npy"); p_tok = np.load(f"{a.distill}/p_tok.npy", mmap_mode="r"); p_ori = np.load(f"{a.distill}/p_ori.npy", mmap_mode="r")
-s_id = np.load(f"{a.distill}/s_id.npy").astype(np.int64); s_off = np.load(f"{a.distill}/s_seq_off.npy").astype(np.int64)
+# ---- 配列（11-20 seqio §3.3: s_seq はメモリへ、パスはパスの順に、掛かる区間だけ 1 回読む。cds_extract.py） ----
+p_off = np.load(f"{a.distill}/p_off.npy")
+seqst = SeqStore(a.distill, a.seq_mem_gb, log=log); preader = PathReader(a.distill)
+s_id = seqst.s_id; s_off = seqst.s_off; s_seq = seqst.s_seq; inv = seqst.inv
 _sbp = np.load(f"{a.distill}/s_bp.npy"); s_bp = np.zeros(int(s_id.max()) + 1, np.int64); s_bp[s_id] = _sbp   # dense → bp
-s_seq = np.memmap(f"{a.distill}/s_seq.bin", np.uint8, "r")
-inv = np.full(int(s_id.max()) + 2, -1, np.int64); inv[s_id] = np.arange(len(s_id))
 UP = np.arange(256, dtype=np.uint8); UP[ord('a'):ord('z') + 1] -= 32
 COMP = np.arange(256, dtype=np.uint8)
 for x_, y_ in zip(b"ACGTNacgtn", b"TGCANtgcan"): COMP[x_] = y_
@@ -120,19 +118,29 @@ AAS_SEC = AAS.copy(); AAS_SEC[CODE[ord('T')] * 16 + CODE[ord('G')] * 4 + CODE[or
 STOP = ord('*')
 
 class PathCtx:
-    __slots__ = ("pid", "toks", "ori", "L", "cum")
-    def __init__(self, pid):
+    """パス pid のトークン [k0, k1) の文脈。bp は区間の先頭からの相対（同じパスの中の比べ・CDS の組み立てには絶対の bp と同じに働く）。
+    トークンの添字（tok・bp の引数）はパスの中の絶対の位置。区間の外の塩基が要るとき（パスの端でなければ）はパス全体を読み直す（以前はいつもパス全体）"""
+    __slots__ = ("pid", "k0", "k1", "toks", "ori", "L", "cum", "at0", "at1", "_full")
+    def __init__(self, pid, k0=None, k1=None):
         off = int(p_off[pid]); n = int(p_off[pid + 1] - off)
-        self.pid = pid; self.toks = np.asarray(p_tok[off:off + n], np.int64); self.ori = np.asarray(p_ori[off:off + n]).astype(bool)
+        k0 = 0 if k0 is None else max(0, k0); k1 = n if k1 is None else min(n, k1)
+        self.pid = pid; self.k0 = k0; self.k1 = k1; self.at0 = k0 == 0; self.at1 = k1 == n; self._full = None
+        self.toks = preader.read("p_tok", off + k0, off + k1).astype(np.int64); self.ori = preader.read("p_ori", off + k0, off + k1).astype(bool)
         self.L = s_bp[self.toks]; self.cum = np.concatenate(([0], np.cumsum(self.L)))
-    def bp(self, k, o):   # トークン k の格納向きのオフセット o → パスの bp（0 始まり）
+    def bp(self, k, o):   # トークン k の格納向きのオフセット o → bp（区間の先頭から、0 始まり）
+        k -= self.k0
         return int(self.cum[k] + (o if self.ori[k] else self.L[k] - 1 - o))
-    def tok(self, p):     # パスの bp → トークンの添字
-        return int(np.searchsorted(self.cum, p, "right") - 1)
+    def tok(self, p):     # bp → トークンの添字（パスの中）
+        return int(np.searchsorted(self.cum, p, "right") - 1) + self.k0
     def seq(self, a_, b_):
-        """パスの bp [a_, b_]（両端含む）の配列（パスの向き、大文字）"""
-        if b_ < a_ or a_ < 0 or b_ >= self.cum[-1]: return None
-        k0 = self.tok(a_); k1 = self.tok(b_)
+        """bp [a_, b_]（両端含む）の配列（パスの向き、大文字）"""
+        if b_ < a_: return None
+        if (a_ < 0 and not self.at0) or (b_ >= self.cum[-1] and not self.at1):
+            nfull[0] += 1
+            if self._full is None: self._full = PathCtx(self.pid)
+            base = int(self._full.cum[self.k0]); return self._full.seq(a_ + base, b_ + base)
+        if a_ < 0 or b_ >= self.cum[-1]: return None
+        k0 = int(np.searchsorted(self.cum, a_, "right") - 1); k1 = int(np.searchsorted(self.cum, b_, "right") - 1)
         tk = self.toks[k0:k1 + 1]; oo = self.ori[k0:k1 + 1]; si = inv[tk]; L = self.L[k0:k1 + 1]
         ok = si >= 0; sa = np.where(ok, s_off[np.maximum(si, 0)], 0); sb = np.where(ok, s_off[np.maximum(si, 0) + 1], 0)
         ok &= (sb - sa) == L   # 配列の長さが bp と違う（配列の無いノード）は N
@@ -141,12 +149,19 @@ class PathCtx:
         out = np.where(ok[tid], s_seq[np.clip(idx, 0, len(s_seq) - 1)], ord('N')).astype(np.uint8)
         out = np.where(fwd, out, COMP[out]).astype(np.uint8)
         c0 = int(self.cum[k0]); return UP[out[a_ - c0: b_ - c0 + 1]]
+nfull = [0]; nopen = [0]
+SPAN = {}   # pid → (最小のトークン位置, 最大の終わり)。この組の CDS の片の全部
+if len(C):
+    for pid_ in np.unique(C[:, 2]).tolist():
+        m_ = C[:, 2] == pid_; SPAN[pid_] = (int(C[m_, 3].min()), int(max(C[m_, 4].max(), C[m_, 3].max() + 1)))
+MARGIN = 16   # 3' の先の 3 塩基（extend3）のため、区間の外に余分に読むトークン数
 _ctx = {}
 def ctx(pid):
     c = _ctx.get(pid)
     if c is None:
-        if len(_ctx) >= 4: _ctx.pop(next(iter(_ctx)))
-        c = _ctx[pid] = PathCtx(pid)
+        _ctx.clear()   # 処理はパスの順なので、開いておくのは 1 本だけ
+        lo, hi = SPAN.get(pid, (None, None)); nopen[0] += 1
+        c = _ctx[pid] = PathCtx(pid, None if lo is None else lo - MARGIN, None if hi is None else hi + MARGIN)
     return c
 
 def build_cds(gid, rows):
@@ -354,7 +369,7 @@ def ref_cds(R_gid, par):
         b = build_cds(R_gid, rows)
         if b is not None:
             sq, iv, strand, P = b
-            sk, sec_, t11 = ann_flags(attrs.get((R_gid, best), ""), R_gid in gpseudo); sec_ = sec_ or (R_gid, best) in sec
+            sk, sec_, t11 = FL.ann(R_gid, best, R_gid in gpseudo); sec_ = sec_ or (R_gid, best) in sec
             ext = False; pr = translate(sq, sec_)
             if len(sq) % 3 == 0 and pr.size and pr[-1] != STOP:
                 e3 = extend3(P, iv, strand)
@@ -364,9 +379,6 @@ def ref_cds(R_gid, par):
     refcache[key] = res; return res
 
 # ---- 対（注釈 ↔ 写し） ----
-tokr = {}
-for gid_, s0_, e0_ in g.execute("SELECT gid, s0, e0 FROM gene_tok"):
-    if gid_ in want: tokr[gid_] = (s0_, e0_)
 pair = {}
 by = defaultdict(lambda: ([], []))   # (pid, 元) → (注釈, 写し)
 for gid_, s_ in src_of.items():
@@ -395,24 +407,25 @@ def newrow(gid): return [pair.get(gid, -1), 0, 0, -1, [0] * 8, 0, 0, 0, ""]
 nal = Counter(); bycopy = defaultdict(list)
 todo = [x for x in src_of if src_of[x] in mine_src and G[x][2] is not None]
 todo.sort(key=lambda x: G[x][0])
-for j, gid in enumerate(todo):
+def do_A(j, gid):
+    global nal
     R_gid = src_of[gid]; row = newrow(gid); rows_g[gid] = row
     best, rows = pieces_of(gid)
     rf = ref_cds(R_gid, best) if rows is not None else None
-    if rows is None and cstart.get(R_gid) is None: nal["noncoding"] += 1; continue   # 参照も CDS を持たない（RNA の遺伝子など）＝対象外
-    if rows is None or rf is None: row[1] = 3; nal["nocds"] += 1; continue
+    if rows is None and cstart.get(R_gid) is None: nal["noncoding"] += 1; return   # 参照も CDS を持たない（RNA の遺伝子など）＝対象外
+    if rows is None or rf is None: row[1] = 3; nal["nocds"] += 1; return
     row[7] = rf["naa"]
-    if (rf["skip"] & 1) or unanch.get(gid, 0) > 0 or len(rows) < rf["npiece"]: row[1] = 3; nal["partial"] += 1; continue
+    if (rf["skip"] & 1) or unanch.get(gid, 0) > 0 or len(rows) < rf["npiece"]: row[1] = 3; nal["partial"] += 1; return
     b = build_cds(gid, rows)
-    if b is None: row[1] = 3; nal["noseq"] += 1; continue
+    if b is None: row[1] = 3; nal["noseq"] += 1; return
     H, iv, strand, P = b
     if rf["ext"]:
         e3 = extend3(P, iv, strand)
         if e3 is not None: H = np.concatenate([H, e3])
     Rs = rf["sq"]
-    if len(H) == len(Rs) and np.array_equal(H, Rs): row[1] = 1; nal["same"] += 1; bycopy[R_gid].append(gid); continue
+    if len(H) == len(Rs) and np.array_equal(H, Rs): row[1] = 1; nal["same"] += 1; bycopy[R_gid].append(gid); return
     ops = align(Rs, H)
-    if ops is None: row[1] = 5; nal["toolarge"] += 1; continue
+    if ops is None: row[1] = 5; nal["toolarge"] += 1; return
     ev, lof = classify(Rs, H, ops, iv, strand, P, rf["sec"], rf["naa"])
     if rf["skip"] & 4: ev = [e for e in ev if e[0] != STL]; lof = lof if (lof is None or lof[0] != STL) else None   # 参照が partial なら開始を判定しない
     for e in ev:
@@ -421,6 +434,67 @@ for j, gid in enumerate(todo):
     else: row[1] = 1
     nal["aligned" if len(ops) != len(Rs) or (ops != 0).any() else "subst"] += 1; bycopy[R_gid].append(gid)
     if j % 20000 == 0: log(f"  A {j:,}/{len(todo):,} {dict(nal)}")
+
+# ---- B: 株自身の注釈 ----
+natives = [x for x in src_of if src_of[x] in mine_src and G[x][2] is None and G[x][0] not in ref_pids]
+natives.sort(key=lambda x: G[x][0])
+chosen_par = {}
+nb = Counter()
+def do_B(gid):
+    R_gid = src_of[gid]; row = rows_g.setdefault(gid, newrow(gid))
+    best, rows = pieces_of(gid)
+    if rows is None: row[5] = 0; nb["nocds"] += 1; return
+    chosen_par[gid] = best
+    rf = ref_cds(R_gid, None); row[7] = rf["naa"] if rf else 0
+    sk, se_, t11 = FL.ann(gid, best, gid in gpseudo); se_ = se_ or (gid, best) in sec
+    if sk & 5: row[5] = 8; nb["partial"] += 1; return
+    b = build_cds(gid, rows)
+    if b is None: row[5] = 8; nb["noseq"] += 1; return
+    H, iv, strand, P = b
+    pr = translate(H, se_)
+    if len(H) % 3 == 0 and pr.size and pr[-1] != STOP:
+        e3 = extend3(P, iv, strand)
+        if e3 is not None and translate(e3, se_)[:1].tolist() == [STOP]: H = np.concatenate([H, e3]); pr = translate(H, se_)
+    stp = np.flatnonzero(pr == STOP); naa = int(stp[0]) if stp.size else int(pr.size); row[6] = naa
+    if len(H) % 3 != 0: st = 6
+    elif bytes(H[:3]) not in (STARTS11 if t11 else STARTS): st = 4
+    elif stp.size and stp[0] < pr.size - 1 and (rf is None or naa < TRUNC * rf["naa"]): st = 3
+    elif not stp.size: st = 5
+    else:
+        st = 1
+        y = pair.get(gid)
+        if y is not None and rows_g.get(y) and rows_g[y][1] in (1, 2, 4):
+            by_ = pieces_of(y)[1]
+            if by_ is not None:
+                Py = ctx(int(by_[0, 2])); ivy = sorted((min(Py.bp(int(r[3]), int(r[5])), Py.bp(int(r[4]) - 1, int(r[6]))), max(Py.bp(int(r[3]), int(r[5])), Py.bp(int(r[4]) - 1, int(r[6])))) for r in by_)
+                if ivy != iv: st = 2
+    row[5] = st; nb[st] += 1
+
+
+# ---- 処理の順（11-20 seqio §3.3）: 先に参照の CDS を参照のパスの順に作り、続けてパスの順に、そのパスの写し（A）と株の注釈（B）を片付ける。
+#   パスはそれぞれ 1 回だけ、この組の CDS の片の掛かる区間を読む。B は同じパスの対の写しの A（状態が 1・2・4 か）と CDS の境界しか見ないので、
+#   パスごとに A の後で B をしてよい（以前は A を全部、9 割の判定、B の順。9 割の判定は状態 2 を 4 にするだけで B の条件に入る・入らないは変わらない）
+need = set()
+for gid in todo:
+    b_, r_ = pieces_of(gid)
+    if r_ is not None: need.add((src_of[gid], b_))
+for gid in natives:
+    b_, r_ = pieces_of(gid)
+    if r_ is not None: need.add((src_of[gid], None))
+ref_by = defaultdict(list)
+for key in need:
+    se_ = cstart.get(key[0]); ref_by[int(C[se_[0], 2]) if se_ else -1].append(key)
+for pid_ in sorted(ref_by):
+    for key in sorted(ref_by[pid_], key=lambda k: (k[0], -2 if k[1] is None else k[1])): ref_cds(*key)
+log(f"参照の CDS {len(refcache):,}（パス {len(ref_by):,}）")
+A_by = defaultdict(list); B_by = defaultdict(list)
+for j, gid in enumerate(todo): A_by[G[gid][0]].append((j, gid))
+for gid in natives: B_by[G[gid][0]].append(gid)
+for pid_ in sorted(set(A_by) | set(B_by)):
+    for j, gid in A_by.get(pid_, ()): do_A(j, gid)
+    for gid in B_by.get(pid_, ()): do_B(gid)
+_ctx.clear(); preader.close()
+log(f"パスを開いた {nopen[0]:,} 回（区間の外を読むためにパス全体を読み直した {nfull[0]:,} 回）")
 log(f"A: {dict(nal)}、事象 {len(evs):,}")
 # 9 割以上の写しが同じ事象 → 参照の側が外れ値（事象に印、機能喪失なら状態 4）
 evarr = np.array(evs, np.int64).reshape(-1, 7) if evs else np.zeros((0, 7), np.int64)
@@ -442,49 +516,7 @@ for R_gid, cps in bycopy.items():
         if r_[1] == 2 and any(evs[k][1] == r_[3] and evs[k][2] == r_[2] and evarr[k, 6] for k in ev_by_gid.get(x, [])): r_[1] = 4; nref += 1
 log(f"9 割以上の写しが同じ事象 {ncommon:,}、機能喪失だが参照が外れ値 {nref:,}")
 
-# ---- B: 株自身の注釈 ----
-CATK = ("frameshift", "valid_start", "valid_stop", "proper_orf", "transcript_class", "transcript_modes")
-natives = [x for x in src_of if src_of[x] in mine_src and G[x][2] is None and G[x][0] not in ref_pids]
-natives.sort(key=lambda x: G[x][0])
-chosen_par = {}
-nb = Counter()
-for gid in natives:
-    R_gid = src_of[gid]; row = rows_g.setdefault(gid, newrow(gid))
-    best, rows = pieces_of(gid)
-    if rows is None: row[5] = 0; nb["nocds"] += 1; continue
-    chosen_par[gid] = best
-    rf = ref_cds(R_gid, None); row[7] = rf["naa"] if rf else 0
-    sk, se_, t11 = ann_flags(attrs.get((gid, best), ""), gid in gpseudo); se_ = se_ or (gid, best) in sec
-    if sk & 5: row[5] = 8; nb["partial"] += 1; continue
-    b = build_cds(gid, rows)
-    if b is None: row[5] = 8; nb["noseq"] += 1; continue
-    H, iv, strand, P = b
-    pr = translate(H, se_)
-    if len(H) % 3 == 0 and pr.size and pr[-1] != STOP:
-        e3 = extend3(P, iv, strand)
-        if e3 is not None and translate(e3, se_)[:1].tolist() == [STOP]: H = np.concatenate([H, e3]); pr = translate(H, se_)
-    stp = np.flatnonzero(pr == STOP); naa = int(stp[0]) if stp.size else int(pr.size); row[6] = naa
-    if len(H) % 3 != 0: st = 6
-    elif bytes(H[:3]) not in (STARTS11 if t11 else STARTS): st = 4
-    elif stp.size and stp[0] < pr.size - 1 and (rf is None or naa < TRUNC * rf["naa"]): st = 3
-    elif not stp.size: st = 5
-    else:
-        st = 1
-        y = pair.get(gid)
-        if y is not None and rows_g.get(y) and rows_g[y][1] in (1, 2, 4):
-            by_ = pieces_of(y)[1]
-            if by_ is not None:
-                Py = ctx(int(by_[0, 2])); ivy = sorted((min(Py.bp(int(r[3]), int(r[5])), Py.bp(int(r[4]) - 1, int(r[6]))), max(Py.bp(int(r[3]), int(r[5])), Py.bp(int(r[4]) - 1, int(r[6])))) for r in by_)
-                if ivy != iv: st = 2
-    row[5] = st; nb[st] += 1
-# CAT の属性（株の注釈の選んだ転写産物の行）
-fids = sorted({p for p in chosen_par.values() if p is not None and p >= 0})
-catv = {}
-for i in range(0, len(fids), 900):
-    ch = fids[i:i + 900]
-    for fid, at in g.execute(f"SELECT fid, attrs FROM feature WHERE fid IN ({','.join('?' * len(ch))})", ch):
-        if at and ("proper_orf=" in at or "transcript_class=" in at):
-            catv[fid] = ";".join(f"{k}={kv(at, k)}" for k in CATK if kv(at, k))
+# CAT の属性（株の注釈の選んだ転写産物の行。gcol に前もって要約してある）
 for gid, p in chosen_par.items():
     if p in catv: rows_g[gid][8] = catv[p]
 BN = {1: "ok", 2: "exondiff", 3: "trunc", 4: "nostart", 5: "nostop", 6: "nomult3", 8: "partial"}
