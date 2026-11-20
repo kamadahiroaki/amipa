@@ -128,9 +128,11 @@ function attachTiledX(db: Database.Database, tiledPath: string): void {
 export function hasTiledXInv(db: Database.Database): boolean {
   if (!hasTiledX(db)) return false
   const c = (db as any).__txinv; if (c != null) return c
-  let v = false; try { v = (db.prepare('PRAGMA tq.table_info(nx)').all() as { name: string }[]).some(r => r.name === 'im0') } catch { v = false }
-  ;(db as any).__txinv = v; return v
+  let v = false; let w = 0; try { const cs = (db.prepare('PRAGMA tq.table_info(nx)').all() as { name: string }[]).map(r => r.name); v = cs.includes('im0'); while (cs.includes('im' + w)) w++ } catch { v = false }
+  ;(db as any).__txinv = v; (db as any).__txinvW = w; return v
 }
+/** 逆位マスクの語数（11-20: 64 hap ごとに 1 語。以前は im0・im1 の 2 語固定で 128 hap まで） */
+export function tiledXInvWords(db: Database.Database): number { hasTiledXInv(db); return (db as any).__txinvW || 0 }
 export function hasTiledX(db: Database.Database): boolean {
   try { return !!db.prepare("SELECT 1 FROM pragma_database_list WHERE name='tq'").get() } catch { return false }
 }

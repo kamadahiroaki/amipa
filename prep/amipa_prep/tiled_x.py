@@ -43,7 +43,7 @@ so = np.argsort(S[:, 0]); S = S[so]; sk = S[:, 0].astype(np.int64)
 log(f"配列 {len(X):,}、スーパーノード {len(S):,}、id 同一 {ident}")
 
 # 逆位のマスク（--db）
-INV = None
+INV = None; IW = 2   # 11-20: 逆位マスクの語数（64 hap ごとに 1 語。最低 2 語＝以前の im0・im1 と同じ形）
 if _A.db:
     mdb = sqlite3.connect(f"file:{_A.db}?mode=ro", uri=True)
     hap_of = {}; last = None; hid = -1
@@ -61,21 +61,20 @@ if _A.db:
         return ids, val
     hap_arr = np.full(max(hap_of) + 1, -1, np.int64)
     for c, h in hap_of.items(): hap_arr[c] = h
-    ids_l = []; m0_l = []; m1_l = []
+    IW = max(2, (hid + 64) // 64)   # 11-20: 464 hap（HPRC v2）で 2 語（128）を超えて OverflowError になった
+    ids_l = []; m0_l = []
     for rid, blob in mdb.execute("SELECT node_rowid, blob FROM node_contig_inv"):
         ids_, val = decode(bytes(blob)); hs = hap_arr[ids_[val >= 128].astype(np.int64)]; hs = hs[hs >= 0]
         if not len(hs): continue
-        w0 = 0; w1 = 0
-        for h in set(hs.tolist()):
-            if h < 64: w0 |= 1 << h
-            else: w1 |= 1 << (h - 64)
-        ids_l.append(rid); m0_l.append(w0 - (1 << 64) if w0 >= 1 << 63 else w0); m1_l.append(w1 - (1 << 64) if w1 >= 1 << 63 else w1)
-    o_ = np.argsort(ids_l); INV = (np.array(ids_l, np.int64)[o_], np.array(m0_l, np.int64)[o_], np.array(m1_l, np.int64)[o_])
+        ws = [0] * IW
+        for h in set(hs.tolist()): ws[h >> 6] |= 1 << (h & 63)
+        ids_l.append(rid); m0_l.append([w - (1 << 64) if w >= 1 << 63 else w for w in ws])
+    o_ = np.argsort(ids_l); INV = (np.array(ids_l, np.int64)[o_], np.array(m0_l, np.int64).reshape(-1, IW)[o_])
     log(f"逆位のマスク: ノード {len(ids_l):,}、hap {hid + 1}（形式 {fmt}）")
 
 if os.path.exists(out): os.remove(out)
 o = sqlite3.connect(out); o.execute("PRAGMA journal_mode=OFF"); o.execute("PRAGMA synchronous=OFF"); o.execute("PRAGMA page_size=4096")
-o.execute("CREATE TABLE nx(layer INT, mkey INT, id INT, tx INT, tk INT, tf REAL, ta INT, tb INT, im0 INT, im1 INT, PRIMARY KEY(layer, mkey, id)) WITHOUT ROWID")
+o.execute("CREATE TABLE nx(layer INT, mkey INT, id INT, tx INT, tk INT, tf REAL, ta INT, tb INT, " + ", ".join(f"im{i} INT" for i in range(IW)) + ", PRIMARY KEY(layer, mkey, id)) WITHOUT ROWID")
 td = sqlite3.connect(f"file:{tiled}?mode=ro", uri=True)
 def convert(R):
     lay = R[:, 0]; mk = R[:, 1]; nid = R[:, 2]; isn = R[:, 3] == 1; key = R[:, 4]
@@ -89,13 +88,13 @@ def convert(R):
     if len(gi) and len(sk):
         p = np.searchsorted(sk, key[gi]); p = np.minimum(p, len(sk) - 1); hit = sk[p] == key[gi]; g = gi[hit]; q = p[hit]
         tx[g] = S[q, 1].astype(np.int64); tf[g] = S[q, 2]; ta[g] = S[q, 3].astype(np.int64); tb[g] = S[q, 4].astype(np.int64); tk[g] = -2
-    im0 = np.zeros(len(R), np.int64); im1 = np.zeros(len(R), np.int64); hasim = np.zeros(len(R), bool)
+    im = np.zeros((len(R), IW), np.int64); hasim = np.zeros(len(R), bool)
     if INV is not None and len(INV[0]):
         p = np.searchsorted(INV[0], nid); p = np.minimum(p, len(INV[0]) - 1); hit = INV[0][p] == nid
-        im0[hit] = INV[1][p[hit]]; im1[hit] = INV[2][p[hit]]; hasim = hit
+        im[hit] = INV[1][p[hit]]; hasim = hit
     return [(int(a), int(b), int(c), int(e), int(f), None if np.isnan(h) else float(h), int(i) if i >= 0 else None, int(j) if j >= 0 else None,
-             int(m0) if hm else None, int(m1) if hm else None)
-            for a, b, c, e, f, h, i, j, m0, m1, hm in zip(lay, mk, nid, tx, tk, tf, ta, tb, im0, im1, hasim)]
+             *([int(v) for v in mw] if hm else [None] * IW))
+            for a, b, c, e, f, h, i, j, mw, hm in zip(lay, mk, nid, tx, tk, tf, ta, tb, im, hasim)]
 TYPE = ("CASE WHEN name GLOB 'n[0-9]*' THEN 1 WHEN substr(name, 2) GLOB '[0-9]*' THEN 2 ELSE 0 END, "
         "CASE WHEN name GLOB 'n[0-9]*' THEN CAST(substr(name, 2) AS INTEGER) WHEN substr(name, 2) GLOB '[0-9]*' THEN unicode(substr(name, 1, 1)) * 1099511627776 + CAST(substr(name, 2) AS INTEGER) ELSE -1 END")
 n = 0
@@ -104,7 +103,7 @@ for tbl, q in (("nodes_t", f"SELECT layer, mkey, id, {TYPE} FROM nodes_t"), ("no
     while True:
         rs = cur.fetchmany(1_000_000)
         if not rs: break
-        o.executemany("INSERT INTO nx VALUES (?,?,?,?,?,?,?,?,?,?)", convert(np.array(rs, np.int64))); n += len(rs)
+        o.executemany("INSERT INTO nx VALUES (" + ",".join("?" * (8 + IW)) + ")", convert(np.array(rs, np.int64))); n += len(rs)
         if n % 10_000_000 < 1_000_000: log(f"  {tbl} {n:,}")
 st = os.stat(tiled)
 o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")

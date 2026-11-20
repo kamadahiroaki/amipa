@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { getDb, getWritableDb, dbBytes, HUGE_DB_BYTES, hasTiledXInv } from '../db'
+import { getDb, getWritableDb, dbBytes, HUGE_DB_BYTES, hasTiledXInv, tiledXInvWords } from '../db'
 import { edgeXYSelect, EDGE_NODE_JOIN } from '../edgeGeom'
 // contig_id→hap_id の採番は hap 絞り込みと同一定義を使う（重複実装で採番がズレるのを防ぐ）
 import { contigToHap, buildSelection, maskWhere, type Selection } from '../hapidx'
@@ -331,8 +331,10 @@ export function ribbonHandler(req: { query: any }, res: any): void {
           ? (() => { const sp = spOf(rsel)
             // 11-12: 部分問い合わせは中心・半径・角度・名前を持つ。本体の nodes を行ごとに引かない（WG cold で 3,838 ノード 6 秒の主因）
             // 逆位: tiledx の hap 単位の逆位マスク（im0, im1）があれば、選んだ hap のビットで判定（64 bit なので SQL の中で）
-            if (hasTiledXInv(d)) { invByMask = true; const mk = rsel.mask; return d.prepare(`SELECT rt.rowid AS id, rt.nm AS name, rt.cx AS x, rt.cy AS y, rt.ang AS a, rt.rad AS r,
-              CASE WHEN rt.im0 IS NULL THEN 0 WHEN (rt.im0 & ?) != 0 OR (rt.im1 & ?) != 0 THEN 1 ELSE 0 END AS iv FROM ${sp.from}`).all(mk[0] ?? 0n, mk[1] ?? 0n, ...sp.params) }
+            if (hasTiledXInv(d)) { invByMask = true; const mk = rsel.mask; const IW = tiledXInvWords(d)   // 11-20: 語数は DB による（464 hap なら 8 語）
+              const terms = Array.from({ length: IW }, (_, i) => `(rt.im${i} & ?) != 0`).join(' OR ')
+              return d.prepare(`SELECT rt.rowid AS id, rt.nm AS name, rt.cx AS x, rt.cy AS y, rt.ang AS a, rt.rad AS r,
+              CASE WHEN rt.im0 IS NULL THEN 0 WHEN ${terms} THEN 1 ELSE 0 END AS iv FROM ${sp.from}`).all(...Array.from({ length: IW }, (_, i) => mk[i] ?? 0n), ...sp.params) }
             return d.prepare(`SELECT rt.rowid AS id, rt.nm AS name, rt.cx AS x, rt.cy AS y, rt.ang AS a, rt.rad AS r FROM ${sp.from}`).all(...sp.params) })()
           : (() => {
             const mw = maskWhere('rt', rsel)
