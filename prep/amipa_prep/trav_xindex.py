@@ -74,7 +74,24 @@ def bin_of(x0, x1):
 # ---- 配列 ----
 X = get_array(tr, "x_of_dense").astype(np.int64); K = get_array(tr, "kind")
 is_anchor = ((K == 1) | (K == 2)) & (X >= 0)
-p_off = np.load(f"{distill}/p_off.npy"); p_tok = np.load(f"{distill}/p_tok.npy", mmap_mode="r")
+p_off = np.load(f"{distill}/p_off.npy")
+
+
+class _Seq:
+    """npy の区間 [a, b) を 1 回の大きな読み（pread）で取る（11-20 seqio）。mmap 越しのスライスは先読みが小さく、
+    全ゲノムでパスの順に読んでも 110 MB/s しか出なかった（ページフォールトごとの往復）"""
+    def __init__(self, path):
+        m = np.load(path, mmap_mode="r"); self.dt = m.dtype; self.off = m.offset; del m
+        self.fd = os.open(path, os.O_RDONLY)
+    def __getitem__(self, sl):
+        a, b = sl.start, sl.stop; nb = max(0, b - a) * self.dt.itemsize; pos = self.off + a * self.dt.itemsize
+        out = bytearray(nb); mv = memoryview(out); got = 0
+        while got < nb:   # pread は 1 回 2 GiB 未満しか返さない
+            k = os.preadv(self.fd, [mv[got:]], pos + got)
+            if k <= 0: raise IOError(f"短い読み（{got}/{nb}）")
+            got += k
+        return np.frombuffer(out, self.dt)
+p_tok_seq = _Seq(f"{distill}/p_tok.npy")
 try: p_start = np.load(f"{distill}/p_start.npy")
 except Exception: p_start = None
 log("配列を読んだ")
@@ -84,15 +101,19 @@ NEED = 10
 rep = {}; trim = {}
 by_pid = defaultdict(list)
 for r in rows: by_pid[r[ci["pid"]]].append(r)
-nchk = 0
-for pid, trs in by_pid.items():
+nchk = 0; nread = 0; nbytes = 0; XNA = np.iinfo(np.int64).min   # 錨でないトークンの印（どの [a, b] にも入らない）
+# パスの順に、通過の掛かる区間 [最小の i0, 最大の i1] を 1 回だけ順に読み、トークンごとの「錨なら X、でなければ XNA」をメモリに置く（11-20 seqio §3.4）。
+# 以前は通過ごとに p_tok のスライスを読み直していた（全ゲノムで 121,750 回の飛び読み・待ち 231 s）。数え方（[a, b] に入る錨の数）は同じ
+for pid in sorted(by_pid):
+    trs = by_pid[pid]
     if len(trs) < 2: continue
     trs.sort(key=lambda r: r[ci["i0"]])
+    lo = min(r[ci["i0"]] for r in trs); hi = max(r[ci["i1"]] for r in trs); off = int(p_off[pid])
+    tk = p_tok_seq[off + lo: off + hi + 1]; nread += 1; nbytes += tk.nbytes; tk = tk.astype(np.int64)
+    xa = np.where(is_anchor[tk], X[tk], XNA); del tk
     def anchors_in(r, a, b):
         global nchk
-        i0, i1 = r[ci["i0"]], r[ci["i1"]]; off = int(p_off[pid])
-        tk = np.asarray(p_tok[off + i0: off + i1 + 1], dtype=np.int64)
-        m = is_anchor[tk]; xs = X[tk][m]
+        xs = xa[r[ci["i0"]] - lo: r[ci["i1"]] - lo + 1]
         nchk += 1
         return int(((xs >= a) & (xs <= b)).sum())
     gx0, gx1 = trs[0][ci["x0"]], trs[0][ci["x1"]]; members = [trs[0]]
@@ -111,7 +132,7 @@ for pid, trs in by_pid.items():
             if nr < NEED: trim[r[ci["id"]]] = (a, b)
             elif ng < NEED: trim[members[-1][ci["id"]]] = (a, b)
         gx0, gx1 = rx0, rx1; members = [r]
-log(f"反復の判定 {len(rep):,} 行（読み {nchk:,} 回）、trim {len(trim):,}")
+log(f"反復の判定 {len(rep):,} 行（数え {nchk:,} 回、パスの読み {nread:,} 回・{nbytes / 1e9:.2f} GB）、trim {len(trim):,}")
 
 # ---- コンティグの情報（以前の addContigInfo）----
 ext = {}
@@ -264,13 +285,13 @@ if _A.db:   # 参照座標: 本体の ref_contigs の名前のパスに沿って
     except Exception: sbp = np.load(f"{distill}/s_bp.npy").astype(np.int64)
     NB = int(sid.max()) + 1; bpd = np.zeros(NB, np.int64); bpd[sid] = sbp
     refbp = np.full(NB, np.iinfo(np.int64).max, np.int64); refcid = np.full(NB, -1, np.int32)
-    p_ori_ = np.load(f"{distill}/p_ori.npy", mmap_mode="r"); rc_ = np.zeros(NB, np.float64); rs_ = np.zeros(NB, np.float64)
+    p_ori_ = _Seq(f"{distill}/p_ori.npy"); rc_ = np.zeros(NB, np.float64); rs_ = np.zeros(NB, np.float64)
     p_start_ = np.load(f"{distill}/p_start.npy") if os.path.exists(f"{distill}/p_start.npy") else None
     nref = 0
     for pi, nm in enumerate(dnames):
         cid = cid_of(nm)
         if cid is None: continue
-        tk = np.asarray(p_tok[int(p_off[pi]): int(p_off[pi + 1])], np.int64)
+        tk = p_tok_seq[int(p_off[pi]): int(p_off[pi + 1])].astype(np.int64)
         if not len(tk): continue
         ps = (int(p_start_[pi]) if p_start_ is not None else 0) + np.concatenate([[0], np.cumsum(bpd[tk])[:-1]])
         better = ps < refbp[tk]; np.minimum.at(refbp, tk, ps); refcid[tk[better]] = cid; nref += 1
