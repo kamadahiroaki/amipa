@@ -15,7 +15,7 @@ g_b(bin, x0, gid, ...) WITHOUT ROWID … 遺伝子（写しを含む全行）。
 11-20: gs … 遺伝子の組のビット（1 = Annotation の組: 元の注釈と、注釈の無いパスへの写し、2 = Projection の組: 参照の元の注釈と全部の写し）。
   gene.gset（genes_project.py）から: 0 → 1（参照の sample のパスなら 3）、1 → 3、2 → 2。gset 列の無い古い .genes は 写し 3・注釈 orth あり 1・それ以外 3
   配列の違いの効果（genevar_build.py、--vfx）: pair（対の遺伝子）, va（A の状態 | 機能喪失の種類 << 4。genevar の a_st・a_ty）, va_aa, vb（B の状態）, vb_aa, v_ref（参照のアミノ酸数）,
-    vcnt（8 種類の数を , で）, vcat（CAT の属性）, vev（事象の zlib: int32 × 6 列 ty, pos, ref, alt, tok, fl。注釈の遺伝子は対の写しの事象）
+    vcnt（8 種類の数を , で）, vcat（CAT の属性）, vev（事象の zlib: int32 × 6 列 ty, pos, ref, alt, tok, fl）。11-21: A・事象は注釈の遺伝子も自分のもの（genevar が注釈自身の CDS で計算）。B は写しの行に対の注釈のもの
 """
 import json, os, shutil, sqlite3, sys, tempfile, time, zlib
 from collections import defaultdict
@@ -138,9 +138,9 @@ def vfx_of(gid):
     if v is None: return (None,) * 9
     pr, ast, aty, aaa, bst, baa, ref, cnt, cat = v
     q = VFX.get(pr) if pr >= 0 else None
-    # 注釈の遺伝子（B を持つ）は対の写しの A と事象を、写しは対の注釈の B を出す
-    if q is not None and ast == 0: ast, aty, aaa, cnt = q[1], q[2], q[3], q[7]; ev = VEV.get(pr)
-    else: ev = VEV.get(gid)
+    # 写しは対の注釈の B を出す。A と事象は行ごとに自分のもの（11-21: 以前は注釈の遺伝子に対の写しの A と事象を詰めていた。
+    #   genevar が注釈自身の CDS で A を計算するようになったので借りない）
+    ev = VEV.get(gid)
     if q is not None and bst == 0: bst, baa, cat = q[4], q[5], q[8]
     if ast == 0 and bst == 0: return (pr if pr >= 0 else None,) + (None,) * 8
     return (pr if pr >= 0 else None, ast | (max(0, aty) << 4), aaa, bst, baa, ref, cnt, cat or None, ev)

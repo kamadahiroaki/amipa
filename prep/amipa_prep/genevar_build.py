@@ -18,7 +18,10 @@
        開始・終止・途中の終止・長さが 3 の倍数か、を調べ、同じパスの写し（対）と CDS の片の境界を比べる:
        1 ok・2 exondiff（読み枠は保つが CDS の境界が参照の写しと違う＝注釈がエキソンの境界を動かした）・3 trunc（途中の終止が参照の 9 割より前）・
        4 nostart・5 nostop・6 nomult3（長さが 3 の倍数でない）・8 partial（注釈が pseudo・partial で判定しない）
-  対（pair）… 同じパスの、同じ参照の遺伝子の注釈（orth）と写し（proj）でトークンの範囲が最も重なるもの。viewer は注釈の遺伝子に、対の写しの A を出す。
+  対（pair）… 同じパスの、同じ参照の遺伝子の注釈（orth）と写し（proj）でトークンの範囲が最も重なるもの。B の exondiff と、写しの行に対の注釈の B を出すのに使う。
+  11-21: 注釈の遺伝子も自分の CDS で A を持つ（以前は対の写しの A を借りていた）。比べる組（own_pair）: 注釈の転写産物のうち写した元
+    （CAT の source_transcript、版番号を問わない）が参照の選んだ転写産物と同じものがあれば、それと参照の選んだ転写産物。無ければ注釈の選んだ
+    転写産物と、その写した元に当たる参照の転写産物（無ければ参照の選んだもの）。ref_aa はその参照の転写産物の長さ。9 割の判定は写しと注釈で別々に数える
 出力（npz）:
   gene 表: gid, pair, a_st（0 対象外・1 判定して機能喪失なし・2 機能喪失・3 判定しない・4 機能喪失だが 9 割以上の株が同じ・5 整列できない）,
            a_aa（機能喪失の事象の参照のアミノ酸位置）, a_ty（その種類）, cnt（8 種類の数, int32 × 8）, b_st, b_aa（株の注釈の翻訳のアミノ酸数）,
@@ -87,6 +90,7 @@ gpseudo = {gid for gid, v in G.items() if v[4]}
 _ht = D["g_has_tok"] == 1
 tokr = {gid_: (s0_, e0_) for gid_, s0_, e0_ in zip(D["g_gid"][_ht].tolist(), D["g_s0"][_ht].tolist(), D["g_e0"][_ht].tolist()) if gid_ in want}
 catv = gcol.cat_of(D)
+TX = gcol.tx_of(D)   # 11-21: CDS の親の行 → (id, CAT の source_transcript)。注釈の A で、注釈が写した元の参照の転写産物を選ぶ
 del D
 
 def pieces_of(gid):
@@ -470,6 +474,66 @@ def do_B(gid):
                 if ivy != iv: st = 2
     row[5] = st; nb[st] += 1
 
+# ---- A を株の注釈自身の CDS で（11-21）。以前は注釈の遺伝子に対の写しの A を見せていた（genex が詰めた）。
+#   注釈の転写産物の CDS（B と同じ組み立て）を参照の転写産物の CDS と、写しと同じ整列・コドンの分類で比べる。組は own_pair（下）。
+#   判定しない（状態 3）: 参照が pseudo、注釈自身が pseudo・partial（cds_*_NF など）。写しの「片の数が参照より少ない」は使わない（注釈のエキソンの数の違いは事象として出す）
+nao = Counter(); bycopy_own = defaultdict(list)
+def _unv(x): return x.split(".")[0] if x else ""   # 版番号を外す（CAT は古い GENCODE から写していて版が違う: ENST00000433387.1 と .2）
+ref_pars = {}   # 参照の遺伝子 → {版番号を外した転写産物の id: 親}
+def _ref_ids(R_gid):
+    m = ref_pars.get(R_gid)
+    if m is None:
+        se_ = cstart.get(R_gid); m = {}
+        if se_:
+            for p_ in dict.fromkeys(C[se_[0]:se_[1], 1].tolist()):
+                i_ = _unv(TX.get(p_, ("", ""))[0])
+                if i_: m.setdefault(i_, p_)
+        ref_pars[R_gid] = m
+    return m
+def own_pair(gid, best):
+    """注釈 gid の A で比べる (注釈の親, 参照の親 or None＝参照の選んだ親)。
+    1) 注釈の転写産物のうち、写した元（source_transcript）が参照の選んだ転写産物と同じもの（版番号を問わない）→ 参照の選んだ親と
+    2) 無ければ注釈の選んだ転写産物 best と、その写した元に当たる参照の転写産物（無ければ参照の選んだ親）"""
+    R_gid = src_of[gid]; ids = _ref_ids(R_gid)
+    rb, _ = pieces_of(R_gid)
+    rbid = _unv(TX.get(rb, ("", ""))[0]) if rb is not None else ""
+    se_ = cstart.get(gid)
+    if rbid and se_:
+        for p_ in dict.fromkeys(C[se_[0]:se_[1], 1].tolist()):
+            if _unv(TX.get(p_, ("", ""))[1]) == rbid: return p_, None, "同じ元"
+    src = _unv(TX.get(best, ("", ""))[1]); q = ids.get(src) if src else None
+    return best, q, ("元に当たる参照" if q is not None else "参照の選んだもの")
+def do_Aown(gid):
+    R_gid = src_of[gid]; row = rows_g.setdefault(gid, newrow(gid))
+    best, rows = pieces_of(gid)
+    if rows is None:
+        if cstart.get(R_gid) is None: nao["noncoding"] += 1; return
+        row[1] = 3; nao["nocds"] += 1; return
+    hp, q, how = own_pair(gid, best)
+    if hp != best: rows = C[cstart[gid][0]:cstart[gid][1]]; rows = rows[rows[:, 1] == hp]
+    rf = ref_cds(R_gid, q); nao[how] += 1
+    if rf is None: row[1] = 3; nao["nocds"] += 1; return
+    row[7] = rf["naa"]
+    sk = FL.ann(gid, hp, gid in gpseudo)[0]
+    if (rf["skip"] & 1) or (sk & 5): row[1] = 3; nao["partial"] += 1; return
+    b = build_cds(gid, rows)
+    if b is None: row[1] = 3; nao["noseq"] += 1; return
+    H, iv, strand, P = b
+    if rf["ext"]:
+        e3 = extend3(P, iv, strand)
+        if e3 is not None: H = np.concatenate([H, e3])
+    Rs = rf["sq"]
+    if len(H) == len(Rs) and np.array_equal(H, Rs): row[1] = 1; nao["same"] += 1; bycopy_own[(R_gid, rf["par"])].append(gid); return
+    ops = align(Rs, H)
+    if ops is None: row[1] = 5; nao["toolarge"] += 1; return
+    ev, lof = classify(Rs, H, ops, iv, strand, P, rf["sec"], rf["naa"])
+    if rf["skip"] & 4: ev = [e for e in ev if e[0] != STL]; lof = lof if (lof is None or lof[0] != STL) else None
+    for e in ev:
+        row[4][e[0]] += 1; evs.append([gid] + e)
+    if lof: row[1] = 2; row[2] = lof[1]; row[3] = lof[0]
+    else: row[1] = 1
+    nao["aligned" if len(ops) != len(Rs) or (ops != 0).any() else "subst"] += 1; bycopy_own[(R_gid, rf["par"])].append(gid)
+
 
 # ---- 処理の順（11-20 seqio §3.3）: 先に参照の CDS を参照のパスの順に作り、続けてパスの順に、そのパスの写し（A）と株の注釈（B）を片付ける。
 #   パスはそれぞれ 1 回だけ、この組の CDS の片の掛かる区間を読む。B は同じパスの対の写しの A（状態が 1・2・4 か）と CDS の境界しか見ないので、
@@ -480,7 +544,7 @@ for gid in todo:
     if r_ is not None: need.add((src_of[gid], b_))
 for gid in natives:
     b_, r_ = pieces_of(gid)
-    if r_ is not None: need.add((src_of[gid], None))
+    if r_ is not None: need.add((src_of[gid], None)); need.add((src_of[gid], own_pair(gid, b_)[1]))
 ref_by = defaultdict(list)
 for key in need:
     se_ = cstart.get(key[0]); ref_by[int(C[se_[0], 2]) if se_ else -1].append(key)
@@ -492,17 +556,17 @@ for j, gid in enumerate(todo): A_by[G[gid][0]].append((j, gid))
 for gid in natives: B_by[G[gid][0]].append(gid)
 for pid_ in sorted(set(A_by) | set(B_by)):
     for j, gid in A_by.get(pid_, ()): do_A(j, gid)
-    for gid in B_by.get(pid_, ()): do_B(gid)
+    for gid in B_by.get(pid_, ()): do_B(gid); do_Aown(gid)
 _ctx.clear(); preader.close()
 log(f"パスを開いた {nopen[0]:,} 回（区間の外を読むためにパス全体を読み直した {nfull[0]:,} 回）")
-log(f"A: {dict(nal)}、事象 {len(evs):,}")
+log(f"A（写し）: {dict(nal)}、A（注釈自身）: {dict(nao)}、事象 {len(evs):,}")
 # 9 割以上の写しが同じ事象 → 参照の側が外れ値（事象に印、機能喪失なら状態 4）
 evarr = np.array(evs, np.int64).reshape(-1, 7) if evs else np.zeros((0, 7), np.int64)
 ev_by_gid = defaultdict(list)
 for k, e in enumerate(evs): ev_by_gid[e[0]].append(k)
 ncommon = 0; nref = 0
 def ekey(e): return (e[1], e[2], 0 if e[1] == STL else e[4])   # 開始喪失は代わりのアミノ酸を問わない（参照の開始の周りが外れ値のとき、株ごとに整列が違う。POTEH）
-for R_gid, cps in bycopy.items():
+for R_gid, cps in list(bycopy.items()) + list(bycopy_own.items()):   # 写しは参照の遺伝子ごと、注釈は (参照の遺伝子, 比べた転写産物) ごとに数える
     if len(cps) < 5: continue
     cnt = Counter()
     for x in cps:

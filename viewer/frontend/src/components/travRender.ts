@@ -124,7 +124,9 @@ const LOF_TEXT: Record<string, string> = { trunc: '終止獲得（参照の 9 �
 const VEV_NAME = ['同義', 'ミスセンス', '終止獲得', '終止喪失', '開始喪失', '読み枠を保つ挿入', '読み枠を保つ欠失', 'フレームシフト']
 const VEV_COLOR = ['#8a8a8a', '#e67e22', '#c0392b', '#8e44ad', '#c0392b', '#2471a3', '#2471a3', '#c0392b']
 const VB_TEXT: Record<string, string> = { ok: '読み枠は保たれる', exondiff: '読み枠は保たれるが、CDS の境界が参照の写しと違う（注釈がエキソンの境界を動かした）', trunc: '途中に終止（参照の 9 割より前）', nostart: '開始コドンが無い', nostop: '終止コドンが無い', nomult3: 'CDS の長さが 3 の倍数でない', partial: '判定しない（擬似・部分的な注釈）' }
-/** 行の遺伝子の枠: 'solid'＝機能喪失の目安（赤の実線）、'dotted'＝配列では機能喪失だが株自身の注釈は読み枠を保つ（赤の点線）、'refdiff'＝参照の側が外れ値（橙の点線） */
+/** 行の遺伝子の枠: 'solid'＝機能喪失の目安（赤の実線）、'dotted'＝配列では機能喪失だが株自身の注釈は読み枠を保つ（赤の点線）、'refdiff'＝参照の側が外れ値（橙の点線）。
+ *  11-21: A は行ごとに自分の CDS（写しの行＝参照を写した CDS、注釈の行＝注釈自身の CDS）、B は注釈の妥当性（写しの行には対の注釈の B）。
+ *  注釈の行の点線＝注釈の CDS は参照と比べて機能喪失型の違い（読み枠のずれ・開始の喪失など）を持つが、注釈自身の翻訳は読み枠を保つ */
 function lofKind(gn: Gene): 'solid' | 'dotted' | 'refdiff' | null {
   const v = gn.vfx
   if (v && (v.a === 'lof' || v.a === 'refdiff' || v.a === 'ok')) {
@@ -139,10 +141,10 @@ function vevText(e: VEvt): string { const [ty, , pos, r, a] = e; const c = (n: n
     case 5: return `p.${pos}ins${a % 3 === 0 ? `${a / 3}aa` : `${a}nt`}`; case 6: return `p.${pos}del${r % 3 === 0 ? `${r / 3}aa` : `${r}nt`}`; case 7: return `p.${pos}fs${a > 0 ? `*${a}` : ''}（${r > 0 ? '+' : ''}${r} nt）`; default: return '' } }
 function vfxLines(gn: Gene): string[] { const v = gn.vfx; if (!v) return []; const out: string[] = []
   if (v.cnt && v.a && v.a !== 'partial') { const parts = v.cnt.map((n, i) => n ? `${VEV_NAME[i]} ${n}` : '').filter(Boolean)
-    out.push(`  参照の転写産物と比べた配列の違い${gn.proj == null && v.pair != null ? '（同じ株への参照の写しで）' : ''}: ${parts.length ? parts.join('・') : '違いなし'}${v.ref ? `（参照 ${v.ref} aa）` : ''}`)
+    out.push(`  参照の転写産物と比べた配列の違い${gn.proj == null ? '（この注釈の CDS で）' : '（参照を写した CDS で）'}: ${parts.length ? parts.join('・') : '違いなし'}${v.ref ? `（参照 ${v.ref} aa）` : ''}`)
     const ev = (v.ev || []).filter(e => e[0] !== 0); const lofFirst = ev.filter(e => e[0] === 2 || e[0] === 4 || e[0] === 7); const show = [...lofFirst, ...ev.filter(e => !lofFirst.includes(e))].slice(0, 6)
     if (show.length) out.push('    ' + show.map(e => vevText(e) + (e[5] & 1 ? '（9 割以上の株が同じ）' : '')).join('  ') + (ev.length > show.length ? `  ほか ${ev.length - show.length}` : '')) }
-  if (v.a === 'lof') out.push(`  ★配列では機能喪失: ${v.aty === 'fs' ? 'フレームシフト' : v.aty === 'start_lost' ? '開始喪失' : '終止獲得'}（参照の ${v.aaa} 番目）${v.b === 'ok' || v.b === 'exondiff' ? '。ただし株自身の注釈は読み枠を保つ（点線の枠）' : ''}`)
+  if (v.a === 'lof') out.push(`  ★配列では機能喪失: ${v.aty === 'fs' ? 'フレームシフト' : v.aty === 'start_lost' ? '開始喪失' : '終止獲得'}（参照の ${v.aaa} 番目）${v.b === 'ok' || v.b === 'exondiff' ? (gn.proj == null ? '。ただし注釈の CDS は読み枠を保つ（別の indel・エキソンの境界で戻している。点線の枠）' : '。ただし株自身の注釈は読み枠を保つ（点線の枠）') : ''}`)
   else if (v.a === 'refdiff') out.push(`  ☆機能喪失の事象を 9 割以上の株が持つ（参照の側が外れ値の見込み）`)
   else if (v.a === 'partial') out.push('  （配列の違いは判定しない: 写しが部分的・CDS の端が決まらない・参照が擬似／部分）')
   else if (v.a === 'unaligned') out.push('  （配列の違いは判定しない: 参照と長さが大きく違い整列しない）')

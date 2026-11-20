@@ -816,7 +816,7 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
       }
       // 機能喪失の目安（前計算、genelof_build.py）。/genelof と同じ形 { st, aa, ref, src }
       const lof = g.lof_st != null ? { st: LOF_ST[g.lof_st] ?? 'ok', aa: g.lof_aa ?? undefined, ref: g.lof_ref ?? null, src: g.proj ?? g.orth ?? null } : undefined
-      // 11-20: A（参照の転写産物に対する配列の違い）と B（株自身の注釈の妥当性）。注釈の遺伝子の A・事象は対の写しのもの（genex_build.py が詰めた）
+      // 11-20: A（参照の転写産物に対する配列の違い）と B（株自身の注釈の妥当性）。11-21: A・事象は行ごとに自分の CDS のもの（注釈の遺伝子は注釈自身の CDS。genevar_build.py）
       const vfx = (g.va != null || g.vb != null) ? { a: VA_ST[(g.va ?? 0) & 15] || '', aty: g.va != null && g.va >> 4 ? VEV_TY[g.va >> 4] : null, aaa: g.va_aa ?? 0, b: VB_ST[g.vb ?? 0] || '', baa: g.vb_aa ?? 0, ref: g.v_ref ?? 0,
         cnt: g.vcnt ? String(g.vcnt).split(',').map(Number) : null, cat: g.vcat || null, pair: g.pair ?? null, ev: vx } : undefined
       out.push({ proj: g.proj ?? null, orth: g.orth ?? null, frac: g.frac ?? 1, gid: g.gid, pid: g.pid, hid: r.hid, tr: r.id, x0: gx0, x1: gx1, s0: g.s0, e0: g.e0, start: g.start, end: g.end, strand: g.strand, fwd: ((g.strand === '-' ? -1 : 1) * (r.dir >= 0 ? 1 : -1)) > 0, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, anchored: !!g.anchored, og: -1, ch, nodes: nodesOut, lof, gs: gsOf(g), vfx })

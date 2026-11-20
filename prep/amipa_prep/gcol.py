@@ -18,6 +18,7 @@ gene ⋈ gene_tok）で読む代わりに、これを順に読む。
   Sec の行（stop_codon_redefined_as_selenocysteine、gid のあるもの）: s_gid, s_par
   親ごとの印（元の注釈＝proj の無い遺伝子の CDS の、(gid, parent) ごとに fid の順で最初の行の attrs から。cds_rules と同じ規則）:
     a_gid, a_par, a_excl, a_pr（tx_rank）, a_pseudo（attrs の pseudo=true）, a_partial, a_sec（transl_except の Sec・tag の selenocysteine）, a_t11
+  転写産物（format 2。CDS の親の行）: t_fid, t_ioff・t_itxt（feature.id）, t_soff・t_stxt（attrs の source_transcript。CAT の注釈が写した元の参照の転写産物）
   CAT の属性（genevar の B。CDS の親になっている行の attrs に proper_orf= か transcript_class= があるもの）:
     c_fid, c_off, c_txt（genevar の CATK の要約を utf-8 でつなげたもの）
   meta（JSON の文字列）: has_proj, has_orth, has_gset, max_gid, max_fid, n_gene, n_feat（作ったときの .genes。読む側が照合する）
@@ -27,7 +28,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cds_rules import tx_rank, ann_flags, kv
 
-FORMAT = 1
+FORMAT = 2   # 2: 転写産物の id と CAT の source_transcript（t_*）
 TY = {"CDS": 0, "cds": 0, "exon": 1, "five_prime_UTR": 2, "three_prime_UTR": 2, "UTR": 2, "stop_codon_redefined_as_selenocysteine": 3}
 CATK = ("frameshift", "valid_start", "valid_stop", "proper_orf", "transcript_class", "transcript_modes")
 
@@ -75,19 +76,21 @@ def build(genes, log=print):
     proj_ids = set(gid[G[:, 3] >= 0].tolist()) if has_proj else set()
     # feature（fid の順、1 回の走査。attrs は CDS の親ごとの最初の行と、CAT の属性のある行だけ使う）
     fq = ("SELECT fid, gid, type, coalesce(parent, -1), coalesce(pid, -1), coalesce(start, 0), coalesce(end, 0), "
-          "CASE WHEN phase GLOB '[0-9]*' THEN CAST(phase AS INT) ELSE -1 END, CASE strand WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END, attrs "
+          "CASE WHEN phase GLOB '[0-9]*' THEN CAST(phase AS INT) ELSE -1 END, CASE strand WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END, attrs, id "
           "FROM feature ORDER BY fid")
-    parts = []; aflag = {}; catc = {}; cds_par = set(); sec = []
+    parts = []; aflag = {}; catc = {}; cds_par = set(); sec = []; txid = {}
     cur = g.execute(fq)
     while True:
         rs = cur.fetchmany(200000)
         if not rs: break
         rows = []   # 塊ごとに numpy へ（全ゲノムの 4,970 万行を Python の組で持たない）
-        for fid, gid_, typ, par, pid, st, en, ph, sd, at in rs:
+        for fid, gid_, typ, par, pid, st, en, ph, sd, at, fid_s in rs:
             ty = TY.get(typ)
             if at:
                 c = cat_summary(at)
                 if c is not None: catc[fid] = c
+            if ty is None and (fid_s or (at and "source_transcript=" in at)):   # 転写産物など子でない行: id と CAT の元の転写産物（後で CDS の親だけ残す）
+                txid[fid] = (fid_s or "", kv(at, "source_transcript") if at else "")
             if ty is None or gid_ is None: continue
             if ty == 3: sec.append((gid_, par)); continue   # Sec の行は feature_tok を問わない（以前の SQL と同じ）
             rows.append((fid, gid_, par, pid, st, en, ty, ph, sd))
@@ -109,6 +112,12 @@ def build(genes, log=print):
     enc = [catc[f].encode() for f in cf]
     c_off = np.zeros(len(enc) + 1, np.int64)
     if enc: c_off[1:] = np.cumsum([len(e) for e in enc])
+    tf = sorted(f for f in txid if f in cds_par)
+    def _pack(xs):
+        e = [x.encode() for x in xs]; off = np.zeros(len(e) + 1, np.int64)
+        if e: off[1:] = np.cumsum([len(x) for x in e])
+        return off, np.frombuffer(b"".join(e), np.uint8).copy()
+    t_ioff, t_itxt = _pack([txid[f][0] for f in tf]); t_soff, t_stxt = _pack([txid[f][1] for f in tf])
     meta = dict(format=FORMAT, has_proj=has_proj, has_orth=has_orth, has_gset=has_gset,
                 max_gid=int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0), max_fid=int(g.execute("SELECT max(fid) FROM feature").fetchone()[0] or 0),
                 n_gene=int(len(G)), n_feat=int(len(F)), built=time.strftime("%Y-%m-%d %H:%M"))
@@ -122,6 +131,7 @@ def build(genes, log=print):
         a_gid=A[:, 0], a_par=A[:, 1], a_excl=A[:, 2].astype(np.int8), a_pr=A[:, 3].astype(np.int8), a_pseudo=A[:, 4].astype(np.int8),
         a_partial=A[:, 5].astype(np.int8), a_sec=A[:, 6].astype(np.int8), a_t11=A[:, 7].astype(np.int8),
         s_gid=np.array([x[0] for x in sec], np.int64), s_par=np.array([x[1] for x in sec], np.int64),
+        t_fid=np.array(tf, np.int64), t_ioff=t_ioff, t_itxt=t_itxt, t_soff=t_soff, t_stxt=t_stxt,
         c_fid=np.array(cf, np.int64), c_off=c_off, c_txt=np.frombuffer(b"".join(enc), np.uint8).copy(),
         meta=np.array(json.dumps(meta)))
 
@@ -174,6 +184,13 @@ class Flags:
         v = self.m.get((gid, par))
         if not v: return (1 if gene_pseudo else 0), False, False
         return (1 if (gene_pseudo or v[2]) else 0) | (4 if v[3] else 0), bool(v[4]), bool(v[5])
+
+
+def tx_of(d):
+    """CDS の親の行 fid → (id, CAT の source_transcript)。古い gcol（format 1）には無いので空"""
+    if "t_fid" not in d: return {}
+    io, it, so, stx = d["t_ioff"], d["t_itxt"].tobytes(), d["t_soff"], d["t_stxt"].tobytes()
+    return {f: (it[io[i]:io[i + 1]].decode(), stx[so[i]:so[i + 1]].decode()) for i, f in enumerate(d["t_fid"].tolist())}
 
 
 def cat_of(d):
