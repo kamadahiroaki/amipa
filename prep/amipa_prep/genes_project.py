@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """参照の遺伝子注釈を、ノードの共有で各ハプロタイプのパスに写す（2026-10-27）。
 
-使い方: genes_project.py <in.genes> <distill_dir> <out.genes> [--min-frac 0.3] [--gap 0.5]
+使い方: genes_project.py <in.genes> <distill_dir> <out.genes> [--min-frac 0.3] [--gap 0.5] [--into-annotated]
+  --into-annotated（11-20。cli の --gene-sets annot,proj）: 注釈のあるパス（参照の sample 以外）にも写す。写しは gene.gset = 2 で、
+    viewer の Genes の Projection／Both でだけ出る（既定の組 Annotation には入らない）。genevar_build.py はこの写しで、株の注釈と参照の写しを比べる
 
 - 注釈のあるパス（参照）のトークン位置を各ノードに付け（refpos[dense] = 参照の何番目のトークンか、最初の出現）、
   注釈の無いパスのトークンを参照の位置に引き直す。遺伝子 [s0, e0) は、その位置が範囲に入るトークンの連なりとして各パスに現れる。
@@ -19,6 +21,7 @@ from pathnames import resolve_ref_distill, sample_of
 ap = argparse.ArgumentParser()
 ap.add_argument("genes"); ap.add_argument("distill"); ap.add_argument("out")
 ap.add_argument("--min-frac", type=float, default=0.3); ap.add_argument("--gap", type=float, default=0.5)
+ap.add_argument("--into-annotated", action="store_true", help="注釈のあるパスにも参照の遺伝子を写す（--gene-sets annot,proj。gene.gset = 2。viewer で注釈と写しを比べる・genevar_build.py の物差し A）")
 ap.add_argument("--ref-key", default="", help="写す元の参照の sample（既定は pathnames.resolve_ref の規則）。.genes に path_gff があるときだけ使う")
 a = ap.parse_args()
 T0 = time.time()
@@ -38,6 +41,8 @@ shutil.copyfile(a.genes, a.out)
 con = sqlite3.connect(a.out); cur = con.cursor()
 cols = [r[1] for r in cur.execute("PRAGMA table_info(gene)")]
 if "proj" not in cols: cur.execute("ALTER TABLE gene ADD COLUMN proj INTEGER"); cur.execute("ALTER TABLE gene ADD COLUMN frac REAL")
+# 11-20: gset … 0 = 元の注釈、1 = 注釈の無いパスへの写し（既定の遺伝子の組に入る）、2 = 注釈のあるパスへの写し（--into-annotated。写しの組だけ）
+if "gset" not in cols: cur.execute("ALTER TABLE gene ADD COLUMN gset INTEGER")
 ref_pids = sorted(r[0] for r in cur.execute("SELECT DISTINCT pid FROM gene"))
 # 11-18: 注釈のあるパス（genes_build.py の path_gff）には写さない。写す元は参照の sample のパス（参照に注釈が無ければ注釈のある全パス）。
 #   以前は遺伝子の無いパス全部へ、遺伝子のある全パスから写していた（全株に注釈があると、遺伝子の無い小さなコンティグに株の数だけ重なった写しが付く）
@@ -92,7 +97,7 @@ if 0 < len(ref_pids) <= 64:
     for k_, rp in enumerate(ref_pids):
         u_ = np.unique(np.asarray(p_tok[int(p_off[rp]):int(p_off[rp + 1])]).astype(np.int64)); rmask[u_] |= np.uint64(1 << k_)
     for pi in range(len(p_names)):
-        if pi in refset or pi in annotated: continue
+        if pi in refset or (pi in annotated and not a.into_annotated): continue
         pa, pb = int(p_off[pi]), int(p_off[pi + 1])
         if pb - pa < 50: continue
         bits = int(np.bitwise_or.reduce(rmask[np.asarray(p_tok[pa:pb])]))
@@ -107,7 +112,7 @@ else:
     pr_n = np.concatenate(pr_n) if pr_n else np.zeros(0, np.int64); pr_r = np.concatenate(pr_r) if pr_r else np.zeros(0, np.int64)
     o_ = np.lexsort((pr_r, pr_n)); pr_n = pr_n[o_]; pr_r = pr_r[o_]
     for pi in range(len(p_names)):
-        if pi in refset or pi in annotated: continue
+        if pi in refset or (pi in annotated and not a.into_annotated): continue
         pa, pb = int(p_off[pi]), int(p_off[pi + 1])
         if pb - pa < 50 or pr_n.size == 0: continue
         u_ = np.unique(np.asarray(p_tok[pa:pb]).astype(np.int64)); lo_ = np.searchsorted(pr_n, u_, "left"); hi_ = np.searchsorted(pr_n, u_, "right"); m_ = hi_ > lo_
@@ -157,7 +162,7 @@ for k_ref, rp in enumerate(ref_pids):
                 rseq = r[ii]; same = (np.sign(np.diff(rseq)).sum() >= 0) if ii.size >= 2 else (oo[ii[0]] == rori[r[ii[0]]])
                 strand = g[4] if same else ('-' if g[4] == '+' else '+' if g[4] == '-' else g[4])
                 ngid = next_gid; next_gid += 1; nproj += 1
-                out_g.append((ngid, pi, g[2], g[3], strand, g[5], g[6], g[7], g[8], g[9], None, g[0], round(fr, 3)))
+                out_g.append((ngid, pi, g[2], g[3], strand, g[5], g[6], g[7], g[8], g[9], None, g[0], round(fr, 3), 2 if pi in annotated else 1))
                 # 境界のノードが参照と同じなら参照のオフセット（格納向き）、違えばノード全体（ウォークの向きで先頭／末尾 → 格納向きに直す）
                 def full0(k): L_ = int(bp_of[t[k]]); return 0 if oo[k] else max(0, L_ - 1)
                 def full1(k): L_ = int(bp_of[t[k]]); return max(0, L_ - 1) if oo[k] else 0
@@ -234,7 +239,8 @@ for k_ref, rp in enumerate(ref_pids):
                     out_ft.append((nfid, k0_, k1_ + 1, fo0, fo1))
     log(f"参照 {p_names[rp]}: 写し {nproj:,}（累計）")
 
-cur.executemany("INSERT INTO gene(gid, pid, start, end, strand, type, name, locus, product, pseudo, fid, proj, frac) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", out_g)
+cur.executemany("INSERT INTO gene(gid, pid, start, end, strand, type, name, locus, product, pseudo, fid, proj, frac, gset) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", out_g)
+cur.execute("UPDATE gene SET gset = 0 WHERE gset IS NULL")
 cur.executemany("INSERT INTO gene_tok VALUES (?,?,?,?,?)", out_gt)
 cur.executemany("INSERT INTO feature(fid, pid, type, parent, phase, strand, start, end, gid) VALUES (?,?,?,?,?,?,?,?,?)", out_f)
 cur.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", out_ft)
@@ -242,6 +248,7 @@ cur.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", out_ft)
 cur.execute("DROP TABLE IF EXISTS gene_qc"); cur.execute("CREATE TABLE gene_qc(gid INTEGER PRIMARY KEY, unanch INT)")
 cur.executemany("INSERT INTO gene_qc VALUES (?,?)", sorted(unanch.items()))
 cur.execute("INSERT OR REPLACE INTO meta VALUES ('projected', ?)", (f"{nproj} genes from pids {ref_pids}, min_frac {a.min_frac}, {time.strftime('%Y-%m-%d %H:%M')}",))
+cur.execute("INSERT OR REPLACE INTO meta VALUES ('gene_sets', ?)", ("annot,proj" if a.into_annotated else "annot",))
 con.commit(); con.execute("VACUUM"); con.close()
 log(f"端を参照に無いノードまで広げた: 遺伝子の端 {next_ext[0]:,}、子の端 {next_ext[1]:,}")
 log(f"写した遺伝子 {nproj:,}（2 コピー以上の遺伝子×パス {ncopy2:,}）子 {len(out_f):,} → {a.out} ({os.path.getsize(a.out)/1e6:.0f} MB)")

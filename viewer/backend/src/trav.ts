@@ -656,8 +656,8 @@ function genesDbOf(t: Trav): Database.Database | null {
   return t.genesDb
 }
 const GENES_MAX = Number(process.env.AMIPA_TRAV_GENES_MAX) || 30_000
-export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, withNodes = false): any {
-  { const gx = t.tx && t.xt ? openGeneX(t.file, genesPathOf(t)) : null; if (gx) return travGenesX(t, gx, x0, x1, minAnchors, withNodes) }
+export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, withNodes = false, gset = 'annot'): any {
+  { const gx = t.tx && t.xt ? openGeneX(t.file, genesPathOf(t)) : null; if (gx) return travGenesX(t, gx, x0, x1, minAnchors, withNodes, gset) }
   const gdb = genesDbOf(t); if (!gdb) return { error: 'この DB には .genes サイドカーが無い', genes: [] }
   if (!ensureCols(t)) return { error: 'distill か x_of_dense が無い', genes: [] }
   const X = t.xOfDense!, K = t.kindOfDense!, dist = t.dist!
@@ -665,7 +665,9 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   const rows = t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ? AND nanch >= ? ORDER BY hid, pid, i0').all(x1, x0, effFloor(minAnchors, x0, x1)) as TravRow[]
   const gcols = new Set((gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).map(c => c.name)); const hasProj = gcols.has('proj')   // 参照の注釈を写した遺伝子（genes_project.py）: proj＝元の gid、frac＝一致率
   // 11-18: orth ＝ ハプロタイプ別の注釈（HPRC の CAT など）の遺伝子が対応する参照の遺伝子の gid（genes_build.py）。写しでなく株自身の注釈だが、株の間で束ねるときは proj と同じに使う
-  const q = gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0${hasProj ? ', g.proj, g.frac' : ''}${gcols.has('orth') ? ', g.orth' : ''} FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ?`)
+  const q = gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0${hasProj ? ', g.proj, g.frac' : ''}${gcols.has('orth') ? ', g.orth' : ''}${gcols.has('gset') ? ', g.gset' : ''} FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ?`)
+  // 11-20: 遺伝子の組（genex の無い経路）。gset 2 ＝ 注釈のある株への写し（Projection の組だけ）。それ以外は gsOf の既定（写し 3・注釈 orth あり 1・他 3）
+  const GS = gsetMask(gset); const gsRow = (g: any) => g.gset === 2 ? 2 : gsOf({ proj: g.proj, orth: g.orth })
   const idmapG = withNodes ? idOf(t) : null
   const out: any[] = []; let n = 0; const T0 = Date.now()
   // まず件数だけ数え、多すぎる範囲（全景など）はトークンを読まずに断る
@@ -704,7 +706,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
       }
       if (gx1 < x0 || gx0 > x1) continue
       // 子（エキソン・CDS・UTR）: 遺伝子のトークン範囲の中の位置を座標に比例で写す（転写産物が複数なら種類ごとに併合）。遺伝子が多い範囲（5,000 超）では省く
-      let ch: [string, number, number][] | undefined; let nodesOut: any
+      let ch: [string, number, number][] | undefined; let nodesOut: any; let vx: number[][] | undefined
       if (rows.length <= 400 && n <= 20000) {
         const L = Math.max(1, g.e0 - g.s0); const span2 = gx1 - gx0; const rev = r.dir < 0
         // 子の位置は、遺伝子のトークンを読んで各トークンの錨の座標（錨でなければ直前の錨、前に無ければ次の錨）で引く（10-27: トークン数の比例だと、
@@ -728,25 +730,43 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
           const exon = chs.filter(c => !/cds/i.test(c.type) && !/utr/i.test(c.type)).map(c => names.slice(Math.max(ta, c.s0) - ta, Math.min(ta + toks.length, c.e0) - ta))
           nodesOut = { names, cds, exon, t0: ta, t1: Math.min(tb, ta + 6000) }
         }
+        // 11-20: 配列の違いの事象 → 座標（トークン → x。子と同じ toX）。[種類, x, 参照のアミノ酸位置, ref, alt, 印]
+        const ev = decodeVev(g.vev); if (ev) { vx = []; for (let i = 0; i + 5 < ev.length && vx.length < VEV_MAX; i += 6) { const tk = ev[i + 4]; if (tk < g.s0 - 2 || tk > g.e0 + 2) continue; vx.push([ev[i], Math.round(toX(tk)), ev[i + 1], ev[i + 2], ev[i + 3], ev[i + 5]]) } }
         if (per.size) { ch = []; for (const [kind, iv] of per) { iv.sort((u, v) => u[0] - v[0]); let cur: [number, number] | null = null; for (const [lo, hi] of iv) { if (cur && lo <= cur[1] + 1) cur[1] = Math.max(cur[1], hi); else { if (cur) ch.push([kind, cur[0], cur[1]]); cur = [lo, hi] } } if (cur) ch.push([kind, cur[0], cur[1]]) } }
       }
-      out.push({ proj: g.proj ?? null, orth: g.orth ?? null, frac: g.frac ?? 1, gid: g.gid, pid: g.pid, hid: r.hid, tr: r.id, x0: gx0, x1: gx1, s0: g.s0, e0: g.e0, start: g.start, end: g.end, strand: g.strand, fwd: ((g.strand === '-' ? -1 : 1) * (r.dir >= 0 ? 1 : -1)) > 0, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, anchored: A[1] >= 0 || B[1] >= 0, og: -1, ch, nodes: nodesOut })
+      out.push({ proj: g.proj ?? null, orth: g.orth ?? null, frac: g.frac ?? 1, gid: g.gid, pid: g.pid, hid: r.hid, tr: r.id, x0: gx0, x1: gx1, s0: g.s0, e0: g.e0, start: g.start, end: g.end, strand: g.strand, fwd: ((g.strand === '-' ? -1 : 1) * (r.dir >= 0 ? 1 : -1)) > 0, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, anchored: A[1] >= 0 || B[1] >= 0, og: -1, ch, nodes: nodesOut, gs: gsRow(g) })
       geneAnch.push(acc)
     }
   }
   const T1 = Date.now()
+  { const keep = out.map((g, i) => GS.keep(g) ? i : -1).filter(i => i >= 0); const pi = keep.filter(i => GS.primary(out[i]))
+    if (keep.length !== out.length || pi.length !== keep.length) { const res = genesGroups(pi.map(i => out[i]), pi.map(i => geneAnch[i]), rows, hasProj, x0, x1, T0, T1); return { ...res, n: keep.length, genes: keep.map(i => out[i]) } } }
   return genesGroups(out, geneAnch, rows, hasProj, x0, x1, T0, T1)
 }
 
 // 11-12: 索引 <db>.genex とタイル <db>.xtiles から（.genes・distill・全ゲノムの配列を読まない）。遺伝子の座標は前計算（gene_x: 両端 1,500 トークンの錨）、
 //   オルソログ群の材料（遺伝子の錨）・子の座標・ノード名は窓のタイルのトークンから。窓の外のトークンは無いので、子の座標はそこだけ比例で補う
 const LOF_ST = ['ok', 'fs', 'trunc', 'nostart', 'nocds', 'partial', 'refdiff']   // genex_build.py と同じ並び（11-17 に partial・refdiff を後ろへ足した）
-function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: number, x1: number, minAnchors: number, withNodes: boolean): any {
+// 11-20: 遺伝子の組（genex の gs のビット。1 = Annotation の組、2 = Projection の組）。gs の無い古い genex は 写し 3・注釈 orth あり 1・それ以外 3
+export const gsOf = (g: any): number => g.gs != null ? g.gs : (g.proj != null || g.orth == null ? 3 : 1)
+export function gsetMask(gset: string): { keep: (g: any) => boolean; primary: (g: any) => boolean } {
+  if (gset === 'proj') return { keep: g => (gsOf(g) & 2) !== 0, primary: g => (gsOf(g) & 2) !== 0 }
+  if (gset === 'both') return { keep: g => true, primary: g => (gsOf(g) & 1) !== 0 }
+  if (gset === 'gff') return { keep: g => (gsOf(g) & 1) !== 0 && g.proj == null, primary: g => true }
+  return { keep: g => (gsOf(g) & 1) !== 0, primary: g => true }
+}
+// 11-20: 配列の違いの効果（genevar_build.py → genex の va・vb・vcnt・vcat・vev）。種類の並びは genevar_build.py の EV と同じ
+const VEV_TY = ['syn', 'mis', 'stop_gained', 'stop_lost', 'start_lost', 'ins', 'del', 'fs']
+const VA_ST = ['', 'ok', 'lof', 'partial', 'refdiff', 'unaligned']
+const VB_ST = ['', 'ok', 'exondiff', 'trunc', 'nostart', 'nostop', 'nomult3', '', 'partial']
+const VEV_MAX = 400   // 1 遺伝子で返す事象の上限（多いものは位置の順に先頭から）
+function decodeVev(blob: Buffer | null): Int32Array | null { if (!blob) return null; const u = zlib.inflateSync(blob); return new Int32Array(u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength)) }
+function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: number, x1: number, minAnchors: number, withNodes: boolean, gset = 'annot'): any {
   x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1))
   const est = genexCount(G, x0, x1, GENES_MAX); if (est > GENES_MAX) return { tooMany: true, n: est, max: GENES_MAX, genes: [] }   // 通過を読む前に断る
   const src = windowSource(t, x0, x1, minAnchors); if ('error' in src) return { error: src.error, genes: [] }
-  const rows = src.rows; const T0 = Date.now()
-  const byPid = new Map<number, any[]>(); for (const g of genexRows(G, x0, x1)) { const a = byPid.get(g.pid); if (a) a.push(g); else byPid.set(g.pid, [g]) }
+  const rows = src.rows; const T0 = Date.now(); const GS = gsetMask(gset)
+  const byPid = new Map<number, any[]>(); for (const g of genexRows(G, x0, x1)) { if (!GS.keep(g)) continue; const a = byPid.get(g.pid); if (a) a.push(g); else byPid.set(g.pid, [g]) }
   for (const a of byPid.values()) a.sort((p, q) => p.s0 - q.s0)
   const idf = idOf(t); const xt = t.xt!; const tA = x0 >> xt.S; let tiles: ReturnType<typeof readTiles> | null = null
   const out: any[] = []; const geneAnch: number[][] = []; let n = 0
@@ -766,7 +786,7 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
       let gx0 = g.x0, gx1 = g.x1
       if (g.s0 < r.i0 || g.e0 > r.i1 + 1) { if (hi >= 0) { gx0 = lo; gx1 = hi } else { gx0 = Math.max(g.x0, r.x0); gx1 = Math.min(g.x1, r.x1); if (gx1 < gx0) { gx0 = r.x0; gx1 = r.x1 } } }
       if (gx1 < x0 || gx0 > x1) continue
-      let ch: [string, number, number][] | undefined; let nodesOut: any
+      let ch: [string, number, number][] | undefined; let nodesOut: any; let vx: number[][] | undefined
       if (rows.length <= 400 && n <= 20000) {
         const L = Math.max(1, g.e0 - g.s0); const span2 = gx1 - gx0; const rev = r.dir < 0
         const propX = (tk: number) => { const f = Math.max(0, Math.min(1, (tk - g.s0) / L)); return rev ? gx1 - f * span2 : gx0 + f * span2 }
@@ -790,15 +810,24 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
           const exon = chs.filter(c => !/cds/i.test(c.type) && !/utr/i.test(c.type)).map(c => names.slice(Math.max(ta, c.s0) - ta, Math.min(tc, c.e0) - ta))
           nodesOut = { names, cds, exon, t0: ta, t1: tc }
         }
+        // 11-20: 配列の違いの事象 → 座標（トークン → x。子と同じ toX）。[種類, x, 参照のアミノ酸位置, ref, alt, 印]
+        const ev = decodeVev(g.vev); if (ev) { vx = []; for (let i = 0; i + 5 < ev.length && vx.length < VEV_MAX; i += 6) { const tk = ev[i + 4]; if (tk < g.s0 - 2 || tk > g.e0 + 2) continue; vx.push([ev[i], Math.round(toX(tk)), ev[i + 1], ev[i + 2], ev[i + 3], ev[i + 5]]) } }
         if (per.size) { ch = []; for (const [kind, iv] of per) { iv.sort((u, v) => u[0] - v[0]); let cur: [number, number] | null = null; for (const [lo, hi] of iv) { if (cur && lo <= cur[1] + 1) cur[1] = Math.max(cur[1], hi); else { if (cur) ch.push([kind, cur[0], cur[1]]); cur = [lo, hi] } } if (cur) ch.push([kind, cur[0], cur[1]]) } }
       }
       // 機能喪失の目安（前計算、genelof_build.py）。/genelof と同じ形 { st, aa, ref, src }
       const lof = g.lof_st != null ? { st: LOF_ST[g.lof_st] ?? 'ok', aa: g.lof_aa ?? undefined, ref: g.lof_ref ?? null, src: g.proj ?? g.orth ?? null } : undefined
-      out.push({ proj: g.proj ?? null, orth: g.orth ?? null, frac: g.frac ?? 1, gid: g.gid, pid: g.pid, hid: r.hid, tr: r.id, x0: gx0, x1: gx1, s0: g.s0, e0: g.e0, start: g.start, end: g.end, strand: g.strand, fwd: ((g.strand === '-' ? -1 : 1) * (r.dir >= 0 ? 1 : -1)) > 0, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, anchored: !!g.anchored, og: -1, ch, nodes: nodesOut, lof })
+      // 11-20: A（参照の転写産物に対する配列の違い）と B（株自身の注釈の妥当性）。注釈の遺伝子の A・事象は対の写しのもの（genex_build.py が詰めた）
+      const vfx = (g.va != null || g.vb != null) ? { a: VA_ST[(g.va ?? 0) & 15] || '', aty: g.va != null && g.va >> 4 ? VEV_TY[g.va >> 4] : null, aaa: g.va_aa ?? 0, b: VB_ST[g.vb ?? 0] || '', baa: g.vb_aa ?? 0, ref: g.v_ref ?? 0,
+        cnt: g.vcnt ? String(g.vcnt).split(',').map(Number) : null, cat: g.vcat || null, pair: g.pair ?? null, ev: vx } : undefined
+      out.push({ proj: g.proj ?? null, orth: g.orth ?? null, frac: g.frac ?? 1, gid: g.gid, pid: g.pid, hid: r.hid, tr: r.id, x0: gx0, x1: gx1, s0: g.s0, e0: g.e0, start: g.start, end: g.end, strand: g.strand, fwd: ((g.strand === '-' ? -1 : 1) * (r.dir >= 0 ? 1 : -1)) > 0, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, anchored: !!g.anchored, og: -1, ch, nodes: nodesOut, lof, gs: gsOf(g), vfx })
       geneAnch.push(acc)
     }
   }
-  return genesGroups(out, geneAnch, rows, G.hasProj, x0, x1, T0, Date.now())
+  // 11-20: 群・有無は主の組だけで数える（Both で同じ株の注釈と写しを二重に数えない）。主の組でない遺伝子は群を持たない（og = -1）
+  const pi = out.map((g, i) => GS.primary(g) ? i : -1).filter(i => i >= 0)
+  if (pi.length === out.length) return { ...genesGroups(out, geneAnch, rows, G.hasProj, x0, x1, T0, Date.now()), gsets: G.gsets }
+  const res = genesGroups(pi.map(i => out[i]), pi.map(i => geneAnch[i]), rows, G.hasProj, x0, x1, T0, Date.now())
+  return { ...res, n: out.length, genes: out, gsets: G.gsets }
 }
 // 窓の遺伝子（通過ごとに集めたもの）から、オルソログ群・有無とコピー数・旁系を作って返す（11-12: 従来の経路とタイルの経路で共有するため切り出した）
 function genesGroups(out: any[], geneAnch: number[][], rows: TravRow[], hasProj: boolean, x0: number, x1: number, T0: number, T1: number): any {
@@ -915,7 +944,7 @@ export function travFindGene(t: Trav, q: string, limit = 60): any {
       .raw().all(qq + '%', qq + '%', '%' + qq + '%', qq + '%', limit) as [number][]
     const one = gdb.prepare('SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.gid = ?')
     const hasOrth = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'orth')
-    const copies = hasProj ? gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE ${hasOrth ? 'g.gid IN (SELECT gid FROM gene WHERE proj = ? UNION SELECT gid FROM gene WHERE orth = ?)' : 'g.proj = ?'} ORDER BY g.pid`) : null
+    const copies = hasProj ? gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE ${hasOrth ? 'g.gid IN (SELECT gid FROM gene WHERE proj = ? UNION SELECT gid FROM gene WHERE orth = ?)' : 'g.proj = ?'}${(gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'gset') ? ' AND coalesce(g.gset, 0) != 2' : ''} ORDER BY g.pid`) : null   /* 11-20: 注釈のあるパスへの写し（gset 2）は数えない */
     const rows2: any[] = []
     for (const [gid] of canon) { if (rows2.length >= limit) break; const r = one.get(gid); if (r) rows2.push(r); if (copies) for (const c of (hasOrth ? copies.all(gid, gid) : copies.all(gid)) as any[]) { if (rows2.length >= limit) break; rows2.push(c) } }
     const hits = rows2.map(g => ({ gid: g.gid, pid: g.pid, hid: hidOf.get(g.pid), hap: t.haps[hidOf.get(g.pid) ?? 0], path: t.paths[g.pid].path, start: g.start, end: g.end, strand: g.strand, type: g.type, name: g.name, locus: g.locus, product: g.product, pseudo: !!g.pseudo, x0: g.x0, x1: g.x1 }))
@@ -963,7 +992,7 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
     const varFlag = new Uint8Array(gs.length)
     if (hasProj) {
       const cnt = new Map<number, Map<number, number>>(); const part = new Set<number>()
-      for (const r of gdb.prepare(`SELECT ${SRC} AS proj, pid, coalesce(frac, 1.0) AS frac FROM gene WHERE ${SRC} IS NOT NULL`).iterate() as Iterable<{ proj: number; pid: number; frac: number }>) {
+      for (const r of gdb.prepare(`SELECT ${SRC} AS proj, pid, coalesce(frac, 1.0) AS frac FROM gene WHERE ${SRC} IS NOT NULL${gc.has('gset') ? ' AND coalesce(gset, 0) != 2' : ''}`).iterate() as Iterable<{ proj: number; pid: number; frac: number }>) {
         const h = t.paths[r.pid]?.hid; if (h == null) continue; let m = cnt.get(r.proj); if (!m) { m = new Map(); cnt.set(r.proj, m) } m.set(h, (m.get(h) || 0) + 1); if (r.frac < 0.8) part.add(r.proj) }
       // 座標 x を覆うハプロタイプ（11-03）: 以前は遺伝子ごとに SELECT DISTINCT hid FROM trav WHERE x0 <= x AND x1 >= x を投げ、索引が x0 側しか絞れず
       //   1 回に最大 23 万行をなめた（全ゲノム 6.3 万遺伝子で 360 秒）。ハプロタイプごとに x0 順の区間と x1 の累積最大を持ち、二分探索で引く（結果は同じ）

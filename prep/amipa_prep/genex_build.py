@@ -10,6 +10,10 @@
 g_b(bin, x0, gid, ...) WITHOUT ROWID … 遺伝子（写しを含む全行）。x0, x1 は gene_x（両端 1,500 トークンの錨の座標）。錨の無い遺伝子は
   属する通過（同じパスでトークンが最も重なる通過）の中の位置から補間し、anchored = 0。ch … 子の行を詰めた zlib（int32 × 10 列:
   種類（0 CDS・1 exon・2 UTR）, phase（無ければ -1）, 鎖（1 + / -1 − / 0）, parent（無ければ -1）, start, end, s0, e0, so, eo）
+11-20: gs … 遺伝子の組のビット（1 = Annotation の組: 元の注釈と、注釈の無いパスへの写し、2 = Projection の組: 参照の元の注釈と全部の写し）。
+  gene.gset（genes_project.py）から: 0 → 1（参照の sample のパスなら 3）、1 → 3、2 → 2。gset 列の無い古い .genes は 写し 3・注釈 orth あり 1・それ以外 3
+  配列の違いの効果（genevar_build.py、--vfx）: pair（対の遺伝子）, va（A の状態 | 機能喪失の種類 << 4。genevar の a_st・a_ty）, va_aa, vb（B の状態）, vb_aa, v_ref（参照のアミノ酸数）,
+    vcnt（8 種類の数を , で）, vcat（CAT の属性）, vev（事象の zlib: int32 × 6 列 ty, pos, ref, alt, tok, fl。注釈の遺伝子は対の写しの事象）
 """
 import json, os, sqlite3, sys, time, zlib
 from collections import defaultdict
@@ -17,6 +21,7 @@ import numpy as np
 
 import argparse
 ap = argparse.ArgumentParser(); ap.add_argument("genes"); ap.add_argument("trav"); ap.add_argument("out"); ap.add_argument("--lof", nargs="*", default=[])
+ap.add_argument("--vfx", nargs="*", default=[], help="genevar_build.py の npz（配列の違いの効果。分割したときは全部）")
 A_ = ap.parse_args(); genes, trav, out = A_.genes, A_.trav, A_.out
 t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
@@ -38,7 +43,9 @@ def bin_of(x0, x1):
     return offsets[-1]
 
 g = sqlite3.connect(f"file:{genes}?mode=ro", uri=True)
-_gcols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}; has_proj = "proj" in _gcols; has_orth = "orth" in _gcols
+_gcols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}; has_proj = "proj" in _gcols; has_orth = "orth" in _gcols; has_gset = "gset" in _gcols
+_gmeta = dict(g.execute("SELECT key, value FROM meta")); REFS = (_gmeta.get("ref") or "").lower()
+ref_pids = {r[0] for r in tr.execute("SELECT pid, path FROM paths") if REFS and (r[1].split("#")[0].lower() == REFS or r[1].split(".")[0].lower() == REFS)}
 # 子（全ゲノムで約 4,900 万行）: Python の組で持つとメモリが足りないので、SQL で整数に直して numpy に溜め、gid・s0 の順に並べる
 cq = ("SELECT f.gid, CASE WHEN f.type IN ('CDS','cds') THEN 0 WHEN f.type = 'exon' THEN 1 ELSE 2 END, "
       "CASE WHEN f.phase GLOB '[0-9]*' THEN CAST(f.phase AS INT) ELSE -1 END, CASE f.strand WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END, "
@@ -93,12 +100,13 @@ def lof_raw(gid, proj):
     st = 3 if not start_ else 2 if aa_ < 0.9 * exp else 0
     return (st, aa_, None, None)
 LOF = {}
+set2 = {r[0] for r in g.execute("SELECT gid FROM gene WHERE gset = 2")} if has_gset else set()
 if A_.lof:
     byproj = defaultdict(list)
     for gid_ in summ:
         pj = proj_all.get(gid_); r_ = lof_raw(gid_, pj); LOF[gid_] = r_
         if pj is None: pj = orth_all.get(gid_)
-        if pj is not None: byproj[pj].append(gid_)
+        if pj is not None: byproj[(pj, gid_ in set2)].append(gid_)   # 11-20: 注釈のあるパスへの写し（gset 2）は別に数える（同じ株を 2 回数えない）
     nref = 0
     for pj, gs_ in byproj.items():
         judg = [x for x in gs_ if LOF[x][0] in (0, 1, 2, 3)]
@@ -111,6 +119,30 @@ if A_.lof:
                 for x in judg:
                     if LOF[x][3] == sig: LOF[x] = (6,) + LOF[x][1:]; nref += 1
     log(f"状態 { {LOF_ST[k]: v for k, v in sorted(__import__('collections').Counter(v[0] for v in LOF.values()).items())} }（refdiff {nref:,}）")
+# 配列の違いの効果（genevar_build.py）
+VFX = {}; VEV = {}
+for f in A_.vfx:
+    z = dict(np.load(f, allow_pickle=True))   # ★npz は z[key] のたびに展開し直すので、先に全部読む
+    cnts = [",".join(map(str, r)) for r in z["cnt"].tolist()]
+    for gid_, pr_, as_, at_, aa_, bs_, ba_, rf_, cn_, ct_ in zip(z["gid"].tolist(), z["pair"].tolist(), z["a_st"].tolist(), z["a_ty"].tolist(), z["a_aa"].tolist(), z["b_st"].tolist(), z["b_aa"].tolist(), z["ref_aa"].tolist(), cnts, z["cat"].tolist()):
+        VFX[gid_] = (pr_, as_, at_, aa_, bs_, ba_, rf_, cn_, str(ct_))
+    eg = z["ev_gid"]
+    if len(eg):
+        o_ = np.argsort(eg, kind="stable"); M_ = np.stack([z["ev_ty"], z["ev_pos"], z["ev_ref"], z["ev_alt"], z["ev_tok"], z["ev_fl"]], 1).astype(np.int32)[o_]; eg = eg[o_]
+        st_ = np.flatnonzero(np.r_[True, eg[1:] != eg[:-1]]); en_ = np.r_[st_[1:], len(eg)]
+        for s_, e_ in zip(st_, en_): VEV[int(eg[s_])] = zlib.compress(np.ascontiguousarray(M_[s_:e_]).tobytes(), 6)
+if A_.vfx: log(f"配列の違いの効果 {len(VFX):,}（事象のある遺伝子 {len(VEV):,}）")
+def vfx_of(gid):
+    v = VFX.get(gid)
+    if v is None: return (None,) * 9
+    pr, ast, aty, aaa, bst, baa, ref, cnt, cat = v
+    q = VFX.get(pr) if pr >= 0 else None
+    # 注釈の遺伝子（B を持つ）は対の写しの A と事象を、写しは対の注釈の B を出す
+    if q is not None and ast == 0: ast, aty, aaa, cnt = q[1], q[2], q[3], q[7]; ev = VEV.get(pr)
+    else: ev = VEV.get(gid)
+    if q is not None and bst == 0: bst, baa, cat = q[4], q[5], q[8]
+    if ast == 0 and bst == 0: return (pr if pr >= 0 else None,) + (None,) * 8
+    return (pr if pr >= 0 else None, ast | (max(0, aty) << 4), aaa, bst, baa, ref, cnt, cat or None, ev)
 def lof_of(gid, proj):
     if not A_.lof: return (None, None, None)
     r_ = LOF.get(gid)
@@ -118,8 +150,13 @@ def lof_of(gid, proj):
     return r_[:3]
 
 out_rows = []; ninterp = 0
-q = f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, {'g.proj, g.frac' if has_proj else 'NULL, 1.0'}, {'g.orth' if has_orth else 'NULL'}, k.s0, k.e0, x.x0, x.x1 FROM gene g JOIN gene_tok k ON k.gid = g.gid JOIN gene_x x ON x.gid = g.gid"
-for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, orth, s0, e0, x0, x1 in g.execute(q):
+q = f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, {'g.proj, g.frac' if has_proj else 'NULL, 1.0'}, {'g.orth' if has_orth else 'NULL'}, {'coalesce(g.gset, 0)' if has_gset else '-1'}, k.s0, k.e0, x.x0, x.x1 FROM gene g JOIN gene_tok k ON k.gid = g.gid JOIN gene_x x ON x.gid = g.gid"
+def gs_of(pid, proj, orth, gset):
+    if gset == 2: return 2
+    if gset == 1: return 3
+    if gset == 0: return 3 if (pid in ref_pids or not ref_pids) and orth is None else 1
+    return 3 if proj is not None or orth is None else 1   # gset 列の無い古い .genes
+for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, orth, gset, s0, e0, x0, x1 in g.execute(q):
     anchored = 1
     if x0 is None or x0 < 0 or x1 < 0:
         best = None; bo = 0
@@ -133,17 +170,18 @@ for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, ort
         x0 = int(np.floor(rx0 + u0 * span + 0.5)); x1 = int(np.floor(rx0 + u1 * span + 0.5)); anchored = 0; ninterp += 1
     c = children(gid)
     blob = zlib.compress(np.ascontiguousarray(c).tobytes(), 6) if c is not None else None
-    out_rows.append((bin_of(min(x0, x1), max(x0, x1)), min(x0, x1), gid, max(x0, x1), pid, hid_of.get(pid, -1), s0, e0, st, en, strand, typ, name, locus, product, pseudo, proj, frac, anchored, blob, *lof_of(gid, proj), orth))
+    out_rows.append((bin_of(min(x0, x1), max(x0, x1)), min(x0, x1), gid, max(x0, x1), pid, hid_of.get(pid, -1), s0, e0, st, en, strand, typ, name, locus, product, pseudo, proj, frac, anchored, blob, *lof_of(gid, proj), orth, gs_of(pid, proj, orth, gset), *vfx_of(gid)))
 log(f"遺伝子 {len(out_rows):,}（錨が無く補間 {ninterp:,}）")
 out_rows.sort(key=lambda r: (r[0], r[1], r[2]))
 if os.path.exists(out): os.remove(out)
 o = sqlite3.connect(out); o.execute("PRAGMA journal_mode=OFF"); o.execute("PRAGMA synchronous=OFF")
-o.execute("CREATE TABLE g_b(bin INT, x0 INT, gid INT, x1 INT, pid INT, hid INT, s0 INT, e0 INT, start INT, end INT, strand TEXT, type TEXT, name TEXT, locus TEXT, product TEXT, pseudo INT, proj INT, frac REAL, anchored INT, ch BLOB, lof_st INT, lof_aa INT, lof_ref INT, orth INT, PRIMARY KEY(bin, x0, gid)) WITHOUT ROWID")
-o.executemany(f"INSERT INTO g_b VALUES ({','.join('?' * 24)})", out_rows)
+o.execute("CREATE TABLE g_b(bin INT, x0 INT, gid INT, x1 INT, pid INT, hid INT, s0 INT, e0 INT, start INT, end INT, strand TEXT, type TEXT, name TEXT, locus TEXT, product TEXT, pseudo INT, proj INT, frac REAL, anchored INT, ch BLOB, lof_st INT, lof_aa INT, lof_ref INT, orth INT, "
+          "gs INT, pair INT, va INT, va_aa INT, vb INT, vb_aa INT, v_ref INT, vcnt TEXT, vcat TEXT, vev BLOB, PRIMARY KEY(bin, x0, gid)) WITHOUT ROWID")
+o.executemany(f"INSERT INTO g_b VALUES ({','.join('?' * 34)})", out_rows)
 o.execute("CREATE INDEX g_bx ON g_b(bin, x0, x1)")   # 件数（多すぎるかの判定）を子の塊を読まずに数える
 st_ = os.stat(genes); st2 = os.stat(trav)
 o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
 o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "1"), ("R", str(R)), ("shifts", json.dumps(shifts)), ("offsets", json.dumps(offsets)), ("has_proj", "1" if has_proj else "0"),
-               ("genes_size", str(st_.st_size)), ("trav_size", str(st2.st_size)), ("n_gene", str(len(out_rows))), ("has_lof", "1" if A_.lof else "0"), ("lof_states", ",".join(LOF_ST)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
+               ("genes_size", str(st_.st_size)), ("trav_size", str(st2.st_size)), ("n_gene", str(len(out_rows))), ("has_lof", "1" if A_.lof else "0"), ("has_vfx", "1" if A_.vfx else "0"), ("gene_sets", _gmeta.get("gene_sets", "annot")), ("lof_states", ",".join(LOF_ST)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
 o.commit(); o.execute("VACUUM"); o.close()
 log(f"→ {out}（{os.path.getsize(out) / 1e9:.2f} GB）")

@@ -4,7 +4,7 @@ import Database from 'better-sqlite3'
 import fs from 'fs'
 import zlib from 'zlib'
 
-export interface GeneX { db: Database.Database; shifts: number[]; offsets: number[]; hasProj: boolean; q: Database.Statement; qn: Database.Statement }
+export interface GeneX { db: Database.Database; shifts: number[]; offsets: number[]; hasProj: boolean; gsets: string; hasVfx: boolean; q: Database.Statement; qn: Database.Statement }
 const opened = new Map<string, GeneX | null>()
 export function openGeneX(travFile: string, genesFile: string | null): GeneX | null {
   if (opened.has(travFile)) return opened.get(travFile)!
@@ -16,7 +16,7 @@ export function openGeneX(travFile: string, genesFile: string | null): GeneX | n
       const m = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map(x => [x.key, x.value]))
       const okG = !genesFile || String(fs.statSync(genesFile).size) === m.genes_size, okT = String(fs.statSync(travFile).size) === m.trav_size
       if (!okG || !okT) { console.log(`[genex] ${f} は .genes／.trav と合わない（作り直しが要る）`); db.close() }
-      else r = { db, shifts: JSON.parse(m.shifts), offsets: JSON.parse(m.offsets), hasProj: m.has_proj === '1',
+      else r = { db, shifts: JSON.parse(m.shifts), offsets: JSON.parse(m.offsets), hasProj: m.has_proj === '1', gsets: m.gene_sets || 'annot', hasVfx: m.has_vfx === '1',
         q: db.prepare('SELECT * FROM g_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?'), qn: db.prepare('SELECT count(*) AS n FROM (SELECT 1 FROM g_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? LIMIT ?)') }
     } catch (e) { console.log('[genex] ' + String(e)); r = null }
   }

@@ -619,11 +619,13 @@ def build_stages(b: Bundle, a) -> dict:
             + (["--gff-skip-types", a.gff_skip_types] if getattr(a, "gff_skip_types", None) else []) \
             + ["--ref-key", ref]
         gins = ([Path(a.gff_dir)] if getattr(a, "gff_dir", None) else []) + ([Path(a.gff_index)] if getattr(a, "gff_index", None) else [])
+        # 11-20: 遺伝子の組。annot（既定）= 株の注釈、注釈の無い株には参照の写し。annot,proj = 注釈のある株にも参照を写す（viewer で注釈と写しを切り替え・比べる）
+        gene_sets = {x.strip() for x in (getattr(a, "gene_sets", None) or "annot").split(",") if x.strip()}
         st["genes"] = Stage(
             "genes",
             [["rm", "-f", str(raw)],
              [py, str(PKG / "genes_build.py"), "--distill", str(b.distill)] + gopt + ["--out", str(raw)],
-             [py, str(PKG / "genes_project.py"), str(raw), str(b.distill), str(b.genes) + ".tmp", "--ref-key", ref],
+             [py, str(PKG / "genes_project.py"), str(raw), str(b.distill), str(b.genes) + ".tmp", "--ref-key", ref] + (["--into-annotated"] if "proj" in gene_sets else []),
              # 11-04: viewer が初回に計算していた遺伝子の座標・密度の印・名前の表を前計算（genes_index.py）。.trav の座標を使うので trav を入力に
              [py, str(PKG / "genes_index.py"), str(b.genes) + ".tmp", str(b.trav), str(b.distill)],
              # 11-12: 遺伝子検索の索引（1 遺伝子 1 行の要約・検索語・写しの座標）。viewer は検索で .genes を読まない
@@ -631,12 +633,14 @@ def build_stages(b: Bundle, a) -> dict:
              # 11-12: 遺伝子レーンの索引（合意座標の階層ビンに遺伝子と子を並べる）。viewer の /genes は .genes を読まない
              # 11-12: 遺伝子の写しごとの機能喪失の目安（CDS を組み立てて翻訳）を前計算し、genex の行に入れる
              [py, str(PKG / "genelof_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genelof.npz")],
-             [py, str(PKG / "genex_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.genex) + ".tmp", "--lof", str(b.work / "genelof.npz")],
+             # 11-20: 写しごとの配列の違いの効果（参照の転写産物と整列してコドンごとに分類）と、株自身の注釈の妥当性（genevar_build.py）
+             [py, str(PKG / "genevar_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genevar.npz")],
+             [py, str(PKG / "genex_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.genex) + ".tmp", "--lof", str(b.work / "genelof.npz"), "--vfx", str(b.work / "genevar.npz")],
              ["mv", "-f", str(b.genes) + ".tmp", str(b.genes)],
              ["mv", "-f", str(b.gsearch) + ".tmp", str(b.gsearch)],
              ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)]],
             inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex], env=thread_env(1),
-            cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz"],
+            cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz"],
             note="株ごとの遺伝子（GFF → パスのトークン範囲、参照の注釈を写す）",
         )
 
@@ -1143,6 +1147,9 @@ def add_common(p, need_gfa=False):
     p.add_argument("--gff-attrs", choices=["full", "compact"], default="full",
                    help="compact: 子の行（exon・CDS など）の属性から親と同じものを落とす（HPRC の CAT で 4 分の 1。GFF の書き出しは元どおりにならない）")
     p.add_argument("--gff-skip-types", default=None, help="読まない GFF の型（カンマ区切り。例 intron,start_codon,stop_codon）")
+    p.add_argument("--gene-sets", choices=["annot", "annot,proj"], default="annot",
+                   help="遺伝子の組。annot（既定）: 株の注釈、注釈の無い株には参照の注釈を写す。annot,proj: 注釈のある株にも参照の注釈を写し、"
+                        "viewer の Genes で Annotation／Projection／Both を切り替えられる（写しとの比べで、株の注釈の妥当性も出す）")
     p.add_argument("--ann-rmsk", default=None, help="RepeatMasker の表（UCSC rmsk.txt[.gz]、--ref-key の参照の座標）。<name>.db.ann に入れる")
     p.add_argument("--ann-vcf", action="append", default=None, metavar="SAMPLE=VCF", help="サンプルの変異（参照の座標。GIAB ベンチマークなど）。複数可")
     p.add_argument("--ann-bed", action="append", default=None, metavar="SAMPLE=BED", help="サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可")

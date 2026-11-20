@@ -37,7 +37,7 @@ canon = g.execute(f"SELECT gid, pid, name, locus, type, pseudo, product, fid FRO
 log(f"参照の注釈 {len(canon):,}")
 # 写し（自分を含む）の座標。全行を 1 回順に読む
 cp = defaultdict(list)
-q = f"SELECT {('coalesce(g.proj, g.orth, g.gid)' if has_orth else 'coalesce(g.proj, g.gid)') if has_proj else 'g.gid'}, g.pid, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid"
+q = f"SELECT {('coalesce(g.proj, g.orth, g.gid)' if has_orth else 'coalesce(g.proj, g.gid)') if has_proj else 'g.gid'}, g.pid, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid{' WHERE coalesce(g.gset, 0) != 2' if 'gset' in _gcols else ''}"   # 11-20: 注釈のあるパスへの写し（gset 2）は数えない
 n_copy = 0
 for c, pid, a, b in g.execute(q):
     if a is None or a < 0: continue

@@ -63,7 +63,7 @@ log(f"座標: x0 のある遺伝子 {int((x0 >= 0).sum()):,}、xd のある参�
 # var（参照の注釈だけ）
 var = np.zeros(len(rows), np.uint8); nperhap = 1
 if has_proj:
-    pr = np.array(g.execute(f"SELECT {SRC}, pid, coalesce(frac, 1.0) FROM gene WHERE {SRC} IS NOT NULL").fetchall(), dtype=np.float64).reshape(-1, 3)
+    pr = np.array(g.execute(f"SELECT {SRC}, pid, coalesce(frac, 1.0) FROM gene WHERE {SRC} IS NOT NULL{' AND coalesce(gset, 0) != 2' if 'gset' in _cols else ''}").fetchall(), dtype=np.float64).reshape(-1, 3)   # 11-20: 注釈のあるパスへの写し（gset 2）は数えない（同じ株の注釈と二重になる）
     H = max(hid_of.values()) + 1
     if len(pr):
         ph = np.array([hid_of.get(int(q), -1) for q in pr[:, 1]], np.int64); okh = ph >= 0

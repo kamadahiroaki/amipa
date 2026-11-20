@@ -89,6 +89,8 @@ Projected genes have `gene_qc(gid, unanch)` (number of CDS ends that could not b
 
 `graph.db.genex`. Each row of `g_b` is one gene (including projections). `lof_st` is the loss-of-function indication; its values follow `meta.lof_states` (`ok,fs,trunc,nostart,nocds,partial,refdiff`; the last two were added later, so older indexes have only 0–4).
 
+Newer indexes also have these columns. `gs` holds gene-set bits (1 = Annotation, 2 = Projection). `va` is the sequence-effect call against the reference transcript (low 4 bits: 1 no loss of function, 2 loss of function, 3 not judged, 4 loss of function shared by most haplotypes, 5 not aligned; high bits: type of the loss-of-function event). `vb` is the check of the haplotype's own annotation (1 ok, 2 CDS boundaries differ from the projection, 3 internal stop, 4 no start, 5 no stop, 6 length not a multiple of 3, 8 not judged). `vcnt` counts events per type (synonymous, missense, stop gained, stop lost, start lost, insertion, deletion, frameshift). `vev` lists the events (zlib-compressed int32, 6 columns: type, reference amino-acid position, reference, alternative, token on the haplotype path, flag). `pair` links a haplotype's own gene to the projection on the same path.
+
 | Value | Name | Meaning |
 |---|---|---|
 | 0 | `ok` | Unchanged |

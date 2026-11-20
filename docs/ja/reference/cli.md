@@ -54,6 +54,7 @@
 | `--gff-index-ref NAME` | — | 索引の reference の列がこれの行だけ使う。`--gff-dir` で同じハプロタイプに複数のファイルがあるときは、ファイル名の語で選ぶ |
 | `--gff-attrs {full,compact}` | `full` | `compact`: 親のある行から親と同じ属性を落とす（DB が小さくなる。書き出す GFF は入力と同じにならない） |
 | `--gff-skip-types LIST` | — | 読まない GFF の型（カンマ区切り。例 `intron,start_codon,stop_codon`） |
+| `--gene-sets {annot,annot,proj}` | `annot` | `annot`: 株の注釈、注釈の無い株には参照の注釈を写す。`annot,proj`: 注釈のある株にも参照の注釈を写す（viewer の Genes の Source で Annotation・Projection・Both を切り替えられ、株の注釈と写しを比べられる） |
 | `--band FILE` | — | 染色体バンド（UCSC の cytoBand 形式、参照の座標） |
 | `--gene FILE` | — | 参照の遺伝子（GTF・GFF3、参照の座標。gene 行が要る） |
 | `--gene-ref-path SAMPLE` | 参照 | `--gene` を写すときにたどるパスのサンプル |
