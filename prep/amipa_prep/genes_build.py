@@ -28,6 +28,7 @@
   → 1 株の GFF は gff_header ∪ feature を lineno 順に並べれば元のとおりに戻る（backend GET /api/blocks/gff）。
 閾値: 分断・片端は 1 bp（2026-10-08 決定）。near は距離を持ち既定 1,000 bp。"""
 import sys, os, re, json, sqlite3, glob, collections, time, argparse
+from urllib.parse import unquote
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pathnames import acc_seqid   # 11-17: パス名の解釈は pathnames に 1 つ（`GRCh38#chr20`・`GCF#1#NZ_…`・4 項目の `HG00438#2#MT#0`・`GRCh38.chr1`・部分範囲 [a-b]）
@@ -104,7 +105,11 @@ def _attrs(raw):
     """第 9 列 → 属性の辞書。GFF3（key=value;）はそのまま、GTF（key "value";）は ID/Parent/Name を補う（11-17）"""
     if '"' in raw and "=" not in raw.split('"', 1)[0]:
         a = dict(_GTF_ATTR.findall(raw)); return a, True
-    return dict(kv.split("=", 1) for kv in raw.split(";") if "=" in kv), False
+    d = dict(kv.split("=", 1) for kv in raw.split(";") if "=" in kv)
+    # 11-20: GFF3 の値は %XX で符号化される（EVM の Name=EVM%20prediction%20…）。画面に出す値は戻す。ID・Parent は照合に使うので符号のまま（両方同じ書き方なので合う）
+    for k, v in d.items():
+        if "%" in v and k not in ("ID", "Parent", "Derives_from"): d[k] = unquote(v)
+    return d, False
 def _synth_gtf_genes(recs, feats):
     """GTF に gene 行が無い gene_id（UCSC の ncbiRefSeq/refGene/ensGene.gtf は transcript・exon・CDS だけ）に gene 行を補う（11-18）。
     同じ seqid・gene_id・向きの転写産物を重なりでまとめ、まとまりごとに 1 つの gene（2 つ目以降の ID は gene_id#2…）。

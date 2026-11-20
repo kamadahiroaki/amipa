@@ -107,7 +107,10 @@ const READ_COMBINE = 8   // 全部のとき、サンプルがこれを超えた�
 // 出すリードのサンプル（11-17）: 株を絞っている（属性表の「表にある株だけ」・「選択した株だけ」）ときは、見えている株のサンプル（属性表なら表の行のサンプルも）に限る。
 //   Samples で選んでいればその中で。限った結果が空なら「どれも出さない」（存在しないサンプル名を渡す）
 const READ_NONE = '\u0000none'
-function readAllow(): Set<string> | null { if (!root || !(onlyAttr() || onlySel())) return null; const s = new Set<string>(); for (const h of orderBase()) s.add(root.haps[h].hap.split('#')[0]); if (onlyAttr() && attrs) for (const k of attrs.rows.keys()) s.add(k.split('#')[0]); return s }
+function readAllow(): Set<string> | null { if (!root || !(onlyAttr() || onlySel())) return null; const s = new Set<string>(); for (const h of orderBase()) s.add(root.haps[h].hap.split('#')[0]); if (onlyAttr() && attrs) for (const k of attrs.rows.keys()) s.add(k.split('#')[0])
+  // 11-20: グラフに株の行が無いサンプル（HG003・HG004 のように整列だけしたもの）は株の絞り込みで消さない（以前は絞り込むと全部消えた）
+  const inGraph = new Set<string>(); for (const h of root.haps) inGraph.add(h.hap.split('#')[0]); for (const x of (((root as any).readSamples || []) as string[])) if (!inGraph.has(x)) s.add(x)
+  return s }
 function effReadSel(): string[] { const al = readAllow(); if (!al) return readSel; const all: string[] = ((root as any)?.readSamples || []) as string[]; const out = (readSel.length ? readSel : all).filter(x => al.has(x)); return out.length ? out : [READ_NONE] }
 let lastReadSig: string | null = null
 function readFilterCheck() { if (!root) return; const sig = effReadSel().join(','); if (sig === lastReadSig) return; lastReadSig = sig; applyReadSel() }   // 株の絞り込みが変わってリードのサンプルが変わったら取り直す
@@ -1164,7 +1167,12 @@ function fracOf(p: Piece, x: number): number { x = Math.max(p.c0, Math.min(p.c1 
   return p.cum[k] + t * (p.cum[k + 1] - p.cum[k]) }
 let rowColPx: Float64Array | null = null   // 各行の並びの列の画面位置（上段の描画用）
 let lastPieces = new Map<number, Piece[]>(); let mrowsByHap = new Map<number, Trav[]>()   // 表示用（繰り返し通過をまとめた通過）
-let ogHits: { o: OGroup; pa: number; pb: number }[] = []   // 見出しの遺伝子トラックの当たり
+let ogHits: { o: OGroup; pa: number; pb: number; ly: number; lh: number }[] = []
+// 11-20: 見出しの遺伝子帯で重なる群（APP の中の lncRNA など）を段に分ける（最大 3 段）。ogTH＝帯の高さ
+const OGL = 8; let ogTH = OGH; let ogLane = new Map<number, number>()
+function ogLayout() { ogLane = new Map(); const vis = ogroups.filter(o => o.x1 >= view[0] && o.x0 <= view[1]).sort((a, b) => a.x0 - b.x0 || (b.x1 - b.x0) - (a.x1 - a.x0)); const ends: number[] = []
+  for (const o of vis) { let L = ends.findIndex(e => e < o.x0); if (L < 0) { if (ends.length < 3) { L = ends.length; ends.push(o.x1) } else { L = 2; ends[2] = Math.max(ends[2], o.x1) } } else ends[L] = o.x1; ogLane.set(o.og, L) }
+  ogTH = ends.length > 1 ? 2 + ends.length * OGL : OGH }   // 見出しの遺伝子トラックの当たり
 function draw() { try { grpSync(); paintAll(); paintPins(); hfindCount() } catch (e) { showErr('draw', e) } try { updateNav(); updateSelInfo(); uiSync() } catch { /* */ } try { ovw.setHidden(walkMode); ovw.draw() } catch   /* 11-17: ブロックの段で強制的に広げるのはやめた（ボタンで選んだ状態が効かず、重ねた帯がブロックを隠した） */ { /* */ } }
 // リードの区画の配置: サンプルごとに 見出し＋深さ（12 px）＋詰めたリード（1 段 3 px、同じ段のリードの間は 6 px 以上空ける）。段は 64 まで（超えた分は出さず見出しに書く）。
 // 片が無い（リードが多すぎる・範囲が広すぎる）ときは深さだけ（10-30: 以前は 64 段を超えると深さだけにしていて、深さ 100 前後の ecoli では錨の列の段でリードが出なかった）
@@ -1216,22 +1224,23 @@ function treadsHover(e: MouseEvent): boolean {
 }
 function drawCore() {
   if (base && root) { drawBaseCore(); return }
-  const useCols = !!cols && wantCols(); const ogOn = (ogroups.length > 0 || !!gdens) && showGenes(); TOP = 36 + (ogOn ? OGH + 2 : 0)   // 11-10: 合意列（ブロックの帯）は最大 18 px → 11-17: 4〜10 px に細く（ユーザ要望）
-  const W = cv.parentElement!.clientWidth; const mode = ($('mode') as HTMLSelectElement).value; ROW = mode === 'rows' ? 22 : 15
+  const useCols = !!cols && wantCols(); const ogOn = (ogroups.length > 0 || !!gdens) && showGenes(); ogLayout(); TOP = 36 + (ogOn ? ogTH + 2 : 0)   // 11-10: 合意列（ブロックの帯）は最大 18 px → 11-17: 4〜10 px に細く（ユーザ要望）
+  const W = cv.parentElement!.clientWidth; const mode = ($('mode') as HTMLSelectElement).value; ROW = mode === 'rows' ? 22 : 12   // 11-20: 15 → 12（帯 8 px＋上下の余白。縦を詰める）
   // 行の高さ: 遺伝子レーンのある行だけ段数ぶん高く（3 + 10 × 段）
   // 繰り返し通過（同じ場所を k 回）: 錨の列の段では k 段の小行に分けて各回のセルを出す（塩基の段の ·2 の行に対応）。ブロックの段は 1 片 ×k のまま
   const mergedByHap = new Map<number, Trav[]>(); for (const r of mergePasses(rows)) { if (!mergedByHap.has(r.hid)) mergedByHap.set(r.hid, []); mergedByHap.get(r.hid)!.push(r) }
   const passK = new Map<number, number>(); if (useCols) for (const [hid, ts] of mergedByHap) { let k = 1; for (const r of ts) if ((r.k || 1) > k && r.x1 >= view[0] && r.x0 <= view[1]) k = r.k!; passK.set(hid, k) }
   const PH = pinnedHids(); nPinRows = PH.length; rowHids = root ? [...PH, ...hapOrder] : []; pinSec = null
-  rowTop = []; rowHgt = []; { let yy = TOP; const gOn = genes.length > 0 && showGenes(); grpHdrs = []; rowHids.forEach((hid, k) => { if (k >= nPinRows) { const lb = grpLabelAt(k > nPinRows ? rowHids[k - 1] : -1, hid); if (lb) { grpHdrs.push({ y: yy, label: lb }); yy += GH } } let nl = 0; if (gOn) { const m = geneLanesByHid.get(hid); if (m) for (const L of m.values()) nl = Math.max(nl, L + 1) } const h = ROW + ((passK.get(hid) || 1) - 1) * (BLK + 1) + (nl ? 3 + GLH * nl : 0); rowTop.push(yy); rowHgt.push(h); yy += h; if (k === nPinRows - 1) { yy += PIN_SEP; pinSec = { y: TOP, h: yy - TOP } } }) }
-  { const og = ogOn ? OGH + 2 : 0; hdrStrips = []; const add = (id: string, a: number, b: number) => { if (b > a) hdrStrips.push({ id, y: a, h: b - a }) }
+  // 11-20: 遺伝子の段は帯のすぐ下（y+2+BLK+3）から描くので、行の高さは ROW と遺伝子の段の下端の大きい方（以前は ROW に足していて 1 行 7〜12 px 余った）
+  rowTop = []; rowHgt = []; { let yy = TOP; const gOn = genes.length > 0 && showGenes(); grpHdrs = []; rowHids.forEach((hid, k) => { if (k >= nPinRows) { const lb = grpLabelAt(k > nPinRows ? rowHids[k - 1] : -1, hid); if (lb) { grpHdrs.push({ y: yy, label: lb }); yy += GH } } let nl = 0; if (gOn) { const m = geneLanesByHid.get(hid); if (m) for (const L of m.values()) nl = Math.max(nl, L + 1) } const h = ((passK.get(hid) || 1) - 1) * (BLK + 1) + (nl ? Math.max(ROW, 2 + BLK + 3 + GLH * nl + 2) : ROW); rowTop.push(yy); rowHgt.push(h); yy += h; if (k === nPinRows - 1) { yy += PIN_SEP; pinSec = { y: TOP, h: yy - TOP } } }) }
+  { const og = ogOn ? ogTH + 2 : 0; hdrStrips = []; const add = (id: string, a: number, b: number) => { if (b > a) hdrStrips.push({ id, y: a, h: b - a }) }
     add('cons', 0, TOP - 12 - og)   // 11-17: 錨の列のアレルの種類数の行は消した（Per row で位置が合わず、下の行と同じ情報）
     if (ogOn) add('genes', TOP - 12 - og, TOP - 12); add('coord', TOP - 12, TOP) }
   const RH = layoutTReads(rowsBottom(), W, mode); const H = rowsBottom() + RH + 20
   surface(W, H)
   g.fillStyle = '#fafafa'; g.fillRect(0, 0, W, H)
   if (!root) return
-  const [v0, v1] = view; const BB = TOP - 12 - (ogOn ? OGH + 2 : 0)   // ブロックの帯の底（遺伝子トラックを出すときはその上）
+  const [v0, v1] = view; const BB = TOP - 12 - (ogOn ? ogTH + 2 : 0)   // ブロックの帯の底（遺伝子トラックを出すときはその上）
   // 上段: ブロック（色は番号、高さは通るハプロタイプの割合）、×n の赤い帯、もつれの縦縞、境界（支持と持続度）
   const rcp = (mode === 'rows' && rowColPx && rowColPx.length === blocks.length + 1) ? rowColPx : null   // 各行の並び: 上段のブロックを行の列の位置に描く（行と上段の幅を揃える）
   let blkLabEnd = -1e9
@@ -1247,7 +1256,7 @@ function drawCore() {
     if (vc && r.width && !rcp) { const top = BB - 18; g.strokeStyle = '#111'; g.lineWidth = 1.2; g.beginPath(); g.moveTo(vc[0] - r.left, 0); g.lineTo(LAB, top); g.moveTo(vc[1] - r.left, 0); g.lineTo(W, top); g.stroke() }
   }
   if (ogOn) {   // 見出しの遺伝子トラック: 群＝1 本の矢印（濃い青緑＝core 90% 以上、薄い＝accessory、灰＝擬似が多数、紫＝RNA）。向きは群の多数
-    const y0 = TOP - 12 - OGH; g.fillStyle = '#f3f6f7'; g.fillRect(LAB, y0, W - LAB, OGH); g.fillStyle = '#666'; g.font = '10px system-ui'; const lbl = '遺伝子群'; g.fillText(lbl, LAB - g.measureText(lbl).width - 4, y0 + OGH - 2)
+    const y0 = TOP - 12 - ogTH; g.fillStyle = '#f3f6f7'; g.fillRect(LAB, y0, W - LAB, ogTH); g.fillStyle = '#666'; g.font = '10px system-ui'; const lbl = '遺伝子群'; g.fillText(lbl, LAB - g.measureText(lbl).width - 4, y0 + OGH - 2)
     ogHits = []
     if (!ogroups.length && gdens && gdens.n.length) {   // 全景: 遺伝子の密度（棒の高さ＝1 株あたりの遺伝子数、赤＝株で有無・コピー数が違う遺伝子）
       const D = gdens; const mx = Math.max(1, ...D.n); const Wd = D.x1 - D.x0 + 1
@@ -1256,15 +1265,15 @@ function drawCore() {
         if (D.v[k]) { const hv = Math.max(1, (OGH - 3) * D.v[k] / mx); g.fillStyle = '#d62728'; g.fillRect(pa, y0 + OGH - 1 - hv, Math.max(1, pb - pa), hv) } }
       g.fillStyle = '#555'; g.font = '9px system-ui'; g.fillText(`遺伝子の密度（最大 ${mx.toFixed(0)}/区間${D.hasVar ? '、赤＝株で有無・コピー数が違う' : ''}。拡大すると個々の遺伝子）`, LAB + 4, y0 + 9)
     }
-    for (const o of ogroups) { if (o.x1 < v0 || o.x0 > v1) continue; const pa = Math.max(LAB, X(o.x0)), pb = Math.min(W, X(o.x1 + 1)); const w = Math.max(2, pb - pa); const core = o.nhap >= 0.9 * root.H
+    for (const o of ogroups) { if (o.x1 < v0 || o.x0 > v1) continue; const pa = Math.max(LAB, X(o.x0)), pb = Math.min(W, X(o.x1 + 1)); const w = Math.max(2, pb - pa); const core = o.nhap >= 0.9 * root.H; const nlg = ogTH > OGH ? (ogTH - 2) / OGL : 1; const ly = nlg > 1 ? y0 + 1 + (ogLane.get(o.og) || 0) * OGL : y0, lh = nlg > 1 ? OGL : OGH
       g.fillStyle = o.npseudo * 2 > o.n ? '#9a9a9a' : o.kind === 'rna' ? (core ? '#6c5ce7' : '#b89be0') : (core ? '#0d7c86' : '#8cc3c8'); const right = o.fwd * 2 >= o.n
-      g.beginPath(); if (w >= 8) { if (right) { g.moveTo(pa, y0 + 2); g.lineTo(pb - 5, y0 + 2); g.lineTo(pb, y0 + OGH / 2); g.lineTo(pb - 5, y0 + OGH - 2); g.lineTo(pa, y0 + OGH - 2) } else { g.moveTo(pb, y0 + 2); g.lineTo(pa + 5, y0 + 2); g.lineTo(pa, y0 + OGH / 2); g.lineTo(pa + 5, y0 + OGH - 2); g.lineTo(pb, y0 + OGH - 2) } g.closePath(); g.fill() } else g.fillRect(pa, y0 + 2, w, OGH - 4)
-      if (o.name) { g.font = '8px system-ui'; const tw = g.measureText(o.name).width; if (w >= tw + 12) { g.fillStyle = '#fff'; g.fillText(o.name, pa + (right ? 3 : 7), y0 + OGH - 3) } }
-      if (o.para && w >= 4) { g.save(); g.setLineDash([2, 2]); g.strokeStyle = '#111'; g.lineWidth = 1; g.strokeRect(pa + .5, y0 + 1.5, w - 1, OGH - 3); g.restore() }   // 旁系を含む群＝黒の点線枠
+      g.beginPath(); if (w >= 8) { if (right) { g.moveTo(pa, ly + 2); g.lineTo(pb - 5, ly + 2); g.lineTo(pb, ly + lh / 2); g.lineTo(pb - 5, ly + lh - 2); g.lineTo(pa, ly + lh - 2) } else { g.moveTo(pb, ly + 2); g.lineTo(pa + 5, ly + 2); g.lineTo(pa, ly + lh / 2); g.lineTo(pa + 5, ly + lh - 2); g.lineTo(pb, ly + lh - 2) } g.closePath(); g.fill() } else g.fillRect(pa, ly + 2, w, lh - 4)
+      if (o.name) { g.font = '8px system-ui'; const tw = g.measureText(o.name).width; if (w >= tw + 12) { g.fillStyle = '#fff'; g.fillText(o.name, pa + (right ? 3 : 7), ly + lh - 3) } }
+      if (o.para && w >= 4) { g.save(); g.setLineDash([2, 2]); g.strokeStyle = '#111'; g.lineWidth = 1; g.strokeRect(pa + .5, ly + 1.5, w - 1, lh - 3); g.restore() }   // 旁系を含む群＝黒の点線枠
       // 有無・コピー数の印（10-27）: 矢印の下に、欠ける株（赤）・2 コピー以上の株（青）・一部だけの株（橙）の割合を細い帯で。どの株も同じなら印なし
-      if (o.pres && o.pres.cover) { const P = o.pres; let xx = pa; const seg = (n: number, col: string) => { if (!n) return; const ww = Math.max(2, w * n / P.cover); g.fillStyle = col; g.fillRect(xx, y0 + OGH - 2, ww, 3); xx += ww }
+      if (o.pres && o.pres.cover) { const P = o.pres; let xx = pa; const seg = (n: number, col: string) => { if (!n) return; const ww = Math.max(2, w * n / P.cover); g.fillStyle = col; g.fillRect(xx, ly + lh - 2, ww, 3); xx += ww }
         seg(P.n0, '#d62728'); seg(P.n2, '#1f63c6'); seg(P.part, '#f39c12') }
-      ogHits.push({ o, pa, pb }) }
+      ogHits.push({ o, pa, pb, ly, lh }) }
   }
   if (($('showbounds') as HTMLInputElement).checked) for (const b of root.bounds) {
     if (b.x < v0 || b.x > v1) continue
@@ -1512,7 +1521,19 @@ function drawLines(mode: string, W: number) {
 const geneKind = (gn: Gene): 'cds' | 'rna' | 'pseudo' | 'other' => (gn.pseudo || /pseudo/i.test(gn.type)) ? 'pseudo' : /^(cds|gene|mrna|protein_coding|protein-coding)$/i.test(gn.type) ? 'cds' : /rna/i.test(gn.type) ? 'rna' : 'other'
 const geneColor = (gn: Gene) => { const k = geneKind(gn); return k === 'pseudo' ? '#9a9a9a' : k === 'cds' ? (gn.fwd ? '#2e8b57' : '#e67e22') : k === 'rna' ? (gn.fwd ? '#6c5ce7' : '#b89be0') : '#5d6d7e' }
 // 行ごとに重なる遺伝子を段に分ける（x0 の順に、終わりが x0 より手前の段へ。最大 3 段、溢れは最後の段）
-function geneLanes(gs: Gene[]): Map<number, number> { const out = new Map<number, number>(); const ends: number[] = []; for (const gn of gs.slice().sort((a, b) => a.x0 - b.x0 || b.x1 - a.x1)) { let L = ends.findIndex(e => e < gn.x0); if (L < 0) { if (ends.length < 3) { L = ends.length; ends.push(gn.x1) } else { L = 2; ends[2] = Math.max(ends[2], gn.x1) } } else ends[L] = gn.x1; out.set(gn.gid, L) } return out }
+// 11-20: 段は「塊（エキソン・CDS・UTR）が重ならないか」で決める。長い遺伝子のイントロンの中にある遺伝子（APP の中の lncRNA・snRNA など）は同じ段に入れて縦を詰める。
+// 子の無い遺伝子は全長を塊とみなす。最大 3 段（溢れたら 3 段目に重ねる）
+function geneLanes(gs: Gene[]): Map<number, number> {
+  const out = new Map<number, number>(); const lanes: [number, number][][] = []
+  const solid = (gn: Gene): [number, number][] => { const c = (gn as any).ch as [string, number, number][] | undefined; return c && c.length ? c.map(e => [e[1], e[2]] as [number, number]) : [[gn.x0, gn.x1]] }
+  const hit = (L: [number, number][], iv: [number, number][], g0: number, g1: number) => L.some(([a, b]) => b >= g0 && a <= g1 && iv.some(([c, d]) => d >= a && c <= b))
+  for (const gn of gs.slice().sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0) || a.x0 - b.x0)) {   // 長い遺伝子から置く（短いものがその隙間に入る）
+    const iv = solid(gn); const span: [number, number][] = [[gn.x0, gn.x1]]
+    // 置ける段: 自分の塊が段の塊に当たらず、段の塊が自分の塊に当たらない（全長同士の交差でなく塊同士）。さらに自分の全長が段の別の遺伝子の塊を覆わない
+    let L = lanes.findIndex(ln => !hit(ln, iv, gn.x0, gn.x1) && !ln.some(([a, b]) => span.some(([c, d]) => a >= c && b <= d)))
+    if (L < 0) { if (lanes.length < 3) { L = lanes.length; lanes.push([]) } else L = 2 }
+    lanes[L].push(...iv); out.set(gn.gid, L) }
+  return out }
 // 同じコンティグの連続する通過で座標の範囲が重なるもの（同じ場所を繰り返し通る＝タンデム反復・もつれ）は 1 つの片にまとめ、回数 k を付ける
 // （ヒト chr22 短腕の原子 344–347 では 78 株が 500 座標を 6 回ずつ交互の向きで通り、片ごとに描くと全行が再編成に見えた）
 // 片の幅（bp）: 錨の列が読めていれば、片の x 区間に掛かる列ごとに「その株のトークンの bp（錨も錨でないノードも）」を足す（＝その株が実際に持つ配列の長さ）。
@@ -1638,8 +1659,8 @@ cv.addEventListener('mousemove', e => {
   if (treadsHover(e)) return
   const k = rowAt(oy(e)); const x = xOfPx(e.offsetX)
   if (oy(e) < TOP && e.offsetX >= LAB) {
-    if (ogroups.length && showGenes() && oy(e) >= TOP - 12 - OGH && oy(e) < TOP - 12) {   // 見出しの遺伝子トラック
-      const hits = ogHits.filter(h => h.pa <= e.offsetX && h.pb >= e.offsetX); if (!hits.length) { tip.style.display = 'none'; return }
+    if (ogroups.length && showGenes() && oy(e) >= TOP - 12 - ogTH && oy(e) < TOP - 12) {   // 見出しの遺伝子トラック
+      const hits = ogHits.filter(h => h.pa <= e.offsetX && h.pb >= e.offsetX && (ogTH === OGH || (oy(e) >= h.ly - 1 && oy(e) < h.ly + h.lh))); if (!hits.length) { tip.style.display = 'none'; return }
       const H2 = root!.H; tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'
       tip.textContent = hits.slice(0, 4).map(({ o }) => { const mem = genes.filter(gn => gn.og === o.og); const names = [...new Set(mem.map(gn => gn.name || gn.locus).filter(Boolean))].slice(0, 4).join(' / '); const prod = mem.find(gn => gn.product)?.product || ''
         const P = o.pres; const hn = (hs: number[]) => hs.slice(0, 6).map(h => root!.haps[h].hap).join(', ') + (hs.length > 6 ? ` ほか ${hs.length - 6}` : '')
@@ -1900,7 +1921,7 @@ cv.addEventListener('mousemove', e => {
   if (base || drag || bDrag || !root) return
   if (muteAt) { if (Math.hypot(e.offsetX - muteAt[0], oy(e) - muteAt[1]) < 60) { sendHover(null); return } muteAt = null }
   let r: [number, number] | null = null
-  if (e.offsetX >= LAB && oy(e) < TOP) { const inGene = ogroups.length && showGenes() && oy(e) >= TOP - 12 - OGH && oy(e) < TOP - 12; const b = inGene ? null : blocks[topBlockAt(e.offsetX)]; if (b) r = [b.x0, b.x1] }
+  if (e.offsetX >= LAB && oy(e) < TOP) { const inGene = ogroups.length && showGenes() && oy(e) >= TOP - 12 - ogTH && oy(e) < TOP - 12; const b = inGene ? null : blocks[topBlockAt(e.offsetX)]; if (b) r = [b.x0, b.x1] }
   else if (e.offsetX >= LAB) { const k = rowAt(oy(e)); const x = k >= 0 && k < rowHids.length ? rowHoverX(e, rowHids[k]) : null
     if (x != null) { if (cols && wantCols()) { const C = cols; const Wc = C.x1 - C.x0 + 1; const c = Math.max(0, Math.min(C.ncol - 1, Math.floor((x - C.x0) * C.ncol / Wc))); r = [Math.floor(C.x0 + c * Wc / C.ncol), Math.max(Math.floor(C.x0 + c * Wc / C.ncol), Math.floor(C.x0 + (c + 1) * Wc / C.ncol) - 1)] }
       else { const b = blocks[blockAt(x)]; if (b && b.x0 <= x && b.x1 >= x) r = [b.x0, b.x1] } } }

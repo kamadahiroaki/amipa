@@ -696,7 +696,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
     for (const g of gs) {
       if (++n > GENES_MAX) return { tooMany: true, n, max: GENES_MAX, genes: [] }
       const s0 = Math.max(r.i0, g.s0), e0 = Math.min(r.i1 + 1, g.e0); if (e0 <= s0) continue
-      const acc: number[] = []; const A = anchorsIn(rd, s0, Math.min(e0, s0 + 1500), acc); const B = e0 - 1500 > s0 + 1500 ? anchorsIn(rd, Math.max(s0, e0 - 1500), e0, acc) : [-1, -1]
+      const acc: number[] = []; const A = anchorsIn(rd, s0, Math.min(e0, s0 + 1500), acc); const B = e0 > s0 + 1500 ? anchorsIn(rd, Math.max(s0 + 1500, e0 - 1500), e0, acc) : [-1, -1]   // 11-20: 1,500〜3,000 トークンの遺伝子は後ろの端を見ていなかった（GRCh38 の APP が通過の切れ目で短く描かれた）
       let gx0 = Math.min(A[0] < 0 ? 1e18 : A[0], B[0] < 0 ? 1e18 : B[0]), gx1 = Math.max(A[1], B[1])
       if (gx1 < 0) {   // 錨が無い: 通過の中の位置から補間
         const f0 = (s0 - r.i0) / Lt, f1 = (e0 - r.i0) / Lt; const [u0, u1] = r.dir >= 0 ? [f0, f1] : [1 - f1, 1 - f0]; gx0 = Math.round(r.x0 + u0 * span); gx1 = Math.round(r.x0 + u1 * span)
@@ -760,7 +760,7 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
       // 遺伝子の錨（オルソログ群の材料）: 両端 1,500 トークンのうち窓のタイルにあるもの
       const A = tok(); const acc: number[] = []; let lo = Infinity, hi = -1
       const take = (a: number, b: number) => { for (let k = lb(a); k < A.n && A.ti[k] < b; k++) if (A.anchor[k]) { acc.push(A.d[k]); if (A.x[k] < lo) lo = A.x[k]; if (A.x[k] > hi) hi = A.x[k] } }
-      take(s0, Math.min(e0, s0 + 1500)); if (e0 - 1500 > s0 + 1500) take(Math.max(s0, e0 - 1500), e0)
+      take(s0, Math.min(e0, s0 + 1500)); if (e0 > s0 + 1500) take(Math.max(s0 + 1500, e0 - 1500), e0)   // 11-20: 同上
       // 座標: 遺伝子が通過に収まれば前計算（gene_x）。通過の端で切れる遺伝子（逆位の境界など）は、従来どおり切った範囲の両端の錨から（窓のタイルにあれば）、無ければ通過の座標の範囲に切る
       let gx0 = g.x0, gx1 = g.x1
       if (g.s0 < r.i0 || g.e0 > r.i1 + 1) { if (hi >= 0) { gx0 = lo; gx1 = hi } else { gx0 = Math.max(g.x0, r.x0); gx1 = Math.min(g.x1, r.x1); if (gx1 < gx0) { gx0 = r.x0; gx1 = r.x1 } } }
