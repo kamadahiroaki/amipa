@@ -11,7 +11,7 @@
      読み枠: 株の塩基の位置が 3 の倍数で揃い、3 塩基が欠けずに続くコドンだけを比べる（読み枠のずれた区間のコドンは数えない）。
      frameshift は、それまでの挿入−欠失の差が 3 の倍数から外れた indel ごとに 1 つ（ずれが戻った位置と、株の翻訳が止まる位置を持つ）。
      CDS の最後のコドンが終止でなければ（GTF など終止コドンを CDS に含めない注釈）、参照・株とも 3 塩基先まで読んで比べる。
-     機能喪失（A）: start_lost、参照のタンパク質の 9 割より前の stop_gained、20 コドン以内に戻らない frameshift。
+     機能喪失（A）: start_lost、株のタンパク質をその終止までで参照の 9 割未満にする stop_gained、20 コドン以内に戻らない frameshift。
        判定できる写しの 9 割以上（5 本以上）が同じ機能喪失の事象を持つときは、参照の側が外れ値とみなす（状態 4）。
        写しの CDS の片が参照より少ない・端を決められない（gene_qc.unanch）・参照が pseudo/partial のときは判定しない（状態 3）。
   B（株自身の注釈の妥当性）… 株の注釈の遺伝子（gene.orth あり）の選んだ転写産物を翻訳し、
@@ -320,7 +320,7 @@ def classify(R, H, ops, iv, strand, P, se, ref_naa):
                 elif h_ == STOP: ty = SG
                 elif r_ == STOP: ty = SL
                 else: ty = MIS
-                ev.append([ty, c + 1, r_, h_, tok_h(int(h0[c])), 0])
+                ev.append([ty, c + 1, r_, h_, tok_h(int(h0[c])), 0, int(hc[k_])])   # 7 列目＝株のコドンの番号（終止獲得の機能喪失は株のタンパク質の長さで決める）
         # 開始コドンが欠けた（整列で消えた・読み枠の外）
         if Rp.size and Rp[0] == ord('M') and not cmpb[0]:
             ev.append([STL, 1, ord('M'), ord('-'), tok_h(0), 0])
@@ -331,7 +331,9 @@ def classify(R, H, ops, iv, strand, P, se, ref_naa):
     # 機能喪失（A）
     for e in ev:
         if e[0] == STL: lof = (STL, e[1]); break
-        if e[0] == SG and e[1] <= TRUNC * ref_naa: lof = (SG, e[1]); break
+        # 終止獲得: 株のタンパク質（その終止まで）が参照の 9 割未満。参照の位置でなく株の長さで見る（KRTAP10-6: 357 塩基の挿入の後ろの終止は
+        #   参照の 261 番目に揃うが、株のタンパク質は 384 aa で参照 365 aa より長い）
+        if e[0] == SG and e[6] < TRUNC * ref_naa: lof = (SG, e[1]); break
         if e[0] == FS:
             rest = e[7] if len(e) > 7 else None
             if rest is None or rest - e[1] > FS_RESTORE: lof = (FS, e[1]); break
@@ -425,16 +427,17 @@ evarr = np.array(evs, np.int64).reshape(-1, 7) if evs else np.zeros((0, 7), np.i
 ev_by_gid = defaultdict(list)
 for k, e in enumerate(evs): ev_by_gid[e[0]].append(k)
 ncommon = 0; nref = 0
+def ekey(e): return (e[1], e[2], 0 if e[1] == STL else e[4])   # 開始喪失は代わりのアミノ酸を問わない（参照の開始の周りが外れ値のとき、株ごとに整列が違う。POTEH）
 for R_gid, cps in bycopy.items():
     if len(cps) < 5: continue
     cnt = Counter()
     for x in cps:
-        for k in {(evs[k][1], evs[k][2], evs[k][4]): k for k in ev_by_gid.get(x, [])}: cnt[k] += 1
+        for k in {ekey(evs[k]): k for k in ev_by_gid.get(x, [])}: cnt[k] += 1
     common = {k for k, c in cnt.items() if c >= 0.9 * len(cps)}
     if not common: continue
     for x in cps:
         for k in ev_by_gid.get(x, []):
-            if (evs[k][1], evs[k][2], evs[k][4]) in common: evarr[k, 6] = 1; ncommon += 1
+            if ekey(evs[k]) in common: evarr[k, 6] = 1; ncommon += 1
         r_ = rows_g[x]
         if r_[1] == 2 and any(evs[k][1] == r_[3] and evs[k][2] == r_[2] and evarr[k, 6] for k in ev_by_gid.get(x, [])): r_[1] = 4; nref += 1
 log(f"9 割以上の写しが同じ事象 {ncommon:,}、機能喪失だが参照が外れ値 {nref:,}")
