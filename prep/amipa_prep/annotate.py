@@ -129,6 +129,87 @@ def open_dict_db(main_path, sidecar_path):
     return d, path
 
 
+_SH = 1 << 40
+_NAME_RE = re.compile(r"([nGS])(\d+)")
+_COLS_BAND = ("ref_contig_id", "ref_bp", "ref_bp_end")
+_COLS_GENE = ("layer_index", "node_name", "ref_contig_id", "ref_bp", "ref_bp_end", "ref_multi", "xCoord", "yCoord")
+_COLS_REGION = ("layer_index", "node_name", "parent_name", "xCoord", "yCoord")
+_KIND = {"layer_index": "int", "node_name": "name", "parent_name": "name", "ref_contig_id": "int", "ref_bp": "int",
+         "ref_bp_end": "int", "ref_multi": "int", "xCoord": "real", "yCoord": "real"}
+
+
+class NodeCols:
+    """本体 nodes の要る列を **1 回の順読み**で配列に持つ（11-20 seqio §3.1 の読み手側・項目 5）。
+
+    以前は band・gene・region の範囲・region の行で、本体の nodes を `NOT INDEXED` で 4 回全走査していた。
+    本体の nodes は葉のページが索引のページと入り混じって物理的に散っており（seqio §2 P1）、全ゲノムで 1 回 29 分前後・
+    annot 全体で待ち 54 分＋sys 60 分だった。ここでは sqlite_seqscan でファイルを前から 1 回だけ読み、要る列を取り出す。
+    行は rowid の順（SQLite の NOT INDEXED 走査と同じ順）。
+      整数の列: NULL は -1（ref_bp などは 0 以上なので区別できる）
+      名前の列: 接頭辞（n=0, G=1, S=2）* 2^40 ＋ 整数（trav_super と同じ符号）。NULL と空文字は -1
+      実数の列: float64、NULL は NaN
+    名前が n/G/S＋整数の形でない行があるとき（seqscan はそれを区別できない）と、seqscan が使えないときは、
+    SQL の走査（1 回）に戻り、形でない名前には 3 * 2^40 ＋ 通し番号を振る（名前ごとに別の符号）。"""
+
+    def __init__(self, db_path, con, cols):
+        self.cols = [c for c in _KIND if c in set(cols)]
+        t0 = __import__("time").time()
+        got = None
+        try:
+            import sqlite_seqscan
+            rid, A = sqlite_seqscan.scan(db_path, "nodes", [(c, _KIND[c]) for c in self.cols],
+                                         log=lambda *x: print(*x, file=sys.stderr, flush=True))
+            bad = any(_KIND[c] == "name" and bool(((A[:, j] >= 0) & ((A[:, j] >> 40) == 3)).any())
+                      for j, c in enumerate(self.cols))
+            if bad:
+                print("  [nodes] n/G/S＋整数の形でない名前がある → SQL で走査する", file=sys.stderr)
+            else:
+                got = (rid, A)
+        except Exception as e:
+            print(f"  [nodes] 順読みに失敗したので SQL で走査する: {e}", file=sys.stderr)
+        if got is None:
+            got = self._sql(con)
+        rid, A = got
+        self.rid = rid
+        for j, c in enumerate(self.cols):
+            v = A[:, j]
+            setattr(self, c, v.view(np.float64).copy() if _KIND[c] == "real" else v.copy())
+        del A
+        self.n = rid.size
+        print(f"[annotate] nodes の列 {', '.join(self.cols)} を 1 回で読んだ: {self.n:,} 行 "
+              f"({__import__('time').time() - t0:.1f}s)", flush=True)
+
+    def _sql(self, con):
+        other = {}
+        def enc(v):
+            if v is None or v == "":
+                return -1
+            m = _NAME_RE.fullmatch(v)
+            if m:
+                return "nGS".index(m.group(1)) * _SH + int(m.group(2))
+            return other.setdefault(v, 3 * _SH + len(other))
+        q = con.execute(f"SELECT rowid, {', '.join(self.cols)} FROM nodes NOT INDEXED")
+        rids, parts = [], []
+        while True:
+            recs = q.fetchmany(_READ_CHUNK)
+            if not recs:
+                break
+            m = len(recs)
+            rids.append(np.fromiter((r[0] for r in recs), np.int64, m))
+            blk = np.empty((m, len(self.cols)), np.int64)
+            for j, c in enumerate(self.cols):
+                k = _KIND[c]
+                if k == "name":
+                    blk[:, j] = np.fromiter((enc(r[j + 1]) for r in recs), np.int64, m)
+                elif k == "int":
+                    blk[:, j] = np.fromiter((-1 if r[j + 1] is None else r[j + 1] for r in recs), np.int64, m)
+                else:
+                    blk[:, j] = np.fromiter((np.nan if r[j + 1] is None else r[j + 1] for r in recs), np.float64, m).view(np.int64)
+            parts.append(blk)
+        return (np.concatenate(rids) if rids else np.zeros(0, np.int64),
+                np.concatenate(parts) if parts else np.zeros((0, len(self.cols)), np.int64))
+
+
 class AnnotAccum:
     """3 トラックの結果を **rowid をそのまま添字にした配列**へ貯め、最後に `node_annot` を
     **新規表として 1 回だけ rowid 昇順で** 書く。
@@ -202,6 +283,18 @@ class AnnotAccum:
             buf += blob
             n += 1
         return n
+
+    def feed_band_arrays(self, rid, bid, multi):
+        """feed_band と同じ（rowid ごとに 1 回だけ来る前提。rowid は一意）"""
+        self._need_band()
+        self.band_id[rid] = bid
+        self.band_multi[rid] = multi
+        return int(rid.size)
+
+    def feed_region_arrays(self, rid, cls):
+        self._need_region()
+        self.region[rid] = cls
+        return int(rid.size)
 
     def feed_region(self, rows):
         self._need_region()
@@ -442,7 +535,7 @@ def load_cytoband(path, name2cid):
 # ---------------------------------------------------------------------------
 # band (cytoBand): 各 rowid(=node×layer) に band_id/band_multi。GROUP BY 不要=順次スキャン。
 # ---------------------------------------------------------------------------
-def annotate_band(con, dcon, band_path, ref_key, source, acc):
+def annotate_band(con, dcon, band_path, ref_key, source, acc, cols=None):
     name2cid, cid2name = load_ref_contigs(con, ref_key)
     per = load_cytoband(band_path, name2cid)
     if not per:
@@ -503,7 +596,39 @@ def annotate_band(con, dcon, band_path, ref_key, source, acc):
             for i in np.nonzero(valid)[0]:
                 yield (int(rid[i]), int(band_id[i]), int(multi[i]))
 
-    n = acc.feed_band(rows_gen())        # DB へは書かず配列へ。書き出しは main の acc.write()
+    def band_of(rid, cid, bp, bpe):
+        """rows_gen と同じ計算を配列で（行ごとに独立）"""
+        m = rid.size
+        bpe = np.where(bpe > bp, bpe, bp + 1)
+        mid = (bp + bpe) // 2
+        hipos = np.maximum(bp, bpe - 1)
+        band_id = np.full(m, -1, dtype=np.int64)
+        multi = np.zeros(m, dtype=np.int64)
+        for cv in np.unique(cid):
+            c = int(cv)
+            if c not in contig_bands:
+                continue
+            sel = cid == cv
+            starts, ids = contig_bands[c]
+            last = len(starts) - 1
+            jm = np.clip(np.searchsorted(starts, mid[sel], side="right") - 1, 0, last)
+            jl = np.clip(np.searchsorted(starts, bp[sel], side="right") - 1, 0, last)
+            jh = np.clip(np.searchsorted(starts, hipos[sel], side="right") - 1, 0, last)
+            band_id[sel] = ids[jm]
+            multi[sel] = (jl != jh).astype(np.int64)
+        valid = band_id >= 0
+        counters["skipped"] += int((~valid).sum())
+        return rid[valid], band_id[valid], multi[valid]
+
+    if cols is not None:                 # 11-20: 1 回の順読みで持った列から（本体を走査しない）
+        n = 0
+        sel = np.flatnonzero(cols.ref_bp != -1)          # ref_bp IS NOT NULL
+        for i0 in range(0, sel.size, _READ_CHUNK):
+            s_ = sel[i0:i0 + _READ_CHUNK]
+            r_, b_, m_ = band_of(cols.rid[s_], cols.ref_contig_id[s_], cols.ref_bp[s_], cols.ref_bp_end[s_])
+            n += acc.feed_band_arrays(r_, b_, m_)
+    else:
+        n = acc.feed_band(rows_gen())        # DB へは書かず配列へ。書き出しは main の acc.write()
     cur.execute("CREATE TABLE IF NOT EXISTS annot_track("
                 "track TEXT, kind TEXT, ref_key TEXT, source TEXT, note TEXT)")
     cur.execute("DELETE FROM annot_track WHERE track='band'")
@@ -584,7 +709,7 @@ def load_gtf(path, name2cid, gene_types=None):
 
 
 def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
-                  distill_dir=None, ref_path_key="grch38"):
+                  distill_dir=None, ref_path_key="grch38", cols=None):
     name2cid, cid2name = load_ref_contigs(con, ref_key)
     genes, exons = load_gtf(gtf_path, name2cid, gene_types)
     if not genes:
@@ -861,7 +986,46 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
             g = o[si[k]:ei[k]]
             yield from flush(int(uq[k]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
 
-    acc.feed_gene(blobs())               # DB へは書かず配列へ。書き出しは main の acc.write()
+    def blobs_cols():
+        """blobs と同じ行・同じ順・同じ値を、1 回の順読みで持った列から（11-20）。
+        葉（名前が n）: rowid の順に leaf_blob を出し、goto 代表の座標を記録。それ以外: contig ごとに flush"""
+        nm = cols.node_name; rid_all = cols.rid
+        isn = (nm >= 0) & ((nm >> 40) == 0)                 # node_name GLOB 'n*'（n＋整数）
+        if leaf_blob is not None:
+            li = np.flatnonzero(isn); oid = nm[li] & (_SH - 1)
+            if leaf_blob:
+                keys = np.fromiter(leaf_blob.keys(), np.int64, len(leaf_blob))
+                for i, o in zip(li[np.isin(oid, keys)].tolist(), oid[np.isin(oid, keys)].tolist()):
+                    lb = leaf_blob[o]
+                    yield (int(rid_all[i]), lb[0], lb[1])
+            if rep_by_origid:
+                rk = np.fromiter(rep_by_origid.keys(), np.int64, len(rep_by_origid))
+                hit = np.isin(oid, rk)
+                for i, o in zip(li[hit].tolist(), oid[hit].tolist()):   # rowid の順。同じ origid が複数層なら最細層（同点は先）
+                    lay_i = int(cols.layer_index[i])
+                    for _fid in rep_by_origid[o]:
+                        _prev = gene_rep_pos.get(_fid)
+                        if _prev is None or lay_i > _prev[2]:
+                            gene_rep_pos[_fid] = (float(cols.xCoord[i]), float(cols.yCoord[i]), lay_i)
+            keep = ~isn & (cols.ref_bp != -1) & (cols.ref_contig_id != -1)
+        else:
+            keep = (cols.ref_bp != -1) & ((cols.ref_multi == -1) | (cols.ref_multi == 0)) & (cols.ref_contig_id != -1)
+        k = np.flatnonzero(keep)
+        if k.size == 0:
+            return
+        rid = rid_all[k]; cidv = cols.ref_contig_id[k]; bp = cols.ref_bp[k]; bpe0 = cols.ref_bp_end[k]
+        x = cols.xCoord[k]; x = np.where(np.isnan(x), 0.0, x)
+        y = cols.yCoord[k]; y = np.where(np.isnan(y), 0.0, y)
+        lay = cols.layer_index[k]; lay = np.where(lay == -1, 0, lay)
+        o = np.argsort(cidv, kind="stable")
+        cs = cidv[o]
+        uq, si = np.unique(cs, return_index=True)
+        ei = np.append(si[1:], cs.size)
+        for kk in range(uq.size):
+            g = o[si[kk]:ei[kk]]
+            yield from flush(int(uq[kk]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
+
+    acc.feed_gene(blobs_cols() if cols is not None else blobs())   # DB へは書かず配列へ。書き出しは main の acc.write()
 
     # feature_dict(+goto 代表位置) を書く
     frows = []
@@ -993,8 +1157,59 @@ def _rowid_is_layer_major(con):
     return cum == int(con.execute("SELECT MAX(rowid) FROM nodes").fetchone()[0] or 0)
 
 
+def _climb_cols(cols, present, cmin, cmax, id_map):
+    """region の範囲を子から親へ伝える（以前の「深い層から浅い層へ、層の中は rowid の順に、名前の辞書で min/max」と同じ規則）を配列で。
+
+    名前を符号にし、層ごとに (子, 親) の対をまとめて伝える。層の中で「ある行の親が、同じ層の別の行の子でもある」ときだけ、
+    順に伝えるか同時に伝えるかで結果が変わりうるので、その層だけ以前と同じく 1 行ずつ伝える（chrY・chr202122v2 では 0 層）。
+    戻り値: (範囲を持つ名前の符号（昇順）, lo, hi)"""
+    nm = cols.node_name; par = cols.parent_name; lay = cols.layer_index
+    init = id_map[present - 1].astype(np.int64)          # dense は 1 始まり → 元の id（n<id> の符号は種類 0）
+    valid = (par != -1) & (par != nm)                     # par is None or par == nm は飛ばす
+    U = np.unique(np.concatenate([init, nm[valid], par[valid]]))
+    BIG = np.iinfo(np.int64).max
+    lo = np.full(U.size, BIG, np.int64); hi = np.full(U.size, -1, np.int64); have = np.zeros(U.size, bool)
+    iu = np.searchsorted(U, init)
+    lo[iu] = cmin[present]; hi[iu] = cmax[present]; have[iu] = True
+    # 層の行の範囲（rowid は層の順のはず。違えば層で安定に並べ替える＝以前の ORDER BY layer_index DESC 相当）
+    if lay.size and (lay[1:] >= lay[:-1]).all():
+        order = None
+        Ls = np.unique(lay)
+        b = np.searchsorted(lay, Ls, side="left"); e = np.searchsorted(lay, Ls, side="right")
+        seg = {int(L): (int(b_), int(e_)) for L, b_, e_ in zip(Ls, b, e)}
+    else:
+        order = np.argsort(-lay, kind="stable"); ls = lay[order]
+        Ls = np.unique(lay)
+        seg = {int(L): (int(np.searchsorted(-ls, -L, side="left")), int(np.searchsorted(-ls, -L, side="right"))) for L in Ls}
+    nseq = 0
+    for L in sorted(seg, reverse=True):
+        b_, e_ = seg[L]
+        rows = np.arange(b_, e_) if order is None else order[b_:e_]
+        rows = rows[valid[rows]]
+        if rows.size == 0:
+            continue
+        ni = np.searchsorted(U, nm[rows]); pi = np.searchsorted(U, par[rows])
+        if np.intersect1d(ni, pi).size:                # 層の中の依存 → 以前と同じく 1 行ずつ
+            nseq += 1
+            for a_, p_ in zip(ni.tolist(), pi.tolist()):
+                if not have[a_]:
+                    continue
+                if not have[p_]:
+                    lo[p_] = lo[a_]; hi[p_] = hi[a_]; have[p_] = True
+                else:
+                    if lo[a_] < lo[p_]: lo[p_] = lo[a_]
+                    if hi[a_] > hi[p_]: hi[p_] = hi[a_]
+            continue
+        m = have[ni]
+        if not m.any():
+            continue
+        np.minimum.at(lo, pi[m], lo[ni[m]]); np.maximum.at(hi, pi[m], hi[ni[m]]); have[pi[m]] = True
+    print(f"  [region climb] 列から（層 {len(seg)}、1 行ずつ伝えた層 {nseq}）")
+    return U[have], lo[have], hi[have]
+
+
 def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
-                    dry_run=False, min_frac=0.5):
+                    dry_run=False, min_frac=0.5, cols=None):
     names, p_off, p_tok, bp_by_dense, id_map = _load_distill(distill_dir)
     bed = _load_region_bed(bed_path)
     classes = sorted({c for rows in bed.values() for (_, _, c) in rows})
@@ -1047,45 +1262,49 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
     #     child→parent 伝播。DB ランダムアクセス無し。木サイズはグラフ上限(パス数非依存)でメモリ許容範囲。
     present = np.nonzero(cmax >= 0)[0]
     cur = dcon.cursor()                  # 辞書は dcon（本体には書かない）
-    rng = {}
-    for d in present.tolist():
-        rng["n" + str(int(id_map[d - 1]))] = [int(cmin[d]), int(cmax[d])]   # dense 1-based
-    # 深→浅の順で子から親へ伝播する。順序の作り方が性能を決める:
-    #   ・`ORDER BY layer_index DESC` … 199.8M 行の**外部ソート**（旧実装）
-    #   ・`ORDER BY rowid DESC` ……… ソートは消えるが **逆方向スキャン**になり、
-    #       Lustre の readahead は前向きしか検知しないので **全ページがランダム読み**に化ける。
-    #       2026-08-10 実測: OST が 1.4GB/s 出る状況で 0.35 MB/s / CPU 3%（4000 分の 1）。
-    #       7.4M ページ × 13.8ms ≒ 28 時間。私がこれを入れて大幅に遅くした。
-    #   ・**層ごとの前向きレンジスキャンを深い層から順に並べる**（採用）…
-    #       各スキャンが前向きなので readahead が効き、かつ層順は保てる。
-    #       rowid は層メジャーなので `WHERE rowid BETWEEN lo AND hi` で層を切り出せる。
-    _ranges = _layer_rowid_ranges(con)
-    print(f"  [region climb] 層別 rowid 範囲={'取得できた' if _ranges else '取れない'} "
-          f"→ {'層ごとの前向きスキャン(深→浅)' if _ranges else 'ORDER BY layer_index DESC(外部ソート)'}")
-    if _ranges:
-        scans = [con.execute("SELECT node_name, layer_index, parent_name FROM nodes NOT INDEXED "
-                             "WHERE rowid BETWEEN ? AND ?", _ranges[L])
-                 for L in sorted(_ranges, reverse=True)]
+    if cols is not None:
+        cov_codes, cov_lo, cov_hi = _climb_cols(cols, present, cmin, cmax, id_map)
     else:
-        scans = [con.execute("SELECT node_name, layer_index, parent_name FROM nodes NOT INDEXED "
-                             "ORDER BY layer_index DESC")]
-    for scur in scans:
-        while True:
-            recs = scur.fetchmany(_READ_CHUNK)
-            if not recs:
-                break
-            for nm, lay, par in recs:        # 深→浅: 子は先に確定済 → 親へ min/max 伝播
-                r = rng.get(nm)
-                if r is None or par is None or par == nm:
-                    continue
-                pr = rng.get(par)
-                if pr is None:
-                    rng[par] = [r[0], r[1]]
-                else:
-                    if r[0] < pr[0]:
-                        pr[0] = r[0]
-                    if r[1] > pr[1]:
-                        pr[1] = r[1]
+        cov_codes = None
+        rng = {}
+        for d in present.tolist():
+            rng["n" + str(int(id_map[d - 1]))] = [int(cmin[d]), int(cmax[d])]   # dense 1-based
+        # 深→浅の順で子から親へ伝播する。順序の作り方が性能を決める:
+        #   ・`ORDER BY layer_index DESC` … 199.8M 行の**外部ソート**（旧実装）
+        #   ・`ORDER BY rowid DESC` ……… ソートは消えるが **逆方向スキャン**になり、
+        #       Lustre の readahead は前向きしか検知しないので **全ページがランダム読み**に化ける。
+        #       2026-08-10 実測: OST が 1.4GB/s 出る状況で 0.35 MB/s / CPU 3%（4000 分の 1）。
+        #       7.4M ページ × 13.8ms ≒ 28 時間。私がこれを入れて大幅に遅くした。
+        #   ・**層ごとの前向きレンジスキャンを深い層から順に並べる**（採用）…
+        #       各スキャンが前向きなので readahead が効き、かつ層順は保てる。
+        #       rowid は層メジャーなので `WHERE rowid BETWEEN lo AND hi` で層を切り出せる。
+        _ranges = _layer_rowid_ranges(con)
+        print(f"  [region climb] 層別 rowid 範囲={'取得できた' if _ranges else '取れない'} "
+              f"→ {'層ごとの前向きスキャン(深→浅)' if _ranges else 'ORDER BY layer_index DESC(外部ソート)'}")
+        if _ranges:
+            scans = [con.execute("SELECT node_name, layer_index, parent_name FROM nodes NOT INDEXED "
+                                 "WHERE rowid BETWEEN ? AND ?", _ranges[L])
+                     for L in sorted(_ranges, reverse=True)]
+        else:
+            scans = [con.execute("SELECT node_name, layer_index, parent_name FROM nodes NOT INDEXED "
+                                 "ORDER BY layer_index DESC")]
+        for scur in scans:
+            while True:
+                recs = scur.fetchmany(_READ_CHUNK)
+                if not recs:
+                    break
+                for nm, lay, par in recs:        # 深→浅: 子は先に確定済 → 親へ min/max 伝播
+                    r = rng.get(nm)
+                    if r is None or par is None or par == nm:
+                        continue
+                    pr = rng.get(par)
+                    if pr is None:
+                        rng[par] = [r[0], r[1]]
+                    else:
+                        if r[0] < pr[0]:
+                            pr[0] = r[0]
+                        if r[1] > pr[1]:
+                            pr[1] = r[1]
 
     # --- 重なり割合 >= min_frac のノードを region-class に(offset 込み interval, searchsorted) ---
     ivs = sorted((bs + base, be + base, class_id[cls])
@@ -1096,13 +1315,20 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
     nlast = len(ivs) - 1
 
     # rng(covered names) をベクトル化マーキング → marks{name: class}(min_frac 以上で最大重なりクラス)
-    names_cov = list(rng.keys())
+    if cov_codes is None:
+        names_cov = list(rng.keys())
+    else:                                  # 11-20: 名前の符号（昇順）と範囲の配列
+        names_cov = cov_codes
     marks = {}
+    mk_i, mk_c = [], []                    # cols のとき: names_cov の添字とクラス
     for i0 in range(0, len(names_cov), _READ_CHUNK):
         chunk = names_cov[i0:i0 + _READ_CHUNK]
         m = len(chunk)
-        lo = np.fromiter((rng[n][0] for n in chunk), np.int64, m)
-        hi = np.fromiter((rng[n][1] for n in chunk), np.int64, m)
+        if cov_codes is None:
+            lo = np.fromiter((rng[n][0] for n in chunk), np.int64, m)
+            hi = np.fromiter((rng[n][1] for n in chunk), np.int64, m)
+        else:
+            lo = cov_lo[i0:i0 + m]; hi = cov_hi[i0:i0 + m]
         span = np.maximum(hi - lo, 1)
         il = np.clip(np.searchsorted(ib_s, lo, side="right") - 1, 0, nlast)
         ih = np.clip(np.searchsorted(ib_s, np.maximum(hi - 1, lo), side="right") - 1, 0, nlast)
@@ -1123,9 +1349,17 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
                     bestf, bestc = ov / sp_i, int(ib_c[t])
             if bestc >= 0:
                 best_c[i] = bestc
-        for i in np.nonzero(best_c >= 0)[0]:
-            marks[chunk[i]] = int(best_c[i])
-    n_marks = len(marks)
+        if cov_codes is None:
+            for i in np.nonzero(best_c >= 0)[0]:
+                marks[chunk[i]] = int(best_c[i])
+        else:
+            nz = np.nonzero(best_c >= 0)[0]; mk_i.append(nz + i0); mk_c.append(best_c[nz])
+    if cov_codes is None:
+        n_marks = len(marks)
+    else:
+        mk_i = np.concatenate(mk_i) if mk_i else np.zeros(0, np.int64)
+        mcode = names_cov[mk_i]; mcls = np.concatenate(mk_c) if mk_c else np.zeros(0, np.int64)   # mcode は昇順
+        n_marks = int(mcode.size)
 
     # --- marks(node_name) を rowid に解決して node_annot へ + goto 集計(1 順次スキャン, in-memory) ---
     cur.execute("DROP TABLE IF EXISTS region_dict")
@@ -1149,7 +1383,29 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
                     g[3] = lay
                 yield (rid, cls)
 
-    n_rows = acc.feed_region(region_annot_rows())   # DB へは書かず配列へ
+    if cov_codes is None:
+        n_rows = acc.feed_region(region_annot_rows())   # DB へは書かず配列へ
+    else:   # 11-20: 1 回の順読みで持った列から。goto の和は以前と同じく rowid の順に 1 つずつ足す（cumsum は逐次の和）
+        nm = cols.node_name
+        k = np.searchsorted(mcode, nm)
+        hit = np.zeros(nm.size, bool)
+        if mcode.size:
+            hit = (k < mcode.size) & (mcode[np.minimum(k, mcode.size - 1)] == nm) & (nm != -1)
+        hi_ = np.flatnonzero(hit)
+        cls_h = mcls[k[hi_]]
+        xh = cols.xCoord[hi_]; yh = cols.yCoord[hi_]; lh = cols.layer_index[hi_]
+        xh = np.where(np.isnan(xh) | (xh == 0), 0.0, xh); yh = np.where(np.isnan(yh) | (yh == 0), 0.0, yh)   # (x or 0.0)
+        for ci_ in range(len(classes)):
+            sel = cls_h == ci_
+            cnt = int(sel.sum())
+            if not cnt:
+                continue
+            g = goto[ci_]
+            g[0] = float(np.cumsum(xh[sel])[-1]); g[1] = float(np.cumsum(yh[sel])[-1]); g[2] = cnt
+            lm = lh[sel]; lm = lm[lm != -1]
+            if lm.size and int(lm.min()) < g[3]:
+                g[3] = int(lm.min())
+        n_rows = acc.feed_region_arrays(cols.rid[hi_], cls_h)
 
     rdrows = []
     for c in classes:
@@ -1166,7 +1422,7 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
                 ("region", "region", ref_key, source,
                  f"{n_rows} rows (climb frac>={min_frac}) / {len(classes)} classes"))
     dcon.commit()
-    print(f"  in-mem climb: covered node_name={len(rng)} -> marked {n_marks} "
+    print(f"  in-mem climb: covered node_name={len(rng) if cov_codes is None else len(cov_codes)} -> marked {n_marks} "
           f"-> node_annot rows(region)={n_rows} (overlap frac >= {min_frac})")
 
 
@@ -1196,6 +1452,8 @@ def main():
     ap.add_argument("--region-source", default="T2T-CHM13 cytoBand/CenSat")
     ap.add_argument("--region-min-frac", type=float, default=0.5)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--sql-scan", action="store_true",
+                    help="nodes を以前どおり SQLite でトラックごとに走査する（比較用。既定は 1 回の順読み）")
     ap.add_argument("--annot-out", default=None,
                     help="サイドカーの出力先を明示する（既定 <db>.annot）。別ファイルへ書けば"
                          "既存のアノテを壊さずに作り直せ、複数バージョンを並べて置ける。"
@@ -1244,15 +1502,23 @@ def main():
         if nprev:
             print(f"[annotate] 既存 node_annot から {nprev:,} 行を引き継ぎ"
                   f"（今回書く列 {sorted(skip)} は読み飛ばし）")
+    cols = None
+    if acc is not None and not args.sql_scan:
+        need = set()
+        if args.band: need |= set(_COLS_BAND)
+        if args.gene: need |= set(_COLS_GENE)
+        if args.region and not args.dry_run: need |= set(_COLS_REGION)
+        if need:
+            cols = NodeCols(os.path.abspath(args.db), con, need)
     if args.band:
-        annotate_band(con, dcon, args.band, args.band_ref, args.source, acc)
+        annotate_band(con, dcon, args.band, args.band_ref, args.source, acc, cols=cols)
     if args.gene:
         annotate_gene(con, dcon, args.gene, args.gene_ref, args.gene_source, acc, gene_types,
-                      distill_dir=gene_distill, ref_path_key=args.gene_ref_path)
+                      distill_dir=gene_distill, ref_path_key=args.gene_ref_path, cols=cols)
     if args.region:
         annotate_region(con, dcon, args.region, args.region_ref, args.distill,
                         args.region_source, acc, dry_run=args.dry_run,
-                        min_frac=args.region_min_frac)
+                        min_frac=args.region_min_frac, cols=cols)
     if acc is not None:
         import time
         t0 = time.time()
