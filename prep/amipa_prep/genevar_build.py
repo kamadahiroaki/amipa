@@ -155,9 +155,10 @@ class PathCtx:
         c0 = int(self.cum[k0]); return UP[out[a_ - c0: b_ - c0 + 1]]
 nfull = [0]; nopen = [0]
 SPAN = {}   # pid → (最小のトークン位置, 最大の終わり)。この組の CDS の片の全部
-if len(C):
-    for pid_ in np.unique(C[:, 2]).tolist():
-        m_ = C[:, 2] == pid_; SPAN[pid_] = (int(C[m_, 3].min()), int(max(C[m_, 4].max(), C[m_, 3].max() + 1)))
+if len(C):   # pid ごとの最小・最大を並べ替えで（pid ごとに全行を比べると全ゲノムで パス数 × 片 1,800 万 になって終わらない）
+    o_ = np.argsort(C[:, 2], kind="stable"); P_ = C[o_, 2]; S_ = C[o_, 3]; E_ = np.maximum(C[o_, 4], C[o_, 3] + 1)
+    b_ = np.flatnonzero(np.r_[True, P_[1:] != P_[:-1]])
+    for pid_, lo_, hi_ in zip(P_[b_].tolist(), np.minimum.reduceat(S_, b_).tolist(), np.maximum.reduceat(E_, b_).tolist()): SPAN[pid_] = (lo_, hi_)
 MARGIN = 16   # 3' の先の 3 塩基（extend3）のため、区間の外に余分に読むトークン数
 _ctx = {}
 def ctx(pid):
