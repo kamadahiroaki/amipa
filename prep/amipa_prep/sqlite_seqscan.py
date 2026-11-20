@@ -7,7 +7,8 @@
   1. 表の B 木の内部ページだけを辿って葉のページ番号を集め（内部ページは葉の 1/300 程度）
   2. ファイルを前から大きな塊で順に読み、集めた番号のページだけを numba で解読して要る列を取り出す
 ことで、全体を 1 回順読みする時間（1〜2 GB/s）にする。取り出すのは整数の列と「名前の符号」（接頭辞 1 文字 n/G/S＋整数 → 種別 * 2^40 + 整数、
-trav_super と同じ）の列だけ。NULL は -1。行は rowid の順に並べて返す（SQLite の NOT INDEXED 走査と同じ順）。
+trav_super と同じ）の列と、実数の列（'real'。float64 のビットを int64 の欄に入れて返す。呼び側で .view(np.float64)。NULL は NaN。
+整数の形で格納された実数（SQLite は小数部の無い REAL を整数で書く）も float に直す。11-20 annotate の xCoord・yCoord のため）だけ。NULL は -1。行は rowid の順に並べて返す（SQLite の NOT INDEXED 走査と同じ順）。
 
 制約: 文字コードは UTF-8、行が溢れのページを持たないこと（持つ行は SQL で引き直す）、読む間に DB が書き換わらないこと。
 使い方（試験）: sqlite_seqscan.py <db> <表> <列>:int|name ... [--check]
@@ -16,8 +17,9 @@ import os, sqlite3, struct, sys, time
 import numpy as np
 from numba import njit
 
-KIND_INT, KIND_NAME = 0, 1
+KIND_INT, KIND_NAME, KIND_REAL = 0, 1, 2
 SH = 1 << 40
+NAN_BITS = 0x7FF8000000000000   # 実数の列の NULL
 
 
 @njit(cache=True, nogil=True)
@@ -41,6 +43,7 @@ def _count_cells(buf, offs, PS):
 def _decode(buf, offs, PS, U, cols, kinds, out, rowid, ovf, start):
     """buf の中の葉のページ（先頭の位置 offs）を解読して out[start:] に書く。溢れのある行は ovf に rowid を書き、out の行は -2 で埋める"""
     r = start; X = U - 35; nov = 0; ncol = cols.size
+    ftmp = np.empty(1, np.float64); fbits = ftmp.view(np.int64)   # 整数で格納された実数を float のビットへ
     for k in range(offs.size):
         o = offs[k]
         if buf[o] != 13: return -1 - k      # 表の葉でない（呼び出し側の誤り）
@@ -52,7 +55,7 @@ def _decode(buf, offs, PS, U, cols, kinds, out, rowid, ovf, start):
                 for j in range(ncol): out[r, j] = -2
                 ovf[nov] = rid; nov += 1; r += 1; continue
             hs, q = _varint(buf, p); hend = p + hs; body = hend; ci = 0
-            for j in range(ncol): out[r, j] = -1
+            for j in range(ncol): out[r, j] = 0x7FF8000000000000 if kinds[j] == 2 else -1
             while q < hend:
                 st, q = _varint(buf, q)
                 if st >= 12: ln = (st - 12) >> 1
@@ -62,7 +65,19 @@ def _decode(buf, offs, PS, U, cols, kinds, out, rowid, ovf, start):
                 else: ln = 0
                 for j in range(ncol):
                     if cols[j] == ci:
-                        if kinds[j] == 0:     # 整数
+                        if kinds[j] == 2:     # 実数（ビットのまま）
+                            if st == 7:
+                                v = 0
+                                for t in range(8): v = (v << 8) | buf[body + t]
+                                out[r, j] = v
+                            elif 1 <= st <= 6:
+                                v = 0
+                                for t in range(ln): v = (v << 8) | buf[body + t]
+                                if buf[body] >= 0x80: v -= 1 << (8 * ln)
+                                ftmp[0] = float(v); out[r, j] = fbits[0]
+                            elif st == 8: out[r, j] = 0
+                            elif st == 9: ftmp[0] = 1.0; out[r, j] = fbits[0]
+                        elif kinds[j] == 0:     # 整数
                             if 1 <= st <= 6:
                                 v = 0
                                 for t in range(ln): v = (v << 8) | buf[body + t]
@@ -148,7 +163,7 @@ def scan(path, table, cols, chunk_mb=64, nio=1, nio_interior=16, log=None):
     if "WITHOUT ROWID" in sql.upper(): raise ValueError("WITHOUT ROWID の表は対象外")
     info = con.execute(f"PRAGMA table_info({table})").fetchall(); idx = {r[1]: r[0] for r in info}
     if any(r[5] == 1 and r[2].upper() == "INTEGER" and sum(1 for x in info if x[5]) == 1 for r in info): raise ValueError("INTEGER PRIMARY KEY（rowid の別名）の表は対象外")
-    ci = np.array([idx[c] for c, _ in cols], np.int64); ki = np.array([KIND_INT if k == "int" else KIND_NAME for _, k in cols], np.int64)
+    ci = np.array([idx[c] for c, _ in cols], np.int64); ki = np.array([{"int": KIND_INT, "name": KIND_NAME, "real": KIND_REAL}[k] for _, k in cols], np.int64)
     tree, PS, U = leaf_pages(path, root[0], nio=nio_interior); leaves = np.sort(tree)
     trank = np.argsort(tree, kind="stable")   # ファイル順の k 番目の葉 → 木の順の番号
     log(f"  葉のページ {leaves.size:,}（{leaves.size * PS / 1e9:.1f} GB、内部ページを辿って {time.time() - t0:.1f}s）")
@@ -190,6 +205,7 @@ def scan(path, table, cols, chunk_mb=64, nio=1, nio_interior=16, log=None):
 
 
 def _enc_py(v, kind):
+    if kind == "real": return NAN_BITS if v is None else int(np.array([float(v)], np.float64).view(np.int64)[0])
     if v is None or v == "": return -1
     if kind == "int": return int(v)
     s = str(v); pf = {"n": 0, "G": 1, "S": 2}.get(s[:1], 3)
@@ -205,12 +221,12 @@ if __name__ == "__main__":
     if a.check:
         t1 = time.time(); D = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
         enc = lambda c, k: c if k == "int" else (f"(CASE substr({c},1,1) WHEN 'n' THEN 0 WHEN 'G' THEN 1 WHEN 'S' THEN 2 ELSE 3 END) * {SH} + CAST(substr({c},2) AS INTEGER)")
-        sel = ", ".join(f"CASE WHEN {c} IS NULL OR {c} = '' THEN -1 ELSE {enc(c, k)} END" for c, k in cols)
+        sel = ", ".join(c if k == "real" else f"CASE WHEN {c} IS NULL OR {c} = '' THEN -1 ELSE {enc(c, k)} END" for c, k in cols)
         cs = D.execute(f"SELECT rowid, {sel} FROM {a.table} NOT INDEXED"); parts = []
         while True:
             r = cs.fetchmany(1_000_000)
             if not r: break
-            parts.append(np.array(r, np.int64))
+            parts.append(np.array([[x[0]] + [_enc_py(v, k) if k == "real" else v for v, (_, k) in zip(x[1:], cols)] for x in r], np.int64))
         ref = np.concatenate(parts); print(f"SQLite: {ref.shape[0]:,} 行 {time.time() - t1:.1f}s", file=sys.stderr)
         ok = ref.shape[0] == out.shape[0] and (ref[:, 0] == rid).all() and (ref[:, 1:] == out).all()
         print("一致" if ok else "不一致", file=sys.stderr); sys.exit(0 if ok else 1)

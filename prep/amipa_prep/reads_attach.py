@@ -44,7 +44,7 @@ maxlayer を読むだけ（読取専用）。
                           [--sidecar <path>] [--level 6] [--frame-bytes 1048576]
                           [--append] [--chunk-visits N] [--no-name-index]
 """
-import sys, os, re, time, sqlite3, argparse, gzip, array
+import sys, os, re, time, sqlite3, argparse, gzip, array, json
 import numpy as np
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -118,6 +118,61 @@ def load_leaves(con):
     o = np.argsort(ids, kind="stable")
     ids, szs = ids[o], szs[o]
     keep = np.r_[True, ids[1:] != ids[:-1]]      # 層をまたぐ重複行を除去
+    return np.ascontiguousarray(ids[keep]), np.ascontiguousarray(szs[keep])
+
+
+def load_leaves_distill(distill, con):
+    """葉の (ids 昇順, sizes) を distill から作る（本体の nodes を読まない。11-20 seqio 項目 3）。
+
+    本体の葉の行は emit が distill のセグメント 1 つにつき 1 つ作り（名前 n<GFA の id>、size＝そのセグメントの bp、
+    葉は 1 個のクラスタなので is_bubble=0）、最深層は葉だけからなる（葉は消えない）。そこで
+    stats の最深層のノード数がセグメントの数と等しいときだけ、id_map と s_bp をそのまま使う。
+    等しくなければ（emit が小さな成分を落とした等）None を返し、呼び側は本体を読む。
+    確認（11-20）: chr202122v2・ecoli50・ecoli50np・全ゲノムで、本体から作った .leafsizes.npz と ids・sizes が一致"""
+    try:
+        st = json.loads(con.execute("SELECT data FROM stats ORDER BY id LIMIT 1").fetchone()[0])
+        nleaf = int(st["layer_nodes"][int(st["maxlayer"])])
+        id_map = np.load(os.path.join(distill, "id_map.npy")).astype(np.int64)
+        s_id = np.load(os.path.join(distill, "s_id.npy")).astype(np.int64)
+        s_bp = np.load(os.path.join(distill, "s_bp.npy")).astype(np.int64)
+    except Exception as e:
+        print(f"  葉サイズ: distill から作れない（{e}）", file=sys.stderr)
+        return None
+    if id_map.size != nleaf or s_id.size != id_map.size:
+        print(f"  葉サイズ: 最深層のノード数 {nleaf:,} とセグメント数 {id_map.size:,} が違う → 本体を読む", file=sys.stderr)
+        return None
+    bp = np.zeros(id_map.size + 1, np.int64); bp[s_id] = s_bp       # dense は 1 始まり
+    o = np.argsort(id_map, kind="stable"); ids = id_map[o]
+    if ids.size > 1 and not (ids[1:] > ids[:-1]).all():
+        print("  葉サイズ: distill の id が一意でない → 本体を読む", file=sys.stderr)
+        return None
+    return np.ascontiguousarray(ids), np.ascontiguousarray(bp[o + 1])
+
+
+def load_leaves_seqscan(db_path):
+    """load_leaves と同じ行（is_bubble=0 かつ n<整数>）を、SQLite を通さずファイルの順読みで（sqlite_seqscan）。
+    WG の SQL 走査は 1,680 s（nodes の葉のページが物理的に散っているため）"""
+    import sqlite_seqscan
+    rid, A = sqlite_seqscan.scan(db_path, "nodes", [("is_bubble", "int"), ("node_name", "name"), ("size", "real")],
+                                 log=lambda *x: print(*x, file=sys.stderr, flush=True))
+    sz = A[:, 2].view(np.float64)
+    leaf0 = A[:, 0] == 0
+    isn = leaf0 & ((A[:, 1] >> 40) == 0) & (A[:, 1] >= 0)
+    bad = int((leaf0 & ~isn).sum())
+    ids = A[isn, 1] & ((1 << 40) - 1)
+    f = sz[isn]; szs = np.where(np.isnan(f) | (f == 0), 0, f).astype(np.int64)   # int(size) if size else 0
+    del A, rid
+    if ids.size == 0:
+        raise SystemExit("FATAL: 葉 n{id} が無い（対象 DB が多層 DB か確認）")
+    if bad:
+        if bad > ids.size:
+            raise SystemExit(f"FATAL: is_bubble=0 の行の大半（{bad:,}/{bad + ids.size:,}）が n<整数> でない。"
+                             "この DB の葉の名前空間には未対応（reads-node-id-space 計画を参照）")
+        print(f"  葉走査: n<整数> でない is_bubble=0 行 {bad:,} 個（S/G クラスタ）を照合対象から除外",
+              file=sys.stderr)
+    o = np.argsort(ids, kind="stable")
+    ids, szs = ids[o], szs[o]
+    keep = np.r_[True, ids[1:] != ids[:-1]]
     return np.ascontiguousarray(ids[keep]), np.ascontiguousarray(szs[keep])
 
 
@@ -211,6 +266,8 @@ def main():
                     help="葉サイズ走査（全ゲノムで 30-40 分）の結果を置く npz。"
                          "既定は <db>.leafsizes.npz。base を読み取り専用で mount しているときは"
                          "書ける場所をここに渡す。base より新しいものだけ使う")
+    ap.add_argument("--distill", metavar="DIR",
+                    help="葉の id と大きさを読む distill（既定 <db>.distill）。本体の nodes を読まずに済む")
     ap.add_argument("--no-cov", action="store_true", help="read_cov(深度サマリ) を作らない")
     ap.add_argument("--no-rust", action="store_true",
                     help="reads_core(Rust)を使わず純 Python 経路で構築(検証・フォールバック用)")
@@ -280,9 +337,22 @@ def main():
         print(f"  葉サイズキャッシュを読めない({e}) → 走査し直す", file=sys.stderr)
         leaf_ids = None
     if leaf_ids is None:
-        print(f"葉サイズ走査中(base 読取専用: {args.db}) ...", file=sys.stderr)
         base = sqlite3.connect(f"file:{os.path.abspath(args.db)}?mode=ro", uri=True)
-        leaf_ids, leaf_sizes = load_leaves(base)
+        # 11-20 seqio: まず distill から（本体を読まない）。合わなければ本体を順読みで 1 回、それも駄目なら SQL の走査
+        distill = args.distill or (os.path.abspath(args.db) + ".distill")
+        got = load_leaves_distill(distill, base) if os.path.isdir(distill) else None
+        if got is not None:
+            leaf_ids, leaf_sizes = got
+            print(f"  葉サイズ: distill から {distill}", file=sys.stderr)
+        else:
+            print(f"葉サイズ走査中(base 読取専用: {args.db}) ...", file=sys.stderr)
+            try:
+                leaf_ids, leaf_sizes = load_leaves_seqscan(os.path.abspath(args.db))
+            except SystemExit:
+                raise
+            except Exception as e:
+                print(f"  順読みに失敗したので SQLite で走査する: {e}", file=sys.stderr)
+                leaf_ids, leaf_sizes = load_leaves(base)
         ml = base.execute("SELECT maxlayer FROM stats LIMIT 1").fetchone()[0]
         base.close()
         try:
