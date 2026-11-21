@@ -163,7 +163,7 @@ def leaf_pages(path, root, nio=32):
 
 
 def scan(path, table, cols, chunk_mb=64, nio=1, nio_interior=64, log=None):
-    """cols = [(列名, 'int'|'name'), ...] → (rowid, 値の表 int64 [行, 列])。rowid の昇順"""
+    """cols = [(列名, 'int'|'name'), ...] → (rowid, 値の表 int64 [行, 列])。rowid の昇順。表は列ごとに連続（out[:, j] は連続した配列）"""
     t0 = time.time(); log = log or (lambda *x: None)
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     root = con.execute("SELECT rootpage FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone()
@@ -197,7 +197,8 @@ def scan(path, table, cols, chunk_mb=64, nio=1, nio_interior=64, log=None):
     finally: os.close(fd)
     # 11-03: 行を rowid で並べ直す argsort（1.5 億行）が全ゲノムで 6.5 分かかった → 葉ごとの行を木の順の位置へ直接書く
     tcnt = np.zeros(leaves.size, np.int64); tcnt[trank] = cnt; toff = np.concatenate(([0], np.cumsum(tcnt)))
-    total = int(toff[-1]); out = np.empty((total, len(cols)), np.int64); rid = np.empty(total, np.int64); ovfs = []
+    # 11-21: 列ごとに連続した配列にする（out[:, j] が写さずに 1 本の列として使える。呼び側が列を写して 2 倍持たないように）
+    total = int(toff[-1]); out = np.empty((len(cols), total), np.int64).T; rid = np.empty(total, np.int64); ovfs = []
     for i, j, o_, r_, ov in parts:
         _scatter(o_, r_, cnt[i:j + 1], toff[trank[i:j + 1]], out, rid); ovfs.append(ov)
     del parts

@@ -213,7 +213,9 @@ class NodeCols:
                 setattr(self, c, A[c])
             else:
                 v = A[:, j]
-                setattr(self, c, v.view(np.float64).copy() if _KIND[c] == "real" else v.copy())
+                if not v.flags.c_contiguous:   # SQL の走査の表（行ごと）。seqscan の表は列ごとに連続なので写さない（11-21）
+                    v = v.copy()
+                setattr(self, c, v.view(np.float64) if _KIND[c] == "real" else v)
         del A
         self.n = rid.size
         print(f"[annotate] nodes の列 {', '.join(self.cols)} を 1 回で読んだ（{self.src}）: {self.n:,} 行 "
