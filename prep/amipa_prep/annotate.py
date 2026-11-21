@@ -1292,6 +1292,46 @@ def _rowid_is_layer_major(con):
     return cum == int(con.execute("SELECT MAX(rowid) FROM nodes").fetchone()[0] or 0)
 
 
+def _region_core():
+    try:
+        import region_core
+        return region_core
+    except Exception as e:                 # numba が無い環境では以前の numpy・Python の経路
+        print(f"  [region] region_core を使えない（{e}）→ numpy の経路", file=sys.stderr)
+        return None
+
+
+def _climb_slots(cols, init, ilo, ihi):
+    """_climb_cols と同じ結果を、名前の符号を直接の番地に写して numba で（11-21 seqio x8 C4）。使えないときは None。
+    戻り値: (範囲を持つ名前の符号（昇順）, lo, hi, (lb, L0, nb, S))。番地は葉が 番号 − lb、G・S が L0 ＋ 番号 − nb、全部で S"""
+    rc = _region_core()
+    if rc is None:
+        return None
+    nm = np.ascontiguousarray(cols.node_name, np.int64); par = np.ascontiguousarray(cols.parent_name, np.int64)
+    lay = cols.layer_index
+    if lay.size == 0 or not bool((lay[1:] >= lay[:-1]).all()):
+        return None                        # 層の順に並んでいない（以前の方法で並べ替える）
+    lb, ml, nb, mn, bad = (int(x) for x in rc.scan_codes(nm, par, init))
+    L0 = ml - lb + 1; S = L0 + mn - nb + 1
+    if bad or S > 4 * max(nm.size, 1) + 16:
+        return None                        # 形でない名前・番号が疎ら（以前の方法で）
+    kind = np.zeros(max(mn - nb + 1, 0), np.int8)
+    if not rc.kinds_of(nm, par, nb, kind):
+        return None                        # G と S の番号が重なる
+    lo = np.full(S, np.iinfo(np.int64).max, np.int64); hi = np.full(S, -1, np.int64); have = np.zeros(S, bool)
+    lo[init - lb] = ilo; hi[init - lb] = ihi; have[init - lb] = True     # 葉の番地は 番号 − lb
+    Ls = np.unique(lay)
+    b = np.searchsorted(lay, Ls, side="left"); e = np.searchsorted(lay, Ls, side="right")
+    rc.climb(nm, par, b[::-1].copy(), e[::-1].copy(), lb, L0, nb, lo, hi, have)   # 深い層から
+    leaf = np.flatnonzero(have[:L0])
+    v = np.flatnonzero(have[L0:]); kv = kind[v]
+    g = v[kv == 1]; s_ = v[kv == 2]
+    codes = np.concatenate([leaf + lb, g + nb + _SH, s_ + nb + 2 * _SH])   # 葉 < G < S で、それぞれ番号の昇順＝符号の昇順
+    sl = np.concatenate([leaf, L0 + g, L0 + s_])
+    print(f"  [region climb] 列から（層 {Ls.size}、直接の番地 {S:,}）")
+    return codes, lo[sl], hi[sl], (lb, L0, nb, S)
+
+
 def _climb_cols(cols, present, cmin, cmax, id_map):
     """region の範囲を子から親へ伝える（以前の「深い層から浅い層へ、層の中は rowid の順に、名前の辞書で min/max」と同じ規則）を配列で。
 
@@ -1300,6 +1340,9 @@ def _climb_cols(cols, present, cmin, cmax, id_map):
     戻り値: (範囲を持つ名前の符号（昇順）, lo, hi)"""
     nm = cols.node_name; par = cols.parent_name; lay = cols.layer_index
     init = id_map[present - 1].astype(np.int64)          # dense は 1 始まり → 元の id（n<id> の符号は種類 0）
+    got = _climb_slots(cols, init, cmin[present], cmax[present])
+    if got is not None:
+        return got
     valid = (par != -1) & (par != nm)                     # par is None or par == nm は飛ばす
     U = np.unique(np.concatenate([init, nm[valid], par[valid]]))
     BIG = np.iinfo(np.int64).max
@@ -1340,7 +1383,7 @@ def _climb_cols(cols, present, cmin, cmax, id_map):
             continue
         np.minimum.at(lo, pi[m], lo[ni[m]]); np.maximum.at(hi, pi[m], hi[ni[m]]); have[pi[m]] = True
     print(f"  [region climb] 列から（層 {len(seg)}、1 行ずつ伝えた層 {nseq}）")
-    return U[have], lo[have], hi[have]
+    return U[have], lo[have], hi[have], None
 
 
 def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
@@ -1401,9 +1444,9 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
     present = np.nonzero(cmax >= 0)[0]
     cur = dcon.cursor()                  # 辞書は dcon（本体には書かない）
     if cols is not None:
-        cov_codes, cov_lo, cov_hi = _climb_cols(cols, present, cmin, cmax, id_map)
+        cov_codes, cov_lo, cov_hi, slots = _climb_cols(cols, present, cmin, cmax, id_map)
     else:
-        cov_codes = None
+        cov_codes = None; slots = None
         rng = {}
         for d in present.tolist():
             rng["n" + str(int(id_map[d - 1]))] = [int(cmin[d]), int(cmax[d])]   # dense 1-based
@@ -1479,7 +1522,13 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
             ov = np.minimum(hi[idx], ib_e[b1]) - np.maximum(lo[idx], ib_s[b1])
             ok = (ov > 0) & (ov / span[idx] >= min_frac)
             best_c[idx[ok]] = ib_c[b1[ok]]
-        for i in np.nonzero(~single)[0]:
+        multi_i = np.nonzero(~single)[0]
+        rc = _region_core() if multi_i.size else None
+        if rc is not None:                 # 11-21 C4: 複数の区間に掛かるノードを numba で（以前と同じ比べ方・同点の扱い）
+            rc.best_multi(multi_i.astype(np.int64), lo.astype(np.int64), hi.astype(np.int64), span.astype(np.int64),
+                          il.astype(np.int64), ih.astype(np.int64), ib_s, ib_e, ib_c, float(min_frac), best_c)
+            multi_i = multi_i[:0]
+        for i in multi_i:
             lo_i, hi_i, sp_i = int(lo[i]), int(hi[i]), int(span[i])
             bestf, bestc = min_frac, -1
             for t in range(int(il[i]), int(ih[i]) + 1):
@@ -1527,12 +1576,23 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
         n_rows = acc.feed_region(region_annot_rows())   # DB へは書かず配列へ
     else:   # 11-20: 1 回の順読みで持った列から。goto の和は以前と同じく rowid の順に 1 つずつ足す（cumsum は逐次の和）
         nm = cols.node_name
-        k = np.searchsorted(mcode, nm)
-        hit = np.zeros(nm.size, bool)
-        if mcode.size:
-            hit = (k < mcode.size) & (mcode[np.minimum(k, mcode.size - 1)] == nm) & (nm != -1)
-        hi_ = np.flatnonzero(hit)
-        cls_h = mcls[k[hi_]]
+        if slots is not None:              # 11-21 C4: 名前 → クラスを直接の番地で（147M 行の searchsorted をしない）
+            lb, L0, nb, S = slots
+            cls_slot = np.full(S, -1, np.int16)
+            cls_slot[np.where((mcode >> 40) == 0, mcode - lb, L0 + (mcode & (_SH - 1)) - nb)] = mcls
+            cls_row = np.empty(nm.size, np.int16)
+            _region_core().classes_of_rows(np.ascontiguousarray(nm, np.int64), lb, L0, nb, cls_slot, cls_row)
+            del cls_slot
+            hi_ = np.flatnonzero(cls_row >= 0)
+            cls_h = cls_row[hi_].astype(np.int64)
+            del cls_row
+        else:
+            k = np.searchsorted(mcode, nm)
+            hit = np.zeros(nm.size, bool)
+            if mcode.size:
+                hit = (k < mcode.size) & (mcode[np.minimum(k, mcode.size - 1)] == nm) & (nm != -1)
+            hi_ = np.flatnonzero(hit)
+            cls_h = mcls[k[hi_]]
         xh = cols.xCoord[hi_]; yh = cols.yCoord[hi_]; lh = cols.layer_index[hi_]
         xh = np.where(np.isnan(xh) | (xh == 0), 0.0, xh); yh = np.where(np.isnan(yh) | (yh == 0), 0.0, yh)   # (x or 0.0)
         for ci_ in range(len(classes)):
