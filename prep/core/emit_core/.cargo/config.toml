@@ -1,0 +1,4 @@
+# 11-21 seqio x9: 同梱の SQLite の mmap の上限を 1 TiB に（既定 2 GB）。emit が索引を張るときだけ PRAGMA mmap_size で
+# 本体を写し、表の読み直しを 4 KB の pread でなくカーネルの先読みで読ませる（build_indexes）。既定の mmap_size は 0 のまま
+[env]
+LIBSQLITE3_FLAGS = "-DSQLITE_MAX_MMAP_SIZE=1099511627776"

@@ -3965,6 +3965,32 @@ fn frontier_parent<'py>(py: Python<'py>, parent: PyReadonlyArray1<'py, i32>, bir
     Ok(fp.into_pyarray_bound(py))
 }
 
+
+/// 索引を張る（11-21 seqio x9）。sqls を順に実行し、各文の秒を返す。mmap_bytes>0 なら PRAGMA mmap_size で本体を写し、
+/// CREATE INDEX の表の読み直しを 4 KB の pread でなくカーネルの先読み（ページフォールト）で読ませる。
+/// Python の sqlite3 は mmap の上限が 2 GB なので Rust の同梱の SQLite（上限 1 TiB、.cargo/config.toml）で。
+/// cache_kib・threads は Python 側の接続と同じ（並べ替えの一時は SQLITE_TMPDIR / TMPDIR）。
+#[pyfunction]
+#[pyo3(signature = (db_path, sqls, mmap_bytes=0, cache_kib=1048576, threads=1))]
+fn build_indexes(db_path: String, sqls: Vec<String>, mmap_bytes: i64, cache_kib: i64, threads: i64) -> PyResult<(Vec<f64>, i64)> {
+    let conn = rusqlite::Connection::open(&db_path).map_err(|e| sqlite_err("open", e))?;
+    conn.execute_batch(&format!(
+        "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-{cache_kib}; PRAGMA threads={threads};"))
+        .map_err(|e| sqlite_err("pragma", e))?;
+    let mut got: i64 = 0;
+    if mmap_bytes > 0 {
+        got = conn.query_row(&format!("PRAGMA mmap_size={mmap_bytes}"), [], |r| r.get(0))
+            .map_err(|e| sqlite_err("mmap_size", e))?;
+    }
+    let mut secs_v = Vec::with_capacity(sqls.len());
+    for q in &sqls {
+        let t = Instant::now();
+        conn.execute_batch(q).map_err(|e| sqlite_err(q, e))?;
+        secs_v.push(secs(t.elapsed()));
+    }
+    Ok((secs_v, got))
+}
+
 #[pymodule]
 fn emit_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sum_i64, m)?)?;
@@ -3988,6 +4014,7 @@ fn emit_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(emit_edge_contig_cov_disk, m)?)?;
     m.add_function(wrap_pyfunction!(cascade_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(write_run, m)?)?;
+    m.add_function(wrap_pyfunction!(build_indexes, m)?)?;
     m.add_function(wrap_pyfunction!(parse_typed, m)?)?;
     m.add_function(wrap_pyfunction!(frontier_parent, m)?)?;
     m.add_function(wrap_pyfunction!(cascade_edges, m)?)?;

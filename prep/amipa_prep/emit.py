@@ -108,6 +108,33 @@ def _malloc_keep():
         log(f"mallopt: 使えない（{type(e).__name__}: {e}）")
 
 
+_INDEX_MMAP = [os.environ.get("AMIPA_EMIT_INDEX_MMAP", "1") != "0"]
+
+
+def _create_indexes(con, db_path, sqls, what=""):
+    """CREATE INDEX を並べて実行する（11-21 seqio x9）。emit_core.build_indexes があれば、Rust の同梱の SQLite
+    （mmap の上限 1 TiB）で PRAGMA mmap_size を本体の大きさにして張る: 表の読み直しが 4 KB の pread でなく
+    カーネルの先読みになる（本体を Lustre に直接作ると pread の読み直しが全ゲノムで +12% の主因だった）。
+    写すのは張る間だけで、仮想メモリ（s_vmem）がその間だけ本体の大きさ増える。AMIPA_EMIT_INDEX_MMAP=0 で以前どおり Python の接続で"""
+    if not sqls:
+        return
+    try:
+        import emit_core as _ec
+    except ImportError:
+        _ec = None
+    con.commit()
+    if _INDEX_MMAP[0] and _ec is not None and hasattr(_ec, "build_indexes"):
+        mm = os.path.getsize(db_path) + (1 << 30)
+        th = max(1, min(4, int(os.environ.get("NSLOTS", "1") or 1)))
+        secs_v, got = _ec.build_indexes(db_path, list(sqls), int(mm), _BUILD_CACHE_KIB, th)
+        _nm = lambda q: (re.search(r"INDEX (?:IF NOT EXISTS )?(\w+)", q) or [None, q[:20]])[1]
+        log(f"索引 {what}: mmap {got / 1e9:.0f} GB で " + "、".join(f"{_nm(q)} {t:.1f}s" for q, t in zip(sqls, secs_v)))
+        return
+    for q in sqls:
+        con.execute(q)
+    con.commit()
+
+
 def _cascade_ok(ec, name):
     """disk 経路の層の集約を 1 回の流しでやる emit_core.cascade_*（11-21 seqio x9）を使えるか。
     空間順の採番（既定 off）と、古い emit_core では以前の関数（層ごとに merged を読み直す）を使う。
@@ -911,7 +938,7 @@ def spatial_order_of(cx, cy, parent, log_fn=None):
     return _np.ascontiguousarray(out)
 
 
-def _build_hb_covering_idx(cur, con, t0):
+def _build_hb_covering_idx(cur, con, t0, db_path=None):
     """hb（hap-breadth）用の被覆索引。
 
     エッジ太さ/breadth 表示は `node_contig_cov.hb` / `edge_contig_cov.hb` を rowid 点引きするが、
@@ -940,8 +967,13 @@ def _build_hb_covering_idx(cur, con, t0):
                 log(f"{_ix} skip: {_t} に hb 列が無い")
                 continue
             _t0 = time.time()
-            cur.execute(f"CREATE INDEX IF NOT EXISTS {_ix} ON {_t}({_k}, hb)")
-            con.commit()
+            if cur.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_ix,)).fetchone():
+                continue                                       # 張り済み（表を書いた直後に張った）
+            if db_path:
+                _create_indexes(con, db_path, [f"CREATE INDEX IF NOT EXISTS {_ix} ON {_t}({_k}, hb)"], _ix)
+            else:
+                cur.execute(f"CREATE INDEX IF NOT EXISTS {_ix} ON {_t}({_k}, hb)")
+                con.commit()
             log(f"{_ix} built ({time.time()-_t0:.1f}s; hb を太い blob 行を読まずに取るための被覆索引)")
         except Exception as _e:
             log(f"{_ix} skipped: {type(_e).__name__}: {_e}")
@@ -4531,14 +4563,17 @@ def main():
     # parent_name 索引(viewer の子孫再帰降下 WITH RECURSIVE 用)は全挿入後に一括構築(bulk-load 高速化)。
     # 挿入前に外した node_name 索引をここで張り直す（bulk-load 後の一括構築）。
     # 以前の PRIMARY KEY(layer_index,node_name) の一意性（暗黙の索引の代わり。中身は同じ (layer_index,node_name,rowid)）
+    _ixs = []
     if _node_pk:
-        cur.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_pk ON nodes({','.join(_node_pk)})")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_node_name ON nodes(node_name)")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_name)")
-    con.commit()
+        _ixs.append(f"CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_pk ON nodes({','.join(_node_pk)})")
+    _ixs += ["CREATE INDEX IF NOT EXISTS idx_nodes_node_name ON nodes(node_name)",
+             "CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_name)"]
     if comp_arr is not None:      # 融合(同一成分) vs 近接(別成分)の判定用（以前は comp_id の UPDATE の後に張っていた）
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_layer_comp ON nodes(layer_index, comp_id)")
-        con.commit()
+        _ixs.append("CREATE INDEX IF NOT EXISTS idx_nodes_layer_comp ON nodes(layer_index, comp_id)")
+    if ref_cols is not None:      # 参照座標索引（下の説明）
+        _ixs.append("CREATE INDEX IF NOT EXISTS idx_nodes_refpos ON nodes(ref_contig_id, ref_bp, ref_bp_end, layer_index) "
+                    "WHERE ref_bp IS NOT NULL")
+    _create_indexes(con, args.out_db, _ixs, "nodes")
     comp_arr = None               # 木のノード数 × 8 B（全ゲノムで 0.9 GB）を後段に持ち越さない
     # 参照座標索引(viewer の Find>Position = /goto 用)。これが無いと /goto は nodes 全走査になり、
     # chr22(6.8M 行/590MB)で **cold 72 秒**、しかも better-sqlite3 は同期 API なので backend の
@@ -4552,11 +4587,7 @@ def main():
     #   コンティグ後半を狙うほど遅い。chr22 で別ノード・コールド実測(bp=44-45Mb):
     #       2 列索引 29.84s / 4 列被覆索引 **0.11s** / 3次元 rtree 0.01s
     #   サイズは 18MB → 28MB(+10MB)。rtree はさらに 100 倍速いが +98MB と実装コストに見合わない。
-    if ref_cols is not None:
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_refpos "
-                    "ON nodes(ref_contig_id, ref_bp, ref_bp_end, layer_index) "
-                    "WHERE ref_bp IS NOT NULL")
-        con.commit()
+    if ref_cols is not None:      # 上の _create_indexes で張った
         log("idx_nodes_refpos built (被覆索引 4 列; Find>Position /goto 用)")
     _lap("nodes.index")
     log(f"nodes written: {n_written:,} rows over layers 0..{out_maxlayer} ({time.time()-t0:.1f}s)")
@@ -4671,9 +4702,8 @@ def main():
     # ★edges の target 側索引はここで一括構築する（挿入前に作ると 3.5x 遅い。§6 のコメント参照）。
     _t_ix = time.time()
     # 以前の PRIMARY KEY(layer_index,source,target) の一意性（11-21 seqio x9。暗黙の索引の代わりに挿入の後で張る）
-    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_pk ON edges(layer_index, source, target)")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_edges_ts ON edges(layer_index, target, source)")
-    con.commit()
+    _create_indexes(con, args.out_db, ["CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_pk ON edges(layer_index, source, target)",
+                                       "CREATE INDEX IF NOT EXISTS idx_edges_ts ON edges(layer_index, target, source)"], "edges")
     log(f"idx_edges_pk・idx_edges_ts built ({time.time()-_t_ix:.1f}s)")
 
     _lap("edges.index")
@@ -4717,7 +4747,7 @@ def main():
         #   本体を Lustre に直接作るとき 50 GB 超の表を 4 KB ずつ読み直して全ゲノムで 926 s・sys 834 s かかった。
         #   ノードローカルで組むときも読み直しが減る）。最後の呼び出しは IF NOT EXISTS で何もしない
         _hc = sqlite3.connect(args.out_db); _build_pragmas(_hc)
-        _build_hb_covering_idx(_hc.cursor(), _hc, t0); _hc.close()
+        _build_hb_covering_idx(_hc.cursor(), _hc, t0, args.out_db); _hc.close()
         # 逆位も rust_ribbon 時は自前接続 → main con を閉じたまま呼ぶ(ribbon/edge と同窓)。再オープンは後。
         if args.emit_inversion and (args.gfa or args.distill):
             emit_contig_inv(cur, con, args.gfa, args.distill, sids, ord_ids, bp_row, row2node, rep_at,
@@ -4984,7 +5014,7 @@ def main():
             _rev = "unknown"
     # テンプレ由来の空の nodes_rtree は §6 で外した（残すと viewer/check が「R-Tree あり（中身は空）」と誤認する。
     # 以前はここで外していて、空いたページが freelist に残った）
-    _build_hb_covering_idx(cur, con, t0)
+    _build_hb_covering_idx(cur, con, t0, args.out_db)
     _feat = [t for t in ("leaf_seq", "node_hap_mult", "node_contig_inv", "node_contig_cov")
              if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()]
     if all(cur.execute("SELECT name FROM sqlite_master WHERE type='index' AND name=?",
