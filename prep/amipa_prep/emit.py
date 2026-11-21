@@ -1045,9 +1045,13 @@ def _write_distill_sidecar(db_path, distill, log):
 # incidence を逐次マージ集約し、ピークを O(T) → O(I incidence + バッファ) に落とす。
 
 class _NpyRows:
-    """.npy の 1 次元配列から区間を読む（mmap しない。annotate の _NpySlices と同じ）。11-21 seqio x9: np.load(mmap_mode="r") は
-    p_tok（全ゲノム 17.6 GB）・p_ori（4.4 GB）を丸ごと仮想メモリに写し、読んだページは RSS にも数えられ、読みはページフォールトになる。
-    パスを順に流すだけなので、区間ごとに順に読めば足りる"""
+    """.npy の 1 次元配列から区間を読む（mmap しない）。11-21 seqio x9: np.load(mmap_mode="r") は
+    p_tok（全ゲノム 17.6 GB）・p_ori（4.4 GB）を丸ごと仮想メモリに写し、読んだページは RSS にも数えられる。
+    パスはファイルの順に流すので、1 つの開いたファイルから大きな塊（既定 64 MiB）で順に読み、区間はその塊から切り出す。
+    ★区間ごとに開き直す読み方（np.fromfile）は Lustre の先読みが毎回やり直しになり、冷えた全ゲノムの p_tok で 76〜246 MB/s だった
+    （同じファイルを開いたまま読むと 224〜1,206 MB/s、mmap は 861〜1,564 MB/s。x9 t/rabench.py）"""
+
+    BLOCK = 64 << 20
 
     def __init__(self, path):
         self.path = path
@@ -1059,15 +1063,50 @@ class _NpyRows:
         if len(shape) != 1:
             raise ValueError(f"{path} は 1 次元でない")
         self.n = shape[0]; self.dtype = dtype; self.shape = shape
+        self._f = None
+        self._ba = 0; self._buf = np.empty(0, dtype)      # 今の塊の先頭（要素）と中身
 
     def __len__(self):
         return self.n
+
+    def _read(self, a, cnt):
+        if self._f is None:
+            self._f = open(self.path, "rb", buffering=0)
+        out = np.empty(cnt, self.dtype)
+        mv = memoryview(out).cast("B")
+        self._f.seek(self.off + a * self.dtype.itemsize)
+        got = 0
+        while got < mv.nbytes:
+            r = self._f.readinto(mv[got:])
+            if not r:
+                raise IOError(f"{self.path}: 途中で切れている")
+            got += r
+        # 次の塊を先に頼んでおく（計算の間にカーネルが読む。前へ流す前提）
+        try:
+            os.posix_fadvise(self._f.fileno(), self.off + (a + cnt) * self.dtype.itemsize, self.BLOCK, os.POSIX_FADV_WILLNEED)
+        except (AttributeError, OSError):
+            pass
+        return out
 
     def __getitem__(self, sl):
         if not isinstance(sl, slice):
             raise TypeError("_NpyRows は区間（a:b）でだけ引く")
         a, b, _ = sl.indices(self.n)
-        return np.fromfile(self.path, dtype=self.dtype, count=max(b - a, 0), offset=self.off + a * self.dtype.itemsize)
+        if b <= a:
+            return np.empty(0, self.dtype)
+        ba = self._ba; bb = ba + self._buf.size
+        if not (ba <= a and b <= bb):
+            per = max(1, self.BLOCK // self.dtype.itemsize)
+            cnt = min(max(b - a, per), self.n - a)        # 前へ流す読み方を前提に、a から大きな塊を読む
+            self._buf = self._read(a, cnt); self._ba = ba = a
+        return self._buf[a - ba:b - ba].copy()
+
+    def __del__(self):
+        try:
+            if self._f is not None:
+                self._f.close()
+        except Exception:
+            pass
 
 
 def _load_distill_paths(distill):
