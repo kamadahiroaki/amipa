@@ -1266,7 +1266,7 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
 
     BASE = 1 << 40                    # 複数 CHM13 contig の座標衝突回避(1 contig なら base=0)
     contig_base = {}
-    node_class = {}
+    leaf_hit = np.zeros(bp_by_dense.size, bool)     # 区間に掛かった葉（dense）。数えるだけ（以前の node_class の大きさ）
     stats = {c: [0, 1 << 62, 0] for c in classes}
     cmin = np.full(bp_by_dense.size, 1 << 62, dtype=np.int64)
     cmax = np.full(bp_by_dense.size, -1, dtype=np.int64)
@@ -1288,16 +1288,18 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
         end = start + bp
         np.minimum.at(cmin, toks, start + base)
         np.maximum.at(cmax, toks, end + base)
+        # 区間に掛かる位置（start < be かつ end > bs）は連続した範囲: start・end はどちらも広義の昇順（end[i] = start[i+1]）。
+        # 11-21 C2: 以前は区間ごとにパス全長へ比較を作り、当たった葉ごとに名前の文字列を作って辞書へ入れていた（数えるためだけ）
         for (bs, be, cls) in bed[contig]:
-            cidx = class_id[cls]
-            for j in np.nonzero((start < be) & (end > bs))[0]:
-                node_name = "n" + str(int(id_map[int(toks[j]) - 1]))   # dense 1-based → id_map[d-1]
-                node_class.setdefault(node_name, cidx)
-                s = stats[cls]; s[0] += 1
-                s[1] = min(s[1], int(start[j])); s[2] = max(s[2], int(end[j]))
+            lo = int(np.searchsorted(end, bs, side="right")); hi = int(np.searchsorted(start, be, side="left"))
+            if hi <= lo:
+                continue
+            leaf_hit[toks[lo:hi]] = True
+            s = stats[cls]; s[0] += hi - lo
+            s[1] = min(s[1], int(start[lo:hi].min())); s[2] = max(s[2], int(end[lo:hi].max()))
 
     print(f"[annotate region] ref={ref_key} paths_walked={walked} "
-          f"leaf-hits(distinct node)={len(node_class)} classes={classes}")
+          f"leaf-hits(distinct node)={int(leaf_hit.sum())} classes={classes}")
     for c in classes:
         s = stats[c]
         print(f"  {c:12} leaf-marks={s[0]:8} CHM13 pos[{s[1] if s[0] else 0:,},{s[2]:,}]")
