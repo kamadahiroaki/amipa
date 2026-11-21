@@ -60,6 +60,49 @@ def log(*a):
     print(f"[{time.strftime('%H:%M:%S')}]", *a, file=sys.stderr, flush=True)
 
 
+_LAP = [None]
+
+
+def _io_now():
+    """/proc/self/io の rchar・wchar・syscr・syscw・read_bytes・write_bytes（無ければ空）"""
+    d = {}
+    try:
+        for ln in open("/proc/self/io"):
+            k, v = ln.split(":")
+            d[k] = int(v)
+    except OSError:
+        pass
+    return d
+
+
+def _lap(name=None):
+    """前の _lap からの壁時間・user・sys・最大 RSS・今の RSS・仮想（と最大）・I/O の量と回数を stderr に 1 行。
+    annotate の `[annotate 時間]` と同じ形（11-21 seqio x9）。name=None は起点を置くだけ"""
+    import resource
+    r = resource.getrusage(resource.RUSAGE_SELF)
+    now = (time.perf_counter(), r.ru_utime, r.ru_stime, _io_now(), r.ru_minflt, r.ru_majflt)
+    if name is not None and _LAP[0] is not None:
+        a = _LAP[0]
+        vm = {}
+        try:
+            for ln in open("/proc/self/status"):
+                if ln.startswith(("VmSize:", "VmPeak:", "VmRSS:")):
+                    vm[ln.split(":")[0]] = int(ln.split()[1]) / 1048576
+        except OSError:
+            pass
+        io0, io1 = a[3], now[3]
+        dio = {k: io1.get(k, 0) - io0.get(k, 0) for k in ("rchar", "wchar", "syscr", "syscw", "read_bytes", "write_bytes")}
+        G = 1 << 30
+        print(f"[emit 時間] {name:<18} 壁 {now[0] - a[0]:8.1f} s  user {now[1] - a[1]:8.1f}  sys {now[2] - a[2]:7.1f}  "
+              f"最大 RSS {r.ru_maxrss / 1048576:5.1f} GB"
+              + (f"  RSS {vm.get('VmRSS', 0):5.1f}・仮想 {vm.get('VmSize', 0):5.1f}（最大 {vm.get('VmPeak', 0):5.1f}）GB" if vm else "")
+              + (f"  読 {dio['rchar'] / G:7.2f} GB/{dio['syscr']:,} 回（disk {dio['read_bytes'] / G:.2f}）"
+                 f"  書 {dio['wchar'] / G:7.2f} GB/{dio['syscw']:,} 回（disk {dio['write_bytes'] / G:.2f}）" if io1 else "")
+              + f"  minflt {now[4] - a[4]:,} majflt {now[5] - a[5]:,}",
+              file=sys.stderr, flush=True)
+    _LAP[0] = now
+
+
 def leaf_angles(n, xy, ei, ej, esu, esv):
     """各 npz ノードの GFA 向き由来 angle(layout_emit_db_unified.py と同一規約)。"""
     cx = xy[:, 0]; cy = xy[:, 1]
@@ -3526,6 +3569,7 @@ def main():
     if args.rust_all:
         args.rust_geometry = args.rust_nodes = args.rust_edges = args.rust_ribbon = True
     t0 = time.time()
+    _lap()
     # 参照の選び方は前処理の全段で 1 つ（pathnames.resolve_ref、11-17）。以前は既定 GRCh38 が無いと黙って参照座標を作らなかった
     if args.distill:
         args.ref_key, _why = resolve_ref_distill(args.distill, args.ref_key)
@@ -3580,6 +3624,7 @@ def main():
     elif args.orient_ref:
         log("orient: --gfa/--distill 未指定のため向き正規化スキップ")
 
+    _lap("npz")
     lang = leaf_angles(nnpz, xy, ei, ej, esu, esv)
 
     # npz の gfa_id -> row(searchsorted 用)
@@ -3610,6 +3655,7 @@ def main():
                     bp_row[k] = max(1, len(p[2].strip())); got += 1
         log(f"bp from GFA: {got:,}/{nnpz:,}")
 
+    _lap("bp")
     # ---- 2. typed 木を復元(単一情報源の build_typed) ----
     parent, kind, atom = build_typed(args.typed)
     n = len(parent)
@@ -3619,6 +3665,7 @@ def main():
     nL = sum(1 for k in kind if k == 0)
     log(f"tree: nodes={n:,} N(root)={size[0]:,} (G={nG:,} S={nS:,} L={nL:,}) max_fanout={max(deg)}")
 
+    _lap("typed")
     # numpy ビュー(array モジュール → zero-copy)
     parent_np = np.frombuffer(parent, np.int32)
     size_np = np.frombuffer(size, np.int32)
@@ -3719,6 +3766,7 @@ def main():
     log(f"cluster orientation sign resolved: flipped {int(_flip.sum()):,}/{n:,} nodes")
     del _dvx, _dvy, _flip
 
+    _lap("geometry")
     # ---- 4e. 空間スパン嵩上げ重み(budget span-aware): 葉が少なくても広範囲のノードを早く展開 ----
     #   raw_span[v] = 葉 bbox の max(幅,高)(単一葉=0, 親⊇子で単調)。span_root=全体の max(幅,高)。
     #   eq = λ·N·raw_span/span_root = 「その広がりなら本来これだけ葉があるはず」相当の等価葉数。
@@ -3766,6 +3814,7 @@ def main():
         fp_a[v] = p if birth_a[p] >= 0 else fp_a[p]
     fp = np.frombuffer(fp_a, np.int64)
 
+    _lap("layers")
     # ---- 6. DB 準備(--build-tmp 指定時はローカル一時領域でビルドし最後に out-db へ 1 回コピー) ----
     final_out_db = args.out_db
     work_db = final_out_db
@@ -3867,6 +3916,7 @@ def main():
         cur.execute("ALTER TABLE nodes ADD COLUMN kind INTEGER")
     con.commit()
 
+    _lap("db.prep")
     # 参照座標(ref_bp)トラック: 参照パス(既定 GRCh38)上の累積 bp を各ノードのスカラ列に持たせる
     # (ANNOTATION_TRACKS_DESIGN.md §10-13 / EMITTER_REFPOS_SPEC.md)。node 行取得に相乗りする列なので追加取得ゼロ。
     # 値は層非依存に全木ノードへ 1 回集約し、§7 の書き出しループで rowid ごとに UPDATE(name_all[P] と同じ添字整合)。
@@ -3915,6 +3965,7 @@ def main():
     elif args.emit_ref_bp:
         log("ref-pos: --gfa/--distill 未指定のため ref_bp 列はスキップ")
 
+    _lap("refpos")
     # node_name は node id の純関数(層不変)。旧実装は層ごとに [gname(int(v)) for v in P] を
     # 再計算し、永続葉が birth..death の全層で再登場するため gname 呼び出しが Σ_L N_L 回に膨れていた。
     # ここで全 n ノード分を1回だけベクトル構築(gname と厳密に同値)し、各層は name_all[P] で引くだけにする。
@@ -4041,6 +4092,7 @@ def main():
         con.commit()
         n_int = int((size_np[P] > 1).sum())
         log(f"  L{Lw}(旧L{L}): nodes={k:,} (internal={n_int:,} terminal={k - n_int:,})")
+    _lap("nodes.insert")
     # ★この 2 つ(ref_strand / kind)は **rowid を自前で再計算**して UPDATE する。
     #   採番規約が「各層の born 順」から「各層の **空間順**」に変わったので、ここも合わせないと
     #   値が別のノードに付く。実際 chr22 で kind が S(=2) のノードに 0 が入る形で踏んだ
@@ -4069,6 +4121,7 @@ def main():
             _rid0 += kL
         con.commit()
         log(f"ref_strand written for {int((ref_strand_arr >= 0).sum()):,} nodes")
+    _lap("nodes.ref_strand")
     # kind(0=葉/1=クラスタ G/2=flubble S)を全ノードへ UPDATE(ref_strand と同 rowid 規約: 各層 born 順)。
     # kind_np は build_typed 由来(0=L,1=G,2=S)。emit_core(nodes 5列+ref)に載せず後段で書く。
     _rid0 = 0
@@ -4086,6 +4139,7 @@ def main():
         _rid0 += kL
     con.commit()
     log(f"kind written (0=leaf/1=cluster/2=flubble) for {n_written:,} nodes")
+    _lap("nodes.kind")
     # ノードの列ファイル <db>.ncol（11-21 seqio x8 B）: annotate などが本体の nodes を走査せずに列を順に読む。値はここまでで全部確定している
     if args.emit_ncol:
         try:
@@ -4093,6 +4147,7 @@ def main():
                        CX, CY, ref_cols, rep_at, log)
         except Exception as _e:
             log(f"ncol: 書けなかった（{type(_e).__name__}: {_e}）。annotate は本体を順読みする")
+    _lap("ncol")
     # parent_name 索引(viewer の子孫再帰降下 WITH RECURSIVE 用)は全挿入後に一括構築(bulk-load 高速化)。
     # 挿入前に外した node_name 索引をここで張り直す（bulk-load 後の一括構築）。
     cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_node_name ON nodes(node_name)")
@@ -4116,6 +4171,7 @@ def main():
                     "WHERE ref_bp IS NOT NULL")
         con.commit()
         log("idx_nodes_refpos built (被覆索引 4 列; Find>Position /goto 用)")
+    _lap("nodes.index")
     log(f"nodes written: {n_written:,} rows over layers 0..{out_maxlayer} ({time.time()-t0:.1f}s)")
 
     # ---- 8. エッジ行(layer 毎: 端点の葉を層代表へ climb → 集約) ----
@@ -4166,6 +4222,7 @@ def main():
     except Exception as _e:
         log(f"comp_id skipped: {type(_e).__name__}: {_e}")
 
+    _lap("comp_id")
     # hb（hap-breadth）用の被覆索引。エッジ太さ/breadth 表示は
     # `node_contig_cov.hb` / `edge_contig_cov.hb` を rowid 点引きするが、これらの表は
     # **1 行 195B / 161B**（blob が大半）なので、hb 1 バイトのために太い行＝4KB ページを丸ごと読む。
@@ -4271,12 +4328,14 @@ def main():
         con.commit()
         log(f"  L{Lw}(旧L{L}): edges={ke:,}")
 
+    _lap("edges.insert")
     # ★edges の target 側索引はここで一括構築する（挿入前に作ると 3.5x 遅い。§6 のコメント参照）。
     _t_ix = time.time()
     cur.execute("CREATE INDEX IF NOT EXISTS idx_edges_ts ON edges(layer_index, target, source)")
     con.commit()
     log(f"idx_edges_ts built ({time.time()-_t_ix:.1f}s)")
 
+    _lap("edges.index")
     # ---- 8.5 パスリボン(群 × 層代表 super-node の被覆塩基): 旧 layout_group_cov.py の移植 ----
     if args.emit_ribbon and (args.gfa or args.distill):
         emit_ribbon(cur, con, args.gfa, sids, ord_ids, bp_row, row2node, rep_at,
@@ -4301,6 +4360,7 @@ def main():
             rust_layers=args.rust_ribbon, out_db=args.out_db, birth=birth, death=death, fp=fp,
             ribbon_disk=args.ribbon_disk, ribbon_spill_dir=args.ribbon_spill_dir,
             emit_mult=(args.emit_multiplicity and (args.gfa or args.distill)), mult_out=_mult_out)
+        _lap("ribbon.node")
         _mult_feeder = _mult_out[0] if _mult_out else None
         # A-2: edge hap-breadth 用に contig_id→hap_id を渡す(非rust 経路で edge_contig_cov.hb を書く)。
         _c2h_edge = _build_contig2hap(_cmeta)[0] if _cmeta else None
@@ -4309,6 +4369,7 @@ def main():
                              stream=args.ribbon_stream, precomp=edge_precomp, distill=args.distill,
                              rust_layers=args.rust_ribbon, out_db=args.out_db, birth=birth, fp=fp,
                              contig2hap=_c2h_edge)
+        _lap("ribbon.edge")
         # 逆位も rust_ribbon 時は自前接続 → main con を閉じたまま呼ぶ(ribbon/edge と同窓)。再オープンは後。
         if args.emit_inversion and (args.gfa or args.distill):
             emit_contig_inv(cur, con, args.gfa, args.distill, sids, ord_ids, bp_row, row2node, rep_at,
@@ -4320,6 +4381,7 @@ def main():
                             ref_orient_pre=ref_strand_arr)   # §7.2 統合: ref_bp の ref_strand を再利用(Pass A 省略)
         elif args.emit_inversion:
             log("emit-inversion: --gfa/--distill 未指定のためスキップ")
+        _lap("inv")
         # 通過多重度(node/edge)。逆位と同じく rust_ribbon 時は自前接続で main con を閉じたまま。
         if args.emit_multiplicity and (args.gfa or args.distill):
             _max_mult_build = emit_hap_mult(cur, con, args.gfa, args.distill, sids, ord_ids, row2node, rep_at,
@@ -4331,6 +4393,7 @@ def main():
                           prefed=_mult_feeder)
         elif args.emit_multiplicity:
             log("emit-multiplicity: --gfa/--distill 未指定のためスキップ")
+        _lap("mult")
         if args.rust_ribbon:
             con = sqlite3.connect(args.out_db); cur = con.cursor()
             con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
@@ -4399,6 +4462,7 @@ def main():
                 con = sqlite3.connect(args.out_db); cur = con.cursor()
                 con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
 
+    _lap("hapidx")
     # ---- 8.7 ノード名 trigram 索引: viewer の Find>Node の部分一致を索引で引けるようにする ----
     #   無いと `node_name LIKE '%q%'` が nodes 全走査(chr22 590MB, ネットワーク FS で cold 48.7 秒)。
     #   先頭ワイルドカードがあるので idx_nodes_node_name は原理的に使えない。詳細は name_index.py。
@@ -4464,12 +4528,14 @@ def main():
             except Exception:
                 pass
 
+    _lap("nametri")
     # ---- 葉(base 節点)の塩基配列 leaf_seq(leaf_id, seq)。層非依存の 1葉1行。 ----
     #   ここで con は open(rust_ribbon 経路も上で再オープン済)。distill に s_seq があれば GFA 不要、
     #   無ければ --gfa 直読み(関数内でフォールバック判定)。ribbon 機構に依存しない独立走査。
     if args.emit_seq:
         emit_leaf_seq(cur, con, args.gfa, args.distill, ids, id_map, t0)
 
+    _lap("leaf_seq")
     # ---- 8.6 ハプロタイプ・リボン(全層 dense 1バイト/hap・256段階; 既定OFF, contig 索引に置換済) ----
     #   node_hap_cov(ノード被覆) + edge_hap_cov(エッジ通過ビットセット)。後者で両端被覆ヒューリスティックの
     #   偽エッジ(indel 弦/巡回/集約)を排除。edge_hap_cov は本体エッジ集合(en_i/en_j)の rowid を再現して一致。
@@ -4546,6 +4612,7 @@ def main():
         # どのくらい上位層 fallback するか」を推測でなく観測できるようにする。
         _sd["layer_zoom_diag"] = _zoom_diag
     stats_data = json.dumps(_sd)
+    _lap("zoom")
     # stats は UPDATE でなく行の存在に依らない UPDATE→無ければ INSERT で確定する。
     # (template に stats 行が無い/複数ある場合でも layer_zoom を必ず書く。旧 UPDATE のみだと
     #  stats 行の無い template で 0 行更新となり layer_zoom 欠落=viewer 旧仕様判定を招いていた)
@@ -4652,6 +4719,7 @@ def main():
             f"中央値較正(50)がグラフ間/層間で唯一安定という実測(functions/hapfilter/LOD_REDESIGN.md)"
             f"があるので、意図が無ければ外して既定(50)にしてください。")
 
+    _lap("hb_idx+meta")
     # rowid 整合の最終検証(VACUUM しないので挿入順=rowid のはず)。R-Tree を作らない既定では
     # 比較相手が無いので 0（tiled 段の tile_index.py が nodes を rowid 順に読んで層ごとに束ねる際に整合を見る）
     if _want_rtree:
@@ -4670,6 +4738,7 @@ def main():
         os.close(_fd)
     except OSError:
         pass
+    _lap("fsync")
     # --build-tmp: ローカルでビルドした DB を最終 out-db へ 1 回の逐次コピーで確定(共有FSのランダム書込を回避)。
     if work_db != final_out_db:
         _sz = os.path.getsize(work_db)
@@ -4687,6 +4756,7 @@ def main():
         except OSError: pass
         log(f"staged copy done ({time.time()-_tcp:.1f}s); local work DB removed")
         args.out_db = final_out_db     # 以降のログ表示用に最終パスへ
+    _lap("copy")
     # distill サイドカー: 最終パス(--build-tmp のコピー先)に対して張る。適格判定は §db_meta で済み。
     if _distill_sc_ok:
         _write_distill_sidecar(final_out_db, _distill_sc_dir, log)
