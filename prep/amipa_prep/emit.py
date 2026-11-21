@@ -4713,6 +4713,11 @@ def main():
                              rust_layers=args.rust_ribbon, out_db=args.out_db, birth=birth, fp=fp,
                              contig2hap=_c2h_edge)
         _lap("ribbon.edge")
+        # hb の被覆索引は表を書いた直後に張る（11-21 seqio x9: 表のページがまだページキャッシュにあるうちに。最後に張ると、
+        #   本体を Lustre に直接作るとき 50 GB 超の表を 4 KB ずつ読み直して全ゲノムで 926 s・sys 834 s かかった。
+        #   ノードローカルで組むときも読み直しが減る）。最後の呼び出しは IF NOT EXISTS で何もしない
+        _hc = sqlite3.connect(args.out_db); _build_pragmas(_hc)
+        _build_hb_covering_idx(_hc.cursor(), _hc, t0); _hc.close()
         # 逆位も rust_ribbon 時は自前接続 → main con を閉じたまま呼ぶ(ribbon/edge と同窓)。再オープンは後。
         if args.emit_inversion and (args.gfa or args.distill):
             emit_contig_inv(cur, con, args.gfa, args.distill, sids, ord_ids, bp_row, row2node, rep_at,
