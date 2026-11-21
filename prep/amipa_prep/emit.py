@@ -1464,6 +1464,30 @@ class _MultFeeder:
                 self.edge_acc.add(eid, np.full(eid.size, hap, np.int64), np.ones(eid.size, np.int64))
 
 
+class _InvFeeder:
+    """逆位の disk 経路の材料（on-ref の (leaf*C+gid, bp, rel·bp) の run と contig ごとの baseline の和）を ribbon の全トークン走査に
+    相乗りして集める（11-21 seqio x9。以前は emit_contig_inv が p_tok・p_ori をもう 1 回全部読み、パスごとに同じ照合をやり直していた）。
+    ribbon が計算済みの葉（ok・leaf>=0 で残したもの、パスの順）と bp をそのまま使う → emit_contig_inv の単独走査と同じ値・同じ足し算の順"""
+    def __init__(self, spill_dir, C, ref_orient):
+        self.spill_dir = spill_dir; self.C = int(C)
+        self.ref_orient = np.ascontiguousarray(ref_orient, dtype=np.int64)
+        self.base_c = np.zeros(self.C, np.float64); self.base_s = np.zeros(self.C, np.float64)
+        self.spill = _Sum2wSpill(spill_dir, "irun")
+
+    def feed(self, gid, lf, bpf, ori_kept):
+        ro = self.ref_orient[lf]
+        on = ro >= 0
+        if not np.any(on):
+            return
+        lfo = lf[on]
+        orf = ori_kept[on].astype(np.int64)
+        b = bpf[on]
+        rel = (orf ^ ro[on]).astype(np.int64)
+        relbp = rel * b
+        self.base_c[gid] += float(b.sum()); self.base_s[gid] += float(relbp.sum())
+        self.spill.add(lfo * self.C + gid, b, relbp)
+
+
 def _triple_modes(base, H):
     """三つ組 (a<base, b<base, c<H) の dedup パッキング方式を選ぶ → (safe, two)。
        safe: (a*base+b)*H+c が int64 に収まる(base²·H<2^62) → 1D unique(8B/key, 最速)。
@@ -2177,7 +2201,7 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                        born, b_born, d_born, start, maxlayer, ntree, sbp, t0, stream=True,
                        distill=None, rust_layers=False, out_db=None,
                        birth=None, death=None, fp=None, ribbon_disk=False, ribbon_spill_dir=None,
-                       emit_mult=False, mult_out=None):
+                       emit_mult=False, mult_out=None, inv_out=None, inv_ref_orient=None):
     """contig 前向き索引を全層で書く(emit_ribbon_hapbytes の group=contig・疎ストレージ版)。
        畳み上げ・incidence 構造は hapbytes と同一(group が hap→contig、dense byte→疎 (id,cov) リスト)。
        返り値 (contig_gid dict, edge_precomp(融合 stream 時), contig_meta, total_cov)。"""
@@ -2215,6 +2239,14 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                        if ribbon_disk else None)
             mult_feeder = _MultFeeder(ribbon_disk, _mspill, _c2h_m, _Hm, ntree, rust_layers)
             mult_out.append(mult_feeder)
+        # 逆位の走査も相乗り（disk・distill に p_ori がある・ref_strand 計算済みのとき。11-21 seqio x9）
+        inv_feeder = None
+        if (ribbon_disk and inv_out is not None and inv_ref_orient is not None and distill is not None
+                and _load_distill_ori(distill) is not None and np.any(np.asarray(inv_ref_orient) >= 0)):
+            inv_feeder = _InvFeeder(os.path.join(ribbon_spill_dir or os.path.dirname(out_db) or ".", "inv_spill"),
+                                    C, inv_ref_orient)
+            inv_out.append(inv_feeder)
+            log("contig-inv: ribbon の走査に相乗り（p_ori も一緒に読む。逆位の単独走査を省く）")
         _EMPTY_I64 = np.empty(0, np.int64)
         if ribbon_disk:
             _spill_dir = os.path.join(ribbon_spill_dir or os.path.dirname(out_db) or ".", "ribbon_spill")
@@ -2223,8 +2255,15 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
         else:
             edge_acc = _TripleAccum(ntree, C, use_rust=rust_layers)
 
+        def _paths():
+            if inv_feeder is not None:
+                yield from _iter_pw_tokens_oriented(gfa, distill)
+            else:
+                for _n, _r, _w in _iter_pw_tokens(gfa, distill):
+                    yield _n, _r, None, _w
+
         def _node_chunks():
-            for name, raw, _iw in _iter_pw_tokens(gfa, distill):
+            for name, raw, ori, _iw in _paths():
                 gid = contig_gid.get(parse_group(name)[2])
                 if gid is None or len(raw) == 0:
                     continue
@@ -2255,6 +2294,8 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                 ntok[0] += int(leaf.size)
                 if mult_feeder is not None:
                     mult_feeder.feed(gid, leaf.astype(np.int64), _mla, _mlb)
+                if inv_feeder is not None:
+                    inv_feeder.feed(gid, leaf.astype(np.int64), bp, ori[ok][keep])
                 yield leaf.astype(np.int64) * C + np.int64(gid), bp
 
         if ribbon_disk:
@@ -2554,7 +2595,7 @@ def _contig_inv_tables(cur):
 def emit_contig_inv(cur, con, gfa, distill, sids, ord_ids, bp_row, row2node, rep_at,
                     born, b_born, d_born, start, maxlayer, ntree, contig_gid, contig_meta,
                     ref_key, t0, rust_layers=False, out_db=None, birth=None, death=None, fp=None,
-                    ribbon_disk=False, ribbon_spill_dir=None, ref_orient_pre=None):
+                    ribbon_disk=False, ribbon_spill_dir=None, ref_orient_pre=None, prefed=None):
     """逆位索引 node_contig_inv を全層で書く。blob=[count][ids][invfrac](invfrac=round(255·逆位bp/被覆bp))。
        各共有(ref被覆)ステップで rel = contig 向き XOR ref 向き、contig ごと bp 多数派を baseline、baseline から
        外れる bp を逆位とする(ref 相対＋多数派補正=storage 逆格納でも偽陽性ゼロ・局所正順も拾う)。スーパーノードは
@@ -2616,10 +2657,15 @@ def emit_contig_inv(cur, con, gfa, distill, sids, ord_ids, bp_row, row2node, rep
         if not np.any(ref_orient >= 0):
             log("contig-inv: 参照パス無し/参照共有葉無し → inv 表は空で作成のみ")
             _con.commit(); _con.close()
+            if prefed is not None:
+                shutil.rmtree(prefed.spill_dir, ignore_errors=True)
             return
-        base_c = np.zeros(C, np.float64); base_s = np.zeros(C, np.float64)
-        spill = _Sum2wSpill(_spill_dir, "irun")
-        for name, ids, ori, _iw in _iter_pw_tokens_oriented(gfa, _ori_distill):
+        if prefed is not None:                                     # ribbon の走査で集め済み（11-21 seqio x9）
+            base_c, base_s, spill, _spill_dir = prefed.base_c, prefed.base_s, prefed.spill, prefed.spill_dir
+        else:
+            base_c = np.zeros(C, np.float64); base_s = np.zeros(C, np.float64)
+            spill = _Sum2wSpill(_spill_dir, "irun")
+        for name, ids, ori, _iw in (_iter_pw_tokens_oriented(gfa, _ori_distill) if prefed is None else ()):
             _s, _h, contig = parse_group(name)
             gid = contig_gid.get(contig)
             if gid is None or ids.size == 0:
@@ -4521,13 +4567,15 @@ def main():
             con.commit(); con.close()
         # §7.2 走査統合: 多重度を ribbon の全トークン走査へ相乗り集約(mult 専用走査を削減)。stream 経路のみ。
         _mult_out = []
+        _inv_out = [] if (args.emit_inversion and (args.gfa or args.distill)) else None
         contig_gid, edge_precomp, _cmeta, _tcov = emit_ribbon_contig(
             cur, con, args.gfa, sids, ord_ids, bp_row, row2node, rep_at,
             born, b_born, d_born, start, maxlayer, n, sbp, t0,
             stream=args.ribbon_stream, distill=args.distill,
             rust_layers=args.rust_ribbon, out_db=args.out_db, birth=birth, death=death, fp=fp,
             ribbon_disk=args.ribbon_disk, ribbon_spill_dir=args.ribbon_spill_dir,
-            emit_mult=(args.emit_multiplicity and (args.gfa or args.distill)), mult_out=_mult_out)
+            emit_mult=(args.emit_multiplicity and (args.gfa or args.distill)), mult_out=_mult_out,
+            inv_out=_inv_out, inv_ref_orient=ref_strand_arr)
         _lap("ribbon.node")
         _mult_feeder = _mult_out[0] if _mult_out else None
         # A-2: edge hap-breadth 用に contig_id→hap_id を渡す(非rust 経路で edge_contig_cov.hb を書く)。
@@ -4546,7 +4594,8 @@ def main():
                             rust_layers=args.rust_ribbon, out_db=args.out_db,
                             birth=birth, death=death, fp=fp,
                             ribbon_disk=args.ribbon_disk, ribbon_spill_dir=args.ribbon_spill_dir,
-                            ref_orient_pre=ref_strand_arr)   # §7.2 統合: ref_bp の ref_strand を再利用(Pass A 省略)
+                            ref_orient_pre=ref_strand_arr,   # §7.2 統合: ref_bp の ref_strand を再利用(Pass A 省略)
+                            prefed=(_inv_out[0] if _inv_out else None))   # 11-21 x9: 走査も ribbon に相乗り
         elif args.emit_inversion:
             log("emit-inversion: --gfa/--distill 未指定のためスキップ")
         _lap("inv")
