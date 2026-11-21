@@ -1042,7 +1042,7 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
         lod      1 slot   1.3h  109.6G
         layout  24 slots  1.0h   47.1G
         emit     1 slot   5.0h  115.6G
-        annot    1 slot   2.0h   55.2G   ← 11-21 の seqio 以降は 0.13h・47.9G（<db>.ncol あり）
+        annot    1 slot   2.0h   55.2G   ← 11-21 の seqio 以降は 0.09h・30.7G（<db>.ncol あり）
         reads    8 slots  1.1h   28.3G   ← GAF 60.1GB(gz, HiFi 3 サンプル, 19.0M aln)
     reads だけは GFA ではなく **GAF の量**に比例する（葉ごとの転置索引をメモリに載せるため）。
     ここに **約 1.3-1.5 倍の余裕**を掛けた値を返す。グラフの密度で変わるので**あくまで出発点**。
@@ -1067,9 +1067,10 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
         "lod":       dict(slots=1, total=clamp(3.1 * g, 8, 400), hours=0.2 + g / 45),
         "layout":    dict(slots=t, total=clamp(1.4 * g, 8, 300), hours=0.2 + g / 58),
         "emit":      dict(slots=1, total=clamp(3.3 * g, 24, 480), hours=0.2 + g / 10),
-        # annot は 11-21（seqio x8）の実測: 全ゲノム MC(48GB) 冷えた状態で、<db>.ncol あり 479 s・仮想の最大 47.9G（RSS 29.9G）、
-        #   ncol なし（本体を順読み）602 s・66.5G（RSS 40.4G。その後に列を写さないようにした）。emit が ncol を書くので既定は ncol あり
-        "annot":     dict(slots=1, total=clamp((1.3 if annot_ncol else 1.6) * g, 8, 200), hours=0.1 + g / 200),
+        # annot は 11-21（seqio x8）の実測: 全ゲノム MC(48GB) 冷えた状態で、<db>.ncol あり 332 s・仮想の最大 30.7G（RSS 29.9G）、
+        #   ncol なし（本体を順読み）500 s・37.4G（RSS 31.0G）。以前は 1,216 s・69.5G（p_tok の mmap が仮想に 17.6G ずつ）。
+        #   emit が ncol を書くので既定は ncol あり。既にある DB に ncol が無ければ多めに
+        "annot":     dict(slots=1, total=clamp((0.85 if annot_ncol else 1.0) * g, 8, 200), hours=0.1 + g / 200),
         # tiled は Python 実装の実測: chr22(GFA 2.5GB) 4.4 分・3.7GB / WG(48GB) 90 分・46GB(maxrss)。
         "tiled":     dict(slots=1, total=clamp(1.0 * g + 4, 8, 160), hours=0.1 + g / 32),
         # reads は GFA ではなく **GAF の量**で決まる（葉ごとの転置索引をメモリに持つため）。
