@@ -41,6 +41,7 @@
   meta.json            {N,E,P,T,has_w,has_seq,dense_identity,gfa,...}
 """
 import argparse
+import array
 import json
 import re
 import os
@@ -78,6 +79,19 @@ def parse_p_ori(field):
     return (signs == 0x2B).astype(np.uint8)
 
 
+_W_TR = str.maketrans("<>", ",,")
+
+
+def parse_w_ids(field):
+    """W 行 walk '>id<id...' -> int64 配列(向き記号を除く)。id は数字のみ(名前モードでない)。
+    向き記号を ',' に置き換えて np.fromstring で読む(W_RE.findall → int のリストと同じ値。
+    Python のトークンごとのループが無いので約 6 倍速い。scale, 11-21)。"""
+    if not field:
+        return np.empty(0, dtype=np.int64)
+    t = field.translate(_W_TR)
+    return np.fromstring(t[1:] if t[0] == "," else t, sep=",", dtype=np.int64)
+
+
 def parse_w_ori(field):
     """W 行 walk '>id<id...' -> 向き uint8 配列(> が 1、< が 0)。id は数字のみなので
     field 中の '>'/'<' バイトが各 token に 1 個ずつ対応(W_RE の抽出個数と一致)。"""
@@ -107,10 +121,12 @@ def main():
 
     # ---- pass 1: S/L を収集し、P/W は token 数だけ数える(token 本体は pass 2 で memmap へ直書き) ----
     # p_tok/p_ori(O(T))を RAM に貯めない → ピーク RAM は O(N+E)、パス/hap 数に非依存(WG 大 hap 対策)。
-    s_id_o = []          # S 行 node id(元)
-    s_bp = []            # S 行 bp
-    la_o = []; lb_o = []  # L 端(元 id)
-    loa = []; lob = []    # L 向き(1/0)
+    # S・L の列は array.array に貯める(Python の int のリストは 1 要素 36 B 前後、array は 8 B・1 B。
+    # v2WG の S 1.5 億・L 2 億で十数 GB の差。値は同じ。scale, 11-21)
+    s_id_o = array.array("q")   # S 行 node id(元)
+    s_bp = array.array("q")     # S 行 bp
+    la_o = array.array("q"); lb_o = array.array("q")  # L 端(元 id)
+    loa = array.array("B"); lob = array.array("B")    # L 向き(1/0)
     p_len = []            # 各 path の token 数(向き記号バイト個数で厳密カウント=parse_p_ids/ori の長さと一致)
     p_names = []          # path 名
     p_iswalk = []         # W なら 1
@@ -122,7 +138,7 @@ def main():
 
     # --emit-seq: 葉配列を S 行パス中に s_seq.bin へ streaming 書き(RAM 非蓄積)。offset は file order の CSR。
     seqf = open(os.path.join(args.out, "s_seq.bin"), "wb") if args.emit_seq else None
-    s_seq_off = [0] if args.emit_seq else None      # byte offsets(file order), N+1 entries
+    s_seq_off = array.array("q", [0]) if args.emit_seq else None      # byte offsets(file order), N+1 entries
     _spos = 0
 
     # 名前モードかどうか: S 行の id がすべて整数なら従来どおり。整数でない id があれば S 行を先に読んで名前 → 内部 id の表を作る
@@ -244,6 +260,32 @@ def main():
     pos = 0
     _FLUSH_EVERY = 512_000_000          # token 数。dirty ページ RSS を有界化(定期 msync で書き戻し)
     _next_flush = _FLUSH_EVERY
+
+    # ---- ① 用の GFA をこの走査の中で書く(scale, 11-21) ----
+    # 分解器(decompose.py)は P/W 行を除いてから渡すので、① 用の GFA にパスは要らない。
+    # 以前は pass 2 の後にもう 1 回 GFA を読み、P/W 行のトークンを 1 個ずつ Python で置き換えて書いていた
+    # (v2chr20 で 1,339 s＝distill の 8 割、v2WG では 18 h の見込み)。今は S/L ほか P/W 以外の行だけを、
+    # pass 1 で作った file order の dense id で置き換えて書く。decompose が P/W を除いた後の中身は以前と同じ。
+    dense_mode = None
+    if args.emit_dense_gfa and named:
+        dense_mode = "named"
+        log(f"名前モード: 内部 id の GFA を書く（分解器用、P/W 行は書かない）: {args.emit_dense_gfa}")
+    elif args.emit_dense_gfa and not identity:
+        dense_mode = "dense"
+        log(f"emit dense GFA for ① (bubble decomposition, P/W 行は書かない): {args.emit_dense_gfa}")
+    elif args.emit_dense_gfa and is_compressed(args.gfa):
+        # 分解器（BubbleFinder・Billi）は圧縮 GFA を読めないので、identity でも伸長した GFA を書く（11-17）
+        dense_mode = "plain"
+        log(f"圧縮された GFA → ① 用に伸長した GFA を書く: {args.emit_dense_gfa}")
+    dg = None
+    if dense_mode:
+        dg_tmp = args.emit_dense_gfa + ".tmp"
+        dg = open(dg_tmp, "w", buffering=1 << 22)
+        # file order の dense id(Python の int を速く引くため array に)
+        sd = array.array("q", s_id_d.astype(np.int64).tobytes())
+        lad = array.array("q", la_d.astype(np.int64).tobytes())
+        lbd = array.array("q", lb_d.astype(np.int64).tobytes())
+    i_s = i_l = 0
     with open_text(args.gfa) as f:
         for ln in f:
             c = ln[0]
@@ -268,17 +310,37 @@ def main():
                     tt = WN_RE.findall(parts[6])
                     tok = np.asarray([name2id[x] for _, x in tt], np.int64); ori = np.asarray([o == ">" for o, _ in tt], np.uint8)
                 else:
-                    tok = np.asarray([int(x) for x in W_RE.findall(parts[6])], np.int64); ori = parse_w_ori(parts[6])
+                    tok = parse_w_ids(parts[6]); ori = parse_w_ori(parts[6])
                 n = tok.size
                 w[pos:pos + n] = tok if identity else (np.searchsorted(uniq, tok) + 1)
                 wo[pos:pos + n] = ori
                 pos += n
             else:
+                if dg is not None:
+                    if dense_mode == "plain":
+                        if c in "SLH":
+                            dg.write(ln)
+                    elif c == "S":
+                        p = ln.split("\t"); p[1] = str(sd[i_s]); dg.write("\t".join(p))
+                    elif c == "L":
+                        p = ln.split("\t"); p[1] = str(lad[i_l]); p[3] = str(lbd[i_l]); dg.write("\t".join(p))
+                    elif c == "J" and dense_mode == "named":
+                        p = ln.split("\t"); p[1] = str(name2id[p[1]]); p[3] = str(name2id[p[3]]); dg.write("\t".join(p))
+                    else:
+                        dg.write(ln)      # H など(dense の J は以前どおり置き換えない)
+                if c == "S":
+                    i_s += 1
+                elif c == "L":
+                    i_l += 1
                 continue
             if pos >= _next_flush:
                 w.flush(); wo.flush()
                 _next_flush = pos + _FLUSH_EVERY
     assert pos == T, (pos, T)
+    if dg is not None:
+        dg.close()
+        assert i_s == N and i_l == E, (i_s, N, i_l, E)
+        os.replace(dg_tmp, args.emit_dense_gfa)
     w.flush(); del w
     wo.flush(); del wo
     sv("p_iswalk.npy", np.asarray(p_iswalk, np.uint8))
@@ -310,83 +372,12 @@ def main():
     with open(os.path.join(args.out, "meta.json"), "w") as fh:
         json.dump(meta, fh, indent=1)
 
-    # ---- dense GFA(① 用): identity でなければ書く ----
-    if args.emit_dense_gfa and named:
-        log(f"名前モード: 内部 id の GFA を書く（分解器用）: {args.emit_dense_gfa}")
-        _rewrite_named_gfa(args.gfa, args.emit_dense_gfa, name2id)
-    elif args.emit_dense_gfa and not identity:
-        log(f"emit dense GFA for ① (bubble decomposition): {args.emit_dense_gfa}")
-        _rewrite_dense_gfa(args.gfa, args.emit_dense_gfa, uniq)
-    elif args.emit_dense_gfa and is_compressed(args.gfa):
-        # 分解器（BubbleFinder・Billi）は圧縮 GFA を読めないので、identity でも伸長した GFA を書く（11-17）
-        log(f"圧縮された GFA → ① 用に伸長した GFA を書く: {args.emit_dense_gfa}")
-        with open_text(args.gfa) as f, open(args.emit_dense_gfa, "w") as o:
-            for ln in f:
-                if ln[0] in "SL" or ln[0] == "H":
-                    o.write(ln)
-    elif args.emit_dense_gfa:
+    # ---- dense GFA(① 用): pass 2 の中で書いた。要らないときは前回の残りを消す ----
+    if args.emit_dense_gfa and dense_mode is None:
         if os.path.exists(args.emit_dense_gfa): os.remove(args.emit_dense_gfa)   # 前回の（圧縮入力の）残りを ① が拾わないように
         log("dense=identity → 元 GFA をそのまま ① に使えるので dense GFA は書かない")
 
     log(f"DONE -> {args.out}/  (meta: {meta})")
-
-
-def _rewrite_named_gfa(src, dst, name2id):
-    """名前モード: S/L/P/W/J のセグメント名を内部 id（S 行の出現順 1..N）に置換して書き出す。"""
-    WN = re.compile(r"([<>])([^<>\s]+)")
-    with open_text(src) as f, open(dst, "w") as o:
-        for ln in f:
-            c = ln[0]
-            if c == "S":
-                p = ln.split("\t"); p[1] = str(name2id[p[1]]); o.write("\t".join(p))
-            elif c in "LJ":
-                p = ln.split("\t"); p[1] = str(name2id[p[1]]); p[3] = str(name2id[p[3]]); o.write("\t".join(p))
-            elif c == "P":
-                parts = ln.rstrip("\n").split("\t")
-                if len(parts) >= 3:
-                    parts[2] = ",".join(f"{name2id[t[:-1]]}{t[-1]}" for t in parts[2].split(",") if t)
-                o.write("\t".join(parts) + "\n")
-            elif c == "W":
-                parts = ln.rstrip("\n").split("\t")
-                if len(parts) >= 7:
-                    parts[6] = WN.sub(lambda m: f"{m.group(1)}{name2id[m.group(2)]}", parts[6])
-                o.write("\t".join(parts) + "\n")
-            else:
-                o.write(ln)
-
-
-def _rewrite_dense_gfa(src, dst, uniq):
-    """S/L/P/W の node id を dense(uniq のソート順位)に置換して書き出す。"""
-    import re
-    W_RE = re.compile(r"([<>])(\d+)")
-
-    def d(x):
-        return int(np.searchsorted(uniq, int(x)) + 1)
-
-    with open_text(src) as f, open(dst, "w") as o:
-        for ln in f:
-            c = ln[0]
-            if c == "S":
-                p = ln.split("\t")
-                p[1] = str(d(p[1]))
-                o.write("\t".join(p))
-            elif c == "L":
-                p = ln.split("\t")
-                p[1] = str(d(p[1])); p[3] = str(d(p[3]))
-                o.write("\t".join(p))
-            elif c == "P":
-                parts = ln.rstrip("\n").split("\t")
-                if len(parts) >= 3:
-                    toks = parts[2].split(",")
-                    parts[2] = ",".join(f"{d(tk[:-1])}{tk[-1]}" if tk else tk for tk in toks)
-                o.write("\t".join(parts) + "\n")
-            elif c == "W":
-                parts = ln.rstrip("\n").split("\t")
-                if len(parts) >= 7:
-                    parts[6] = W_RE.sub(lambda m: f"{m.group(1)}{d(m.group(2))}", parts[6])
-                o.write("\t".join(parts) + "\n")
-            else:
-                o.write(ln)
 
 
 if __name__ == "__main__":
