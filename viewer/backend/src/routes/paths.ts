@@ -128,6 +128,31 @@ function hasLeafSeq(d: ReturnType<typeof getDb>): boolean {
   try { d.prepare('SELECT leaf_id FROM leaf_seq LIMIT 1').get(); return true }
   catch { return false }
 }
+// 11-21 seqio x9: node_hap_mult に格納した cn の下限（db_meta.hap_mult_min_cn）。2 = cn>1 の hap だけ格納し、
+// cn 1 の hap は node_contig_cov に載る contig の hap から導く（葉と flubble＝kind 0/2 のノードだけ）。db_meta に無ければ 1（以前の形＝通る全 hap）。
+const multMinCnCache = new WeakMap<object, number>()
+export function multMinCn(d: ReturnType<typeof getDb>): number {
+  let v = multMinCnCache.get(d)
+  if (v != null) return v
+  v = 1
+  try {
+    const r = d.prepare("SELECT value FROM db_meta WHERE key = 'hap_mult_min_cn'").get() as { value: string } | undefined
+    if (r) v = Number(r.value) || 1
+  } catch { /* db_meta 無し */ }
+  multMinCnCache.set(d, v)
+  return v
+}
+// 疎な形から、ノードを通る hap（昇順）とその cn を作る。ncc = node_contig_cov の blob、nhm = node_hap_mult の blob（無ければ null）
+function hapCnOf(fmt: ReturnType<typeof covFmt>, ncc: Buffer, nhm: Buffer | null, c2h: Int32Array): { haps: number[]; cns: number[] } {
+  const { ids } = listAll(fmt, ncc, true)
+  const haps: number[] = []
+  for (const c of ids) { const h = c < c2h.length ? c2h[c] : -1; if (h >= 0 && (haps.length === 0 || haps[haps.length - 1] !== h)) haps.push(h) }
+  haps.sort((a, b) => a - b)
+  const st = nhm ? listAll(fmt, nhm, true) : null
+  const m = new Map<number, number>()
+  if (st) st.ids.forEach((h, i) => m.set(h, st.vals[i]))
+  return { haps, cns: haps.map(h => m.get(h) ?? 1) }
+}
 // node_hap_mult blob の hap レンジ [hlo,hhi] の cn 合計(=そのユニット=サンプル/ハプロタイプ のコピー数)。
 // 該当 hap 無し=0(=非通過)。復号は covBlob.ts の rangeSumFn（形式 f0/f1/f2 を吸収）。
 
@@ -557,6 +582,32 @@ export function cnvHandler(req: { query: any }, res: any): void {
       const clamp = (c: number) => (c >= 0 && c < hapOf.length ? hapOf[c] : (c < 0 ? 0 : maxHapId))
       return [clamp(Math.min(lo, hi)), clamp(Math.max(lo, hi))] as [number, number]
     })
+    const nodes: { id: number; name: string; x: number; y: number; cns: number[] }[] = []
+    if (multMinCn(d) > 1) {
+      // 疎な形（11-21 x9）: 通る hap は node_contig_cov から、cn は node_hap_mult に無ければ 1。葉と flubble（kind 0/2）だけ
+      const rows = (sp
+        ? d.prepare(
+          `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, ncc.blob AS cb, nhm.blob AS mb
+           FROM ${sp.from} CROSS JOIN nodes n ON n.rowid = rt.rowid
+           JOIN node_contig_cov ncc ON ncc.node_rowid = rt.rowid
+           LEFT JOIN node_hap_mult nhm ON nhm.node_rowid = rt.rowid
+           WHERE n.kind IN (0, 2)`).all(...sp.params)
+        : d.prepare(
+          `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, ncc.blob AS cb, nhm.blob AS mb
+           FROM nodes n JOIN node_contig_cov ncc ON ncc.node_rowid = n.rowid
+           LEFT JOIN node_hap_mult nhm ON nhm.node_rowid = n.rowid
+           WHERE n.layer_index = ? AND n.kind IN (0, 2)`).all(L)) as any[]
+      const fmt = covFmt(d)
+      for (const r of rows) {
+        const cb = Buffer.isBuffer(r.cb) ? r.cb : Buffer.from(r.cb)
+        const mb = r.mb == null ? null : (Buffer.isBuffer(r.mb) ? r.mb : Buffer.from(r.mb))
+        const { haps, cns: hc } = hapCnOf(fmt, cb, mb, hapOf)
+        const cns = uHap.map(([hlo, hhi]) => { let s = 0; for (let i = 0; i < haps.length; i++) if (haps[i] >= hlo && haps[i] <= hhi) s += hc[i]; return s })
+        if (cns.some(c => c > 0)) nodes.push({ id: r.id, name: r.name, x: r.x, y: r.y, cns })
+      }
+      res.json({ nodes, available: true })
+      return
+    }
     const rows = (sp
       ? d.prepare(
         `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, nhm.blob
@@ -566,7 +617,6 @@ export function cnvHandler(req: { query: any }, res: any): void {
         `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, nhm.blob
          FROM node_hap_mult nhm JOIN nodes n ON n.rowid = nhm.node_rowid
          WHERE n.layer_index = ?`).all(L)) as any[]
-    const nodes: { id: number; name: string; x: number; y: number; cns: number[] }[] = []
     const rangeSumCn = rangeSumFn(covFmt(d))    // blob 形式の判定はループの外で 1 回
     for (const r of rows) {
       const b = Buffer.isBuffer(r.blob) ? r.blob : Buffer.from(r.blob)
@@ -907,12 +957,19 @@ pathsRouter.get('/node_paths', (req, res) => {
       if (m) { const L = listAll(fmt, Buffer.isBuffer(m.blob) ? m.blob : Buffer.from(m.blob), true); mult = new Map(L.ids.map((h, i) => [h, L.vals[i]])) }
     } catch { /* node_hap_mult 無し */ }
     const c2h = contigToHap(d)
+    // 疎な形（11-21 x9）: 葉と flubble のノードでは、格納の無い通る hap の cn は 1
+    let multDefault = 0
+    if (multMinCn(d) > 1) {
+      const k = d.prepare('SELECT kind FROM nodes WHERE rowid = ?').get(rid) as { kind: number } | undefined
+      if (k && (k.kind === 0 || k.kind === 2)) { multDefault = 1; if (!mult) mult = new Map() }
+    }
     const by = new Map<string, { hap: string; sample: string; contigs: string[]; copies?: number }>()
     for (const cid of ids) {
       const r = dict.get(cid); if (!r) continue
       const key = r.haplotype || r.sample
       let e = by.get(key); if (!e) { e = { hap: key, sample: r.sample, contigs: [] }; by.set(key, e)
-        const h = cid < c2h.length ? c2h[cid] : -1; if (mult && h >= 0 && mult.has(h)) e.copies = mult.get(h) }
+        const h = cid < c2h.length ? c2h[cid] : -1; if (mult && h >= 0 && mult.has(h)) e.copies = mult.get(h)
+        else if (mult && h >= 0 && multDefault) e.copies = multDefault }
       e.contigs.push(r.contig)
     }
     const haps = [...by.values()].sort((a, b) => a.hap.localeCompare(b.hap))

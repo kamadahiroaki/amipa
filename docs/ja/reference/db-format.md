@@ -64,6 +64,8 @@ graph.amipa/
 
 `nodes` は行の順（rowid）が層の順・層の中は木の順で、`(layer_index, node_name)` の組は一意（索引 `idx_nodes_pk`）。`edges` は `(layer_index, source, target)` が一意（`idx_edges_pk`）。2026-11 より前の DB ではこれが表の主キー（暗黙の索引）だった。中身と引き方は同じ。
 
+`node_hap_mult`（ハプロタイプごとのコピー数）は、`db_meta` の `hap_mult_min_cn` が 2 のとき cn が 2 以上の hap だけを持つ。葉と flubble（`nodes.kind` 0・2）のノードを通る hap（`node_contig_cov` の contig の hap）で行に無いものは cn 1。`hap_mult_min_cn` が無い古い DB は通る全 hap（cn≧1）を持つ。
+
 閲覧側は `features` と実際のファイルの有無を見て、使える機能だけを出す。足りないものがあっても全体は壊れず、その機能だけが無効になる。
 
 古い形式の空間の索引（`nodes_rtree`）と、ハプロタイプの絞り込みの索引（`.hapidx`）は今は使わない。古い DB に残っていても閲覧側は読まない。空間の索引は `.tiled` が持つ。

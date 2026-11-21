@@ -2213,7 +2213,7 @@ fn emit_edge_contig_cov_layers<'py>(
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
 #[pyo3(signature = (db_path, uniq_leaf, leaf_idx_inc, hap_inc, cnt_inc,
-                    kind, birth, death, fp, h, start, maxlayer, n, spatial_order))]
+                    kind, birth, death, fp, h, start, maxlayer, n, spatial_order, min_cn=1))]
 fn emit_hap_mult_node_layers<'py>(
     _py: Python<'py>,
     db_path: String,
@@ -2232,6 +2232,8 @@ fn emit_hap_mult_node_layers<'py>(
     // ノードを空間順(Hilbert)に並べた大域インデックス列。層内の採番順＝rowid 順になり、
     // ビューポート内の rowid が連続する。None は従来どおり木のインデックス順（後方互換）。
     spatial_order: Option<PyReadonlyArray1<'py, i64>>,
+    // 11-21 seqio x9: cn がこれ以上の hap だけ格納する（2 で cn>1 だけ。cn 1 は node_contig_cov から導く。db_meta.hap_mult_min_cn）
+    min_cn: i64,
 ) -> PyResult<(i64, Vec<i64>)> {
     let m = |e: numpy::NotContiguousError| PyRuntimeError::new_err(e.to_string());
     let uniq_leaf = uniq_leaf.as_slice().map_err(m)?;
@@ -2329,8 +2331,10 @@ fn emit_hap_mult_node_layers<'py>(
                     haps.clear();
                     cns.clear();
                 }
-                haps.push(hap);
-                cns.push(cn);
+                if (cn as i64) >= min_cn {
+                    haps.push(hap);
+                    cns.push(cn);
+                }
             }
             if cur_node >= 0 && !haps.is_empty() {
                 push_contig_blob(&mut blob, &haps, Some(&cns));
@@ -3405,6 +3409,7 @@ struct NodeCasc<'a> {
     rows: LayerRows,
     blob: Vec<u8>,
     max_cn: u8,
+    min_cn: i64,
 }
 impl<'a> NodeCasc<'a> {
     #[inline]
@@ -3493,11 +3498,14 @@ impl<'a> NodeCasc<'a> {
                         for &(hp, v) in &items {
                             let c8 = v[0].clamp(0, 255) as u8;
                             if c8 > self.max_cn { self.max_cn = c8; }
+                            if (c8 as i64) < self.min_cn { continue; }   // 疎に（cn 1 は node_contig_cov から導く）
                             ids.push(hp);
                             qs.push(c8);
                         }
-                        push_contig_blob(&mut self.blob, &ids, Some(&qs));
-                        self.rows.put(lw, rowid, 0, &self.blob)?;
+                        if !ids.is_empty() {
+                            push_contig_blob(&mut self.blob, &ids, Some(&qs));
+                            self.rows.put(lw, rowid, 0, &self.blob)?;
+                        }
                     }
                 }
             }
@@ -3543,7 +3551,7 @@ fn present_lists(birth: &[i64], death: &[i64], start: i64, maxlayer: i64) -> Vec
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
 #[pyo3(signature = (db_path, mode, run_files, tmp_dir, c, birth, death, fp, start, maxlayer,
-                    sbp=None, contig2hap=None, baseline=None, kind=None))]
+                    sbp=None, contig2hap=None, baseline=None, kind=None, min_cn=1))]
 fn cascade_nodes<'py>(
     _py: Python<'py>,
     db_path: String,
@@ -3560,6 +3568,7 @@ fn cascade_nodes<'py>(
     contig2hap: Option<PyReadonlyArray1<'py, i64>>,
     baseline: Option<PyReadonlyArray1<'py, i64>>,
     kind: Option<PyReadonlyArray1<'py, u8>>,
+    min_cn: i64,
 ) -> PyResult<(i64, i64, Vec<i64>)> {
     let m = |e: numpy::NotContiguousError| PyRuntimeError::new_err(e.to_string());
     let birth = birth.as_slice().map_err(m)?;
@@ -3596,7 +3605,7 @@ fn cascade_nodes<'py>(
         present, pc: vec![0; nl], rid_base, cur: vec![-1; nl],
         acc: (0..nl).map(|_| vec![[0i64, 0i64]; c as usize]).collect(),
         touched: (0..nl).map(|_| Vec::new()).collect(),
-        rows, blob: Vec::new(), max_cn: 0,
+        rows, blob: Vec::new(), max_cn: 0, min_cn,
     };
     let run_bytes: u64 = run_files.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
     let mut mg = RunMerge::new(&run_files, w, 1).map_err(|e| ioerr("open runs", e))?;

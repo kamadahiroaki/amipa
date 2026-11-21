@@ -230,6 +230,9 @@ statsRouter.get('/max_mult', (req, res) => {
       } catch { v = 0 }
     }
   }
+  // 疎な形（db_meta.hap_mult_min_cn>1）で格納が 1 行も無くても、通る hap があれば cn 1 が最大
+  try { const r = d.prepare("SELECT value FROM db_meta WHERE key = 'hap_mult_min_cn'").get() as { value: string } | undefined
+        if (r && Number(r.value) > 1 && v === 0) v = 1 } catch { /* db_meta 無し */ }
   maxMultCache.set(db, v)
   res.json({ maxMult: v })
 })

@@ -64,6 +64,8 @@ Multi-layer SQLite.
 
 In `nodes`, the row order (rowid) is by layer and, within a layer, in tree order; `(layer_index, node_name)` is unique (index `idx_nodes_pk`). In `edges`, `(layer_index, source, target)` is unique (`idx_edges_pk`). DBs built before 2026-11 had these as the tables' primary keys (implicit indexes); the contents and the way to query them are the same.
 
+`node_hap_mult` (per-haplotype copy number) holds only haplotypes with cn ≥ 2 when `db_meta.hap_mult_min_cn` is 2. For leaf and flubble nodes (`nodes.kind` 0 and 2), a haplotype that passes the node (the haplotype of a contig in `node_contig_cov`) but has no entry has cn 1. Older DBs without `hap_mult_min_cn` hold every passing haplotype (cn ≥ 1).
+
 The viewer offers only the features that `features` and the files present allow. Missing parts do not break the whole; only that feature is disabled.
 
 The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are no longer used. If an old DB still has them, the viewer ignores them; the spatial index is in `.tiled`.

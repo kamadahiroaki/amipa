@@ -796,6 +796,11 @@ DISTILL_MSA_FILES = ("p_tok.npy", "p_ori.npy", "p_off.npy", "p_names.txt", "id_m
 # ★全部の関数署名に足すより大域 1 個の方が安全: rowid 規約は 7 経路が共有していて、
 #   1 つでも渡し忘れると **ブロブが別のノードに付く**（静かな破壊）。大域なら渡し忘れが起きない。
 _SPATIAL_ORDER = None
+# node_hap_mult に格納した hap の cn の下限（11-21 seqio x9）。2 = cn>1 だけ格納（cn 1 は node_contig_cov に載る hap から導く）。
+# 疎に書ける経路（emit_core の cascade_nodes / emit_hap_mult_node_layers の min_cn）を通ったときだけ 2 になり、db_meta.hap_mult_min_cn に書く。
+# 読む側は db_meta に無ければ以前の形（通る全 hap の cn≧1）とみなす
+_MULT_MIN_CN = [1]
+_MULT_SPARSE_WANT = 2
 
 
 def hilbert_rank(x, y, order=16):
@@ -3004,9 +3009,15 @@ def emit_hap_mult(cur, con, gfa, distill, sids, ord_ids, row2node, rep_at,
         if node_runs:
             _nmerged = os.path.join(_mult_spill, "nmerged.bin")
             if _cascade_ok(emit_core, "cascade_nodes"):
-                rows_n, _max_cn, _pl = emit_core.cascade_nodes(
-                    out_db, "mult", node_runs, _mult_spill, int(H), birth, death, fp, int(start), int(maxlayer),
-                    kind=np.ascontiguousarray(kind, dtype=np.uint8))
+                try:
+                    rows_n, _max_cn, _pl = emit_core.cascade_nodes(
+                        out_db, "mult", node_runs, _mult_spill, int(H), birth, death, fp, int(start), int(maxlayer),
+                        kind=np.ascontiguousarray(kind, dtype=np.uint8), min_cn=_MULT_SPARSE_WANT)
+                    _MULT_MIN_CN[0] = _MULT_SPARSE_WANT
+                except TypeError:          # min_cn を知らない emit_core（書く前に落ちる）
+                    rows_n, _max_cn, _pl = emit_core.cascade_nodes(
+                        out_db, "mult", node_runs, _mult_spill, int(H), birth, death, fp, int(start), int(maxlayer),
+                        kind=np.ascontiguousarray(kind, dtype=np.uint8))
             else:
                 rows_n, _max_cn, _pl = emit_core.emit_hap_mult_node_disk(
                     out_db, node_runs, _nmerged,
@@ -3060,14 +3071,18 @@ def emit_hap_mult(cur, con, gfa, distill, sids, ord_ids, row2node, rep_at,
         # MC の per-layer np.unique OOM を回避)。node/edge とも自前接続、出力は Python 版と bit 一致。
         import emit_core
         _con.commit(); _con.close()
-        rows_n, _pl = emit_core.emit_hap_mult_node_layers(
-            out_db,
-            np.ascontiguousarray(uniq_leaf, dtype=np.int64),
-            np.ascontiguousarray(leaf_idx, dtype=np.int64),
-            np.ascontiguousarray(lg_hap, dtype=np.int64),
-            np.ascontiguousarray(lg_cnt, dtype=np.int64),
-            np.ascontiguousarray(kind, dtype=np.uint8),
-            birth, death, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+        _margs = (out_db,
+                  np.ascontiguousarray(uniq_leaf, dtype=np.int64),
+                  np.ascontiguousarray(leaf_idx, dtype=np.int64),
+                  np.ascontiguousarray(lg_hap, dtype=np.int64),
+                  np.ascontiguousarray(lg_cnt, dtype=np.int64),
+                  np.ascontiguousarray(kind, dtype=np.uint8),
+                  birth, death, fp, int(H), int(start), int(maxlayer), int(ntree))
+        try:
+            rows_n, _pl = emit_core.emit_hap_mult_node_layers(*_margs, spatial_order=_SPATIAL_ORDER, min_cn=_MULT_SPARSE_WANT)
+            _MULT_MIN_CN[0] = _MULT_SPARSE_WANT
+        except TypeError:                  # min_cn を知らない emit_core
+            rows_n, _pl = emit_core.emit_hap_mult_node_layers(*_margs, spatial_order=_SPATIAL_ORDER)
         log(f"hap-mult[node done, rust] node_hap_mult-rows={rows_n:,} (leaf+flubble, present全hap) ({time.time()-t0:.1f}s)")
         if eg_edge.size:
             elo = eg_edge // ntree; ehi = eg_edge % ntree
@@ -4985,6 +5000,7 @@ def main():
     cur.execute("CREATE TABLE IF NOT EXISTS db_meta(key TEXT PRIMARY KEY, value TEXT)")
     for _k, _v in (("built_at", time.strftime("%Y-%m-%d %H:%M:%S")),
                    ("emitter_rev", _rev),
+                   *((("hap_mult_min_cn", str(_MULT_MIN_CN[0])),) if _MULT_MIN_CN[0] > 1 else ()),
                    ("features", ",".join(_feat)),
                    ("inputs", json.dumps(_inp, ensure_ascii=False)),
                    ("argv", " ".join(sys.argv[1:]))):
