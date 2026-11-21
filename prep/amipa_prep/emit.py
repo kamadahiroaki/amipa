@@ -108,14 +108,15 @@ def _malloc_keep():
         log(f"mallopt: 使えない（{type(e).__name__}: {e}）")
 
 
-_INDEX_MMAP = [os.environ.get("AMIPA_EMIT_INDEX_MMAP", "1") != "0"]
+# 既定は off（11-22 x9 §10: 本体を Lustre に直接作るときの遅さは消えず、仮想メモリが本体の大きさだけ増える＝全ゲノムで 193 GiB）。AMIPA_EMIT_INDEX_MMAP=1 で on
+_INDEX_MMAP = [os.environ.get("AMIPA_EMIT_INDEX_MMAP", "0") == "1"]
 
 
 def _create_indexes(con, db_path, sqls, what=""):
     """CREATE INDEX を並べて実行する（11-21 seqio x9）。emit_core.build_indexes があれば、Rust の同梱の SQLite
     （mmap の上限 1 TiB）で PRAGMA mmap_size を本体の大きさにして張る: 表の読み直しが 4 KB の pread でなく
-    カーネルの先読みになる（本体を Lustre に直接作ると pread の読み直しが全ゲノムで +12% の主因だった）。
-    写すのは張る間だけで、仮想メモリ（s_vmem）がその間だけ本体の大きさ増える。AMIPA_EMIT_INDEX_MMAP=0 で以前どおり Python の接続で"""
+    カーネルの先読みになる。写すのは張る間だけで、仮想メモリ（s_vmem）がその間だけ本体の大きさ増える。
+    既定は off（AMIPA_EMIT_INDEX_MMAP=1 で on）。直書きの遅さは OST からの読み直しが原因で、mmap では消えなかった（§10）"""
     if not sqls:
         return
     try:
