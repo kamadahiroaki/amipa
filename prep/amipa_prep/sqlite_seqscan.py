@@ -162,7 +162,7 @@ def leaf_pages(path, root, nio=32):
     return np.array(level, np.int64), PS, U   # 木の順
 
 
-def scan(path, table, cols, chunk_mb=64, nio=1, nio_interior=16, log=None):
+def scan(path, table, cols, chunk_mb=64, nio=1, nio_interior=64, log=None):
     """cols = [(列名, 'int'|'name'), ...] → (rowid, 値の表 int64 [行, 列])。rowid の昇順"""
     t0 = time.time(); log = log or (lambda *x: None)
     con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -173,7 +173,7 @@ def scan(path, table, cols, chunk_mb=64, nio=1, nio_interior=16, log=None):
     info = con.execute(f"PRAGMA table_info({table})").fetchall(); idx = {r[1]: r[0] for r in info}
     if any(r[5] == 1 and r[2].upper() == "INTEGER" and sum(1 for x in info if x[5]) == 1 for r in info): raise ValueError("INTEGER PRIMARY KEY（rowid の別名）の表は対象外")
     ci = np.array([idx[c] for c, _ in cols], np.int64); ki = np.array([{"int": KIND_INT, "name": KIND_NAME, "real": KIND_REAL}[k] for _, k in cols], np.int64)
-    tree, PS, U = leaf_pages(path, root[0], nio=nio_interior); leaves = np.sort(tree)
+    tree, PS, U = leaf_pages(path, root[0], nio=nio_interior); leaves = np.sort(tree)   # 11-21: 内部ページの同時読み 16 → 64（x7 hww04 冷えた状態で 9,197 ページ 118.6 s → 73.4 s）
     trank = np.argsort(tree, kind="stable")   # ファイル順の k 番目の葉 → 木の順の番号
     log(f"  葉のページ {leaves.size:,}（{leaves.size * PS / 1e9:.1f} GB、内部ページを辿って {time.time() - t0:.1f}s）")
     # 葉の並びを chunk_mb 以内の塊に分け（塊の間の葉の無い所は読まない）、nio 本を同時に順読みして解読する（解読は numba の nogil）。
