@@ -43,6 +43,11 @@
   position: relative; z-index: 50; font-family: var(--ui-font); font-size: var(--ui-fs); color: var(--ui-text);
 }
 .ui-brand { font-weight: 600; font-size: 15px; letter-spacing: 0.02em; white-space: nowrap; }
+/* ロゴ: 上部バーの地（濃紺／?ui=plain の白）に合わせて 2 枚を切り替える。文字の AMIPA が狭い幅で消えても、こちらは残す */
+.ui-brand-mark { width: 20px; height: 20px; flex-shrink: 0; display: block; }
+.ui-brand-mark.is-light { display: none; }
+:root[data-ui="plain"] .ui-brand-mark.is-dark { display: none; }
+:root[data-ui="plain"] .ui-brand-mark.is-light { display: block; }
 .ui-spacer { flex: 1 1 0; }
 .ui-group { display: flex; align-items: center; gap: 4px; flex-wrap: nowrap; }
 .ui-divider { width: 1px; height: 16px; background: var(--ui-border); margin: 0 4px; flex-shrink: 0; }

@@ -1504,6 +1504,9 @@ export default function App() {
       {barAutoHide && <div className="ui-topbar-hot" onMouseEnter={showBar} />}
       <header ref={headerRef} className={'ui-topbar' + (barAutoHide ? ' is-autohide' + (barShown || showViewMenu || showLabelsMenu || showExportMenu ? ' is-shown' : '') : '')}
         onMouseEnter={barAutoHide ? showBar : undefined} onMouseLeave={barAutoHide ? hideBarSoon : undefined} onBlur={barAutoHide ? hideBarSoon : undefined}>
+        {/* ロゴ（11-21 決定の H2: 集まる経路と遺伝子の模式）。上部バーは 20 px なので小さい寸法用の版。地の色で 2 枚を切り替える（ui.css） */}
+        <img className="ui-brand-mark is-dark" src="./brand/amipa-mark-small-dark.svg" alt="" aria-hidden="true" />
+        <img className="ui-brand-mark is-light" src="./brand/amipa-mark-small.svg" alt="" aria-hidden="true" />
         <span className="ui-brand fit-opt">AMIPA</span>
         <label htmlFor="db-select" className="ui-sr">データベース</label>
         <select id="db-select" className="ui-select" value={selectedDb ?? ''} onChange={e => setSelectedDb(e.target.value)}
