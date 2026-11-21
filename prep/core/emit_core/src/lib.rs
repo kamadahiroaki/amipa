@@ -620,7 +620,8 @@ fn emit_geometry<'py>(
 #[pyfunction]
 #[pyo3(signature = (db_path, birth, death, fp, cx, cy, rad, ang, cnt, sbp, size,
                     atom, kind, id_map, ref_cid, ref_bp, ref_bpe, ref_anc, ref_multi,
-                    start, maxlayer, n, skip_rtree=false, spatial_order=None))]
+                    start, maxlayer, n, skip_rtree=false, spatial_order=None,
+                    kind_col=false, ref_strand=None, comp_id=None))]
 fn emit_nodes<'py>(
     _py: Python<'py>,
     db_path: String,
@@ -653,6 +654,12 @@ fn emit_nodes<'py>(
     // ノードを空間順(Hilbert)に並べた大域インデックス列。層内の採番順＝rowid 順になり、
     // ビューポート内の rowid が連続する。None は従来どおり木のインデックス順（後方互換）。
     spatial_order: Option<PyReadonlyArray1<'py, i64>>,
+    // 11-21 seqio x9: 挿入の後で UPDATE していた列を INSERT に畳む（行が伸びてページが割れ、本体の nodes 表が
+    // 物理的に散っていた）。kind_col=true で kind 列（atom・kind から。0=葉/1=G/2=S）、ref_strand・comp_id は
+    // 木のノード添字の配列（負なら NULL）。None なら列を書かない（以前と同じ = 呼び側が後で UPDATE する）。
+    kind_col: bool,
+    ref_strand: Option<PyReadonlyArray1<'py, i64>>,
+    comp_id: Option<PyReadonlyArray1<'py, i64>>,
 ) -> PyResult<(i64, Vec<i64>)> {
     let s = |a: &PyReadonlyArray1<'py, i64>| a.as_slice().map(|x| x.to_vec());
     let birth = birth.as_slice().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
@@ -691,13 +698,21 @@ fn emit_nodes<'py>(
 
     // ★`haplotype` 列は書かない(2026-08-16 廃止)。中身は size==1 ? "a" : "b" ＝
     //   **is_bubble の別表記**で、ハプロタイプの意味は無かった(実測で完全一致)。
-    let base_sql = "INSERT INTO nodes(layer_index,node_name,is_bubble,size,xCoord,yCoord,\
-                    angle,radius,color,coverage,parent_name) \
-                    VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)";
-    let ref_sql = "INSERT INTO nodes(layer_index,node_name,is_bubble,size,xCoord,yCoord,\
-                   angle,radius,color,coverage,parent_name,\
-                   ref_contig_id,ref_bp,ref_bp_end,is_anchor,ref_multi) \
-                   VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)";
+    let rstr = grab(&ref_strand)?;
+    let cmp = grab(&comp_id)?;
+    let have_rstr = ref_strand.is_some();
+    let have_cmp = comp_id.is_some();
+    // 列は 11 個の基本列＋[ref 5 列]＋[kind]＋[ref_strand]＋[comp_id]。値は下の vals に同じ順で積む
+    let mut cols: Vec<&str> = vec!["layer_index", "node_name", "is_bubble", "size", "xCoord", "yCoord",
+                                   "angle", "radius", "color", "coverage", "parent_name"];
+    if have_ref { cols.extend(["ref_contig_id", "ref_bp", "ref_bp_end", "is_anchor", "ref_multi"]); }
+    if kind_col { cols.push("kind"); }
+    if have_rstr { cols.push("ref_strand"); }
+    if have_cmp { cols.push("comp_id"); }
+    let ins_sql = format!(
+        "INSERT INTO nodes({}) VALUES({})",
+        cols.join(","),
+        (1..=cols.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(","));
 
     let nlayers = (maxlayer - start + 1).max(0) as usize;
     let mut per_layer = vec![0i64; nlayers];
@@ -726,7 +741,7 @@ fn emit_nodes<'py>(
         let mut k: i64 = 0;
         {
             let mut ins = tx
-                .prepare(if have_ref { ref_sql } else { base_sql })
+                .prepare(&ins_sql)
                 .map_err(|e| sqlite_err("prep nodes", e))?;
             let mut ins_rt = if skip_rtree {
                 None
@@ -758,16 +773,33 @@ fn emit_nodes<'py>(
                 let y = cy[v];
                 let r = rad[v];
                 let tf = if prof { Some(Instant::now()) } else { None };
-                if have_ref {
-                    let cid = if rcid[v] < 0 { None } else { Some(rcid[v]) };
-                    let bp = if rbp[v] < 0 { None } else { Some(rbp[v]) };
-                    let bpe = if rbpe[v] < 0 { None } else { Some(rbpe[v]) };
-                    ins.execute(params![lw, name, isbub, sbp[v], x, y, ang[v], r, isbub,
-                                         cnt[v], pname, cid, bp, bpe, ranc[v], rmul[v]])
-                        .map_err(|e| sqlite_err("ins nodes", e))?;
-                } else {
-                    ins.execute(params![lw, name, isbub, sbp[v], x, y, ang[v], r, isbub,
-                                         cnt[v], pname])
+                {
+                    let opt = |a: i64| if a < 0 { None } else { Some(a) };
+                    let mut vals: Vec<rusqlite::types::Value> = Vec::with_capacity(cols.len());
+                    use rusqlite::types::Value as V;
+                    let o2v = |o: Option<i64>| match o { Some(a) => V::Integer(a), None => V::Null };
+                    vals.push(V::Integer(lw));
+                    vals.push(V::Text(name));
+                    vals.push(V::Integer(isbub));
+                    vals.push(V::Real(sbp[v]));
+                    vals.push(V::Real(x));
+                    vals.push(V::Real(y));
+                    vals.push(V::Real(ang[v]));
+                    vals.push(V::Real(r));
+                    vals.push(V::Integer(isbub));
+                    vals.push(V::Real(cnt[v]));
+                    vals.push(match pname { Some(p) => V::Text(p), None => V::Null });
+                    if have_ref {
+                        vals.push(o2v(opt(rcid[v])));
+                        vals.push(o2v(opt(rbp[v])));
+                        vals.push(o2v(opt(rbpe[v])));
+                        vals.push(V::Integer(ranc[v]));
+                        vals.push(V::Integer(rmul[v]));
+                    }
+                    if kind_col { vals.push(V::Integer(kind[v] as i64)); }
+                    if have_rstr { vals.push(o2v(opt(rstr[v]))); }
+                    if have_cmp { vals.push(o2v(opt(cmp[v]))); }
+                    ins.execute(rusqlite::params_from_iter(vals.iter()))
                         .map_err(|e| sqlite_err("ins nodes", e))?;
                 }
                 if let Some(tf) = tf { t_wflat += tf.elapsed(); }

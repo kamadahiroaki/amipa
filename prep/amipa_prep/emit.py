@@ -3860,9 +3860,10 @@ def main():
         "    source      TEXT,\n"
         "    target      TEXT,\n"
         "    src_sign    INTEGER,\n"
-        "    tgt_sign    INTEGER,\n"
+        "    tgt_sign    INTEGER\n"
         # `haplotypes` 列は廃止(2026-08-16)。常に空文字を入れていただけで読む側も無かった。
-        "    PRIMARY KEY (layer_index, source, target)\n"
+        # ★主キーの制約は付けない（11-21 seqio x9）。PRIMARY KEY の暗黙の索引は挿入と同時に育ち、表と索引のページが
+        #   交互に並んで両方とも物理的に散る。同じ一意性は全行の挿入の後に idx_edges_pk で張る（§8 末尾）
         ")")
     # ★idx_edges_ts は **挿入後** に作る（§8 末尾）。
     #   ここで作ると 3.06 億行の挿入がその索引への随機 B-tree 挿入を伴う。
@@ -3880,6 +3881,32 @@ def main():
     #   PK 前置列を使うので、この索引が無くても計画は変わらない。
     cur.execute("DROP INDEX IF EXISTS idx_nodes_node_name")
     con.commit()
+
+    # ★nodes 表は主キーの制約なしで作り直し、後から足していた列（parent_name・comp_id・kind・ref_*）も最初から持たせる
+    #   （11-21 seqio x9。plans/sequential-io.md §3.1・P1）。以前は
+    #     (a) PRIMARY KEY(layer_index,node_name) の暗黙の索引が挿入と同時に育ち、表と索引のページが交互に並んだ
+    #     (b) 挿入の後で ref_strand・kind・comp_id を UPDATE し、行が伸びてページが割れ、空いたページ（freelist）を後の索引が拾った
+    #   ので、全ゲノムで nodes の全走査が 9 MB/s・29 分だった。今は全部の列を 1 回の INSERT で（emit_core.emit_nodes）、
+    #   一意性は挿入の後に idx_nodes_pk で張る。列の並び・型・中身は以前の ALTER と同じ。
+    _tcols = list(cur.execute("PRAGMA table_info(nodes)").fetchall())   # (cid, name, type, notnull, dflt, pk)
+    _node_pk = [r[1] for r in sorted(_tcols, key=lambda r: r[5]) if r[5] > 0]
+    _add = ["parent_name TEXT", "comp_id INTEGER", "kind INTEGER"]
+    if args.emit_ref_bp and (args.gfa or args.distill):
+        _add += [f"{_c} INTEGER" for _c in ("ref_contig_id", "ref_bp", "ref_bp_end", "is_anchor", "ref_multi", "ref_strand")]
+    _have = {r[1] for r in _tcols}
+    _defs = [f"    {r[1]} {r[2]}" + (" NOT NULL" if r[3] else "") + (f" DEFAULT {r[4]}" if r[4] is not None else "") for r in _tcols]
+    _defs += [f"    {d}" for d in _add if d.split()[0] not in _have]
+    for (_ix,) in cur.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='nodes' AND sql IS NOT NULL").fetchall():
+        cur.execute(f"DROP INDEX IF EXISTS {_ix}")
+    cur.execute("DROP TABLE nodes")
+    cur.execute("CREATE TABLE nodes (\n" + ",\n".join(_defs) + "\n)")
+    # R-Tree を作らない（既定）なら、テンプレの空の nodes_rtree もここで外す（以前は最後に外していて、空いたページが残った）
+    _want_rtree = bool(args.emit_rtree or args.emit_hapidx)
+    if not _want_rtree:
+        cur.execute("DROP TABLE IF EXISTS nodes_rtree")
+    con.commit()
+    # テンプレから外した表の空きページをここで詰める（まだ数ページの DB なので一瞬）。以後の挿入は空きページを拾わずファイルの末尾へ順に伸びる
+    con.execute("VACUUM")
 
     def kchar(k):
         return "G" if k == 1 else ("S" if k == 2 else "X")
@@ -4000,18 +4027,50 @@ def main():
     _rtree_pending = bool(args.emit_hapidx and args.emit_ribbon_contig and (args.gfa or args.distill))
     # ★既定は R-Tree を作らない。描画・件数・絞り込みはサイドカー <db>.tiled（tiled 段）が担う。
     #   hapidx を頼まれたときは R-Tree が要る（補助列の載せ先）ので含意する。
-    _want_rtree = bool(args.emit_rtree or args.emit_hapidx)
     if not _want_rtree:
         log("nodes_rtree: 作らない（--no-rtree 既定。空間索引は prep の tiled 段が <db>.tiled に作る）")
     elif _rtree_pending:
         log("nodes_rtree: §7 では入れず hapidx 段で補助列つきに一括構築する(二重構築の回避)")
     born = np.where(birth >= 0)[0]                       # 出現するノードのみ
     b_born = birth[born]; d_born = death[born]
+
+    # ---- 7a. エッジの端点の葉と comp_id を、ノードの挿入より前に（11-21 seqio x9: 以前は挿入の後に UPDATE していた） ----
+    # GFA 辺端点の tree 葉ノード
+    row2node = np.full(nnpz, -1, np.int64)
+    row2node[sr] = sn                                   # sr=npz row, sn=tree node
+    en_i = row2node[ei]; en_j = row2node[ej]
+    okE = (en_i >= 0) & (en_j >= 0) & (ei != ej)
+    en_i = en_i[okE]; en_j = en_j[okE]
+    # comp_id: 葉の連結成分(union-find via scipy)を木へ上方伝播。同一 comp_id ⟺ 同一連結成分
+    # (super-node は配下葉の成分を継ぐ=層をまたいで一貫)。viewer の融合(同一成分) vs 近接(別成分)判定用。
+    comp_arr = None
+    try:
+        import scipy.sparse as _spsp
+        from scipy.sparse.csgraph import connected_components as _cc
+        _cg = _spsp.coo_matrix((np.ones(en_i.size, np.int8), (en_i, en_j)), shape=(n, n))
+        _nc, _lab = _cc(_cg, directed=False)          # 葉グラフの CC(辺なし内部ノードは孤立ラベル)
+        del _cg
+        comp_arr = np.full(n, -1, np.int64)
+        comp_arr[sn] = _lab[sn]                        # 葉(sn=leaf tree nodes)を CC で seed
+        del _lab
+        for _dep in range(maxdepth, 0, -1):            # 深い順に親へ伝播(geometry と同じ depth 走査)
+            _lo = int(np.searchsorted(ds, _dep, "left")); _hi = int(np.searchsorted(ds, _dep, "right"))
+            if _hi <= _lo:
+                continue
+            _idx = order[_lo:_hi]; _p = parent_np[_idx]
+            _m = comp_arr[_idx] >= 0
+            comp_arr[_p[_m]] = comp_arr[_idx][_m]      # 親=子の成分(同一内部の子は全て同成分)
+        log(f"comp_id: {int(_nc):,} leaf components ({time.time()-t0:.1f}s)")
+    except Exception as _e:
+        comp_arr = None
+        log(f"comp_id skipped: {type(_e).__name__}: {_e}")
+    _lap("comp_id")
     # ★空間順の採番。ここで 1 回だけ決めて以降の全経路（nodes / ribbon / inv / mult）が共有する。
     global _SPATIAL_ORDER
     _SPATIAL_ORDER = spatial_order_of(CX, CY, parent, log) if args.spatial_order else None
     rid = 0
     n_written = 0
+    _cols_in_insert = True                     # kind・ref_strand・comp_id（と ref_*）を INSERT で書く（古い emit_core のときだけ False）
     if args.rust_nodes:
         # §7 を Rust core へ委譲。name_all を持たず Rust が名前生成、ref 列は INSERT に畳む。
         import emit_core
@@ -4020,12 +4079,21 @@ def main():
             _rc, _rb, _rbe, _ra, _rm = (np.ascontiguousarray(a, dtype=np.int64) for a in ref_cols)
         else:
             _rc = _rb = _rbe = _ra = _rm = None
-        rid, per_layer_n = emit_core.emit_nodes(
-            args.out_db, birth, death, fp, CX, CY, RAD, ANG, cnt, sbp,
-            np.ascontiguousarray(size_np, dtype=np.int64), atom_np, kind_np,
-            (id_map.astype(np.int64) if id_map is not None else None),
-            _rc, _rb, _rbe, _ra, _rm, int(start), int(maxlayer), int(n),
-            skip_rtree=_rtree_pending, spatial_order=_SPATIAL_ORDER)
+        _nargs = (args.out_db, birth, death, fp, CX, CY, RAD, ANG, cnt, sbp,
+                  np.ascontiguousarray(size_np, dtype=np.int64), atom_np, kind_np,
+                  (id_map.astype(np.int64) if id_map is not None else None),
+                  _rc, _rb, _rbe, _ra, _rm, int(start), int(maxlayer), int(n))
+        try:
+            rid, per_layer_n = emit_core.emit_nodes(
+                *_nargs, skip_rtree=(_rtree_pending or not _want_rtree), spatial_order=_SPATIAL_ORDER, kind_col=True,
+                ref_strand=(np.ascontiguousarray(ref_strand_arr, dtype=np.int64) if ref_strand_arr is not None else None),
+                comp_id=comp_arr)
+            _cols_in_insert = True
+        except TypeError as _e:                    # 古い emit_core（kind_col などを知らない）。挿入は何もしていない
+            log(f"WARN: emit_core.emit_nodes が新しい引数を受けない（{_e}）→ 以前どおり kind・ref_strand・comp_id を後で UPDATE する"
+                f"（nodes 表が物理的に散る。prep/core/emit_core を作り直すこと）")
+            rid, per_layer_n = emit_core.emit_nodes(*_nargs, skip_rtree=(_rtree_pending or not _want_rtree), spatial_order=_SPATIAL_ORDER)
+            _cols_in_insert = False
         con = sqlite3.connect(args.out_db)
         con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
         cur = con.cursor()
@@ -4049,21 +4117,31 @@ def main():
         # parent_name: DB layer0 は根(NULL)。それ以外は直上層 L-1 の代表クラスタ名。
         pnames = None if Lw == 0 else name_all[rep_at(P, L - 1)]
         # executemany を CHUNK 行ずつに分割(全層マテリアライズの Python リスト常駐を O(N_layer)→O(CHUNK) に)。
+        # ★`haplotype` 列は書かない（2026-08-16 廃止）。中身は `size==1 ? "a" : "b"` ＝ **is_bubble の別表記**だった。
+        # 11-21 seqio x9: ref_*・kind・ref_strand・comp_id も同じ INSERT で（後から UPDATE しない。Rust 経路と同じ列）
+        _nul = lambda a: [None if x < 0 else x for x in a.tolist()]
+        _xc = ["kind"]; _xv = [kind_np[P].astype(np.int64)]
+        if ref_cols is not None:
+            _rcid, _rbp, _rbpe, _ranc, _rmul = ref_cols
+            _xc += ["ref_contig_id", "ref_bp", "ref_bp_end", "is_anchor", "ref_multi"]
+            _xv += [_rcid[P], _rbp[P], _rbpe[P], _ranc[P], _rmul[P]]
+        if ref_strand_arr is not None:
+            _xc.append("ref_strand"); _xv.append(ref_strand_arr[P])
+        if comp_arr is not None:
+            _xc.append("comp_id"); _xv.append(comp_arr[P])
+        _nullable = {"ref_contig_id", "ref_bp", "ref_bp_end", "ref_strand", "comp_id"}
+        _sql = ("INSERT INTO nodes(layer_index,node_name,is_bubble,size,xCoord,yCoord,angle,radius,color,coverage,parent_name,"
+                + ",".join(_xc) + ") VALUES(" + ",".join("?" * (11 + len(_xc))) + ")")
         rid0 = rid
         for s in range(0, k, CHUNK):
             e = min(s + CHUNK, k)
             pn = itertools.repeat(None, e - s) if Lw == 0 else pnames[s:e].tolist()
-            cur.executemany(
-                # ★`haplotype` 列は書かない（2026-08-16 廃止）。中身は
-                #   `size==1 ? "a" : "b"` ＝ **is_bubble の別表記**で、ハプロタイプの意味は無かった
-                #   （実測: haplotype='a' ⟺ is_bubble=0、不一致 0 件）。viewer がこれを
-                #   ハプロタイプ色として塗っていたため誤解を招いていた。
-                "INSERT INTO nodes(layer_index,node_name,is_bubble,size,xCoord,yCoord,"
-                "angle,radius,color,coverage,parent_name) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            _xl = [(_nul(a[s:e]) if c in _nullable else a[s:e].tolist()) for c, a in zip(_xc, _xv)]
+            cur.executemany(_sql,
                 zip(itertools.repeat(Lw, e - s), names[s:e].tolist(),
                     isbub[s:e].tolist(), sz[s:e].tolist(), cx[s:e].tolist(), cy[s:e].tolist(),
                     ang[s:e].tolist(), rad[s:e].tolist(), isbub[s:e].tolist(),
-                    cov[s:e].tolist(), pn))
+                    cov[s:e].tolist(), pn, *_xl))
         rids = np.arange(rid0 + 1, rid0 + 1 + k); rid += k
         if _want_rtree and not _rtree_pending:
             rminx = cx - rad; rmaxx = cx + rad; rminy = cy - rad; rmaxy = cy + rad
@@ -4074,20 +4152,6 @@ def main():
                     zip(rids[s:e].tolist(), rminx[s:e].tolist(), rmaxx[s:e].tolist(),
                         rminy[s:e].tolist(), rmaxy[s:e].tolist(),
                         itertools.repeat(Lw, e - s), itertools.repeat(Lw, e - s)))
-        # ref_bp 列: rowid は INSERT と同一順(rid0+1+index_in_P) → rids で UPDATE(name_all[P] と同じ添字整合)。
-        # 未被覆(-1)は NULL に落とす。is_anchor/ref_multi は 0/1。
-        if ref_cols is not None:
-            _rcid, _rbp, _rbpe, _ranc, _rmul = ref_cols
-            rc = _rcid[P]; rb = _rbp[P]; rbe = _rbpe[P]; ra = _ranc[P]; rm = _rmul[P]
-            for s in range(0, k, CHUNK):
-                e = min(s + CHUNK, k)
-                cur.executemany(
-                    "UPDATE nodes SET ref_contig_id=?,ref_bp=?,ref_bp_end=?,is_anchor=?,ref_multi=? "
-                    "WHERE rowid=?",
-                    zip((None if x < 0 else x for x in rc[s:e].tolist()),
-                        (None if x < 0 else x for x in rb[s:e].tolist()),
-                        (None if x < 0 else x for x in rbe[s:e].tolist()),
-                        ra[s:e].tolist(), rm[s:e].tolist(), rids[s:e].tolist()))
         n_written += k
         con.commit()
         n_int = int((size_np[P] > 1).sum())
@@ -4105,7 +4169,7 @@ def main():
         _born_ord = born[np.argsort(_rank[born], kind="stable")]
     _b_ord = birth[_born_ord]; _d_ord = death[_born_ord]
 
-    if ref_strand_arr is not None:
+    if ref_strand_arr is not None and not _cols_in_insert:
         _rid0 = 0
         for L in range(start, maxlayer + 1):
             P = _born_ord[(_b_ord <= L) & (L < _d_ord)]
@@ -4122,10 +4186,9 @@ def main():
         con.commit()
         log(f"ref_strand written for {int((ref_strand_arr >= 0).sum()):,} nodes")
     _lap("nodes.ref_strand")
-    # kind(0=葉/1=クラスタ G/2=flubble S)を全ノードへ UPDATE(ref_strand と同 rowid 規約: 各層 born 順)。
-    # kind_np は build_typed 由来(0=L,1=G,2=S)。emit_core(nodes 5列+ref)に載せず後段で書く。
+    # kind(0=葉/1=クラスタ G/2=flubble S)。今は INSERT で書く。古い emit_core のときだけ以前どおり UPDATE(各層 born 順)
     _rid0 = 0
-    for L in range(start, maxlayer + 1):
+    for L in (range(start, maxlayer + 1) if not _cols_in_insert else ()):
         P = _born_ord[(_b_ord <= L) & (L < _d_ord)]
         kL = len(P)
         if kL == 0:
@@ -4137,8 +4200,23 @@ def main():
             cur.executemany("UPDATE nodes SET kind=? WHERE rowid=?",
                 zip((int(x) for x in kk[s:e].tolist()), rids[s:e].tolist()))
         _rid0 += kL
+    if not _cols_in_insert and comp_arr is not None:     # 古い emit_core: comp_id も以前どおり UPDATE（rowid は born 順）
+        _cid0 = 0
+        for L in range(start, maxlayer + 1):
+            P = born[(b_born <= L) & (L < d_born)]
+            kL = len(P)
+            if kL == 0:
+                continue
+            cvals = comp_arr[P]
+            rids = np.arange(_cid0 + 1, _cid0 + 1 + kL)
+            for s in range(0, kL, CHUNK):
+                e = min(s + CHUNK, kL)
+                cur.executemany("UPDATE nodes SET comp_id=? WHERE rowid=?",
+                    zip((None if x < 0 else int(x) for x in cvals[s:e].tolist()), rids[s:e].tolist()))
+            _cid0 += kL
     con.commit()
-    log(f"kind written (0=leaf/1=cluster/2=flubble) for {n_written:,} nodes")
+    log(f"kind{'・ref_strand・comp_id' if _cols_in_insert else ''} written "
+        f"({'INSERT と同時' if _cols_in_insert else 'UPDATE'}; 0=leaf/1=cluster/2=flubble) for {n_written:,} nodes")
     _lap("nodes.kind")
     # ノードの列ファイル <db>.ncol（11-21 seqio x8 B）: annotate などが本体の nodes を走査せずに列を順に読む。値はここまでで全部確定している
     if args.emit_ncol:
@@ -4150,9 +4228,16 @@ def main():
     _lap("ncol")
     # parent_name 索引(viewer の子孫再帰降下 WITH RECURSIVE 用)は全挿入後に一括構築(bulk-load 高速化)。
     # 挿入前に外した node_name 索引をここで張り直す（bulk-load 後の一括構築）。
+    # 以前の PRIMARY KEY(layer_index,node_name) の一意性（暗黙の索引の代わり。中身は同じ (layer_index,node_name,rowid)）
+    if _node_pk:
+        cur.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_pk ON nodes({','.join(_node_pk)})")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_node_name ON nodes(node_name)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_name)")
     con.commit()
+    if comp_arr is not None:      # 融合(同一成分) vs 近接(別成分)の判定用（以前は comp_id の UPDATE の後に張っていた）
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_layer_comp ON nodes(layer_index, comp_id)")
+        con.commit()
+    comp_arr = None               # 木のノード数 × 8 B（全ゲノムで 0.9 GB）を後段に持ち越さない
     # 参照座標索引(viewer の Find>Position = /goto 用)。これが無いと /goto は nodes 全走査になり、
     # chr22(6.8M 行/590MB)で **cold 72 秒**、しかも better-sqlite3 は同期 API なので backend の
     # イベントループがその間まるごと停止する(= 全ユーザの全リクエストが固まる)。WG では桁が上がる。
@@ -4174,55 +4259,7 @@ def main():
     _lap("nodes.index")
     log(f"nodes written: {n_written:,} rows over layers 0..{out_maxlayer} ({time.time()-t0:.1f}s)")
 
-    # ---- 8. エッジ行(layer 毎: 端点の葉を層代表へ climb → 集約) ----
-    # GFA 辺端点の tree 葉ノード
-    posi = np.searchsorted(sids, ids[ei]); posi = np.clip(posi, 0, len(sids) - 1)
-    posj = np.searchsorted(sids, ids[ej]); posj = np.clip(posj, 0, len(sids) - 1)
-    # npz row -> tree leaf node（真の葉のみ)
-    row2node = np.full(nnpz, -1, np.int64)
-    row2node[sr] = sn                                   # sr=npz row, sn=tree node
-    en_i = row2node[ei]; en_j = row2node[ej]
-    okE = (en_i >= 0) & (en_j >= 0) & (ei != ej)
-    en_i = en_i[okE]; en_j = en_j[okE]
-
-    # --- comp_id: 葉の連結成分(union-find via scipy)を木へ上方伝播し、ref_strand と同じ rowid 規約で書く。
-    #     同一 comp_id ⟺ 同一連結成分(super-node は配下葉の成分を継ぐ=層をまたいで一貫)。viewer の
-    #     融合(同一成分) vs 近接(別成分)判定用。con は開いたまま(edge 発行の前に UPDATE→commit)。
-    try:
-        import scipy.sparse as _spsp
-        from scipy.sparse.csgraph import connected_components as _cc
-        _cg = _spsp.coo_matrix((np.ones(en_i.size, np.int8), (en_i, en_j)), shape=(n, n))
-        _nc, _lab = _cc(_cg, directed=False)          # 葉グラフの CC(辺なし内部ノードは孤立ラベル)
-        comp_arr = np.full(n, -1, np.int64)
-        comp_arr[sn] = _lab[sn]                        # 葉(sn=leaf tree nodes)を CC で seed
-        for _dep in range(maxdepth, 0, -1):            # 深い順に親へ伝播(geometry と同じ depth 走査)
-            _lo = int(np.searchsorted(ds, _dep, "left")); _hi = int(np.searchsorted(ds, _dep, "right"))
-            if _hi <= _lo:
-                continue
-            _idx = order[_lo:_hi]; _p = parent_np[_idx]
-            _m = comp_arr[_idx] >= 0
-            comp_arr[_p[_m]] = comp_arr[_idx][_m]      # 親=子の成分(同一内部の子は全て同成分)
-        _cid0 = 0
-        for L in range(start, maxlayer + 1):
-            P = born[(b_born <= L) & (L < d_born)]
-            kL = len(P)
-            if kL == 0:
-                continue
-            cvals = comp_arr[P]
-            rids = np.arange(_cid0 + 1, _cid0 + 1 + kL)
-            for s in range(0, kL, CHUNK):
-                e = min(s + CHUNK, kL)
-                cur.executemany("UPDATE nodes SET comp_id=? WHERE rowid=?",
-                    zip((None if x < 0 else int(x) for x in cvals[s:e].tolist()), rids[s:e].tolist()))
-            _cid0 += kL
-        con.commit()
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_layer_comp ON nodes(layer_index, comp_id)")
-        con.commit()
-        log(f"comp_id written: {int(_nc):,} leaf components ({time.time()-t0:.1f}s)")
-    except Exception as _e:
-        log(f"comp_id skipped: {type(_e).__name__}: {_e}")
-
-    _lap("comp_id")
+    # ---- 8. エッジ行(layer 毎: 端点の葉を層代表へ climb → 集約)。端点の葉 en_i/en_j と comp_id は §7a で計算済み ----
     # hb（hap-breadth）用の被覆索引。エッジ太さ/breadth 表示は
     # `node_contig_cov.hb` / `edge_contig_cov.hb` を rowid 点引きするが、これらの表は
     # **1 行 195B / 161B**（blob が大半）なので、hb 1 バイトのために太い行＝4KB ページを丸ごと読む。
@@ -4331,9 +4368,11 @@ def main():
     _lap("edges.insert")
     # ★edges の target 側索引はここで一括構築する（挿入前に作ると 3.5x 遅い。§6 のコメント参照）。
     _t_ix = time.time()
+    # 以前の PRIMARY KEY(layer_index,source,target) の一意性（11-21 seqio x9。暗黙の索引の代わりに挿入の後で張る）
+    cur.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_pk ON edges(layer_index, source, target)")
     cur.execute("CREATE INDEX IF NOT EXISTS idx_edges_ts ON edges(layer_index, target, source)")
     con.commit()
-    log(f"idx_edges_ts built ({time.time()-_t_ix:.1f}s)")
+    log(f"idx_edges_pk・idx_edges_ts built ({time.time()-_t_ix:.1f}s)")
 
     _lap("edges.index")
     # ---- 8.5 パスリボン(群 × 層代表 super-node の被覆塩基): 旧 layout_group_cov.py の移植 ----
@@ -4633,11 +4672,8 @@ def main():
                                   capture_output=True, text=True, timeout=10).stdout.strip() or "unknown"
         except Exception:
             _rev = "unknown"
-    if not _want_rtree:
-        # テンプレ由来の空の nodes_rtree を残すと viewer/check が「R-Tree あり（中身は空）」と誤認して
-        # 空の表示になる。無いなら無いと分かる形にする（viewer は <db>.tiled を使う）。
-        cur.execute("DROP TABLE IF EXISTS nodes_rtree"); con.commit()
-        log("nodes_rtree: テンプレの空表を除去した（空間索引は <db>.tiled）")
+    # テンプレ由来の空の nodes_rtree は §6 で外した（残すと viewer/check が「R-Tree あり（中身は空）」と誤認する。
+    # 以前はここで外していて、空いたページが freelist に残った）
     _build_hb_covering_idx(cur, con, t0)
     _feat = [t for t in ("leaf_seq", "node_hap_mult", "node_contig_inv", "node_contig_cov")
              if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()]
