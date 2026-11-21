@@ -14,6 +14,24 @@ import numpy as np
 PART = 256 << 20
 
 
+class NpyRange:
+    """1 次元の .npy から区間を pread で読む（mmap しない。scale, 11-21）。np.load(mmap_mode="r") は配列全体を仮想メモリに写すので、
+    p_tok（v2WG で 164 GB）・p_ori（41 GB）を開くだけで s_vmem（仮想メモリの上限）をその分食っていた。読む値は mmap のスライスと同じ"""
+    def __init__(self, path):
+        m = np.load(path, mmap_mode="r"); self.dtype = m.dtype; self.off = m.offset; self.n = int(m.shape[0]); del m
+        self.fd = os.open(path, os.O_RDONLY)
+    def __len__(self):
+        return self.n
+    def __getitem__(self, sl):
+        a, b, _ = sl.indices(self.n); isz = self.dtype.itemsize; nb = max(0, b - a) * isz; pos = self.off + a * isz
+        out = bytearray(nb); mv = memoryview(out); got = 0
+        while got < nb:   # pread は 1 回 2 GiB 未満しか返さない
+            k = os.preadv(self.fd, [mv[got:]], pos + got)
+            if k <= 0: raise IOError(f"短い読み（{got}/{nb}）")
+            got += k
+        return np.frombuffer(out, self.dtype)
+
+
 def put_array(cur, nm, arr):
     """配列 arr を name / name#k の行に書く（前の同名の行は消す）"""
     b = np.ascontiguousarray(arr).tobytes(); dt = str(arr.dtype); n = int(arr.size)

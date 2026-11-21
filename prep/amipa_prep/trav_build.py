@@ -11,7 +11,7 @@
 続けて trav_xfill.py（錨でない葉の座標）と trav_super.py（スーパーノードの座標）が同じ .trav に表を足す
 """
 import argparse, collections, heapq, json, os, sqlite3, sys, time
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from trav_arrays import put_array
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from trav_arrays import put_array, NpyRange
 from pathnames import resolve_ref, sample_of, distill_ref_samples
 import numpy as np
 from numba import njit
@@ -48,7 +48,8 @@ def _max_at(a, idx, v):
         if v[k] > a[idx[k]]: a[idx[k]] = v[k]
 
 D = a.distill
-p_tok = np.load(D + "/p_tok.npy", mmap_mode="r"); p_ori = np.load(D + "/p_ori.npy", mmap_mode="r"); p_off = np.load(D + "/p_off.npy"); id_map = np.load(D + "/id_map.npy")
+# p_tok は mmap せず、パスの区間を pread で読む（仮想メモリが p_tok の大きさに比例しないように。p_ori は使わないので開かない。scale, 11-21）
+p_tok = NpyRange(D + "/p_tok.npy"); p_off = np.load(D + "/p_off.npy"); id_map = np.load(D + "/id_map.npy")
 names = open(D + "/p_names.txt").read().splitlines(); NP = len(names); N = len(id_map)
 _sid = np.load(D + "/s_id.npy"); _sbp = np.load(D + "/s_bp.npy"); bp = np.zeros(N + 1, np.int64); bp[_sid] = _sbp
 def hap_of(nm):
@@ -368,15 +369,26 @@ FOLDBIN = 50
 # 各株の強い錨の通過（錨 >= RELOC_MIN）を作り、A・C の接合が合意で隣（|入口C − 出口A| <= J）なのに B の入口が遠いものを数え、
 # B の座標区間で束ねて、それを覆う株の半分以上で起きていれば B を A の出口の直後（中央値）へ移す。向きは株の多数（B が A と逆なら区間を裏返す）。1 回に 1 片、最大 a.reloc_rounds 回
 RELOC_MIN = 200; RELOC_MIN_B = 50   # 隣の通過は錨 200 以上、動かす片は 50 以上（ecoli の 497 bp・198 錨の片が 49/50 株で別の場所にあった）
-def _reloc_once(X_, minB=RELOC_MIN):
-    recs = []; segs_by_hap = {}; nseg = 0
-    for pi in range(NP):
-        if excl[pi]: continue
-        t = tok(pi); h = phap[pi]; use = strong[t] & once(t, h); xs = np.where(use, X_[t], -1); vi = np.flatnonzero(xs >= 0)
-        if vi.size < RELOC_MIN: continue
-        xv = xs[vi]; cuts, _k = segment(xv, a.eps, a.J, np.zeros(0, np.bool_)); bnd = [0] + [int(c) for c in cuts] + [xv.size]
+# 置き直しのパスごとの結果の控え（scale, 11-21）。置き直し（_apply）で X が変わるのは合意座標の窓 [a, b] の中だけ（その中の並べ替え）なので、
+# 錨の x の範囲 [xmin, xmax] がどの変わった窓にも掛からないパスは、前回と同じ結果になる。そのパスは読み直さない。
+# 全ゲノムでは置き直しが 1 つの染色体の中で起きるので、他の染色体のパスを毎回なめていた分（WG v1 で置き直し 10 回 ≒ 750 s）が消える。
+# 結果（recs の並べ替え、segs_by_hap の数え）はパスの順に連結するので以前と同じ
+_RELOC_CACHE = {}   # minB → [世代, パスごとの結果]
+_X_WIN = []         # X を変えた窓 (a, b) の履歴（世代 = 添字）
+def _x_changed(order_old, order_new):
+    d = np.flatnonzero(order_old != order_new)
+    if d.size: _X_WIN.append((int(d[0]), int(d[-1])))
+def _reloc_path(pi, X_, minB):
+    """パス pi の (nseg, h, segs, recs, xmin, xmax)。xmin・xmax は使う錨の x の範囲（錨が無ければどの窓にも掛からない値）"""
+    t = tok(pi); h = phap[pi]; use = strong[t] & once(t, h); xs = np.where(use, X_[t], -1); vi = np.flatnonzero(xs >= 0)
+    if vi.size == 0: return (0, int(h), [], [], 1 << 62, -1)
+    xv = xs[vi]; xmin, xmax = int(xv.min()), int(xv.max())
+    if vi.size < RELOC_MIN: return (0, int(h), [], [], xmin, xmax)
+    recs = []; segs = []; nseg = 0
+    if True:
+        cuts, _k = segment(xv, a.eps, a.J, np.zeros(0, np.bool_)); bnd = [0] + [int(c) for c in cuts] + [xv.size]
         big = [(bnd[i], bnd[i + 1]) for i in range(len(bnd) - 1) if bnd[i + 1] - bnd[i] >= minB]; nseg += sum(1 for s_, e_ in big if e_ - s_ >= RELOC_MIN)
-        for s_, e_ in big: segs_by_hap.setdefault(int(h), []).append((int(xv[s_:e_].min()), int(xv[s_:e_].max())))
+        for s_, e_ in big: segs.append((int(xv[s_:e_].min()), int(xv[s_:e_].max())))
         # 片 B の「x の小さい側の隣」: B を x の昇順に読む向きで直前に来る通過の端（B が順向きなら前の通過 A の出口、逆向きなら次の通過 C の入口）。
         # その点が B から遠い（> 5J）なら、B はその点の直後に挟まっている（株の中では）。ecoli の島は 345,167 の直後（A 順向きの株も、逆向きに読む株も同じ点）
         for j in range(len(big)):
@@ -389,6 +401,27 @@ def _reloc_once(X_, minB=RELOC_MIN):
                 ns, ne = big[j + 1]; pnt = int(xv[ns]); dN = 1 if xv[ne - 1] >= xv[ns] else -1
             if lo_ - 5 * a.J <= pnt <= hi_ + 5 * a.J: continue
             recs.append((lo_, hi_, int(h), pnt + (0.5 if dN > 0 else -0.5), dB * dN))
+    return (nseg, int(h), segs, recs, xmin, xmax)
+def _reloc_once(X_, minB=RELOC_MIN):
+    ent = _RELOC_CACHE.get(minB)
+    if ent is None or os.environ.get('RELOC_NOCACHE'):
+        res = [None if excl[pi] else _reloc_path(pi, X_, minB) for pi in range(NP)]; nre = NP
+    else:
+        gen, res = ent; wins = _X_WIN[gen:]; nre = 0
+        if wins:
+            wa = np.array([w_[0] for w_ in wins]); wb = np.array([w_[1] for w_ in wins])
+            for pi in range(NP):
+                r_ = res[pi]
+                if r_ is None: continue
+                if np.any((wa <= r_[5]) & (wb >= r_[4])): res[pi] = _reloc_path(pi, X_, minB); nre += 1
+    _RELOC_CACHE[minB] = [len(_X_WIN), res]
+    recs = []; segs_by_hap = {}; nseg = 0
+    for r_ in res:
+        if r_ is None: continue
+        nseg += r_[0]
+        if r_[2]: segs_by_hap.setdefault(r_[1], []).extend(r_[2])
+        recs.extend(r_[3])
+    if os.environ.get('RELOC_DEBUG'): log(f'[reloc] 読み直したパス {nre}/{NP}')
     if os.environ.get('RELOC_DEBUG'):
         log(f'[reloc] 候補 {len(recs)}'); 
         for r_ in recs[:15]: log(f'  {r_}')
@@ -424,12 +457,12 @@ cands, nseg_now = _reloc_once(X)
 while _done < a.reloc_rounds and cands:
     took = False
     for sup, cover, lo, hi, ins, rel, carr in cands[:1]:   # 最上位の候補だけ試し、減らなければ止める（環状の起点の付け替えに入らない）
-        order_prev = order; order = _apply(order, lo, hi, ins, rel); X[order] = np.arange(order.size)
+        order_prev = order; order = _apply(order, lo, hi, ins, rel); X[order] = np.arange(order.size); _x_changed(order_prev, order)
         c2, n2 = _reloc_once(X)
         if n2 < nseg_now:
             _done += 1; log(f"挿入片の置き直し {_done}: x {lo:,}–{hi:,}（錨の座標 {hi-lo+1:,}）を x {ins:,.0f} の直後へ（{sup}/{cover} 株、向き {'同' if rel > 0 else '逆'}）通過 {nseg_now:,} → {n2:,}")
             cands, nseg_now = c2, n2; took = True; break
-        order = order_prev; X[order] = np.arange(order.size)
+        _x_changed(order, order_prev); order = order_prev; X[order] = np.arange(order.size)
     if not took: break
 if os.environ.get('RELOC_DEBUG'):
     _c, _n = _reloc_once(X, RELOC_MIN_B); log(f'[reloc] 段 1 の後の候補 {len(_c)}');
@@ -442,7 +475,7 @@ for _it in range(a.reloc_rounds):
     if not good: break
     c = good[0]; sup, cover, lo, hi, ins, rel, carr = c
     mate = next((d for d in good[1:] if lo - 2 * a.J <= d[4] <= hi + 2 * a.J and d[2] - 2 * a.J <= ins <= d[3] + 2 * a.J), None)
-    order = _apply(order, lo, hi, ins, rel); X[order] = np.arange(order.size); _done += 1
+    order_prev = order; order = _apply(order, lo, hi, ins, rel); X[order] = np.arange(order.size); _x_changed(order_prev, order); _done += 1
     log(f"挿入片の置き直し {_done}（多数一致）: x {lo:,}–{hi:,} を x {ins:,.0f} の直後へ（{sup}/{carr} 株が同じ挿入点）" + ("、相方あり" if mate else ""))
 # ---- 3c. 大きな塊を種の順に並べ直す（11-02）: トポロジカル順は成分とつながりだけで決まるので、腕の共有配列で別の染色体とつながると
 #   染色体が離れた 2 か所に分かれた（種を参照パスにした chr202122v2 で chr20 の p 腕が先頭、q 腕が chr22 の後ろ）。参照パス（染色体）の単位の塊を

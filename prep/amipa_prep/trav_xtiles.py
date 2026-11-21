@@ -23,7 +23,7 @@ import argparse, json, os, sqlite3, sys, time, zlib, tempfile, shutil
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from trav_arrays import get_array
+from trav_arrays import get_array, NpyRange
 
 ap = argparse.ArgumentParser(); ap.add_argument("trav"); ap.add_argument("distill"); ap.add_argument("out")
 ap.add_argument("--tile-shift", type=int, default=11); ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp")); ap.add_argument("--buckets", type=int, default=64)
@@ -40,8 +40,8 @@ if BP is None:   # 古い .trav: distill の s_bp（S 行のファイル順）�
     sid = np.load(f"{a.distill}/s_id.npy").astype(np.int64); sbp = np.load(f"{a.distill}/s_bp.npy")
     BP = np.zeros(len(X), np.int64); ok = (sid >= 0) & (sid < len(X)); BP[sid[ok]] = sbp[ok]
 BP = BP.astype(np.int32); isB = (K == 1) | (K == 2)
-p_off = np.load(f"{a.distill}/p_off.npy"); p_tok = np.load(f"{a.distill}/p_tok.npy", mmap_mode="r")
-try: p_ori = np.load(f"{a.distill}/p_ori.npy", mmap_mode="r")
+p_off = np.load(f"{a.distill}/p_off.npy"); p_tok = NpyRange(f"{a.distill}/p_tok.npy")   # mmap せず pread（scale, 11-21）
+try: p_ori = NpyRange(f"{a.distill}/p_ori.npy")
 except Exception: p_ori = None
 rows = tr.execute("SELECT id, pid, i0, i1 FROM trav ORDER BY pid, i0").fetchall()
 log(f"R {R:,}  タイル {ntile:,}（{1 << S} 錨）  通過 {len(rows):,}")
