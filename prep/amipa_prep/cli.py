@@ -1041,7 +1041,7 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
         decompose 8 slots 0.8h  120.4G
         lod      1 slot   1.3h  109.6G
         layout  24 slots  1.0h   47.1G
-        emit     1 slot   5.0h  115.6G
+        emit     1 slot   5.0h  115.6G   ← 11-21 の seqio x9 以降は 1.8h・65.9G
         annot    1 slot   2.0h   55.2G   ← 11-21 の seqio 以降は 0.09h・30.7G（<db>.ncol あり）
         reads    8 slots  1.1h   28.3G   ← GAF 60.1GB(gz, HiFi 3 サンプル, 19.0M aln)
     reads だけは GFA ではなく **GAF の量**に比例する（葉ごとの転置索引をメモリに載せるため）。
@@ -1066,7 +1066,10 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
                       dict(slots=min(8, t), total=clamp(0.5 * g + 4, 4, 400), hours=0.1 + g / 300)),
         "lod":       dict(slots=1, total=clamp(3.1 * g, 8, 400), hours=0.2 + g / 45),
         "layout":    dict(slots=t, total=clamp(1.4 * g, 8, 300), hours=0.2 + g / 58),
-        "emit":      dict(slots=1, total=clamp(3.3 * g, 24, 480), hours=0.2 + g / 10),
+        # emit は 11-21 の seqio x9 の実測（冷えた計算ノード）: 全ゲノム MC(48GB) 仮想の最大 65.9G・1.8h、v2 chr20(8.3GB, 464 hap) 17.4G・0.22h、
+        #   chr20–22(2.7GB) 0.1h。以前は 115.6G・4.0h、v2 chr20 は in-RAM で 164G・2.2h（帯の disk 経路を自動で選ぶようになった）。
+        #   メモリは木の配列（ノード数に比例）＋ spill の溜め（1 億行 × 5、約 10G）
+        "emit":      dict(slots=1, total=clamp(1.4 * g + 12, 8, 480), hours=0.1 + g / 22),
         # annot は 11-21（seqio x8）の実測: 全ゲノム MC(48GB) 冷えた状態で、<db>.ncol あり 332 s・仮想の最大 30.7G（RSS 29.9G）、
         #   ncol なし（本体を順読み）500 s・37.4G（RSS 31.0G）。以前は 1,216 s・69.5G（p_tok の mmap が仮想に 17.6G ずつ）。
         #   emit が ncol を書くので既定は ncol あり。既にある DB に ncol が無ければ多めに
