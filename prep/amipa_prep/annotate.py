@@ -50,8 +50,16 @@ def _lap(name=None):
     r = resource.getrusage(resource.RUSAGE_SELF); now = (time.perf_counter(), r.ru_utime, r.ru_stime)
     if name is not None and _LAP[0] is not None:
         a = _LAP[0]
+        vm = {}
+        try:
+            for ln in open("/proc/self/status"):
+                if ln.startswith(("VmSize:", "VmPeak:", "VmRSS:")): vm[ln.split(":")[0]] = int(ln.split()[1]) / 1048576
+        except OSError:
+            pass
         print(f"[annotate 時間] {name:<24} 壁 {now[0] - a[0]:8.1f} s  user {now[1] - a[1]:8.1f}  sys {now[2] - a[2]:7.1f}  "
-              f"最大 RSS {r.ru_maxrss / 1048576:5.1f} GB", file=sys.stderr, flush=True)
+              f"最大 RSS {r.ru_maxrss / 1048576:5.1f} GB"
+              + (f"  RSS {vm.get('VmRSS', 0):5.1f}・仮想 {vm.get('VmSize', 0):5.1f}（最大 {vm.get('VmPeak', 0):5.1f}）GB" if vm else ""),
+              file=sys.stderr, flush=True)
     _LAP[0] = now
 
 
@@ -819,6 +827,26 @@ def load_gtf(path, name2cid, gene_types=None):
     return genes, exons
 
 
+class _NpySlices:
+    """.npy の 1 次元配列から区間を pread で読む（mmap しない）。11-21 seqio x8: np.load(mmap_mode="r") は p_tok（全ゲノム 17.6 GB）を
+    丸ごと仮想メモリに写すので、s_vmem（仮想メモリの上限）を gene と region でそれぞれ 17.6 GB 食っていた（読むのは参照のパスの区間だけ）"""
+
+    def __init__(self, path):
+        self.path = path
+        with open(path, "rb") as f:
+            ver = np.lib.format.read_magic(f)
+            shape, fortran, dtype = (np.lib.format.read_array_header_1_0(f) if ver == (1, 0)
+                                     else np.lib.format.read_array_header_2_0(f))
+            self.off = f.tell()
+        if len(shape) != 1:
+            raise ValueError(f"{path} は 1 次元でない")
+        self.n = shape[0]; self.dtype = dtype
+
+    def __getitem__(self, sl):
+        a, b, _ = sl.indices(self.n)
+        return np.fromfile(self.path, dtype=self.dtype, count=max(b - a, 0), offset=self.off + a * self.dtype.itemsize)
+
+
 class _LeafBlobs:
     """葉の blob（11-21 C1。以前は {元の id: (数, bytes)} の辞書）。元の id の昇順に、数と gene_buf の中の位置を持つ"""
 
@@ -903,7 +931,7 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
         import os
         names_d = open(os.path.join(distill_dir, "p_names.txt")).read().splitlines()
         p_off = np.load(os.path.join(distill_dir, "p_off.npy"))
-        p_tok = np.load(os.path.join(distill_dir, "p_tok.npy"), mmap_mode="r")
+        p_tok = _NpySlices(os.path.join(distill_dir, "p_tok.npy"))
         s_id = np.load(os.path.join(distill_dir, "s_id.npy"))
         s_bp = np.load(os.path.join(distill_dir, "s_bp.npy"))
         id_map = np.load(os.path.join(distill_dir, "id_map.npy"))
@@ -1220,7 +1248,7 @@ def _load_distill(d):
     import os
     names = open(os.path.join(d, "p_names.txt")).read().splitlines()
     p_off = np.load(os.path.join(d, "p_off.npy"))
-    p_tok = np.load(os.path.join(d, "p_tok.npy"), mmap_mode="r")
+    p_tok = _NpySlices(os.path.join(d, "p_tok.npy"))
     s_id = np.load(os.path.join(d, "s_id.npy"))
     s_bp = np.load(os.path.join(d, "s_bp.npy"))
     id_map = np.load(os.path.join(d, "id_map.npy"))
