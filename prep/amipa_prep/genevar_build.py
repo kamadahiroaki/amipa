@@ -23,6 +23,8 @@
     （CAT の source_transcript、版番号を問わない）が参照の選んだ転写産物と同じものがあれば、それと参照の選んだ転写産物。無ければ注釈の選んだ
     転写産物と、その写した元に当たる参照の転写産物（無ければ参照の選んだもの）。ref_aa はその参照の転写産物の長さ。9 割の判定は写しと注釈で別々に数える
     11-21（ユーザ判断）: B も同じ組の注釈の転写産物で（trunc の閾値も A が比べた参照の転写産物の長さ）。写した元の id があるのに参照に無い注釈は A を判定しない（状態 6）
+11-21: CDS の組み立て・整列・コドンの分類は Rust（prep/core/cds_core の var_run）。何を比べるか・判定しない条件・9 割の判定・出力は Python のまま。
+  --py で以前の Python（numpy・numba）の経路（出力は同じ。cds_core が入っていなければ自動で Python）
 出力（npz）:
   gene 表: gid, pair, a_st（0 対象外・1 判定して機能喪失なし・2 機能喪失・3 判定しない・4 機能喪失だが 9 割以上の株が同じ・5 整列できない・
            6 判定しない（注釈の転写産物の写した元が参照の注釈に無く、別の転写産物どうしを比べた。事象は持つ＝ホバーにだけ出す。a_aa・a_ty は参考）),
@@ -47,6 +49,7 @@ ap.add_argument("--band", type=int, default=32, help="整列の帯の半幅の�
 ap.add_argument("--gcol", default="", help="遺伝子の列ファイル（genes_project.py --gcol-out）。無ければ .genes から作る")
 ap.add_argument("--seq-mem-gb", type=float, default=48.0, help="s_seq をメモリに読む上限（超えるなら mmap のまま。結果は同じ）")
 ap.add_argument("--max-cells", type=float, default=2e8, help="整列の格子の上限（超える写しは状態 5）")
+ap.add_argument("--py", action="store_true", help="CDS の組み立て・整列・分類を Python（numpy/numba）で（11-21 以前の経路。既定は Rust の cds_core。出力は同じ）")
 a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 
@@ -95,19 +98,30 @@ catv = gcol.cat_of(D)
 TX = gcol.tx_of(D)   # 11-21: CDS の親の行 → (id, CAT の source_transcript)。注釈の A で、注釈が写した元の参照の転写産物を選ぶ
 del D
 
-def pieces_of(gid):
-    """遺伝子の選んだ転写産物の CDS の片 (parent, rows)。写しは 1 つの親しか持たない"""
+_pidx = {}
+def pieces_idx(gid):
+    """遺伝子の選んだ転写産物 (parent, C の行の添字)。写しは 1 つの親しか持たない"""
+    r = _pidx.get(gid)
+    if r is not None: return r
     se = cstart.get(gid)
-    if se is None: return None, None
-    R = C[se[0]:se[1]]
-    seen = []; cbp = {}
-    for r in R:
-        p_ = int(r[1])
-        if p_ not in seen: seen.append(p_)
-        cbp[p_] = cbp.get(p_, 0) + int(r[8] - r[7] + 1)
-    src = G[gid][2] if G[gid][2] is not None else gid
-    best = pick_parent_rk(seen, cbp, {p_: FL.rank(src, p_) for p_ in seen})
-    return best, R[R[:, 1] == best]
+    if se is None: r = (None, None)
+    else:
+        R = C[se[0]:se[1]]
+        seen = []; cbp = {}
+        for p_, a_, b_ in zip(R[:, 1].tolist(), R[:, 7].tolist(), R[:, 8].tolist()):
+            if p_ not in cbp: seen.append(p_); cbp[p_] = 0
+            cbp[p_] += b_ - a_ + 1
+        src = G[gid][2] if G[gid][2] is not None else gid
+        best = pick_parent_rk(seen, cbp, {p_: FL.rank(src, p_) for p_ in seen})
+        r = (best, se[0] + np.flatnonzero(R[:, 1] == best))
+    _pidx[gid] = r; return r
+def pieces_of(gid):
+    """遺伝子の選んだ転写産物の CDS の片 (parent, rows)"""
+    best, ix = pieces_idx(gid)
+    return (None, None) if ix is None else (best, C[ix])
+def par_idx(gid, par):
+    """遺伝子の親 par の CDS の片の C の行の添字（fid の順）"""
+    se = cstart[gid]; return se[0] + np.flatnonzero(C[se[0]:se[1], 1] == par)
 
 # ---- 配列（11-20 seqio §3.3: s_seq はメモリへ、パスはパスの順に、掛かる区間だけ 1 回読む。cds_extract.py） ----
 p_off = np.load(f"{a.distill}/p_off.npy")
@@ -568,16 +582,138 @@ for gid in natives:
 ref_by = defaultdict(list)
 for key in need:
     se_ = cstart.get(key[0]); ref_by[int(C[se_[0], 2]) if se_ else -1].append(key)
-for pid_ in sorted(ref_by):
-    for key in sorted(ref_by[pid_], key=lambda k: (k[0], -2 if k[1] is None else k[1])): ref_cds(*key)
-log(f"参照の CDS {len(refcache):,}（パス {len(ref_by):,}）")
+ref_order = [key for pid_ in sorted(ref_by) for key in sorted(ref_by[pid_], key=lambda k: (k[0], -2 if k[1] is None else k[1]))]
 A_by = defaultdict(list); B_by = defaultdict(list)
 for j, gid in enumerate(todo): A_by[G[gid][0]].append((j, gid))
 for gid in natives: B_by[G[gid][0]].append(gid)
-for pid_ in sorted(set(A_by) | set(B_by)):
-    for j, gid in A_by.get(pid_, ()): do_A(j, gid)
-    for gid in B_by.get(pid_, ()): do_B(gid); do_Aown(gid)
-_ctx.clear(); preader.close()
+use_rust = not a.py
+if use_rust:
+    try:
+        import cds_core
+    except ImportError:
+        log("cds_core（Rust）が無いので Python の経路で（prep コンテナには入っている。手元なら prep/core/cds_core を maturin build して入れる）"); use_rust = False
+if not use_rust:
+    for key in ref_order: ref_cds(*key)
+    log(f"参照の CDS {len(refcache):,}（パス {len(ref_by):,}）")
+    for pid_ in sorted(set(A_by) | set(B_by)):
+        for j, gid in A_by.get(pid_, ()): do_A(j, gid)
+        for gid in B_by.get(pid_, ()): do_B(gid); do_Aown(gid)
+    _ctx.clear(); preader.close()
+else:
+    # 11-21: 組み立て・整列・分類を Rust（prep/core/cds_core の var_run）で。何を比べるか・判定しない条件・結果の置き方は上の do_* と同じ（Python で決める）。
+    #   Rust は渡された仕事を順に（パスの順）片付け、パスの区間を同じ規則（SPAN ± 16、外が要ればパス全体）で pread する。
+    _sp = sorted(SPAN); SP = (np.array(_sp, np.int64), np.array([SPAN[x][0] for x in _sp], np.int64), np.array([SPAN[x][1] for x in _sp], np.int64))
+    _fd = {nm: preader._f[nm] for nm in ("p_tok", "p_ori")}
+    if _fd["p_tok"][1] != np.dtype("<i4") or _fd["p_ori"][1] != np.dtype("u1"): sys.exit(f"[genevar] p_tok・p_ori の型 {_fd['p_tok'][1]}・{_fd['p_ori'][1]} は cds_core が読めない（--py で）")
+    preader.close()
+    _bp = s_bp.astype(np.int64)
+    class Jobs:
+        def __init__(self): self.k, self.pid, self.ix, self.mi, self.se, self.t11, self.ref, self.ext, self.s4, self.ns, self.bn, self.pair = ([] for _ in range(12))
+        def add(self, kind, ix, minus, se=False, t11=False, ref=-1, ext=False, s4=False, ns=False, bn=-1, pair=-1):
+            self.k.append(kind); self.pid.append(int(C[ix[0], 2])); self.ix.append(ix); self.mi.append(minus); self.se.append(se); self.t11.append(t11)
+            self.ref.append(ref); self.ext.append(ext); self.s4.append(s4); self.ns.append(ns); self.bn.append(bn); self.pair.append(pair)
+            return len(self.k) - 1
+        def run(self, rseq, rsoff, rnaa):
+            u8 = lambda x: np.array(x, np.uint8); i8 = lambda x: np.array(x, np.int64)
+            ro = np.zeros(len(self.k) + 1, np.int64)
+            if self.k: ro[1:] = np.cumsum([len(x) for x in self.ix])
+            ridx = np.concatenate(self.ix).astype(np.int64) if self.k else np.zeros(0, np.int64)
+            fdt, fdo = _fd["p_tok"], _fd["p_ori"]
+            r = cds_core.var_run(seqst.s_seq, s_off, inv, _bp, f"{a.distill}/p_tok.npy", int(fdt[2]), f"{a.distill}/p_ori.npy", int(fdo[2]), int(fdt[3]), p_off.astype(np.int64),
+                                 SP[0], SP[1], SP[2], C, u8(self.k), i8(self.pid), ro, ridx, u8(self.mi), u8(self.se), u8(self.t11), i8(self.ref), u8(self.ext),
+                                 u8(self.s4), u8(self.ns), i8(self.bn), i8(self.pair), rseq, rsoff, rnaa, int(a.band), float(a.max_cells))
+            if r[10]: sys.exit(f"[genevar] cds_core の例外 {len(r[10])} 件（最初: 仕事 {r[10][0][0]} {r[10][0][1]}）")
+            nopen[0] += r[9][0]; nfull[0] += r[9][1]
+            log(f"  Rust {len(self.k):,} 仕事 {r[9][2]:.1f}s（パスの読み {r[9][3]:.1f}s・整列 {r[9][4]:.1f}s・分類 {r[9][5]:.1f}s）")
+            return r
+    # 1) 参照の CDS（ref_cds と同じ）
+    J1 = Jobs(); ref_meta = {}   # key → (仕事の番号, 親, rows の数, skip, sec)
+    for key in ref_order:
+        R_gid, par = key; best, ix = pieces_idx(R_gid)
+        if par is not None and par != best: ix = par_idx(R_gid, par) if cstart.get(R_gid) else None; best = par
+        if ix is None or not len(ix): refcache[key] = None; continue
+        sk, sec_, t11 = FL.ann(R_gid, best, R_gid in gpseudo); sec_ = sec_ or (R_gid, best) in sec
+        ref_meta[key] = (J1.add(1, ix, G[R_gid][1] == "-", se=sec_), best, len(ix), sk, sec_)
+    E0 = np.zeros(0, np.uint8); r1 = J1.run(E0, np.zeros(1, np.int64), np.zeros(0, np.int64))
+    rsoff = np.zeros(len(J1.k) + 1, np.int64); rsoff[1:] = np.cumsum(r1[7]); rseq = r1[6]; rnaa = r1[4]
+    ref_i = {}
+    for key, (j, best, npc, sk, sec_) in ref_meta.items():
+        if r1[0][j] != 1: refcache[key] = None; continue
+        refcache[key] = dict(sq=None, ext=bool(r1[5][j]), sec=sec_, skip=sk, naa=int(rnaa[j]), npiece=npc, iv=None, par=best); ref_i[key] = j
+    log(f"参照の CDS {len(refcache):,}（パス {len(ref_by):,}、Rust）")
+    # 2) パスの順に、写しの A・注釈の B・注釈自身の A の仕事を決める（do_A・do_B・do_Aown の Python の部分と同じ）
+    J = Jobs(); steps = []   # (種類, gid, 仕事の番号 or None, 補足)
+    jobA = {}
+    for pid_ in sorted(set(A_by) | set(B_by)):
+        for j, gid in A_by.get(pid_, ()):
+            R_gid = src_of[gid]; row = newrow(gid); rows_g[gid] = row
+            best, ix = pieces_idx(gid)
+            rf = refcache.get((R_gid, best)) if ix is not None else None
+            if ix is None and cstart.get(R_gid) is None: nal["noncoding"] += 1; continue
+            if ix is None or rf is None: row[1] = 3; nal["nocds"] += 1; continue
+            row[7] = rf["naa"]
+            if (rf["skip"] & 1) or unanch.get(gid, 0) > 0 or len(ix) < rf["npiece"]: row[1] = 3; nal["partial"] += 1; continue
+            k = J.add(2, ix, G[gid][1] == "-", se=rf["sec"], ref=ref_i[(R_gid, best)], ext=rf["ext"], s4=bool(rf["skip"] & 4))
+            jobA[gid] = k; steps.append(("A", gid, k, R_gid))
+        for gid in B_by.get(pid_, ()):
+            # B（do_B）
+            R_gid = src_of[gid]; row = rows_g.setdefault(gid, newrow(gid))
+            best, ix = pieces_idx(gid)
+            if ix is None: row[5] = 0; nb["nocds"] += 1
+            else:
+                hp, q, _ = own_pair_c(gid, best)
+                if hp != best: ix = par_idx(gid, hp); best = hp
+                chosen_par[gid] = best
+                rf = refcache.get((R_gid, q)); row[7] = rf["naa"] if rf else 0
+                sk, se_, t11 = FL.ann(gid, best, gid in gpseudo); se_ = se_ or (gid, best) in sec
+                if sk & 5: row[5] = 8; nb["partial"] += 1
+                else:
+                    y = pair.get(gid)
+                    k = J.add(3, ix, G[gid][1] == "-", se=se_, t11=t11, bn=rf["naa"] if rf else -1, pair=jobA.get(y, -1) if y is not None else -1)
+                    steps.append(("B", gid, k, None))
+            # 注釈自身の A（do_Aown）
+            best, ix = pieces_idx(gid)
+            if ix is None:
+                if cstart.get(R_gid) is None: nao["noncoding"] += 1
+                else: row[1] = 3; nao["nocds"] += 1
+                continue
+            hp, q, how = own_pair_c(gid, best)
+            if hp != best: ix = par_idx(gid, hp)
+            rf = refcache.get((R_gid, q)); nao[how] += 1
+            if rf is None: row[1] = 3; nao["nocds"] += 1; continue
+            row[7] = rf["naa"]
+            sk = FL.ann(gid, hp, gid in gpseudo)[0]
+            if (rf["skip"] & 1) or (sk & 5): row[1] = 3; nao["partial"] += 1; continue
+            nosrc = how == "元が参照に無い"
+            k = J.add(4, ix, G[gid][1] == "-", se=rf["sec"], ref=ref_i[(R_gid, q)], ext=rf["ext"], s4=bool(rf["skip"] & 4), ns=nosrc)
+            steps.append(("O", gid, k, (R_gid, rf["par"], nosrc)))
+    log(f"仕事 {len(J.k):,}（写しの A {sum(1 for x in steps if x[0] == 'A'):,}・注釈の B {sum(1 for x in steps if x[0] == 'B'):,}・注釈自身の A {sum(1 for x in steps if x[0] == 'O'):,}）→ Rust")
+    st_, tag_, aaa_, aty_, naa_, _, _, _, EVa, _, _ = J.run(rseq, rsoff, rnaa)
+    log("Rust の仕事が終わった")
+    # 3) 結果を仕事の順に置く（事象の順も Python の経路と同じ）
+    eo_ = np.searchsorted(EVa[:, 0], np.arange(len(J.k) + 1)) if len(EVa) else np.zeros(len(J.k) + 1, np.int64)
+    TAGN = {1: "subst", 2: "aligned"}
+    EVl = EVa[:, 1:].tolist()
+    for kind, gid, k, extra in steps:
+        row = rows_g[gid]; s = int(st_[k]); t = int(tag_[k])
+        if kind == "B":
+            if t == 3: row[5] = 8; nb["noseq"] += 1
+            else: row[6] = int(naa_[k]); row[5] = s; nb[s] += 1
+            continue
+        cnt_ = nal if kind == "A" else nao
+        if t == 3: row[1] = 3; cnt_["noseq"] += 1; continue
+        if t == 4: row[1] = 5; cnt_["toolarge"] += 1; continue
+        keep = True if kind == "A" else not extra[2]
+        if t == 0: row[1] = s; cnt_["same"] += 1
+        else:
+            for e in EVl[eo_[k]:eo_[k + 1]]:
+                row[4][e[0]] += 1; evs.append([gid] + e)
+            row[1] = s
+            if int(aty_[k]) >= 0: row[2] = int(aaa_[k]); row[3] = int(aty_[k])
+            cnt_[TAGN[t]] += 1
+        if keep:
+            if kind == "A": bycopy[extra].append(gid)
+            else: bycopy_own[(extra[0], extra[1])].append(gid)
 log(f"パスを開いた {nopen[0]:,} 回（区間の外を読むためにパス全体を読み直した {nfull[0]:,} 回）")
 log(f"A（写し）: {dict(nal)}、A（注釈自身）: {dict(nao)}、事象 {len(evs):,}")
 # 9 割以上の写しが同じ事象 → 参照の側が外れ値（事象に印、機能喪失なら状態 4）

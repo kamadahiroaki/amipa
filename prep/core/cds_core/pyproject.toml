@@ -1,0 +1,12 @@
+[build-system]
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "cds_core"
+version = "0.1.0"
+requires-python = ">=3.9"
+description = "Rust core for CDS assembly and codon classification in genelof_build.py and genevar_build.py (same output as the Python path)"
+
+[tool.maturin]
+# cdylib -> cds_core*.so を site-packages 直下に置く(単一モジュール)。

@@ -1,0 +1,20 @@
+[package]
+name = "cds_core"
+version = "0.1.0"
+edition = "2021"
+# genelof_build.py・genevar_build.py の CPU の hot path（CDS の組み立て・翻訳・帯つき Gotoh の整列・コドンの分類）を持つ Rust core。
+# 計画（どの写し × 親を比べるか・判定しない条件・9 割の判定・出力）は Python のまま。出力は Python 実装（--py）と同一。
+# emit_core / reads_core / tiled_core と同流儀（PyO3 + maturin）。
+
+[lib]
+name = "cds_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.22", features = ["extension-module"] }
+numpy = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

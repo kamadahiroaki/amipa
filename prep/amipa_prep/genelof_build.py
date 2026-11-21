@@ -19,6 +19,7 @@ viewer の /genelof（trav.ts の travGeneLof）と同じ規則: 遺伝子ごと
   s_seq は最初にメモリへ読む（cds_extract.py）。以前は CDS の片ごとに p_tok・p_ori・s_seq を飛び飛びに読んでいた（全ゲノムで待ち 45 分）。
   計算の式・出力（行の順も）は以前と同じ。--cds-out <prefix> で組み立てた CDS も書き出す（既定では書かない）
 11-20 seqio §3.2: CDS の片・遺伝子の鎖・写しの元・親ごとの印（attrs）を .genes の SQL（feature ⋈ feature_tok ほか 6 回の問い合わせ）でなく gcol から
+11-21: 組み立てと翻訳の数えは Rust（prep/core/cds_core の lof_run）。仕事の決め方・印・出力は Python のまま。--py で以前の Python の経路（出力は同じ）
 """
 import argparse, os, sys, time
 import numpy as np
@@ -32,6 +33,7 @@ ap.add_argument("--part", type=int, default=0); ap.add_argument("--nparts", type
 ap.add_argument("--seq-mem-gb", type=float, default=48.0, help="s_seq をメモリに読む上限（超えるなら mmap のまま。結果は同じ）")
 ap.add_argument("--gcol", default="", help="遺伝子の列ファイル（genes_project.py --gcol-out）。無ければ .genes から作る")
 ap.add_argument("--cds-out", default="", help="組み立てた CDS を <prefix>.bin と <prefix>_idx.npy（gid, par, 位置, 長さ）にも書く")
+ap.add_argument("--py", action="store_true", help="CDS の組み立て・翻訳を Python（numpy）で（11-21 以前の経路。既定は Rust の cds_core。出力は同じ）")
 a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 
@@ -113,7 +115,40 @@ by_pid = {}
 for k, t in enumerate(tasks): by_pid.setdefault(t[2], []).append(k)
 out = [None] * len(tasks)   # 仕事ごとに (結果 or None, cds or None) / 例外は ("err", 例外)
 nread = 0; ndone = 0
-for pid, lo, tok, ori in pr.spans(reqs):
+use_rust = not a.py
+if use_rust:
+    try:
+        import cds_core
+    except ImportError:
+        log("cds_core（Rust）が無いので Python の経路で（prep コンテナには入っている。手元なら prep/core/cds_core を maturin build して入れる）"); use_rust = False
+if use_rust and (pr._f["p_tok"][1] != np.dtype("<i4") or pr._f["p_ori"][1] != np.dtype("u1")):
+    log(f"p_tok・p_ori の型 {pr._f['p_tok'][1]}・{pr._f['p_ori'][1]} は cds_core が読めないので Python の経路で"); use_rust = False
+if use_rust:
+    # 11-21: 組み立て（assemble）と要約の数え（L・aa・stop・start・npiece）を Rust（prep/core/cds_core の lof_run）で。パスの区間の読み（reqs）・仕事の順（pid の順、
+    #   同じ pid の中は仕事の番号の順）は上と同じ。印（qc・Sec・transl_table）は Python で
+    order = sorted(range(len(tasks)), key=lambda k: tasks[k][2])   # 安定: pid の順、同じ pid は by_pid と同じ番号の順
+    fl_ = [flags(tasks[k][0], tasks[k][1]) for k in order]
+    ro = np.zeros(len(order) + 1, np.int64)
+    if order: ro[1:] = np.cumsum([len(tasks[k][3]) for k in order])
+    rows4 = np.concatenate([tasks[k][3][:, 3:7] for k in order]).astype(np.int64) if order else np.zeros((0, 4), np.int64)
+    rp = sorted(reqs)
+    ft, fo = pr._f["p_tok"], pr._f["p_ori"]
+    rs, L_, aa_, stop_, start_, npc_, cdsb, cdsl, errs = cds_core.lof_run(
+        st.s_seq, st.s_off, st.inv, f"{a.distill}/p_tok.npy", int(ft[2]), f"{a.distill}/p_ori.npy", int(fo[2]), int(ft[3]), pr.p_off.astype(np.int64),
+        np.array(rp, np.int64), np.array([reqs[x][0] for x in rp], np.int64), np.array([reqs[x][1] for x in rp], np.int64),
+        np.array([tasks[k][2] for k in order], np.int64), ro, rows4,
+        np.array([tasks[k][0] in gminus for k in order], np.uint8), np.array([f[1] for f in fl_], np.uint8), np.array([f[2] for f in fl_], np.uint8), bool(a.cds_out))
+    errm = dict(errs); co = np.zeros(len(order) + 1, np.int64)
+    if a.cds_out: co[1:] = np.cumsum(cdsl)
+    for i, k in enumerate(order):
+        gid, par, _, _ = tasks[k]; r_ = int(rs[i])
+        if r_ == 2: out[k] = ("err", errm.get(i, "?")); continue
+        if r_ == 1: out[k] = (None, None); continue
+        qc = fl_[i][0] | (2 if unanch.get(gid, 0) > 0 else 0)
+        out[k] = ((gid, par, int(L_[i]), int(aa_[i]), bool(stop_[i]), bool(start_[i]), int(npc_[i]), qc), cdsb[co[i]:co[i + 1]] if a.cds_out else None)
+    nread = len(rp); ndone = len(order)
+else:
+  for pid, lo, tok, ori in pr.spans(reqs):
     nread += 1
     for k in by_pid[pid]:
         gid, par, _, m = tasks[k]

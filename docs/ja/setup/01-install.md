@@ -89,7 +89,7 @@ env -u APPTAINER_BINDPATH apptainer build --fakeroot amipa-viewer.sif docker/ami
 
 - Python 3.9 以上（`python3` が古い計算機では、それ以上の版を明示して呼ぶ）
 - `pip install -r docker/requirements.txt`（版を固定してある）
-- Rust の拡張 3 つ: `prep/core/{emit_core,reads_core,tiled_core}` を `maturin build --release` して pip で入れる（Rust と maturin 1.14）
+- Rust の拡張 4 つ: `prep/core/{emit_core,reads_core,tiled_core,cds_core}` を `maturin build --release` して pip で入れる（Rust と maturin 1.14）
 - BubbleFinder（`conda install -c bioconda bubblefinder` など）。場所は `--bubblefinder` か環境変数 `AMIPA_BUBBLEFINDER` で渡す
 
 ```bash

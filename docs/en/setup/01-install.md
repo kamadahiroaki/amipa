@@ -89,7 +89,7 @@ Where containers are not available, call `prep/amipa_prep/cli.py` from the repos
 
 - Python 3.9 or newer (call a newer interpreter explicitly if the system `python3` is older)
 - `pip install -r docker/requirements.txt` (pinned versions)
-- The three Rust extensions `prep/core/{emit_core,reads_core,tiled_core}`, built with `maturin build --release` and installed with pip (Rust and maturin 1.14)
+- The four Rust extensions `prep/core/{emit_core,reads_core,tiled_core,cds_core}`, built with `maturin build --release` and installed with pip (Rust and maturin 1.14)
 - BubbleFinder (for example `conda install -c bioconda bubblefinder`), passed with `--bubblefinder` or the environment variable `AMIPA_BUBBLEFINDER`
 
 ```bash
