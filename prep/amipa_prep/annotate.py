@@ -61,6 +61,20 @@ def _pack_gene_blob(fids, ss, es, exs):
     return struct.pack("<I", int(fids.size)) + rec.tobytes()
 
 
+def _pack_gene_pool(fids, ss, es, exs, starts):
+    """_pack_gene_blob をまとめて（11-21 seqio x8 C1）。レコードはノードごとに連続して並び、starts はノードの先頭の添字（昇順）。
+    戻り値: (cnt, off, pool)。ノード k の blob は pool[off[k] : off[k] + 4 + 13 * cnt[k]] で、_pack_gene_blob と同じバイト列
+    （u32 の数を前に置いた GENE_REC の並び）。以前はノードごとに小さな構造体の配列と bytes を作っていた（全ゲノムで 3,360 万＋3,700 万回）"""
+    n = int(fids.size); starts = np.asarray(starts, np.int64)
+    cnt = np.diff(np.append(starts, n))
+    rec = np.empty(n, GENE_REC)
+    rec["fid"] = fids; rec["s"] = ss; rec["e"] = es; rec["ex"] = exs
+    hdr = cnt.astype("<u4").view(np.uint8)                      # ノードごとの 4 バイト
+    pool = np.insert(rec.view(np.uint8), np.repeat(starts * 13, 4), hdr)   # 同じ位置への挿入は与えた順に入る
+    off = starts * 13 + 4 * np.arange(starts.size, dtype=np.int64)
+    return cnt, off, pool
+
+
 def _executemany_chunked(cur, sql, rows_iter, con=None, chunk=_WRITE_CHUNK):
     """rows_iter を chunk 行ずつ executemany。con 指定時は chunk 毎に commit。総行数を返す。"""
     buf = []
@@ -283,6 +297,20 @@ class AnnotAccum:
             buf += blob
             n += 1
         return n
+
+    def add_gene_pool(self, pool):
+        """_pack_gene_pool の pool を gene_buf の後ろに足し、その先頭の位置（0 始まり）を返す"""
+        self._need_gene()
+        base = len(self.gene_buf)
+        self.gene_buf += memoryview(pool)
+        return base
+
+    def set_gene(self, rid, cnt, pos):
+        """rowid の配列に、数と blob の位置（gene_buf の中、0 始まり）を書く。feed_gene と同じく後から来たものが勝つ"""
+        self._need_gene()
+        self.gene_cnt[rid] = cnt
+        self.gene_ptr[rid] = pos + 1
+        return int(np.asarray(rid).size)
 
     def feed_band_arrays(self, rid, bid, multi):
         """feed_band と同じ（rowid ごとに 1 回だけ来る前提。rowid は一意）"""
@@ -708,6 +736,29 @@ def load_gtf(path, name2cid, gene_types=None):
     return genes, exons
 
 
+class _LeafBlobs:
+    """葉の blob（11-21 C1。以前は {元の id: (数, bytes)} の辞書）。元の id の昇順に、数と gene_buf の中の位置を持つ"""
+
+    def __init__(self):
+        self.oid = np.zeros(0, np.int64); self.cnt = np.zeros(0, np.int64); self.pos = np.zeros(0, np.int64)
+
+    def set(self, oid, cnt, pos):
+        o = np.argsort(oid, kind="stable"); oid = oid[o]
+        last = np.concatenate((oid[1:] != oid[:-1], [True])) if oid.size else np.zeros(0, bool)   # 同じ id は後のもの（辞書と同じ）
+        self.oid = oid[last]; self.cnt = cnt[o][last]; self.pos = pos[o][last]
+
+    def __len__(self):
+        return int(self.oid.size)
+
+    def feed(self, acc, rid, oid):
+        """葉の行（rowid・元の id）のうち blob のあるものを acc へ"""
+        if not self.oid.size or not rid.size:
+            return
+        j = np.minimum(np.searchsorted(self.oid, oid), self.oid.size - 1)
+        hit = self.oid[j] == oid
+        acc.set_gene(rid[hit], self.cnt[j[hit]], self.pos[j[hit]])
+
+
 def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
                   distill_dir=None, ref_path_key="grch38", cols=None):
     name2cid, cid2name = load_ref_contigs(con, ref_key)
@@ -816,7 +867,7 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
                     exon = np.zeros(od.size, np.uint8)
                 LA_d.append(od); LA_f.append(np.full(od.size, feature_id, np.int64))
                 LA_s.append(np.maximum(os_, gs)); LA_e.append(np.minimum(oe, ge)); LA_x.append(exon)
-        leaf_blob = {}
+        leaf_blob = _LeafBlobs()
         if LA_d:
             Ad = np.concatenate(LA_d); Af = np.concatenate(LA_f)
             As = np.concatenate(LA_s); Ae = np.concatenate(LA_e); Ax = np.concatenate(LA_x)
@@ -828,14 +879,15 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
             keep = np.empty(key.size, bool); keep[0] = True; keep[1:] = key[1:] != key[:-1]
             Ad = Ad[keep]; Af = Af[keep].astype(np.uint32)
             As = As[keep].astype(np.uint32); Ae = Ae[keep].astype(np.uint32); Ax = Ax[keep]
-            uq, si = np.unique(Ad, return_index=True)   # Ad は key 順=dense 昇順
-            ei = np.append(si[1:], Ad.size)
-            for i in range(uq.size):
-                a2, b2 = int(si[i]), int(ei[i])
-                leaf_blob[int(id_map[int(uq[i]) - 1])] = (   # dense は 1-based → id_map[d-1]=元id
-                    b2 - a2, _pack_gene_blob(Af[a2:b2], As[a2:b2], Ae[a2:b2], Ax[a2:b2]))
-                if b2 - a2 > stats["maxcnt"]:
-                    stats["maxcnt"] = b2 - a2
+            # Ad は key 順＝dense の昇順。葉ごとの blob を 1 本の pool にまとめて詰める（11-21 C1。以前は葉ごとに _pack_gene_blob）
+            si = np.flatnonzero(np.concatenate(([True], Ad[1:] != Ad[:-1])))
+            uq = Ad[si]
+            cnt, off, pool = _pack_gene_pool(Af, As, Ae, Ax, si)
+            del Af, As, Ae
+            leaf_blob.set(id_map[uq - 1].astype(np.int64), cnt, acc.add_gene_pool(pool) + off)   # dense は 1-based → id_map[d-1]=元id
+            del pool
+            if cnt.size and int(cnt.max()) > stats["maxcnt"]:
+                stats["maxcnt"] = int(cnt.max())
             stats["assoc"] += int(Ad.size); stats["exonic"] += int(Ax.sum()); stats["nodes"] += uq.size
         print(f"  [gene walk] ref-path={ref_path_key} paths={walked} "
               f"leaf-assoc={stats['assoc']} leaf-nodes={len(leaf_blob)}")
@@ -915,15 +967,13 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
         A_ex = np.concatenate(P_ex)
         o2 = np.argsort(A_node, kind="stable")        # ノードでグループ化(contig 内の小ソート)
         A_node = A_node[o2]; A_fid = A_fid[o2]; A_s = A_s[o2]; A_e = A_e[o2]; A_ex = A_ex[o2]
-        uniq, start_idx = np.unique(A_node, return_index=True)
-        end_idx = np.append(start_idx[1:], A_node.size)
+        start_idx = np.flatnonzero(np.concatenate(([True], A_node[1:] != A_node[:-1])))
+        uniq = A_node[start_idx]
         stats["nodes"] += uniq.size
+        cnt, off, pool = _pack_gene_pool(A_fid, A_s, A_e, A_ex, start_idx)   # 11-21 C1: ノードごとの blob をまとめて
         if uniq.size:
-            stats["maxcnt"] = max(stats["maxcnt"], int((end_idx - start_idx).max()))
-        for k in range(uniq.size):
-            a, b = int(start_idx[k]), int(end_idx[k])
-            blob = _pack_gene_blob(A_fid[a:b], A_s[a:b], A_e[a:b], A_ex[a:b])
-            yield (int(rid[int(uniq[k])]), int(b - a), blob)
+            stats["maxcnt"] = max(stats["maxcnt"], int(cnt.max()))
+        acc.set_gene(rid[uniq], cnt, acc.add_gene_pool(pool) + off)
 
     def blobs():
         # 1回のフルスキャンで葉(n<id>: walk 由来 leaf_blob を即書き)と super-node(G/S: 範囲射影)を両方処理。
@@ -947,13 +997,11 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
             recs = rcur.fetchmany(_READ_CHUNK)
             if not recs:
                 break
-            keep = []
+            keep = []; L_rid = []; L_oid = []
             for rec in recs:
                 if leaf_blob is not None and rec[7] and rec[7][0] == 'n':  # 葉: walk 済 → 即書き
                     _oid = int(rec[7][1:])
-                    lb = leaf_blob.get(_oid)
-                    if lb is not None:
-                        yield (rec[0], lb[0], lb[1])
+                    L_rid.append(rec[0]); L_oid.append(_oid)
                     _reps = rep_by_origid.get(_oid)
                     if _reps:                          # この葉を goto 代表とする遺伝子に実座標を記録
                         for _fid in _reps:             # 同一 origid が複数層なら最細層(max layer)
@@ -964,6 +1012,8 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
                 if rec[1] is None:
                     continue
                 keep.append(rec)                  # super(walk時) / 全ノード(非walk時)
+            if L_rid:
+                leaf_blob.feed(acc, np.array(L_rid, np.int64), np.array(L_oid, np.int64))
             if not keep:
                 continue
             m = len(keep)
@@ -984,7 +1034,7 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
         ei = np.append(si[1:], cs.size)
         for k in range(uq.size):
             g = o[si[k]:ei[k]]
-            yield from flush(int(uq[k]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
+            flush(int(uq[k]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
 
     def blobs_cols():
         """blobs と同じ行・同じ順・同じ値を、1 回の順読みで持った列から（11-20）。
@@ -994,10 +1044,7 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
         if leaf_blob is not None:
             li = np.flatnonzero(isn); oid = nm[li] & (_SH - 1)
             if leaf_blob:
-                keys = np.fromiter(leaf_blob.keys(), np.int64, len(leaf_blob))
-                for i, o in zip(li[np.isin(oid, keys)].tolist(), oid[np.isin(oid, keys)].tolist()):
-                    lb = leaf_blob[o]
-                    yield (int(rid_all[i]), lb[0], lb[1])
+                leaf_blob.feed(acc, rid_all[li], oid)
             if rep_by_origid:
                 rk = np.fromiter(rep_by_origid.keys(), np.int64, len(rep_by_origid))
                 hit = np.isin(oid, rk)
@@ -1019,13 +1066,15 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
         lay = cols.layer_index[k]; lay = np.where(lay == -1, 0, lay)
         o = np.argsort(cidv, kind="stable")
         cs = cidv[o]
-        uq, si = np.unique(cs, return_index=True)
+        si = np.flatnonzero(np.concatenate(([True], cs[1:] != cs[:-1])))   # 11-21: np.unique は並べ替えをもう 1 回する（全ゲノムで仮想メモリの上限に当たった）
         ei = np.append(si[1:], cs.size)
-        for kk in range(uq.size):
+        del cs
+        for kk in range(si.size):
             g = o[si[kk]:ei[kk]]
-            yield from flush(int(uq[kk]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
+            flush(int(cidv[g[0]]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
 
-    acc.feed_gene(blobs_cols() if cols is not None else blobs())   # DB へは書かず配列へ。書き出しは main の acc.write()
+    acc._need_gene()
+    blobs_cols() if cols is not None else blobs()   # DB へは書かず配列へ（acc.set_gene）。書き出しは main の acc.write()
 
     # feature_dict(+goto 代表位置) を書く
     frows = []
