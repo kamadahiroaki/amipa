@@ -3053,6 +3053,610 @@ fn dedup_merge_set2<'py>(
     Ok((oh.into_pyarray_bound(py), ol.into_pyarray_bound(py)))
 }
 
+// ==========================================================================
+// 11-21 seqio x9: disk 経路の層の集約を「深い層から 1 回の流し」で（cascade）。
+//   以前の *_disk は Phase A で run を k-way マージして merged ファイルに書き、Phase B で層ごとに merged を
+//   1 回ずつ読み直していた（全ゲノムで 17 層 × ノードの帯 70 GB）。ここでは
+//     1. run の k-way マージをその場で流す（merged を書かない）
+//     2. 最深層で (vis, id) を集約し、vis が変わったらその行を出して、値を 1 つ浅い層の vis へ渡す
+//        （rep は木を上るだけ。rep は葉の番号に対して単調なので浅い層でも「vis が変わったら出す」が成り立つ）
+//     3. 各層の行は層ごとの一時ファイルに rowid の順に溜め、最後に層 0 から順に表へ挿入する（物理的に連続）
+//   集約は和・最大・和集合で結合的なので、層ごとに葉から直接集約した値と同じ。出力（rowid・blob・hb）は *_disk と同一。
+//   spatial_order（既定 off、退行で不採用）は扱わない（呼び側が以前の関数を使う）。
+// ==========================================================================
+
+/// 幅 w（2 か 3）の i64 レコードの run ファイルを順に読む
+struct RecFile {
+    rdr: std::io::BufReader<std::fs::File>,
+    w: usize,
+}
+impl RecFile {
+    fn open(path: &str, w: usize) -> std::io::Result<Self> {
+        Ok(RecFile { rdr: std::io::BufReader::with_capacity(1 << 22, std::fs::File::open(path)?), w })
+    }
+    fn next(&mut self) -> std::io::Result<Option<[i64; 3]>> {
+        use std::io::Read;
+        let mut b = [0u8; 24];
+        let need = self.w * 8;
+        let mut got = 0;
+        while got < need {
+            let k = self.rdr.read(&mut b[got..need])?;
+            if k == 0 {
+                if got == 0 { return Ok(None); }
+                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "run の途中で切れている"));
+            }
+            got += k;
+        }
+        let mut r = [0i64; 3];
+        for c in 0..self.w {
+            r[c] = i64::from_le_bytes(b[c * 8..c * 8 + 8].try_into().unwrap());
+        }
+        Ok(Some(r))
+    }
+}
+
+/// run の k-way マージ。先頭 nk 列が同じレコードは残りの列を足して 1 つにする（nk==w なら重複を除くだけ）
+struct RunMerge {
+    files: Vec<RecFile>,
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<([i64; 3], usize)>>,
+    w: usize,
+    nk: usize,
+}
+impl RunMerge {
+    fn new(paths: &[String], w: usize, nk: usize) -> std::io::Result<Self> {
+        let mut m = RunMerge { files: Vec::new(), heap: std::collections::BinaryHeap::new(), w, nk };
+        for (i, p) in paths.iter().enumerate() {
+            let mut f = RecFile::open(p, w)?;
+            if let Some(r) = f.next()? {
+                m.heap.push(std::cmp::Reverse((r, i)));
+            }
+            m.files.push(f);
+        }
+        Ok(m)
+    }
+    fn refill(&mut self, i: usize) -> std::io::Result<()> {
+        if let Some(r) = self.files[i].next()? {
+            self.heap.push(std::cmp::Reverse((r, i)));
+        }
+        Ok(())
+    }
+    fn next(&mut self) -> std::io::Result<Option<[i64; 3]>> {
+        let (mut rec, i) = match self.heap.pop() {
+            Some(std::cmp::Reverse(x)) => x,
+            None => return Ok(None),
+        };
+        self.refill(i)?;
+        loop {
+            let same = match self.heap.peek() {
+                Some(std::cmp::Reverse((r2, _))) => r2[..self.nk] == rec[..self.nk],
+                None => false,
+            };
+            if !same { break; }
+            let std::cmp::Reverse((r2, j)) = self.heap.pop().unwrap();
+            for c in self.nk..self.w {
+                rec[c] += r2[c];
+            }
+            self.refill(j)?;
+        }
+        Ok(Some(rec))
+    }
+}
+
+/// 葉 v の層 l での代表（rep_at と同じ。祖先に在圏ノードが無ければ -1）
+#[inline]
+fn rep_at_safe(v: i64, l: i64, birth: &[i64], fp: &[i64]) -> i64 {
+    let mut r = v;
+    loop {
+        let b = birth[r as usize];
+        if b >= 0 && b <= l { return r; }
+        let p = fp[r as usize];
+        if p < 0 { return -1; }
+        r = p;
+    }
+}
+
+/// 層ごとの行の一時ファイル（rowid i64, hb i64, len u32, blob）。最後に層 0 から順に表へ挿入する
+struct LayerRows {
+    paths: Vec<String>,
+    w: Vec<std::io::BufWriter<std::fs::File>>,
+    nrows: Vec<i64>,
+}
+impl LayerRows {
+    fn new(dir: &str, tag: &str, nl: usize) -> std::io::Result<Self> {
+        std::fs::create_dir_all(dir)?;
+        let mut paths = Vec::new();
+        let mut w = Vec::new();
+        for lw in 0..nl {
+            let p = format!("{dir}/casc_{tag}_{lw:03}.rows");
+            w.push(std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&p)?));
+            paths.push(p);
+        }
+        Ok(LayerRows { paths, w, nrows: vec![0; nl] })
+    }
+    fn put(&mut self, lw: usize, rowid: i64, hb: i64, blob: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let f = &mut self.w[lw];
+        f.write_all(&rowid.to_le_bytes())?;
+        f.write_all(&hb.to_le_bytes())?;
+        f.write_all(&(blob.len() as u32).to_le_bytes())?;
+        f.write_all(blob)?;
+        self.nrows[lw] += 1;
+        Ok(())
+    }
+    /// 層 0 から順に表へ挿入して一時ファイルを消す。with_hb=false なら hb 列を書かない
+    fn insert(mut self, db_path: &str, table: &str, key: &str, with_hb: bool) -> PyResult<Vec<i64>> {
+        use std::io::{Read, Write};
+        for f in self.w.iter_mut() {
+            f.flush().map_err(|e| PyRuntimeError::new_err(format!("flush rows: {e}")))?;
+        }
+        drop(std::mem::take(&mut self.w));
+        let mut conn = rusqlite::Connection::open(db_path).map_err(|e| sqlite_err("open", e))?;
+        apply_write_pragmas(&conn)?;
+        let sql = if with_hb {
+            format!("INSERT INTO {table}({key},blob,hb) VALUES(?1,?2,?3)")
+        } else {
+            format!("INSERT INTO {table}({key},blob) VALUES(?1,?2)")
+        };
+        let ioe = |e: std::io::Error| PyRuntimeError::new_err(format!("read rows: {e}"));
+        for p in &self.paths {
+            let mut r = std::io::BufReader::with_capacity(1 << 22, std::fs::File::open(p).map_err(ioe)?);
+            let tx = conn.transaction().map_err(|e| sqlite_err("begin", e))?;
+            {
+                let mut ins = tx.prepare(&sql).map_err(|e| sqlite_err("prep rows", e))?;
+                let mut hdr = [0u8; 20];
+                let mut blob: Vec<u8> = Vec::new();
+                loop {
+                    match r.read_exact(&mut hdr) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+                        Err(e) => return Err(ioe(e)),
+                    }
+                    let rowid = i64::from_le_bytes(hdr[0..8].try_into().unwrap());
+                    let hb = i64::from_le_bytes(hdr[8..16].try_into().unwrap());
+                    let len = u32::from_le_bytes(hdr[16..20].try_into().unwrap()) as usize;
+                    blob.resize(len, 0);
+                    r.read_exact(&mut blob).map_err(ioe)?;
+                    if with_hb {
+                        ins.execute(params![rowid, blob.as_slice(), hb]).map_err(|e| sqlite_err("ins rows", e))?;
+                    } else {
+                        ins.execute(params![rowid, blob.as_slice()]).map_err(|e| sqlite_err("ins rows", e))?;
+                    }
+                }
+            }
+            tx.commit().map_err(|e| sqlite_err("commit", e))?;
+            let _ = std::fs::remove_file(p);
+        }
+        let _ = std::io::stdout().flush();
+        Ok(self.nrows)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum NMode { Cov, Inv, Mult }
+
+/// ノードの表（node_contig_cov・node_contig_inv・node_hap_mult）の cascade の状態
+struct NodeCasc<'a> {
+    mode: NMode,
+    start: i64,
+    birth: &'a [i64],
+    fp: &'a [i64],
+    kind: &'a [u8],
+    sbp: &'a [f64],
+    c2h: &'a [i64],
+    present: Vec<Vec<u32>>,   // 層ごとの在圏ノード（番号の昇順＝rowid の順）
+    pc: Vec<usize>,            // 層ごとの present の読み位置（vis は単調に増える）
+    rid_base: Vec<i64>,
+    cur: Vec<i64>,
+    dict: Vec<std::collections::HashMap<u32, [i64; 2]>>,
+    rows: LayerRows,
+    blob: Vec<u8>,
+    max_cn: u8,
+}
+impl<'a> NodeCasc<'a> {
+    #[inline]
+    fn reduce(mode: NMode, e: &mut [i64; 2], v: [i64; 2]) {
+        match mode {
+            NMode::Cov => { e[0] += v[0]; }
+            NMode::Inv => { e[0] += v[0]; e[1] += v[1]; }
+            NMode::Mult => { if v[0] > e[0] { e[0] = v[0]; } }
+        }
+    }
+    fn add(&mut self, lw: usize, vis: i64, id: u32, v: [i64; 2]) -> std::io::Result<()> {
+        if self.cur[lw] != vis {
+            self.flush(lw)?;
+            self.cur[lw] = vis;
+        }
+        let mode = self.mode;
+        let e = self.dict[lw].entry(id).or_insert([0, 0]);
+        Self::reduce(mode, e, v);
+        Ok(())
+    }
+    fn rank(&mut self, lw: usize, vis: i64) -> i64 {
+        let p = &self.present[lw];
+        let mut i = self.pc[lw];
+        while i < p.len() && (p[i] as i64) < vis { i += 1; }
+        self.pc[lw] = i;
+        if i < p.len() && p[i] as i64 == vis { i as i64 } else { -1 }
+    }
+    fn flush(&mut self, lw: usize) -> std::io::Result<()> {
+        let vis = self.cur[lw];
+        if vis < 0 || self.dict[lw].is_empty() {
+            self.dict[lw].clear();
+            return Ok(());
+        }
+        let mut items: Vec<(u32, [i64; 2])> = self.dict[lw].drain().collect();
+        items.sort_unstable_by_key(|x| x.0);
+        let nl = self.rank(lw, vis);
+        if nl >= 0 {
+            const QMAX: f64 = 255.0;
+            let rowid = self.rid_base[lw] + 1 + nl;
+            let mut ids: Vec<u32> = Vec::with_capacity(items.len());
+            let mut qs: Vec<u8> = Vec::with_capacity(items.len());
+            match self.mode {
+                NMode::Cov => {
+                    let sz = if self.sbp[vis as usize] > 1.0 { self.sbp[vis as usize] } else { 1.0 };
+                    for &(c, v) in &items {
+                        let qf = (QMAX * (v[0] as f64) / sz).round_ties_even();
+                        ids.push(c);
+                        qs.push(qf.clamp(1.0, QMAX) as u8);
+                    }
+                    push_contig_blob(&mut self.blob, &ids, Some(&qs));
+                    let hb = hap_breadth(&ids, self.c2h);
+                    self.rows.put(lw, rowid, hb, &self.blob)?;
+                }
+                NMode::Inv => {
+                    for &(g, v) in &items {
+                        let denom = if v[0] > 0 { v[0] as f64 } else { 1.0 };
+                        let qf = (QMAX * (v[1] as f64) / denom).round_ties_even();
+                        let q = qf.clamp(0.0, QMAX) as u8;
+                        if q == 0 { continue; }
+                        ids.push(g);
+                        qs.push(q);
+                    }
+                    if !ids.is_empty() {
+                        push_contig_blob(&mut self.blob, &ids, Some(&qs));
+                        self.rows.put(lw, rowid, 0, &self.blob)?;
+                    }
+                }
+                NMode::Mult => {
+                    let kd = self.kind[vis as usize];
+                    if kd == 0 || kd == 2 {
+                        for &(hp, v) in &items {
+                            let c8 = v[0].clamp(0, 255) as u8;
+                            if c8 > self.max_cn { self.max_cn = c8; }
+                            ids.push(hp);
+                            qs.push(c8);
+                        }
+                        push_contig_blob(&mut self.blob, &ids, Some(&qs));
+                        self.rows.put(lw, rowid, 0, &self.blob)?;
+                    }
+                }
+            }
+        }
+        if lw > 0 {
+            let pv = rep_at_safe(vis, self.start + lw as i64 - 1, self.birth, self.fp);
+            if pv >= 0 {
+                for (id, v) in items {
+                    self.add(lw - 1, pv, id, v)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 層 l の在圏ノード（番号の昇順）を全層まとめて作る
+fn present_lists(birth: &[i64], death: &[i64], start: i64, maxlayer: i64) -> Vec<Vec<u32>> {
+    let nl = (maxlayer - start + 1).max(0) as usize;
+    let mut cnt = vec![0usize; nl];
+    for v in 0..birth.len() {
+        let b = birth[v];
+        if b < 0 { continue; }
+        let lo = b.max(start);
+        let hi = death[v].min(maxlayer + 1);
+        for l in lo..hi { cnt[(l - start) as usize] += 1; }
+    }
+    let mut out: Vec<Vec<u32>> = cnt.iter().map(|&c| Vec::with_capacity(c)).collect();
+    for v in 0..birth.len() {
+        let b = birth[v];
+        if b < 0 { continue; }
+        let lo = b.max(start);
+        let hi = death[v].min(maxlayer + 1);
+        for l in lo..hi { out[(l - start) as usize].push(v as u32); }
+    }
+    out
+}
+
+/// node_contig_cov（mode="cov"）・node_contig_inv（"inv"）・node_hap_mult（"mult"）を run から cascade で書く。
+/// run の形: cov=(leaf*C+contig, bp)、inv=(leaf*C+gid, totbp, Σrel·bp)、mult=(leaf*H+hap, count)。
+/// 返り値 (行数, 格納した cn の最大（mult のみ）, 層ごとの行数)。emit_ribbon_contig_disk・emit_contig_inv_disk・
+/// emit_hap_mult_node_disk（spatial_order=None）と同じ行を書く。
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+#[pyo3(signature = (db_path, mode, run_files, tmp_dir, c, birth, death, fp, start, maxlayer,
+                    sbp=None, contig2hap=None, baseline=None, kind=None))]
+fn cascade_nodes<'py>(
+    _py: Python<'py>,
+    db_path: String,
+    mode: String,
+    run_files: Vec<String>,
+    tmp_dir: String,
+    c: i64,
+    birth: PyReadonlyArray1<'py, i64>,
+    death: PyReadonlyArray1<'py, i64>,
+    fp: PyReadonlyArray1<'py, i64>,
+    start: i64,
+    maxlayer: i64,
+    sbp: Option<PyReadonlyArray1<'py, f64>>,
+    contig2hap: Option<PyReadonlyArray1<'py, i64>>,
+    baseline: Option<PyReadonlyArray1<'py, i64>>,
+    kind: Option<PyReadonlyArray1<'py, u8>>,
+) -> PyResult<(i64, i64, Vec<i64>)> {
+    let m = |e: numpy::NotContiguousError| PyRuntimeError::new_err(e.to_string());
+    let birth = birth.as_slice().map_err(m)?;
+    let death = death.as_slice().map_err(m)?;
+    let fp = fp.as_slice().map_err(m)?;
+    let e64: [i64; 0] = [];
+    let ef64: [f64; 0] = [];
+    let eu8: [u8; 0] = [];
+    let sbp_s: &[f64] = match &sbp { Some(a) => a.as_slice().map_err(m)?, None => &ef64 };
+    let c2h: &[i64] = match &contig2hap { Some(a) => a.as_slice().map_err(m)?, None => &e64 };
+    let base: &[i64] = match &baseline { Some(a) => a.as_slice().map_err(m)?, None => &e64 };
+    let kind_s: &[u8] = match &kind { Some(a) => a.as_slice().map_err(m)?, None => &eu8 };
+    let (nmode, w, table, with_hb) = match mode.as_str() {
+        "cov" => (NMode::Cov, 2, "node_contig_cov", true),
+        "inv" => (NMode::Inv, 3, "node_contig_inv", false),
+        "mult" => (NMode::Mult, 2, "node_hap_mult", false),
+        _ => return Err(PyRuntimeError::new_err(format!("cascade_nodes: mode {mode}"))),
+    };
+    if (nmode == NMode::Cov && sbp_s.len() != birth.len())
+        || (nmode == NMode::Inv && base.len() as i64 != c)
+        || (nmode == NMode::Mult && kind_s.len() != birth.len()) {
+        return Err(PyRuntimeError::new_err("cascade_nodes: 入力の配列の長さが合わない"));
+    }
+    let ioerr = |ctx: &str, e: std::io::Error| PyRuntimeError::new_err(format!("{ctx}: {e}"));
+    let prof = profile_on();
+    let t0 = Instant::now();
+    let nl = (maxlayer - start + 1).max(0) as usize;
+    let present = present_lists(birth, death, start, maxlayer);
+    let mut rid_base = vec![0i64; nl];
+    for lw in 1..nl { rid_base[lw] = rid_base[lw - 1] + present[lw - 1].len() as i64; }
+    let rows = LayerRows::new(&tmp_dir, table, nl).map_err(|e| ioerr("rows", e))?;
+    let mut cs = NodeCasc {
+        mode: nmode, start, birth, fp, kind: kind_s, sbp: sbp_s, c2h,
+        present, pc: vec![0; nl], rid_base, cur: vec![-1; nl],
+        dict: (0..nl).map(|_| std::collections::HashMap::new()).collect(),
+        rows, blob: Vec::new(), max_cn: 0,
+    };
+    let mut mg = RunMerge::new(&run_files, w, 1).map_err(|e| ioerr("open runs", e))?;
+    let mut last_leaf = -1i64;
+    let mut vis = -1i64;
+    let mut nrec: i64 = 0;
+    if nl > 0 {
+        while let Some(r) = mg.next().map_err(|e| ioerr("merge runs", e))? {
+            let leaf = r[0] / c;
+            let id = (r[0] % c) as u32;
+            let v = match nmode {
+                NMode::Cov | NMode::Mult => [r[1], 0],
+                NMode::Inv => {
+                    let inv = if base[id as usize] == 0 { r[2] } else { r[1] - r[2] };
+                    [r[1], inv]
+                }
+            };
+            if leaf != last_leaf {
+                vis = rep_at_safe(leaf, maxlayer, birth, fp);
+                last_leaf = leaf;
+            }
+            nrec += 1;
+            if vis < 0 { continue; }
+            cs.add(nl - 1, vis, id, v).map_err(|e| ioerr("rows", e))?;
+        }
+        for lw in (0..nl).rev() {
+            cs.flush(lw).map_err(|e| ioerr("rows", e))?;
+            cs.cur[lw] = -1;
+        }
+    }
+    let t_stream = t0.elapsed();
+    let max_cn = cs.max_cn as i64;
+    let rows = std::mem::replace(&mut cs.rows, LayerRows { paths: vec![], w: vec![], nrows: vec![] });
+    drop(cs);
+    let per_layer = rows.insert(&db_path, table, "node_rowid", with_hb)?;
+    if prof {
+        eprintln!("[emit_core] cascade_nodes({mode}): {} runs, merged I={nrec} stream+layers={:.1}s insert={:.1}s rows={}",
+                  run_files.len(), secs(t_stream), secs(t0.elapsed() - t_stream), per_layer.iter().sum::<i64>());
+    }
+    Ok((per_layer.iter().sum(), max_cn, per_layer))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum EMode { Cov, Mult }
+
+/// 辺の表（edge_contig_cov・edge_hap_mult）の cascade の状態。group = 始点の vis（sa）、dict = 終点の vis（sb）→ (id, 値) の列
+struct EdgeCasc<'a> {
+    mode: EMode,
+    start: i64,
+    n: i64,
+    birth: &'a [i64],
+    fp: &'a [i64],
+    c2h: &'a [i64],
+    uk: Vec<Vec<i64>>,
+    erid_base: Vec<i64>,
+    cur: Vec<i64>,
+    dict: Vec<std::collections::HashMap<i64, Vec<(u32, i64)>>>,
+    rows: LayerRows,
+    blob: Vec<u8>,
+}
+impl<'a> EdgeCasc<'a> {
+    fn add(&mut self, lw: usize, sa: i64, sb: i64, items: &[(u32, i64)]) -> std::io::Result<()> {
+        if self.cur[lw] != sa {
+            self.flush(lw)?;
+            self.cur[lw] = sa;
+        }
+        self.dict[lw].entry(sb).or_default().extend_from_slice(items);
+        Ok(())
+    }
+    fn flush(&mut self, lw: usize) -> std::io::Result<()> {
+        let sa = self.cur[lw];
+        if sa < 0 || self.dict[lw].is_empty() {
+            self.dict[lw].clear();
+            return Ok(());
+        }
+        let mut groups: Vec<(i64, Vec<(u32, i64)>)> = self.dict[lw].drain().collect();
+        groups.sort_unstable_by_key(|g| g.0);        // 終点の昇順 = uk の位置の昇順 = rowid の順
+        for g in groups.iter_mut() {
+            // 同じ id をまとめる（cov は和集合、mult は最大）
+            g.1.sort_unstable_by_key(|x| x.0);
+            let mut out: Vec<(u32, i64)> = Vec::with_capacity(g.1.len());
+            for &(id, v) in g.1.iter() {
+                match out.last_mut() {
+                    Some(last) if last.0 == id => { if v > last.1 { last.1 = v; } }
+                    _ => out.push((id, v)),
+                }
+            }
+            g.1 = out;
+        }
+        let n = self.n;
+        for (sb, items) in groups.iter() {
+            let superkey = sa * n + *sb;
+            if let Ok(pos) = self.uk[lw].binary_search(&superkey) {
+                let rowid = self.erid_base[lw] + 1 + pos as i64;
+                match self.mode {
+                    EMode::Cov => {
+                        let ids: Vec<u32> = items.iter().map(|x| x.0).collect();
+                        push_contig_blob(&mut self.blob, &ids, None);
+                        let hb = hap_breadth(&ids, self.c2h);
+                        self.rows.put(lw, rowid, hb, &self.blob)?;
+                    }
+                    EMode::Mult => {
+                        let sel: Vec<(u32, u8)> = items.iter().filter(|x| x.1 > 1)
+                            .map(|x| (x.0, x.1.clamp(0, 255) as u8)).collect();
+                        if !sel.is_empty() {
+                            let ids: Vec<u32> = sel.iter().map(|x| x.0).collect();
+                            let cns: Vec<u8> = sel.iter().map(|x| x.1).collect();
+                            push_contig_blob(&mut self.blob, &ids, Some(&cns));
+                            self.rows.put(lw, rowid, 0, &self.blob)?;
+                        }
+                    }
+                }
+            }
+        }
+        if lw > 0 {
+            let l_up = self.start + lw as i64 - 1;
+            let pa = rep_at_safe(sa, l_up, self.birth, self.fp);
+            for (sb, items) in groups.into_iter() {
+                let pb = rep_at_safe(sb, l_up, self.birth, self.fp);
+                if pa < 0 || pb < 0 || pa == pb { continue; }
+                self.add(lw - 1, pa, pb, &items)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// edge_contig_cov（mode="cov"、run=(lo, hi*C+contig) の重複なし）・edge_hap_mult（"mult"、run=(lo, hi*H+hap, count)）を
+/// cascade で書く。emit_edge_contig_cov_disk・emit_hap_mult_edge_disk（spatial_order=None）と同じ行を書く。返り値 (行数, 層ごとの行数)
+#[allow(clippy::too_many_arguments)]
+#[pyfunction]
+#[pyo3(signature = (db_path, mode, run_files, tmp_dir, c, en_i, en_j, birth, fp, start, maxlayer, n, contig2hap=None))]
+fn cascade_edges<'py>(
+    _py: Python<'py>,
+    db_path: String,
+    mode: String,
+    run_files: Vec<String>,
+    tmp_dir: String,
+    c: i64,
+    en_i: PyReadonlyArray1<'py, i64>,
+    en_j: PyReadonlyArray1<'py, i64>,
+    birth: PyReadonlyArray1<'py, i64>,
+    fp: PyReadonlyArray1<'py, i64>,
+    start: i64,
+    maxlayer: i64,
+    n: i64,
+    contig2hap: Option<PyReadonlyArray1<'py, i64>>,
+) -> PyResult<(i64, Vec<i64>)> {
+    let m = |e: numpy::NotContiguousError| PyRuntimeError::new_err(e.to_string());
+    let en_i = en_i.as_slice().map_err(m)?;
+    let en_j = en_j.as_slice().map_err(m)?;
+    let birth = birth.as_slice().map_err(m)?;
+    let fp = fp.as_slice().map_err(m)?;
+    let e64: [i64; 0] = [];
+    let c2h: &[i64] = match &contig2hap { Some(a) => a.as_slice().map_err(m)?, None => &e64 };
+    let (emode, w, nk, table, with_hb) = match mode.as_str() {
+        "cov" => (EMode::Cov, 2, 2, "edge_contig_cov", true),
+        "mult" => (EMode::Mult, 3, 2, "edge_hap_mult", false),
+        _ => return Err(PyRuntimeError::new_err(format!("cascade_edges: mode {mode}"))),
+    };
+    let ioerr = |ctx: &str, e: std::io::Error| PyRuntimeError::new_err(format!("{ctx}: {e}"));
+    let prof = profile_on();
+    let t0 = Instant::now();
+    let nn = n as usize;
+    let nl = (maxlayer - start + 1).max(0) as usize;
+    // 層ごとの辺の集合 uk（emit_edges と同じ集合・順序。rowid = 層の先頭 + 1 + uk の位置）
+    let mut uk: Vec<Vec<i64>> = Vec::with_capacity(nl);
+    let mut rep_arr = vec![-1i64; nn];
+    for l in start..=maxlayer {
+        for v in 0..nn {
+            let b = birth[v];
+            rep_arr[v] = if b >= 0 && b <= l { v as i64 } else {
+                let p = fp[v];
+                if p >= 0 { rep_arr[p as usize] } else { -1 }
+            };
+        }
+        let mut u: Vec<i64> = Vec::new();
+        for e in 0..en_i.len() {
+            let ga = rep_arr[en_i[e] as usize];
+            let gb = rep_arr[en_j[e] as usize];
+            if ga < 0 || gb < 0 || ga == gb { continue; }
+            let (lo, hi) = if ga < gb { (ga, gb) } else { (gb, ga) };
+            u.push(lo * n + hi);
+        }
+        u.sort_unstable();
+        u.dedup();
+        u.shrink_to_fit();
+        uk.push(u);
+    }
+    drop(rep_arr);
+    let mut erid_base = vec![0i64; nl];
+    for lw in 1..nl { erid_base[lw] = erid_base[lw - 1] + uk[lw - 1].len() as i64; }
+    let t_uk = t0.elapsed();
+    let rows = LayerRows::new(&tmp_dir, table, nl).map_err(|e| ioerr("rows", e))?;
+    let mut cs = EdgeCasc {
+        mode: emode, start, n, birth, fp, c2h, uk, erid_base, cur: vec![-1; nl],
+        dict: (0..nl).map(|_| std::collections::HashMap::new()).collect(),
+        rows, blob: Vec::new(),
+    };
+    let mut mg = RunMerge::new(&run_files, w, nk).map_err(|e| ioerr("open runs", e))?;
+    let mut nrec: i64 = 0;
+    let (mut last_a, mut sa) = (-1i64, -1i64);
+    let (mut last_b, mut sb) = (-1i64, -1i64);
+    if nl > 0 {
+        while let Some(r) = mg.next().map_err(|e| ioerr("merge runs", e))? {
+            let a = r[0];
+            let b = r[1] / c;
+            let id = (r[1] % c) as u32;
+            let v = if emode == EMode::Mult { r[2] } else { 0 };
+            if a != last_a { sa = rep_at_safe(a, maxlayer, birth, fp); last_a = a; }
+            if b != last_b { sb = rep_at_safe(b, maxlayer, birth, fp); last_b = b; }
+            nrec += 1;
+            if sa < 0 || sb < 0 || sa == sb { continue; }
+            cs.add(nl - 1, sa, sb, &[(id, v)]).map_err(|e| ioerr("rows", e))?;
+        }
+        for lw in (0..nl).rev() {
+            cs.flush(lw).map_err(|e| ioerr("rows", e))?;
+            cs.cur[lw] = -1;
+        }
+    }
+    let t_stream = t0.elapsed();
+    let rows = std::mem::replace(&mut cs.rows, LayerRows { paths: vec![], w: vec![], nrows: vec![] });
+    drop(cs);
+    let per_layer = rows.insert(&db_path, table, "edge_rowid", with_hb)?;
+    if prof {
+        eprintln!("[emit_core] cascade_edges({mode}): uk={:.1}s {} runs, merged I={nrec} stream+layers={:.1}s insert={:.1}s rows={}",
+                  secs(t_uk), run_files.len(), secs(t_stream - t_uk), secs(t0.elapsed() - t_stream), per_layer.iter().sum::<i64>());
+    }
+    Ok((per_layer.iter().sum(), per_layer))
+}
+
 #[pymodule]
 fn emit_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sum_i64, m)?)?;
@@ -3074,5 +3678,7 @@ fn emit_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dedup_merge_set2, m)?)?;
     m.add_function(wrap_pyfunction!(emit_ribbon_contig_disk, m)?)?;
     m.add_function(wrap_pyfunction!(emit_edge_contig_cov_disk, m)?)?;
+    m.add_function(wrap_pyfunction!(cascade_nodes, m)?)?;
+    m.add_function(wrap_pyfunction!(cascade_edges, m)?)?;
     Ok(())
 }

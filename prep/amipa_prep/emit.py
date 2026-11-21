@@ -61,6 +61,15 @@ def log(*a):
 
 
 _LAP = [None]
+# 試験用: disk 経路の spill の 1 回の量（行数）を小さくして run を多数に割る（AMIPA_EMIT_SPILL_ROWS。既定は各クラスの値）
+_SPILL_ROWS = int(os.environ.get("AMIPA_EMIT_SPILL_ROWS", "0") or 0)
+
+
+def _cascade_ok(ec, name):
+    """disk 経路の層の集約を 1 回の流しでやる emit_core.cascade_*（11-21 seqio x9）を使えるか。
+    空間順の採番（既定 off）と、古い emit_core では以前の関数（層ごとに merged を読み直す）を使う。
+    AMIPA_EMIT_NO_CASCADE=1 で以前の関数（比較用）"""
+    return (hasattr(ec, name) and _SPATIAL_ORDER is None and not os.environ.get("AMIPA_EMIT_NO_CASCADE"))
 
 
 def _io_now():
@@ -1269,6 +1278,7 @@ class _SumSpill:
        RAM=O(budget)=**パス本数/incidence 非依存**(WG の要)。finalize_runs() が run ファイル列を返し、
        Rust の merge_runs(k-way マージ, w 合算)→per-layer flush が消費する。"""
     def __init__(self, spill_dir, prefix, budget=400_000_000):
+        budget = _SPILL_ROWS or budget
         import emit_core
         self._ec = emit_core
         self.dir = spill_dir; self.prefix = prefix; self.budget = budget
@@ -1304,6 +1314,7 @@ class _TripleSpill:
        RAM=O(budget)=**パス本数/incidence 非依存**。edge mult disk 用: c1=lo, c2=hi*H+hap。
        run は (c1,c2) 昇順(内 unique)。Rust merge_runs3_sum(k-way, count 合算)→emit_hap_mult_edge_disk が消費。"""
     def __init__(self, spill_dir, prefix, budget=200_000_000):
+        budget = _SPILL_ROWS or budget
         self.dir = spill_dir; self.prefix = prefix; self.budget = budget
         self._b1 = []; self._b2 = []; self._bn = 0
         self.runs = []
@@ -1342,6 +1353,7 @@ class _Sum2wSpill:
        RAM=O(budget)=**パス本数/incidence 非依存**。逆位 disk 用: key=leaf*C+gid, w1=totbp, w2=sum(rel*bp)。
        run は key 昇順(内 unique)。Rust merge_runs_2w(k-way, w1,w2 合算)→emit_contig_inv_disk が消費。"""
     def __init__(self, spill_dir, prefix, budget=200_000_000):
+        budget = _SPILL_ROWS or budget
         self.dir = spill_dir; self.prefix = prefix; self.budget = budget
         self._bk = []; self._bw1 = []; self._bw2 = []; self._bn = 0
         self.runs = []
@@ -1600,6 +1612,7 @@ class _EdgeSpill:
        a<b と rep_at の leaf 昇順単調性から Rust emit_edge_contig_cov_disk が Sa-flush で O(node+edge) 集約できる。
        .add(a,b,gid) の呼び出しは _node_chunks の副作用(edge_acc.add)から。API は _TripleAccum.add と互換。"""
     def __init__(self, C, spill_dir, budget=400_000_000):
+        budget = _SPILL_ROWS or budget
         self.C = C; self.spill = spill_dir; self.budget = budget
         self.runs = []; self.ba = []; self.bl = []; self.bn = 0
         self._EMP = np.empty(0, np.int64)
@@ -2204,7 +2217,7 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
             _EMP = np.empty(0, np.int64)
             runs = []
             _bk, _bw, _bn = [], [], 0
-            _BUDGET = 400_000_000        # ~6.4GB/run(deduped)。RAM 上限の定数(I 非依存)。
+            _BUDGET = _SPILL_ROWS or 400_000_000        # ~6.4GB/run(deduped)。RAM 上限の定数(I 非依存)。
             def _spill():
                 nonlocal _bk, _bw, _bn
                 if _bn == 0:
@@ -2230,9 +2243,14 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                 rows_written = 0
             else:
                 _c2h = np.ascontiguousarray(_build_contig2hap(contig_meta)[0], dtype=np.int64)  # A-2 hb
-                rows_written, _pl = emit_core.emit_ribbon_contig_disk(
-                    out_db, runs, merged, birth, death, fp, sbp, _c2h,
-                    int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+                if _cascade_ok(emit_core, "cascade_nodes"):
+                    rows_written, _mx, _pl = emit_core.cascade_nodes(
+                        out_db, "cov", runs, spill, int(C), birth, death, fp, int(start), int(maxlayer),
+                        sbp=np.ascontiguousarray(sbp, dtype=np.float64), contig2hap=_c2h)
+                else:
+                    rows_written, _pl = emit_core.emit_ribbon_contig_disk(
+                        out_db, runs, merged, birth, death, fp, sbp, _c2h,
+                        int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             _con = sqlite3.connect(out_db); _cur = _con.cursor()
             _con.execute("PRAGMA synchronous=OFF"); _con.execute("PRAGMA journal_mode=OFF")
             _cur.executemany(
@@ -2560,10 +2578,15 @@ def emit_contig_inv(cur, con, gfa, distill, sids, ord_ids, bp_row, row2node, rep
         _con.commit(); _con.close()
         if runs:
             _merged = os.path.join(_spill_dir, "imerged.bin")
-            rows_written, _pl = emit_core.emit_contig_inv_disk(
-                out_db, runs, _merged,
-                np.ascontiguousarray(baseline, dtype=np.int64),
-                birth, death, fp, int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+            if _cascade_ok(emit_core, "cascade_nodes"):
+                rows_written, _mx, _pl = emit_core.cascade_nodes(
+                    out_db, "inv", runs, _spill_dir, int(C), birth, death, fp, int(start), int(maxlayer),
+                    baseline=np.ascontiguousarray(baseline, dtype=np.int64))
+            else:
+                rows_written, _pl = emit_core.emit_contig_inv_disk(
+                    out_db, runs, _merged,
+                    np.ascontiguousarray(baseline, dtype=np.int64),
+                    birth, death, fp, int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             log(f"contig-inv[done, disk] node_contig_inv-rows={rows_written:,} ({time.time()-t0:.1f}s)")
         else:
             log("contig-inv: 参照共有ステップ 0 → inv 表は空")
@@ -2802,20 +2825,31 @@ def emit_hap_mult(cur, con, gfa, distill, sids, ord_ids, row2node, rep_at,
         _con.commit(); _con.close()
         if node_runs:
             _nmerged = os.path.join(_mult_spill, "nmerged.bin")
-            rows_n, _max_cn, _pl = emit_core.emit_hap_mult_node_disk(
-                out_db, node_runs, _nmerged,
-                np.ascontiguousarray(kind, dtype=np.uint8),
-                birth, death, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+            if _cascade_ok(emit_core, "cascade_nodes"):
+                rows_n, _max_cn, _pl = emit_core.cascade_nodes(
+                    out_db, "mult", node_runs, _mult_spill, int(H), birth, death, fp, int(start), int(maxlayer),
+                    kind=np.ascontiguousarray(kind, dtype=np.uint8))
+            else:
+                rows_n, _max_cn, _pl = emit_core.emit_hap_mult_node_disk(
+                    out_db, node_runs, _nmerged,
+                    np.ascontiguousarray(kind, dtype=np.uint8),
+                    birth, death, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             _mult_max = int(_max_cn)   # Rust が格納 cn の最大を返す(disk 経路は lg_cnt を materialize しない)
             log(f"hap-mult[node done, disk] node_hap_mult-rows={rows_n:,} (leaf+flubble, present全hap) ({time.time()-t0:.1f}s)")
         else:
             log("hap-mult: 通過 token 0 → node_hap_mult は空")
         if edge_runs:
             _emerged = os.path.join(_mult_spill, "emerged.bin")
-            rows_e, _ple = emit_core.emit_hap_mult_edge_disk(
-                out_db,
-                np.ascontiguousarray(en_i, dtype=np.int64), np.ascontiguousarray(en_j, dtype=np.int64),
-                edge_runs, _emerged, birth, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+            if _cascade_ok(emit_core, "cascade_edges"):
+                rows_e, _ple = emit_core.cascade_edges(
+                    out_db, "mult", edge_runs, _mult_spill, int(H),
+                    np.ascontiguousarray(en_i, dtype=np.int64), np.ascontiguousarray(en_j, dtype=np.int64),
+                    birth, fp, int(start), int(maxlayer), int(ntree))
+            else:
+                rows_e, _ple = emit_core.emit_hap_mult_edge_disk(
+                    out_db,
+                    np.ascontiguousarray(en_i, dtype=np.int64), np.ascontiguousarray(en_j, dtype=np.int64),
+                    edge_runs, _emerged, birth, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             log(f"hap-mult[edge done, disk] edge_hap_mult-rows={rows_e:,} ({time.time()-t0:.1f}s)")
         else:
             log("hap-mult: base-edge 通過 0 → edge_hap_mult は空")
@@ -2967,10 +3001,16 @@ def emit_edge_contig_cov(cur, con, gfa, sids, ord_ids, row2node, rep_at,
             merged_e = os.path.join(spill, "merged_edge.bin")
             _c2h = (np.ascontiguousarray(contig2hap, dtype=np.int64) if contig2hap is not None
                     else np.zeros(0, np.int64))   # A-2 hb(空=hb NULL)
-            rows_written, _pl = emit_core.emit_edge_contig_cov_disk(
-                out_db, np.ascontiguousarray(en_i, dtype=np.int64),
-                np.ascontiguousarray(en_j, dtype=np.int64),
-                edge_runs, merged_e, birth, fp, _c2h, int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+            if _cascade_ok(emit_core, "cascade_edges"):
+                rows_written, _pl = emit_core.cascade_edges(
+                    out_db, "cov", edge_runs, spill, int(C),
+                    np.ascontiguousarray(en_i, dtype=np.int64), np.ascontiguousarray(en_j, dtype=np.int64),
+                    birth, fp, int(start), int(maxlayer), int(ntree), contig2hap=_c2h)
+            else:
+                rows_written, _pl = emit_core.emit_edge_contig_cov_disk(
+                    out_db, np.ascontiguousarray(en_i, dtype=np.int64),
+                    np.ascontiguousarray(en_j, dtype=np.int64),
+                    edge_runs, merged_e, birth, fp, _c2h, int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             for p in edge_runs + [merged_e]:
                 try:
                     os.remove(p)
