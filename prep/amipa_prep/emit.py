@@ -75,6 +75,19 @@ def _write_run(p, cols, nk):
         np.stack(cols, axis=1).astype(np.int64, copy=False).tofile(p)
 
 
+_BUILD_CACHE_KIB = 1 << 20       # 1 GiB
+
+
+def _build_pragmas(con):
+    """emit の Python 側の接続の設定（作るだけの DB なので耐障害性は要らない）。
+    11-21 seqio x9: cache_size を 1 GiB に。CREATE INDEX の整列（vdbesort）は 1 回に並べる量を cache_size から決めるので、
+    既定の 2 MB では全ゲノムの索引で数千の小さな run を一時ファイルに書いてマージし直していた。threads は整列の補助スレッド"""
+    con.execute("PRAGMA synchronous=OFF")
+    con.execute("PRAGMA journal_mode=OFF")
+    con.execute(f"PRAGMA cache_size=-{_BUILD_CACHE_KIB}")
+    con.execute(f"PRAGMA threads={max(1, min(4, int(os.environ.get('NSLOTS', '1') or 1)))}")
+
+
 def _cascade_ok(ec, name):
     """disk 経路の層の集約を 1 回の流しでやる emit_core.cascade_*（11-21 seqio x9）を使えるか。
     空間順の採番（既定 off）と、古い emit_core では以前の関数（層ごとに merged を読み直す）を使う。
@@ -3905,6 +3918,7 @@ def main():
     # (非WAL journal_mode は per-connection)、後で viewer が編集を書き戻す際は viewer 接続の既定(DELETE)が
     # 保護するので安全。完成 DB の確定は close 後の明示 fsync(main 末尾)で担保する。
     con.execute("PRAGMA journal_mode=OFF")
+    _build_pragmas(con)                         # cache_size・threads も（11-21 seqio x9）
     cur = con.cursor()
     for t in ("nodes", "edges", "nodes_rtree", "edges_rtree", "paths", "path_steps",
               "utg_ctg_links", "ctg_paths", "path_groups", "node_group_cov"):
@@ -4163,7 +4177,7 @@ def main():
             rid, per_layer_n = emit_core.emit_nodes(*_nargs, skip_rtree=(_rtree_pending or not _want_rtree), spatial_order=_SPATIAL_ORDER)
             _cols_in_insert = False
         con = sqlite3.connect(args.out_db)
-        con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
+        _build_pragmas(con)
         cur = con.cursor()
         n_written = rid
         for _Lw, _k in enumerate(per_layer_n):
@@ -4378,7 +4392,7 @@ def main():
             (id_map.astype(np.int64) if id_map is not None else None),
             int(start), int(maxlayer), int(n), spatial_order=_SPATIAL_ORDER)
         con = sqlite3.connect(args.out_db)
-        con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
+        _build_pragmas(con)
         cur = con.cursor()
         for _Lw, _ke in enumerate(per_layer):
             if _ke:
@@ -4503,7 +4517,7 @@ def main():
         _lap("mult")
         if args.rust_ribbon:
             con = sqlite3.connect(args.out_db); cur = con.cursor()
-            con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
+            _build_pragmas(con)
     elif args.emit_ribbon_contig:
         log("ribbon-contig: --gfa/--distill 未指定のためスキップ")
 
@@ -4567,7 +4581,7 @@ def main():
                     log(f"hapidx[done] ({time.time()-t0:.1f}s)")
             finally:
                 con = sqlite3.connect(args.out_db); cur = con.cursor()
-                con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
+                _build_pragmas(con)
 
     _lap("hapidx")
     # ---- 8.7 ノード名 trigram 索引: viewer の Find>Node の部分一致を索引で引けるようにする ----
@@ -4629,9 +4643,9 @@ def main():
             except Exception:
                 pass
         finally:
-            # 後続段（leaf_seq 等）に大きなキャッシュ上限を残さない（既定へ戻す）。
+            # 後続段（leaf_seq 等）に nametri の大きなキャッシュ上限を残さない（emit の既定へ戻す）。
             try:
-                con.execute("PRAGMA cache_size = -2000")
+                con.execute(f"PRAGMA cache_size = -{_BUILD_CACHE_KIB}")
             except Exception:
                 pass
 
