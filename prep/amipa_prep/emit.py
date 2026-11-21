@@ -1042,6 +1042,32 @@ def _write_distill_sidecar(db_path, distill, log):
 # WG(~12.7B token)では ~1.6TB になり収まらない。全 T を常駐させず、バッチで流しながら
 # incidence を逐次マージ集約し、ピークを O(T) → O(I incidence + バッファ) に落とす。
 
+class _NpyRows:
+    """.npy の 1 次元配列から区間を読む（mmap しない。annotate の _NpySlices と同じ）。11-21 seqio x9: np.load(mmap_mode="r") は
+    p_tok（全ゲノム 17.6 GB）・p_ori（4.4 GB）を丸ごと仮想メモリに写し、読んだページは RSS にも数えられ、読みはページフォールトになる。
+    パスを順に流すだけなので、区間ごとに順に読めば足りる"""
+
+    def __init__(self, path):
+        self.path = path
+        with open(path, "rb") as f:
+            ver = np.lib.format.read_magic(f)
+            shape, _fortran, dtype = (np.lib.format.read_array_header_1_0(f) if ver == (1, 0)
+                                      else np.lib.format.read_array_header_2_0(f))
+            self.off = f.tell()
+        if len(shape) != 1:
+            raise ValueError(f"{path} は 1 次元でない")
+        self.n = shape[0]; self.dtype = dtype; self.shape = shape
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, sl):
+        if not isinstance(sl, slice):
+            raise TypeError("_NpyRows は区間（a:b）でだけ引く")
+        a, b, _ = sl.indices(self.n)
+        return np.fromfile(self.path, dtype=self.dtype, count=max(b - a, 0), offset=self.off + a * self.dtype.itemsize)
+
+
 def _load_distill_paths(distill):
     """distill 中間(distill_gfa.py)の path 配列を返す(p_tok は memmap=全 token 常駐しない)。
     p_names/p_off/p_tok/p_iswalk はいずれも GFA file order。token は dense id(=③ npz ids と同一空間)。"""
@@ -1049,7 +1075,7 @@ def _load_distill_paths(distill):
     if names and names[-1] == "":
         names = names[:-1]
     p_off = np.load(os.path.join(distill, "p_off.npy"))
-    p_tok = np.load(os.path.join(distill, "p_tok.npy"), mmap_mode="r")
+    p_tok = _NpyRows(os.path.join(distill, "p_tok.npy"))       # 区間を順に読む（mmap しない。11-21 seqio x9）
     p_iswalk = np.load(os.path.join(distill, "p_iswalk.npy"))
     return names, p_off, p_tok, p_iswalk
 
@@ -1060,7 +1086,7 @@ def _load_distill_ori(distill):
     path = os.path.join(distill, "p_ori.npy")
     if not os.path.exists(path):
         return None
-    return np.load(path, mmap_mode="r")
+    return _NpyRows(path)
 
 
 def _iter_pw_names(gfa, distill=None):
@@ -2439,15 +2465,36 @@ def emit_leaf_seq(cur, con, gfa, distill, ids, id_map, t0):
     if distill and seq_off_p and os.path.exists(seq_off_p) and os.path.exists(seq_bin_p):
         s_id = np.load(os.path.join(distill, "s_id.npy"))     # dense id(file order, s_seq_off と並列)
         off = np.load(seq_off_p)                              # CSR byte offset(file order), N+1
-        buf = np.memmap(seq_bin_p, dtype=np.uint8, mode="r")
+        oids = (id_map[s_id - 1] if id_map is not None else s_id).astype(np.int64)
         batch = []; n_seq = 0; tot = 0
-        for i in range(s_id.size):
-            dsi = int(s_id[i])
-            oid = int(id_map[dsi - 1]) if id_map is not None else dsi
-            a = int(off[i]); b = int(off[i + 1])
-            batch.append((oid, buf[a:b].tobytes().decode("ascii"))); tot += b - a
-            if len(batch) >= 20000:
-                cur.executemany(ins, batch); n_seq += len(batch); batch = []
+        # 11-21 seqio x9: 表は leaf_id（主キー）の昇順に挿入する（S 行のファイル順が id の順でないグラフでも表が物理的に連続するように）。
+        # s_seq.bin は memmap せず順に読む: id の順ならファイルの順に塊で、そうでなければ丸ごと読んでから id の順に引く
+        if oids.size == 0 or bool(np.all(oids[1:] > oids[:-1])):
+            order = None
+        else:
+            order = np.argsort(oids, kind="stable")          # 同じ id はファイルの先のもの（INSERT OR IGNORE と同じ）
+        if order is None:
+            CH = 64 << 20
+            i = 0
+            while i < s_id.size:
+                j = int(np.searchsorted(off, off[i] + CH, "right")) - 1
+                j = min(max(j, i + 1), s_id.size)
+                base = int(off[i])
+                chunk = np.fromfile(seq_bin_p, dtype=np.uint8, count=int(off[j]) - base, offset=base).tobytes()
+                for k in range(i, j):
+                    a = int(off[k]) - base; b = int(off[k + 1]) - base
+                    batch.append((int(oids[k]), chunk[a:b].decode("ascii"))); tot += b - a
+                    if len(batch) >= 20000:
+                        cur.executemany(ins, batch); n_seq += len(batch); batch = []
+                i = j
+        else:
+            whole = np.fromfile(seq_bin_p, dtype=np.uint8).tobytes()
+            for k in order.tolist():
+                a = int(off[k]); b = int(off[k + 1])
+                batch.append((int(oids[k]), whole[a:b].decode("ascii"))); tot += b - a
+                if len(batch) >= 20000:
+                    cur.executemany(ins, batch); n_seq += len(batch); batch = []
+            del whole
         if batch:
             cur.executemany(ins, batch); n_seq += len(batch)
         con.commit()
