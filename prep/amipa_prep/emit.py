@@ -4938,10 +4938,15 @@ def main():
         except Exception:
             return False
     _maxima = {}
+    # 11-21 seqio x9: 表を全部読まない。coverage は書いた値そのもの（cnt）がメモリにある。hb は細い被覆索引 idx_ncc_hb を舐める
+    #   （以前は nodes と node_contig_cov を全部読んでいた。v2 chr20 で 23 GB）
     if _has_col("nodes", "coverage"):
-        _maxima["max_coverage"] = cur.execute("SELECT MAX(coverage) FROM nodes WHERE coverage>0").fetchone()[0] or 0
+        _mcv = float(np.max(cnt[born])) if born.size else 0.0
+        _maxima["max_coverage"] = _mcv if _mcv > 0 else 0
     if _has_col("node_contig_cov", "hb"):
-        _maxima["max_hb"] = cur.execute("SELECT MAX(hb) FROM node_contig_cov WHERE hb>0").fetchone()[0] or 0
+        _hbix = " INDEXED BY idx_ncc_hb" if cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_ncc_hb'").fetchone() else ""
+        _maxima["max_hb"] = cur.execute(f"SELECT MAX(hb) FROM node_contig_cov{_hbix} WHERE hb>0").fetchone()[0] or 0
     # max_mult(通過多重度スケール上限=格納 cn(u8)の最大)は emit_hap_mult が build 時に in-memory/Rust から
     # 返した値を使う。node_hap_mult 全走査(WG 172M 行≈7分)を build/起動の双方で回避。
     if _max_mult_build is not None:
