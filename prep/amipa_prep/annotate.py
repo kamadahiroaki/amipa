@@ -114,20 +114,34 @@ DICT_TABLES = ("band_dict", "feature_dict", "region_dict", "gene_exons",
                "annot_track", "track_dict", "annot_meta")
 
 
-def open_dict_db(main_path, sidecar_path):
+def inherit_source(con, main_path, sidecar_path, skip):
+    """前回の結果（node_annot の列と辞書の表）をどこから引き継ぐか。既存のサイドカーがあればそこ。
+    無ければ、本体に旧い node_annot があって今回書かない列を持つときだけ本体（サイドカーより前の DB）。それ以外は引き継がない（None）。
+    11-21 seqio x8 D: 以前はサイドカーが無ければ必ず本体の辞書の表を写していた。新しく emit した本体には無く、旧い本体では
+    散った読みで全ゲノム 60–100 s かかっていた。今回のトラックが全部書き直すなら、本体の旧い辞書は使われない"""
+    if sidecar_path and os.path.exists(sidecar_path):
+        return sidecar_path
+    have = {r[1] for r in con.execute("PRAGMA table_info(node_annot)")}
+    if any(c in have and c not in skip for c, _ in _ANNOT_COLS):
+        return main_path
+    return None
+
+
+def open_dict_db(main_path, sidecar_path, src_path=None):
     """辞書の表を作る一時 DB（ノードローカルの $TMPDIR）を開き、前回の辞書を引き継ぐ（11-20 seqio §3.5）。
 
     以前は辞書を本体 DB に作り（DROP/DELETE/INSERT）、最後にサイドカーへ写していた。本体を書き換えるので
     「本体は不変」の約束（manifest のハッシュ・配信中の読み手）が破れ、本体の freelist も増えていた。
     今は本体を読み取り専用で開き、辞書はここに作る。引き継ぎ元は node_annot の列（load_existing）と同じ:
-    既存のサイドカーがあればそこ、無ければ本体（古い DB の中に残っている表）。今回走らせないトラックの辞書を残すため。
+    inherit_source が決めた src_path（既存のサイドカー、旧い本体、または None＝引き継がない）。今回走らせないトラックの辞書を残すため。
     写すのは以前と同じ `INSERT INTO t SELECT * FROM s.t`（SQLite の転送最適化で rowid も保たれる）。索引も写す（以前は本体に残っていた）"""
     import tempfile
     fd, path = tempfile.mkstemp(prefix="annot_dict.", suffix=".db", dir=os.environ.get("TMPDIR") or None)
     os.close(fd); os.unlink(path)
     d = sqlite3.connect(f"file:{path}", uri=True)
     d.execute("PRAGMA journal_mode=OFF"); d.execute("PRAGMA synchronous=OFF")
-    src_path = sidecar_path if sidecar_path and os.path.exists(sidecar_path) else main_path
+    if src_path is None:
+        return d, path
     d.execute("ATTACH DATABASE ? AS s", (f"file:{os.path.abspath(src_path)}?mode=ro",))
     for t in DICT_TABLES:
         ddl = d.execute("SELECT sql FROM s.sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
@@ -332,13 +346,15 @@ class AnnotAccum:
             n += 1
         return n
 
-    def load_existing(self, skip=(), sidecar_path=None):
+    def load_existing(self, skip=(), sidecar_path=None, src_path=None):
         """既存 `node_annot` を順次読みして配列へ復元する。今回のトラックが上書きする列は
         `skip` で読み飛ばす（WG では gene_blob 列が 10GB 規模なので、gene を走らせる時に
         それを読まないだけで大きく違う）。部分再実行でも他トラックの値を失わないための処置。"""
-        # サイドカーが在ればそちらを引き継ぐ（新方式の既定）。無ければ主 DB の旧 node_annot。
+        # サイドカーが在ればそちらを引き継ぐ（新方式の既定）。無ければ主 DB の旧 node_annot（inherit_source）。
+        if src_path is None:
+            return 0
         src = self.con
-        if sidecar_path and os.path.exists(sidecar_path):
+        if sidecar_path and os.path.abspath(src_path) == os.path.abspath(sidecar_path):
             src = sqlite3.connect(f"file:{sidecar_path}?mode=ro", uri=True)
         have = {r[1] for r in src.execute("PRAGMA table_info(node_annot)")}
         if not have:
@@ -1544,8 +1560,6 @@ def main():
     acc = None
     dcon = dcon_path = None
     if con is not None:
-        dcon, dcon_path = open_dict_db(args.db, sc_path)
-        acc = AnnotAccum(con, con_path=args.db, dcon=dcon, dcon_path=dcon_path)
         # 今回書き換える列は既存値を読む必要が無い。特に gene_blob は WG で 10GB 級なので、
         # --gene を走らせる時にそれを読まないだけで大きく違う。
         skip = set()
@@ -1555,7 +1569,11 @@ def main():
             skip |= {"gene_cnt", "gene_blob"}
         if args.region and not args.dry_run:
             skip |= {"region_class"}
-        nprev = acc.load_existing(skip=skip, sidecar_path=sc_path)
+        src = inherit_source(con, args.db, sc_path, skip)
+        print(f"[annotate] 前回の結果の引き継ぎ元: {src or '無し（サイドカーが無く、本体にも引き継ぐ列が無い）'}", flush=True)
+        dcon, dcon_path = open_dict_db(args.db, sc_path, src)
+        acc = AnnotAccum(con, con_path=args.db, dcon=dcon, dcon_path=dcon_path)
+        nprev = acc.load_existing(skip=skip, sidecar_path=sc_path, src_path=src)
         if nprev:
             print(f"[annotate] 既存 node_annot から {nprev:,} 行を引き継ぎ"
                   f"（今回書く列 {sorted(skip)} は読み飛ばし）")
