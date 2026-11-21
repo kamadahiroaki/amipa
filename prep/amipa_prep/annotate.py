@@ -41,6 +41,20 @@ from textio import open_text as _open_text   # noqa: E402  .gz/.zst（11-17）
 from pathnames import contig_of, sample_of    # noqa: E402
 
 
+_LAP = [None]
+
+
+def _lap(name=None):
+    """前の _lap からの壁時間・user・sys と最大 RSS を stderr に 1 行（段ごとの内訳。11-21 seqio x8）。name=None は起点を置くだけ"""
+    import resource, time
+    r = resource.getrusage(resource.RUSAGE_SELF); now = (time.perf_counter(), r.ru_utime, r.ru_stime)
+    if name is not None and _LAP[0] is not None:
+        a = _LAP[0]
+        print(f"[annotate 時間] {name:<24} 壁 {now[0] - a[0]:8.1f} s  user {now[1] - a[1]:8.1f}  sys {now[2] - a[2]:7.1f}  "
+              f"最大 RSS {r.ru_maxrss / 1048576:5.1f} GB", file=sys.stderr, flush=True)
+    _LAP[0] = now
+
+
 # --- 大規模(WG)向け: 出力を全て貯めず chunk 単位で書き出しメモリ上限を切る ---
 _READ_CHUNK = 2_000_000     # nodes の fetchmany 単位
 _WRITE_CHUNK = 200_000      # executemany の 1 バッチ行数(blob 含むので控えめ)
@@ -439,12 +453,19 @@ class AnnotAccum:
         dcur.execute("CREATE TABLE node_annot(node_rowid INTEGER PRIMARY KEY, "
                      + ", ".join(f"{c} {typ[c]}" for c in cols) + ")")
         total = 0
-        for batch in self._batches(cols):
+        import time
+        t_ins = 0.0; it = self._batches(cols)
+        while True:
+            batch = next(it, None)
+            if batch is None:
+                break
+            t0 = time.perf_counter()
             dcur.executemany(
                 f"INSERT INTO node_annot(node_rowid, {', '.join(cols)}) VALUES ("
                 + ",".join("?" * (len(cols) + 1)) + ")", batch)
-            total += len(batch)
+            total += len(batch); t_ins += time.perf_counter() - t0
         dst.commit()
+        _lap(f"write.1 行（挿入 {t_ins:.0f} s）")
         # 被覆索引: viewer の高速経路が rowid で点引きするのに必須（無いと 269x 遅い）。
         # 表が物理連続なのでここは順次スキャンで済む。
         idx_cols = [c for c in ("band_id", "gene_cnt", "region_class") if c in cols]
@@ -461,6 +482,7 @@ class AnnotAccum:
         #   辞書は小さい（chr22 で最大 9,164 行 / WG でも feature_dict 78,733 + gene_exons 423,778）。
         #   11-20: 辞書は本体 DB に作らず、メモリ上の dcon に作ってここで写す（本体は読み取り専用で開く）。
         #   写し方は以前（本体を ATTACH して INSERT … SELECT *、転送最適化で rowid も保つ）と同じ。索引は写さない
+        _lap("write.2 索引")
         n_dict = {}
         self.dcon.commit()
         dst.execute("ATTACH DATABASE ? AS m", (self.dcon_path,))
@@ -480,6 +502,7 @@ class AnnotAccum:
                   + ", ".join(f"{k}={v:,}" for k, v in sorted(n_dict.items())))
         dst.close()
         os.replace(tmp, path)
+        _lap("write.3 辞書")
         return total
 
     def _cols(self):
@@ -785,6 +808,7 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
                   distill_dir=None, ref_path_key="grch38", cols=None):
     name2cid, cid2name = load_ref_contigs(con, ref_key)
     genes, exons = load_gtf(gtf_path, name2cid, gene_types)
+    _lap("gene.1 GTF")
     if not genes:
         sys.exit(f"[annotate] 注釈（GTF/GFF3）に、参照 {ref_key} のコンティグ（{sorted(set(cid2name.values()))[:8]}…）と seqid が一致する gene 行が無い（命名/型フィルタ?）")
 
@@ -889,6 +913,7 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
                     exon = np.zeros(od.size, np.uint8)
                 LA_d.append(od); LA_f.append(np.full(od.size, feature_id, np.int64))
                 LA_s.append(np.maximum(os_, gs)); LA_e.append(np.minimum(oe, ge)); LA_x.append(exon)
+        _lap("gene.2 葉の walk")
         leaf_blob = _LeafBlobs()
         if LA_d:
             Ad = np.concatenate(LA_d); Af = np.concatenate(LA_f)
@@ -1095,9 +1120,11 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
             g = o[si[kk]:ei[kk]]
             flush(int(cidv[g[0]]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
 
+    _lap("gene.3 葉の blob")
     acc._need_gene()
     blobs_cols() if cols is not None else blobs()   # DB へは書かず配列へ（acc.set_gene）。書き出しは main の acc.write()
 
+    _lap("gene.4 ノードへ")
     # feature_dict(+goto 代表位置) を書く
     frows = []
     for fid_, name, attrs in feat_rows:
@@ -1141,6 +1168,7 @@ def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
     cur.execute("INSERT OR REPLACE INTO annot_meta VALUES ('max_gene_cnt', ?)", (stats["maxcnt"],))
     dcon.commit()
 
+    _lap("gene.5 辞書")
     print(f"[annotate gene] track_id={track_id} genes={len(feat_rows)} exons={len(ge_rows)} "
           f"assoc(gene-node)={stats['assoc']} (exonic={stats['exonic']}) "
           f"blob-nodes={stats['nodes']} wide={stats['wide']} ref={ref_key}"
@@ -1320,6 +1348,7 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
             s = stats[cls]; s[0] += hi - lo
             s[1] = min(s[1], int(start[lo:hi].min())); s[2] = max(s[2], int(end[lo:hi].max()))
 
+    _lap("region.1 walk")
     print(f"[annotate region] ref={ref_key} paths_walked={walked} "
           f"leaf-hits(distinct node)={int(leaf_hit.sum())} classes={classes}")
     for c in classes:
@@ -1379,6 +1408,7 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
                         if r[1] > pr[1]:
                             pr[1] = r[1]
 
+    _lap("region.2 climb")
     # --- 重なり割合 >= min_frac のノードを region-class に(offset 込み interval, searchsorted) ---
     ivs = sorted((bs + base, be + base, class_id[cls])
                  for contig, base in contig_base.items() for (bs, be, cls) in bed[contig])
@@ -1434,6 +1464,7 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
         mcode = names_cov[mk_i]; mcls = np.concatenate(mk_c) if mk_c else np.zeros(0, np.int64)   # mcode は昇順
         n_marks = int(mcode.size)
 
+    _lap("region.3 重なり")
     # --- marks(node_name) を rowid に解決して node_annot へ + goto 集計(1 順次スキャン, in-memory) ---
     cur.execute("DROP TABLE IF EXISTS region_dict")
     cur.execute("CREATE TABLE region_dict("
@@ -1480,6 +1511,7 @@ def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
                 g[3] = int(lm.min())
         n_rows = acc.feed_region_arrays(cols.rid[hi_], cls_h)
 
+    _lap("region.4 rowid へ")
     rdrows = []
     for c in classes:
         i = class_id[c]; g = goto[i]
@@ -1534,6 +1566,7 @@ def main():
     ap.add_argument("--into-db", action="store_true",
                     help="廃止（11-20）。主 DB は読み取り専用で開く。node_annot と辞書は <db>.annot サイドカーにだけ書く")
     args = ap.parse_args()
+    _lap()
 
     if not (args.band or args.gene or args.region):
         ap.error("--band / --gene / --region のいずれかが必要")
@@ -1577,6 +1610,7 @@ def main():
         if nprev:
             print(f"[annotate] 既存 node_annot から {nprev:,} 行を引き継ぎ"
                   f"（今回書く列 {sorted(skip)} は読み飛ばし）")
+    _lap("init")
     cols = None
     if acc is not None and not args.sql_scan:
         need = set()
@@ -1585,8 +1619,10 @@ def main():
         if args.region and not args.dry_run: need |= set(_COLS_REGION)
         if need:
             cols = NodeCols(os.path.abspath(args.db), con, need)
+            _lap("nodes")
     if args.band:
         annotate_band(con, dcon, args.band, args.band_ref, args.source, acc, cols=cols)
+        _lap("band")
     if args.gene:
         annotate_gene(con, dcon, args.gene, args.gene_ref, args.gene_source, acc, gene_types,
                       distill_dir=gene_distill, ref_path_key=args.gene_ref_path, cols=cols)
@@ -1594,6 +1630,7 @@ def main():
         annotate_region(con, dcon, args.region, args.region_ref, args.distill,
                         args.region_source, acc, dry_run=args.dry_run,
                         min_frac=args.region_min_frac, cols=cols)
+        _lap("region.5 辞書")
     if acc is not None:
         import time
         t0 = time.time()
