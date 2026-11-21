@@ -20,12 +20,15 @@
   ビット 13＝錨、ビット 14＝向きが逆（p_ori が 0））
 """
 import argparse, json, os, sqlite3, sys, time, zlib, tempfile, shutil
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from trav_arrays import get_array
 
 ap = argparse.ArgumentParser(); ap.add_argument("trav"); ap.add_argument("distill"); ap.add_argument("out")
 ap.add_argument("--tile-shift", type=int, default=11); ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp")); ap.add_argument("--buckets", type=int, default=64)
+ap.add_argument("--threads", type=int, default=1, help="2 段目の zlib 圧縮のスレッド数（出力は同じ。scale, 11-21）")
+ap.add_argument("--bucket-gb", type=float, default=1.0, help="1 バケットの一時ファイルの目安（GB）。超えそうならバケットを増やす（出力は同じ）")
 a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 S = a.tile_shift; assert S <= 13
@@ -45,7 +48,11 @@ log(f"R {R:,}  タイル {ntile:,}（{1 << S} 錨）  通過 {len(rows):,}")
 
 # ---- 1 段目: 通過ごとに片を作り、タイルの範囲で分けた一時ファイル（バケット）に書く ----
 tmpd = tempfile.mkdtemp(prefix="xtiles.", dir=a.tmp)
-NB = a.buckets; per_b = (ntile + NB - 1) // NB
+# バケットの数: 1 バケットを 2 段目でメモリに丸ごと読むので、トークン数（重なりを除いた概数 × 10 バイト）から目安を超えないように増やす。
+# 塊はタイルの順に書くので、バケットの数で出力は変わらない
+est = sum(int(i1) - int(i0) + 1 for _, _, i0, i1 in rows) * 10
+NB = max(a.buckets, int(est / (a.bucket_gb * 1e9)) + 1); per_b = (ntile + NB - 1) // NB
+log(f"バケット {NB}（一時ファイルの見込み {est / 1e9:.1f} GB）  圧縮のスレッド {a.threads}")
 bf = [open(os.path.join(tmpd, f"b{k:03d}"), "wb", buffering=1 << 22) for k in range(NB)]
 nseg_all = 0; ntok_all = 0
 for ri, (rid, pid, i0, i1) in enumerate(rows):
@@ -79,6 +86,7 @@ log(f"1 段目 済: 片 {nseg_all:,}、トークン {ntok_all:,}（重なりを�
 hdr_len = 4096; idx_off = hdr_len; data_off = idx_off + 8 * (ntile + 1)
 offs = np.zeros(ntile + 1, np.int64)
 outp = a.out + ".tmp"
+pool = ThreadPoolExecutor(a.threads) if a.threads > 1 else None
 with open(outp, "wb") as fo:
     fo.seek(data_off); pos = data_off; tl_next = 0
     for k in range(NB):
@@ -91,14 +99,17 @@ with open(outp, "wb") as fo:
             segs.setdefault(int(tl), []).append((int(rid), int(ti), int(m), d, bp, xf))
         del raw
         lo, hi = k * per_b, min(ntile, (k + 1) * per_b)
-        for tl in range(lo, hi):
-            offs[tl] = pos
+        def blob_of(tl):
             ss = segs.get(tl)
-            if not ss: continue
+            if not ss: return b""
             ss.sort(key=lambda s: (s[0], s[1]))
             head = np.array([len(ss)], np.int32).tobytes() + np.array([s[0] for s in ss], np.int32).tobytes() + np.array([s[1] for s in ss], np.int32).tobytes() + np.array([s[2] for s in ss], np.int32).tobytes()
             body = b"".join(s[3] for s in ss) + b"".join(s[4] for s in ss) + b"".join(s[5] for s in ss)
-            blob = zlib.compress(head + body, 6); fo.write(blob); pos += len(blob)
+            return zlib.compress(head + body, 6)   # zlib は GIL を外すのでスレッドで並ぶ
+        blobs = pool.map(blob_of, range(lo, hi)) if pool else map(blob_of, range(lo, hi))
+        for tl, blob in zip(range(lo, hi), blobs):
+            offs[tl] = pos
+            if blob: fo.write(blob); pos += len(blob)
         log(f"  バケット {k + 1}/{NB}  タイル〜{hi:,}  {pos / 1e9:.2f} GB")
     offs[ntile] = pos   # 空のタイルは次のタイルと同じ位置（長さ 0）
     fo.seek(idx_off); fo.write(offs.tobytes())
