@@ -340,6 +340,8 @@ def main():
     ap.add_argument("--edge-weight", choices=["mult", "hap"], default="hap",
                     help="App A 商辺の重み: hap=PanSN-aware 相異ハプロタイプ数(既定; 参照も通常ハプロとして計数) / "
                          "mult=L行多重度(旧・比較用)")
+    ap.add_argument("--py-hapw", action="store_true",
+                    help="hap の辺の重みを以前の Python のトークンごとのループで数える(比較用。既定は numpy)")
     ap.add_argument("--out", default=None, help="葉(path<TAB>node)出力先(省略で書かない)")
     ap.add_argument("--tail-analysis", action="store_true",
                     help="dominant 鎖(半減の尾)を種別(G=Infomap/S=バブル)で解剖して報告")
@@ -368,9 +370,14 @@ def main():
         # App A(super-edge 再重み) と App B(生edge hapw) を融合1パスで同時計算。
         # 旧 build_quotient_hap + build_edge_hapw を2回走査していたのを1回に。出力は厳密一致
         # (chr22 で w/edge_w とも dict== 検証済; verify_fuse_chr22.py)。GFA 読み+parse を半減。
-        from infomap_supernode import build_quotient_hap_and_edgew
-        w, npath, nhap, edge_hapw, _nh = build_quotient_hap_and_edgew(
-            args.gfa, super_of, set(w.keys()), floor=1, distill=args.distill)
+        from infomap_supernode import build_quotient_hap_and_edgew, build_quotient_hap_and_edgew_np
+        if args.distill and not args.py_hapw:
+            # パスごとの numpy 処理(結果は下と同じ。scale, 11-21)
+            w, npath, nhap, edge_hapw, _nh = build_quotient_hap_and_edgew_np(
+                super_of, set(w.keys()), args.distill, floor=1)
+        else:
+            w, npath, nhap, edge_hapw, _nh = build_quotient_hap_and_edgew(
+                args.gfa, super_of, set(w.keys()), floor=1, distill=args.distill)
         log(f"edge-weight=hap: App A/B 融合1パス — quotient reweighted (paths={npath} "
             f"distinct-haplotypes(PanSN-aware)={nhap}, {len(w)} edges in-place, floor=1)")
         log(f"edge-weight=hap: App B 用 per-edge hapw = {len(edge_hapw)} raw edges "

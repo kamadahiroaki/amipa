@@ -297,6 +297,111 @@ def build_quotient_hap_and_edgew(gfa, super_of, struct_edges, floor=1, distill=N
     return w, npath, len(all_haps), edge_w, len(hid)
 
 
+def build_quotient_hap_and_edgew_np(super_of, struct_edges, distill, floor=1):
+    """build_quotient_hap_and_edgew(distill 版)と同じ結果を、パスごとの numpy 処理で出す(scale, 11-21)。
+
+    以前はトークン 1 個ごとに Python の辞書を引いていた(WG v1 で 1,902 s、v2chr20 で 249 s。
+    トークン数に比例するので v2WG では約 5 h)。ここではパスを 1 本ずつ配列で読み、
+      - App B: 隣り合うトークンの生辺 ekey をパスの中で一意にし、L 行の辺の表(並べた ekey)で番地に直して
+        「直前に数えた hap と違えば +1」を配列で行う。パスの中では hap が一定なので、トークンの順の
+        1 個ずつの更新と結果は同じ(パスの順は file order のまま)。L 行に無い辺は辞書で同じ規則。
+      - App A: 隣り合う 2 トークンの super がどちらも有り、違うときの (min, max) を、パスの中で一意にして
+        (辺, hap) の組として貯め、最後に組の数を数える(以前の set への add と同じ)。
+    返り値は以前と同じ (w, npath, n_hap, edge_w, n_hap)。w は struct_edges を同じ順に回して作る
+    (下流の隣接リストの順が変わらないように)。edge_w の挿入順は以前と違うが、使う側は .get だけ。"""
+    import numpy.lib.format as _npf
+    names = open(os.path.join(distill, "p_names.txt")).read().split("\n")
+    if names and names[-1] == "":
+        names = names[:-1]
+    p_off = np.load(os.path.join(distill, "p_off.npy"))
+    la = np.load(os.path.join(distill, "l_a.npy")).astype(np.int64)
+    lb = np.load(os.path.join(distill, "l_b.npy")).astype(np.int64)
+    keep = la != lb
+    lo = np.minimum(la[keep], lb[keep]); hi = np.maximum(la[keep], lb[keep])
+    lkeys = np.unique((lo << 32) | hi)
+    del la, lb, keep, lo, hi
+    last_h = np.full(lkeys.size, -1, np.int32)
+    cnt = np.zeros(lkeys.size, np.int32)
+    x_last = {}; x_cnt = {}               # L 行に無い辺(あれば)
+    # super_of を配列に(無い = -1)
+    if super_of:
+        kmax = max(super_of)
+        sk = np.fromiter(super_of.keys(), np.int64, len(super_of))
+        sv = np.fromiter(super_of.values(), np.int64, len(super_of))
+    else:
+        kmax = 0; sk = sv = np.empty(0, np.int64)
+    nsup = int(sv.max()) + 1 if sv.size else 1
+    tmax = 0
+    hid = {}
+    pairs_k = []; pairs_h = []            # App A: パスごとの一意な super 辺と hap
+    npath = 0
+    with open(os.path.join(distill, "p_tok.npy"), "rb") as fh:
+        ver = _npf.read_magic(fh)
+        _shape, _fortran, dtype = _npf._read_array_header(fh, ver)
+        data_off = fh.tell(); isz = dtype.itemsize
+        sup = None
+        for k in range(len(names)):
+            a = int(p_off[k]); b = int(p_off[k + 1])
+            fh.seek(data_off + a * isz)
+            t = np.frombuffer(fh.read((b - a) * isz), dtype=dtype).astype(np.int64)
+            hk = pansn_hapkey(names[k])
+            h = hid.get(hk)
+            if h is None:
+                h = len(hid); hid[hk] = h
+            npath += 1
+            if t.size < 2:
+                continue
+            # ---- App B ----
+            u = t[:-1]; v = t[1:]
+            m = u != v
+            if m.any():
+                uu = u[m]; vv = v[m]
+                e = np.unique((np.minimum(uu, vv) << 32) | np.maximum(uu, vv))
+                if lkeys.size:
+                    ix = np.searchsorted(lkeys, e)
+                    ix[ix >= lkeys.size] = 0
+                    f = lkeys[ix] == e
+                else:
+                    ix = np.zeros(e.size, np.int64); f = np.zeros(e.size, bool)
+                sel = ix[f]
+                inc = sel[last_h[sel] != h]
+                cnt[inc] += 1
+                last_h[sel] = h
+                if not f.all():
+                    for ee in e[~f].tolist():
+                        if x_last.get(ee) != h:
+                            x_last[ee] = h; x_cnt[ee] = x_cnt.get(ee, 0) + 1
+            # ---- App A ----
+            tm = int(t.max())
+            if sup is None or tm > tmax:
+                tmax = max(tm, kmax)
+                sup = np.full(tmax + 1, -1, np.int64)
+                sup[sk] = sv
+            s = sup[t]
+            s0 = s[:-1]; s1 = s[1:]
+            m = (s0 >= 0) & (s1 >= 0) & (s0 != s1)
+            if m.any():
+                a0 = s0[m]; a1 = s1[m]
+                kk = np.unique(np.minimum(a0, a1) * nsup + np.maximum(a0, a1))
+                pairs_k.append(kk); pairs_h.append(np.full(kk.size, h, np.int32))
+    # App A: 相異な (辺, hap) の数
+    cntA = {}
+    if pairs_k:
+        K = np.concatenate(pairs_k); H = np.concatenate(pairs_h)
+        del pairs_k, pairs_h
+        o = np.lexsort((H, K)); K = K[o]; H = H[o]
+        newpair = np.ones(K.size, bool)
+        newpair[1:] = (K[1:] != K[:-1]) | (H[1:] != H[:-1])
+        K = K[newpair]
+        uk, uc = np.unique(K, return_counts=True)
+        cntA = {(int(q) // nsup, int(q) % nsup): int(c) for q, c in zip(uk.tolist(), uc.tolist())}
+    w = {k: max(floor, cntA.get(k, 0)) for k in struct_edges}
+    nz = np.flatnonzero(cnt)
+    edge_w = dict(zip(lkeys[nz].tolist(), cnt[nz].tolist()))
+    edge_w.update(x_cnt)
+    return w, npath, len(hid), edge_w, len(hid)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gfa", required=True)
