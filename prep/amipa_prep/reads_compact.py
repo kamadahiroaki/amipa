@@ -31,6 +31,9 @@ def main():
     ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp"), help="node-local の一時領域（入力と出力の 2 つ分の空きが要る）")
     ap.add_argument("--cache-mb", type=int, default=2048)
     ap.add_argument("--force", action="store_true", help="詰め直し済みでも作り直す")
+    ap.add_argument("--min-new-samples", type=int, default=1,
+                    help="詰め直し済みの索引に追記されたサンプルがこの数に満たなければ何もしない（既定 1＝追記があれば毎回）。"
+                         "詰め直していない追記分は表の末尾に続けて並ぶので、viewer の範囲の読みは 1＋そのサンプル数の塊になる")
     ap.add_argument("--rlabel", help="reads_size を合わせるリードのラベル（既定は出力と同じ名前の .rlabel）")
     a = ap.parse_args(); t0 = time.time(); src = a.reads; out = a.out or src
     if not os.path.exists(src): sys.exit(f"リード索引が無い: {src}")
@@ -42,6 +45,11 @@ def main():
         q.close()
         if m.get("node_reads_order") == "gfa" and m.get("compacted_chunks") == str(nch_now):
             log(t0, f"詰め直し済み（チャンク {nch_now}、追記なし）→ 何もしない"); return
+        if m.get("node_reads_order") == "gfa" and a.min_new_samples > 1:
+            q = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
+            nnew = q.execute("SELECT count(DISTINCT sample_no) FROM read_chunk WHERE chunk_no >= ?", (int(m.get("compacted_chunks") or 0),)).fetchone()[0]; q.close()
+            if nnew < a.min_new_samples:
+                log(t0, f"詰め直した後に追記したサンプル {nnew} < --min-new-samples {a.min_new_samples} → 何もしない（追記分は末尾の 1 層として読まれる）"); return
     sz = os.path.getsize(src)
     free = shutil.disk_usage(a.tmp).free
     if free < 2.2 * sz: sys.exit(f"一時領域 {a.tmp} の空き {free / 1e9:.1f} GB が足りない（入力 {sz / 1e9:.1f} GB の 2.2 倍が要る）")
