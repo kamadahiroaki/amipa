@@ -1136,7 +1136,7 @@ def _iter_pw_tokens(gfa, distill=None):
                        True)
 
 
-def _iter_pw_tokens_oriented(gfa, distill=None):
+def _iter_pw_tokens_oriented(gfa, distill=None, want=None):
     """inversion/ref_strand 用: P/W 行から (name, ids:int64, orient:uint8(1=+/>,0=-/<), is_walk) を列挙。
     通常の _iter_pw_tokens は向きを除去するが、これは各ステップの向き(GFA の ±/<>)も返す。
     distill 経路: distill_gfa が出力する p_ori.npy(p_tok と 1:1)があればそれを memmap 消費し、
@@ -1148,6 +1148,8 @@ def _iter_pw_tokens_oriented(gfa, distill=None):
             raise NotImplementedError("distill に p_ori.npy が無い(旧 distill) — oriented 走査は --gfa が必要")
         names, p_off, p_tok, p_iw = _load_distill_paths(distill)
         for k in range(len(names)):
+            if want is not None and not want(names[k]):
+                continue                     # 11-21 seqio x9: 要らないパスはトークンを読まない（参照のパスだけ使う段など）
             a = int(p_off[k]); b = int(p_off[k + 1])
             yield (names[k], np.asarray(p_tok[a:b], dtype=np.int64),
                    np.asarray(p_ori[a:b], dtype=np.uint8), bool(p_iw[k]))
@@ -2639,7 +2641,8 @@ def emit_contig_inv(cur, con, gfa, distill, sids, ord_ids, bp_row, row2node, rep
             log("contig-inv: ref_strand を再利用(Pass A 省略=統合)")
         else:
             rc = np.zeros(ntree, np.float64); rs = np.zeros(ntree, np.float64)
-            for name, ids, ori, _iw in _iter_pw_tokens_oriented(gfa, _ori_distill):
+            for name, ids, ori, _iw in _iter_pw_tokens_oriented(
+                    gfa, _ori_distill, want=lambda _nm: parse_group(_nm)[0].lower() == ref_key_lc):   # 参照のパスだけ読む
                 sample, _hap, contig = parse_group(name)
                 if sample.lower() != ref_key_lc or contig_gid.get(contig) is None or ids.size == 0:
                     continue
@@ -3324,9 +3327,13 @@ def compute_ref_pos(gfa, distill, ref_key, sids, ord_ids, bp_row,
     length_bp = np.zeros(max(C, 1), np.int64)
     # ref 向き(strand)は向き付き走査(oriented)が要る。distill に p_ori.npy があれば memmap で高速に、
     # 無くても gfa があれば gfa 直読みで取得。どちらも無い(旧 distill のみ)場合だけ ori=None(strand 既定)。
+    def _is_ref(name):
+        return parse_group(name)[0].lower() == ref_key_lc
+
     def _ref_tokens():
         if distill is not None and _load_distill_ori(distill) is not None:
-            for name, raw, ori, iw in _iter_pw_tokens_oriented(gfa, distill):
+            # 参照のパスだけ読む（11-21 seqio x9: 以前は全パスのトークンを読んで捨てていた。全ゲノムで 21 GB）
+            for name, raw, ori, iw in _iter_pw_tokens_oriented(gfa, distill, want=_is_ref):
                 yield name, raw, ori, iw
         elif gfa is not None:
             for name, raw, ori, iw in _iter_pw_tokens_oriented(gfa):
