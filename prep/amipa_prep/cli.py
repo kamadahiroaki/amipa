@@ -1032,7 +1032,8 @@ def gff_plain_bytes(gff_dir, gff_index=None, gff_index_ref=None) -> int:
     return tot
 
 
-def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "bubblefinder", gff_bytes: int = 0) -> dict:
+def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "bubblefinder", gff_bytes: int = 0,
+           annot_ncol: bool = True) -> dict:
     """段ごとの資源の目安。**HPRC MC-GRCh38 v1.0（GFA 48.3GB）の実測に合わせて較正**してある。
 
     実測 maxvmem / 実時間（= スケジューラのメモリ上限が縛る量。RSS ではない。2026-08-18 の通し）:
@@ -1041,7 +1042,7 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
         lod      1 slot   1.3h  109.6G
         layout  24 slots  1.0h   47.1G
         emit     1 slot   5.0h  115.6G
-        annot    1 slot   2.0h   55.2G
+        annot    1 slot   2.0h   55.2G   ← 11-21 の seqio 以降は 0.13h・47.9G（<db>.ncol あり）
         reads    8 slots  1.1h   28.3G   ← GAF 60.1GB(gz, HiFi 3 サンプル, 19.0M aln)
     reads だけは GFA ではなく **GAF の量**に比例する（葉ごとの転置索引をメモリに載せるため）。
     ここに **約 1.3-1.5 倍の余裕**を掛けた値を返す。グラフの密度で変わるので**あくまで出発点**。
@@ -1066,7 +1067,9 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
         "lod":       dict(slots=1, total=clamp(3.1 * g, 8, 400), hours=0.2 + g / 45),
         "layout":    dict(slots=t, total=clamp(1.4 * g, 8, 300), hours=0.2 + g / 58),
         "emit":      dict(slots=1, total=clamp(3.3 * g, 24, 480), hours=0.2 + g / 10),
-        "annot":     dict(slots=1, total=clamp(1.6 * g, 8, 200), hours=0.1 + g / 26),
+        # annot は 11-21（seqio x8）の実測: 全ゲノム MC(48GB) 冷えた状態で、<db>.ncol あり 479 s・仮想の最大 47.9G（RSS 29.9G）、
+        #   ncol なし（本体を順読み）602 s・66.5G（RSS 40.4G。その後に列を写さないようにした）。emit が ncol を書くので既定は ncol あり
+        "annot":     dict(slots=1, total=clamp((1.3 if annot_ncol else 1.6) * g, 8, 200), hours=0.1 + g / 200),
         # tiled は Python 実装の実測: chr22(GFA 2.5GB) 4.4 分・3.7GB / WG(48GB) 90 分・46GB(maxrss)。
         "tiled":     dict(slots=1, total=clamp(1.0 * g + 4, 8, 160), hours=0.1 + g / 32),
         # reads は GFA ではなく **GAF の量**で決まる（葉ごとの転置索引をメモリに持つため）。
@@ -1101,7 +1104,9 @@ def show_plan(b: Bundle, a) -> None:
         if pth and pth.exists():
             gaf_bytes += pth.stat().st_size
     gff_bytes = gff_plain_bytes(getattr(a, "gff_dir", None), getattr(a, "gff_index", None), getattr(a, "gff_index_ref", None))
-    size = sizing(gfa_bytes, a.threads, gaf_bytes, getattr(a, "decomposer", DEFAULT_DECOMPOSER), gff_bytes)
+    # annot の見積りは <db>.ncol の有無で変わる（emit がこれから走るなら書かれる。既にある DB に無ければ本体を順読みする）
+    annot_ncol = not (b.db.exists() and not Path(str(b.db) + ".ncol").exists())
+    size = sizing(gfa_bytes, a.threads, gaf_bytes, getattr(a, "decomposer", DEFAULT_DECOMPOSER), gff_bytes, annot_ncol)
     if not (b.distill / "p_names.txt").exists():
         a._assume_paths = gfa_has_paths(a.gfa)   # パスの無い GFA では trav・genes・annot を見積らない（11-17）
     stages = [n for n in STAGES if n in build_stages(b, a)]
