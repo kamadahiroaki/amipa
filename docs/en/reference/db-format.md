@@ -62,6 +62,8 @@ Multi-layer SQLite.
 | `leaf_seq` | Sequences of leaf nodes |
 | `db_meta` | Version, build time, list of features (`features`) |
 
+In `nodes`, the row order (rowid) is by layer and, within a layer, in tree order; `(layer_index, node_name)` is unique (index `idx_nodes_pk`). In `edges`, `(layer_index, source, target)` is unique (`idx_edges_pk`). DBs built before 2026-11 had these as the tables' primary keys (implicit indexes); the contents and the way to query them are the same.
+
 The viewer offers only the features that `features` and the files present allow. Missing parts do not break the whole; only that feature is disabled.
 
 The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are no longer used. If an old DB still has them, the viewer ignores them; the spatial index is in `.tiled`.

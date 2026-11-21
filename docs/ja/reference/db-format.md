@@ -62,6 +62,8 @@ graph.amipa/
 | `leaf_seq` | 葉ノードの塩基配列 |
 | `db_meta` | 版・作成日時・入っている機能の一覧（`features`） |
 
+`nodes` は行の順（rowid）が層の順・層の中は木の順で、`(layer_index, node_name)` の組は一意（索引 `idx_nodes_pk`）。`edges` は `(layer_index, source, target)` が一意（`idx_edges_pk`）。2026-11 より前の DB ではこれが表の主キー（暗黙の索引）だった。中身と引き方は同じ。
+
 閲覧側は `features` と実際のファイルの有無を見て、使える機能だけを出す。足りないものがあっても全体は壊れず、その機能だけが無効になる。
 
 古い形式の空間の索引（`nodes_rtree`）と、ハプロタイプの絞り込みの索引（`.hapidx`）は今は使わない。古い DB に残っていても閲覧側は読まない。空間の索引は `.tiled` が持つ。
