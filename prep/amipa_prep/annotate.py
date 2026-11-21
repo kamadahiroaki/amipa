@@ -477,7 +477,8 @@ class AnnotAccum:
         return cols
 
     def _batches(self, cols):
-        """書く行を rowid 昇順の chunk で生成する（write/_write_sidecar 共用）。"""
+        """書く行を rowid 昇順の chunk で生成する（write/_write_sidecar 共用）。
+        11-21 C3: 列ごとに作って zip する（以前は 1 行ずつ int() と bytes の切り出し）。無しは None、blob は gene_buf の切り出し"""
         mask = np.zeros(self.n + 1, bool)
         if self.band_id is not None:
             mask |= self.band_id >= 0
@@ -488,24 +489,29 @@ class AnnotAccum:
             mask |= self.region >= 0
         mask[0] = False
         rids = np.nonzero(mask)[0]
+        mv = memoryview(self.gene_buf) if self.gene_cnt is not None else None
+
+        def opt(a, none):
+            """数の配列 → Python の int のリスト。none が真の所は None"""
+            o = a.astype(np.int64).astype(object)
+            o[none] = None
+            return o.tolist()
+
         for i0 in range(0, rids.size, _WRITE_CHUNK):
-            batch = []
-            for rid in rids[i0:i0 + _WRITE_CHUNK].tolist():
-                rec = [rid]
-                if self.band_id is not None:
-                    b = int(self.band_id[rid]); m = int(self.band_multi[rid])
-                    rec.append(None if b < 0 else b)
-                    rec.append(None if m < 0 else m)
-                if self.gene_cnt is not None:
-                    c = int(self.gene_cnt[rid]); pt = int(self.gene_ptr[rid])
-                    rec.append(None if c <= 0 else c)
-                    rec.append(None if pt == 0 else
-                               bytes(self.gene_buf[pt - 1:pt - 1 + 4 + 13 * c]))
-                if self.region is not None:
-                    g = int(self.region[rid])
-                    rec.append(None if g < 0 else g)
-                batch.append(rec)
-            yield batch
+            r = rids[i0:i0 + _WRITE_CHUNK]
+            colv = [r.tolist()]
+            if self.band_id is not None:
+                b = self.band_id[r]; m = self.band_multi[r]
+                colv += [opt(b, b < 0), opt(m, m < 0)]
+            if self.gene_cnt is not None:
+                c = self.gene_cnt[r]; pt = self.gene_ptr[r]
+                colv.append(opt(c, c <= 0))
+                a = (pt - 1).tolist(); e = (pt - 1 + 4 + 13 * c.astype(np.int64)).tolist()
+                colv.append([None if p_ == 0 else bytes(mv[a_:e_]) for p_, a_, e_ in zip(pt.tolist(), a, e)])
+            if self.region is not None:
+                g = self.region[r]
+                colv.append(opt(g, g < 0))
+            yield list(zip(*colv))
 
 
 def _pansn_contig(nm):
