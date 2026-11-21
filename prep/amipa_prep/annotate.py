@@ -193,33 +193,69 @@ class NodeCols:
     名前が n/G/S＋整数の形でない行があるとき（seqscan はそれを区別できない）と、seqscan が使えないときは、
     SQL の走査（1 回）に戻り、形でない名前には 3 * 2^40 ＋ 通し番号を振る（名前ごとに別の符号）。"""
 
-    def __init__(self, db_path, con, cols):
+    def __init__(self, db_path, con, cols, ncol_path=None):
         self.cols = [c for c in _KIND if c in set(cols)]
         t0 = __import__("time").time()
         got = None
+        if ncol_path is not False:            # 11-21 seqio x8 B: 列ファイル <db>.ncol があればそれを順に読む（本体を走査しない）
+            got = self._ncol(db_path, con, ncol_path)
+            self.src = "ncol"
+        if got is None:
+            got = self._seqscan(db_path)
+            self.src = "seqscan"
+        if got is None:
+            got = self._sql(con)
+            self.src = "sql"
+        rid, A = got
+        self.rid = rid
+        for j, c in enumerate(self.cols):
+            if isinstance(A, dict):            # 列ファイル: 列ごとの配列（写さない）
+                setattr(self, c, A[c])
+            else:
+                v = A[:, j]
+                setattr(self, c, v.view(np.float64).copy() if _KIND[c] == "real" else v.copy())
+        del A
+        self.n = rid.size
+        print(f"[annotate] nodes の列 {', '.join(self.cols)} を 1 回で読んだ（{self.src}）: {self.n:,} 行 "
+              f"({__import__('time').time() - t0:.1f}s)", flush=True)
+
+    def _seqscan(self, db_path):
         try:
             import sqlite_seqscan
             rid, A = sqlite_seqscan.scan(db_path, "nodes", [(c, _KIND[c]) for c in self.cols],
                                          log=lambda *x: print(*x, file=sys.stderr, flush=True))
-            bad = any(_KIND[c] == "name" and bool(((A[:, j] >= 0) & ((A[:, j] >> 40) == 3)).any())
-                      for j, c in enumerate(self.cols))
-            if bad:
-                print("  [nodes] n/G/S＋整数の形でない名前がある → SQL で走査する", file=sys.stderr)
-            else:
-                got = (rid, A)
         except Exception as e:
             print(f"  [nodes] 順読みに失敗したので SQL で走査する: {e}", file=sys.stderr)
-        if got is None:
-            got = self._sql(con)
-        rid, A = got
-        self.rid = rid
-        for j, c in enumerate(self.cols):
-            v = A[:, j]
-            setattr(self, c, v.view(np.float64).copy() if _KIND[c] == "real" else v.copy())
-        del A
-        self.n = rid.size
-        print(f"[annotate] nodes の列 {', '.join(self.cols)} を 1 回で読んだ: {self.n:,} 行 "
-              f"({__import__('time').time() - t0:.1f}s)", flush=True)
+            return None
+        bad = any(_KIND[c] == "name" and bool(((A[:, j] >= 0) & ((A[:, j] >> 40) == 3)).any())
+                  for j, c in enumerate(self.cols))
+        if bad:
+            print("  [nodes] n/G/S＋整数の形でない名前がある → SQL で走査する", file=sys.stderr)
+            return None
+        return rid, A
+
+    def _ncol(self, db_path, con, path):
+        """列ファイルから (rid, {列: 配列})。整数の列は int64・NULL は -1、実数は float64・NULL は NaN（seqscan と同じ値）"""
+        import ncol
+        log = lambda m: print(m, file=sys.stderr, flush=True)
+        if path:                            # 明示された場所（既定は <db>.ncol）
+            if not os.path.exists(path):
+                log(f"  [ncol] {path} が無い"); return None
+            try:
+                nc = ncol.Ncol(path)
+                ok, why = ncol.matches_db(con, nc)
+                if not ok: raise ValueError(why)
+                miss = [c for c in self.cols if c not in nc.cols]
+                if miss: raise ValueError(f"列が無い: {miss}")
+            except Exception as e:
+                log(f"  [ncol] {path} を使わない: {e}"); return None
+        else:
+            nc = ncol.open_for(db_path, con, self.cols, log=log)
+            if nc is None:
+                return None
+        A = {c: nc.get(c, np.float64 if _KIND[c] == "real" else np.int64) for c in self.cols}   # 整数は int64、NULL は -1（seqscan と同じ）
+        log(f"  [ncol] {nc.path} から {nc.n:,} 行・{len(self.cols)} 列")
+        return np.arange(1, nc.n + 1, dtype=np.int64), A
 
     def _sql(self, con):
         other = {}
@@ -1557,6 +1593,9 @@ def main():
     ap.add_argument("--region-source", default="T2T-CHM13 cytoBand/CenSat")
     ap.add_argument("--region-min-frac", type=float, default=0.5)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--ncol", default=None, metavar="PATH",
+                    help="ノードの列ファイル（既定は <db>.ncol があればそれ）。本体と合わなければ使わずに本体を順読みする")
+    ap.add_argument("--no-ncol", action="store_true", help="列ファイルを使わない（本体を順読みする）")
     ap.add_argument("--sql-scan", action="store_true",
                     help="nodes を以前どおり SQLite でトラックごとに走査する（比較用。既定は 1 回の順読み）")
     ap.add_argument("--annot-out", default=None,
@@ -1618,7 +1657,8 @@ def main():
         if args.gene: need |= set(_COLS_GENE)
         if args.region and not args.dry_run: need |= set(_COLS_REGION)
         if need:
-            cols = NodeCols(os.path.abspath(args.db), con, need)
+            cols = NodeCols(os.path.abspath(args.db), con, need,
+                            ncol_path=False if args.no_ncol else args.ncol)
             _lap("nodes")
     if args.band:
         annotate_band(con, dcon, args.band, args.band_ref, args.source, acc, cols=cols)

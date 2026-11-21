@@ -28,6 +28,7 @@ graph.amipa/
   graph.db.segnames    任意: 内部のノード名と元のセグメント名の対応（整数でない id のグラフだけ）
   graph.db.rlabel      任意: リードのラベル（例: 父由来・母由来）
   graph.db.collapse    任意: 畳んだバブルの差分と元のノードとの対応（--collapse のとき）
+  graph.db.ncol        任意: 本体のノードの一部の列を行の順に並べた列ファイル（前処理の後の段が読む。閲覧には使わない）
   reads/               任意: リードの実体（seekable zstd の GAF）
   work/                中間物とログ（再開に使う。配布するときは削ってよい）
   state.json           どの段まで終わったかの記録
@@ -129,6 +130,31 @@ graph.amipa/
 ## リードのラベル
 
 `graph.db.rlabel`。SQLite。`label(lid, sample_no, label)` がサンプルごとのラベルの辞書、`aln_label(aln_id, lid)` が整列 → ラベル。`meta` の `reads_size` は作ったときの `graph.db.reads` の大きさで、閲覧側は合わなければ（リードの索引を作り直した後）このファイルを使わない。表に無い整列はラベル無しで、ラベルを持つサンプルの中では「no label」として並ぶ。
+
+## ノードの列ファイル
+
+`graph.db.ncol`。本体の `nodes` 表のうち、注釈の段（annotate）と Linear の索引の段がすべての行を読む列だけを、行の順（rowid の順）に生の配列で並べたもの。
+本体の表を SQLite で全行読むより速い（大きな DB では表のページがファイルの中で散っているため）。emit の段が本体と同時に書く。
+閲覧側は使わないので manifest には載らず、配布するときは削ってよい。既存の DB には `python3 prep/amipa_prep/ncol.py build graph.db` で後から作れる（本体を 1 回読む）。
+本体と合わないとき（行の数や見本の行の値が違うとき）は使われず、各段は本体を読む。
+
+形式（版 1）:
+
+- 先頭に 11 バイトの印 `AMIPA-NCOL\n`、見出しの長さ（u32、リトルエンディアン）、見出しの JSON（UTF-8）。ここまでを 4096 バイトの倍数に 0 で埋める。
+- 続けて列ごとに、4096 バイトの境界から行の数だけの値（リトルエンディアン）。行 i（0 始まり）は rowid i + 1。
+- 見出し: `nrows`（行の数）、`layers`（層ごとの `[層, 最初の rowid, 行の数]`）、`columns`（列ごとの `name`・`dtype`・`offset`・`null`）、`source`（作ったもの）。
+  numpy なら `np.fromfile(path, dtype, count=nrows, offset=offset)` で 1 列を読める。
+
+| 列 | 型 | 内容 |
+|---|---|---|
+| `layer_index` | int16 | 層 |
+| `node_name`・`parent_name` | int64 | 名前を整数にしたもの: 種類 × 2^40 ＋ 番号（種類は葉 `n` が 0、`G` が 1、`S` が 2。`n123` は 123、`G45` は 2^40 ＋ 45） |
+| `ref_contig_id` | int32 | 参照のコンティグ |
+| `ref_bp`・`ref_bp_end` | int64 | 参照の座標 |
+| `ref_multi` | int8 | 参照のパスが 2 回以上通る（または複数の参照のコンティグに掛かる）ノードなら 1 |
+| `xCoord`・`yCoord` | float64 | 座標 |
+
+値の無い所は整数の列で -1、実数の列で NaN。名前がこの形（`n`・`G`・`S` と整数）でないノードのある DB には作らない。
 
 ## 点検
 

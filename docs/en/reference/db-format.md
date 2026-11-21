@@ -28,6 +28,7 @@ graph.amipa/
   graph.db.segnames    optional: internal node names ↔ original segment names (only for non-integer ids)
   graph.db.rlabel      optional: read labels (e.g. paternal / maternal)
   graph.db.collapse    optional: differences of collapsed bubbles and mapping to original nodes (with --collapse)
+  graph.db.ncol        optional: some columns of the main DB's nodes as plain arrays in row order (read by later preprocessing stages; not used by the viewer)
   reads/               optional: read records (seekable zstd GAF)
   work/                intermediate files and logs (used for resuming; can be removed before distribution)
   state.json           which stages have finished
@@ -129,6 +130,31 @@ The orientation and order of the consensus coordinate follow the reference path 
 ## Read labels
 
 `graph.db.rlabel`. SQLite. `label(lid, sample_no, label)` is the per-sample label dictionary and `aln_label(aln_id, lid)` maps alignments to labels. `reads_size` in `meta` is the size of `graph.db.reads` when the labels were made; if it no longer matches (the read index was rebuilt), the viewer ignores this file. Alignments not in the table are unlabelled and are shown as "no label" within labelled samples.
+
+## Node column file
+
+`graph.db.ncol`. The columns of the main DB's `nodes` table that the annotation stage (annotate) and the Linear index stage read for every row, stored as plain arrays in row (rowid) order.
+Reading it is faster than reading the whole table through SQLite (in large DBs the table's pages are scattered through the file). The emit stage writes it together with the main DB.
+The viewer does not use it, so it is not listed in the manifest and can be removed before distribution. For an existing DB, build it with `python3 prep/amipa_prep/ncol.py build graph.db` (one pass over the main DB).
+If it does not match the main DB (different row count or different values in sampled rows), it is ignored and the stages read the main DB.
+
+Format (version 1):
+
+- An 11-byte magic `AMIPA-NCOL\n`, the header length (u32, little-endian) and the header as JSON (UTF-8), zero-padded to a multiple of 4096 bytes.
+- Then each column starting at a 4096-byte boundary, one value per row (little-endian). Row i (from 0) is rowid i + 1.
+- Header: `nrows`, `layers` (`[layer, first rowid, row count]` per layer), `columns` (`name`, `dtype`, `offset`, `null` per column), `source` (what wrote it).
+  With numpy, `np.fromfile(path, dtype, count=nrows, offset=offset)` reads one column.
+
+| Column | Type | Content |
+|---|---|---|
+| `layer_index` | int16 | layer |
+| `node_name`, `parent_name` | int64 | the name as an integer: kind × 2^40 + number (kind 0 for leaves `n`, 1 for `G`, 2 for `S`; `n123` is 123, `G45` is 2^40 + 45) |
+| `ref_contig_id` | int32 | reference contig |
+| `ref_bp`, `ref_bp_end` | int64 | reference coordinates |
+| `ref_multi` | int8 | 1 if the reference path passes the node more than once (or the node spans several reference contigs) |
+| `xCoord`, `yCoord` | float64 | coordinates |
+
+Missing values are -1 in integer columns and NaN in real columns. Not written for DBs with node names outside this form (`n`, `G` or `S` followed by an integer).
 
 ## Checking
 

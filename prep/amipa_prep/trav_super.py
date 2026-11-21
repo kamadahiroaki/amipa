@@ -26,7 +26,22 @@ enc = lambda col: f"(CASE substr({col},1,1) WHEN 'n' THEN 0 WHEN 'G' THEN 1 WHEN
 import os
 _st = os.stat(a.db); _tag = f"{_st.st_size}_{int(_st.st_mtime)}"
 _wd = a.cache_dir or os.path.join(os.path.dirname(os.path.abspath(a.db)), 'work'); _cache = os.path.join(_wd, f'super_nodes.{_tag}.npy')
-if os.path.exists(_cache) and not a.no_cache:   # --no-cache は読みも書きもしない（11-03 に読みだけ効いていなかった）
+def _from_ncol():
+    """11-21 seqio x8 B: ノードの列ファイル <db>.ncol（emit が書く）があり本体と合えば、その 3 列を順に読む"""
+    if a.sql_scan: return None
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import ncol
+        D_ = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
+        nc = ncol.open_for(a.db, D_, ['layer_index', 'node_name', 'parent_name'], log=lambda m: print(m, file=sys.stderr))
+        if nc is None: return None
+        print(f'ノード表を列ファイルから読む {nc.path}', file=sys.stderr)
+        return np.stack([nc.get('layer_index', np.int64), nc.get('node_name'), nc.get('parent_name')], axis=1)
+    except Exception as e:
+        print(f'列ファイルを読めない: {e}', file=sys.stderr); return None
+A_ = _from_ncol()
+if A_ is not None:
+    pass
+elif os.path.exists(_cache) and not a.no_cache:   # --no-cache は読みも書きもしない（11-03 に読みだけ効いていなかった）
     A_ = np.load(_cache); print(f'ノード表をキャッシュから読む {_cache}', file=sys.stderr)
 else:
     A_ = None

@@ -878,6 +878,71 @@ def _distill_matches_db(distill, cur, maxlayer, sample=512):
         return True, "照合不能(%s: %s)" % (type(e).__name__, e)
 
 
+def write_ncol(path, start, maxlayer, born_ord, b_ord, d_ord, atom_np, kind_np, id_map, CX, CY, ref_cols, rep_at, log):
+    """ノードの列ファイル <db>.ncol を書く（11-21 seqio x8 B。形式は ncol.py）。nodes に書いたのと同じ値を、同じ行の順で、メモリ上の配列から。
+    行の順は ref_strand・kind の UPDATE と同じ規約（層ごとに born_ord を在圏で絞った順＝emit_core.emit_nodes の挿入順）。
+    名前が n/G/S＋整数の形にならないノード（root・X）があれば書かない（False を返す）"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ncol
+    t0 = time.time(); SH = ncol.SH
+    Ps = []; layers = []; r = 0
+    for L in range(start, maxlayer + 1):
+        P = born_ord[(b_ord <= L) & (L < d_ord)]
+        if P.size:
+            Ps.append((L, P)); layers.append((L - start, r + 1, int(P.size))); r += int(P.size)
+    n = r
+
+    def code(v):
+        a = atom_np[v]; leaf = a >= 0; out = np.empty(v.size, np.int64)
+        la = a[leaf].astype(np.int64)
+        out[leaf] = id_map[la - 1] if id_map is not None else la
+        k = kind_np[v[~leaf]].astype(np.int64)
+        out[~leaf] = np.where(k == 1, SH, 2 * SH) + v[~leaf]
+        bad = bool((v == 0).any()) or bool(((k != 1) & (k != 2)).any())
+        return out, bad
+
+    def cat(f, dtype):
+        out = np.empty(n, dtype); o = 0
+        for L, P in Ps:
+            out[o:o + P.size] = f(L, P); o += P.size
+        return out
+    bad = []
+    def name_of(L, P):
+        c, b = code(P)
+        if b: bad.append(L)
+        return c
+    def parent_of(L, P):
+        if L == start: return -1
+        c, b = code(rep_at(P, L - 1))
+        if b: bad.append(L)
+        return c
+    names = cat(name_of, np.int64)
+    if bad:
+        log(f"ncol: 名前が n/G/S＋整数でないノードがある（層 {sorted(set(bad))[:5]}）→ 書かない"); return False
+    w = ncol.Writer(path, n, layers, {"by": "emit", "nodes_rows": int(n)}, log=log)
+    w.put("node_name", names); del names
+    pn = cat(parent_of, np.int64)
+    if bad:
+        w.f.close(); os.unlink(w.tmp)
+        log(f"ncol: 親の名前が n/G/S＋整数でないノードがある → 書かない"); return False
+    w.put("parent_name", pn); del pn
+    w.put("layer_index", cat(lambda L, P: L - start, np.int16))
+    w.put("xCoord", cat(lambda L, P: CX[P] + 0.0, np.float64))   # + 0.0: -0.0 を 0.0 に（SQLite は整数の値の REAL を整数で持つので -0.0 は 0.0 で読める）
+    w.put("yCoord", cat(lambda L, P: CY[P] + 0.0, np.float64))
+    if ref_cols is not None:
+        _rcid, _rbp, _rbpe, _ranc, _rmul = ref_cols
+        w.put("ref_contig_id", cat(lambda L, P: np.where(_rcid[P] < 0, -1, _rcid[P]), np.int32))   # 負は NULL（emit_core と同じ）
+        w.put("ref_bp", cat(lambda L, P: np.where(_rbp[P] < 0, -1, _rbp[P]), np.int64))
+        w.put("ref_bp_end", cat(lambda L, P: np.where(_rbpe[P] < 0, -1, _rbpe[P]), np.int64))
+        w.put("ref_multi", cat(lambda L, P: _rmul[P], np.int8))                               # そのまま書いている
+    else:
+        for c, dt in (("ref_contig_id", np.int32), ("ref_bp", np.int64), ("ref_bp_end", np.int64), ("ref_multi", np.int8)):
+            w.put(c, np.full(n, -1, dt))
+    w.close()
+    log(f"ncol: {path}（{n:,} 行・{len(ncol.COLS)} 列、{os.path.getsize(path) / 1e9:.2f} GB、{time.time() - t0:.1f}s）")
+    return True
+
+
 def _write_distill_sidecar(db_path, distill, log):
     """`<db_path>.distill` → distill(realpath)の symlink を張る。再ビルドで冪等に張り替える。
     ⚠ 実体(dir/file)が既にある場合は絶対に壊さない。data/db/ の DB が e2e/db への symlink 運用でも
@@ -3329,6 +3394,8 @@ def main():
                     help="hap 絞り込み索引を書かない(nodes_rtree は補助列なしのまま)")
     ap.add_argument("--hapidx-wmax", dest="hapidx_wmax", type=int, default=8,
                     help="hap マスクの語数上限(既定 8=512bit)。R-Tree の %%_rowid が 8B/語 太る。")
+    ap.add_argument("--no-ncol", dest="emit_ncol", action="store_false", default=True,
+                    help="ノードの列ファイル <db>.ncol を書かない（annotate などが本体の nodes を走査せずに読む。既定は書く）")
     ap.add_argument("--spatial-order", dest="spatial_order", action="store_true", default=False,
                     help="[既定OFF — 実測で退行したため] 層内の rowid を空間順に採番する。rowid は "
                          "nodes / node_contig_cov / node_hap_mult / node_contig_inv / node_annot / "
@@ -3710,6 +3777,8 @@ def main():
         args.out_db = work_db     # 以降のビルド(copyfile/connect/Rust db_path/fsync)は全て work_db を使う
         log(f"build DB on local staging: {work_db}  (→ 完了後 {final_out_db} へコピー)")
     shutil.copyfile(args.template, args.out_db)
+    if os.path.exists(final_out_db + ".ncol"):          # 前の DB の列ファイルを残さない（11-21 seqio x8 B）
+        os.unlink(final_out_db + ".ncol")
     con = sqlite3.connect(args.out_db)
     con.execute("PRAGMA synchronous=OFF")       # 一括生成専用: 速度優先(耐障害性不要)
     # journal_mode=OFF: ロールバックジャーナルを一切作らない。MEMORY より速く、in-RAM ジャーナルの
@@ -4017,6 +4086,13 @@ def main():
         _rid0 += kL
     con.commit()
     log(f"kind written (0=leaf/1=cluster/2=flubble) for {n_written:,} nodes")
+    # ノードの列ファイル <db>.ncol（11-21 seqio x8 B）: annotate などが本体の nodes を走査せずに列を順に読む。値はここまでで全部確定している
+    if args.emit_ncol:
+        try:
+            write_ncol(final_out_db + ".ncol", start, maxlayer, _born_ord, _b_ord, _d_ord, atom_np, kind_np, id_map,
+                       CX, CY, ref_cols, rep_at, log)
+        except Exception as _e:
+            log(f"ncol: 書けなかった（{type(_e).__name__}: {_e}）。annotate は本体を順読みする")
     # parent_name 索引(viewer の子孫再帰降下 WITH RECURSIVE 用)は全挿入後に一括構築(bulk-load 高速化)。
     # 挿入前に外した node_name 索引をここで張り直す（bulk-load 後の一括構築）。
     cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_node_name ON nodes(node_name)")

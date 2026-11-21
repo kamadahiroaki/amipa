@@ -836,6 +836,7 @@ def _other_sidecars(b: Bundle) -> list:
     out = []
     for p in sorted(b.root.glob(f"{b.db.name}.*")):
         if p in known or not p.is_file() or p.name.endswith((".reads", ".hapidx", ".nametri")): continue
+        if p.name.endswith(".ncol"): continue   # 11-21: ノードの列ファイルは前処理の後の段だけが読む（閲覧には要らない。全ゲノムで 8 GB。ncol.py build で作り直せる）
         suf = p.name[len(b.db.name):]
         if ".tmp" in suf or ".new" in suf or "bak" in suf or suf.endswith(("-journal", "-wal", "-shm")): continue
         out.append(p)
