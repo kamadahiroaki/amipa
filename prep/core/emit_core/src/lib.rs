@@ -3399,7 +3399,9 @@ struct NodeCasc<'a> {
     pc: Vec<usize>,            // 層ごとの present の読み位置（vis は単調に増える）
     rid_base: Vec<i64>,
     cur: Vec<i64>,
-    dict: Vec<std::collections::HashMap<u32, [i64; 2]>>,
+    // 層ごとの集約。id（< C）を番地にした密な配列と、触った id の列（HashMap は 1 行 110 ns かかっていた）
+    acc: Vec<Vec<[i64; 2]>>,
+    touched: Vec<Vec<u32>>,
     rows: LayerRows,
     blob: Vec<u8>,
     max_cn: u8,
@@ -3419,7 +3421,11 @@ impl<'a> NodeCasc<'a> {
             self.cur[lw] = vis;
         }
         let mode = self.mode;
-        let e = self.dict[lw].entry(id).or_insert([0, 0]);
+        let e = &mut self.acc[lw][id as usize];
+        if e[0] == 0 && e[1] == 0 {
+            // 未使用の印は (0,0)。値が (0,0) のまま触られることもあるので、touched の重複は flush で除く
+            self.touched[lw].push(id);
+        }
         Self::reduce(mode, e, v);
         Ok(())
     }
@@ -3432,12 +3438,23 @@ impl<'a> NodeCasc<'a> {
     }
     fn flush(&mut self, lw: usize) -> std::io::Result<()> {
         let vis = self.cur[lw];
-        if vis < 0 || self.dict[lw].is_empty() {
-            self.dict[lw].clear();
+        if self.touched[lw].is_empty() {
             return Ok(());
         }
-        let mut items: Vec<(u32, [i64; 2])> = self.dict[lw].drain().collect();
-        items.sort_unstable_by_key(|x| x.0);
+        let mut ids_t = std::mem::take(&mut self.touched[lw]);
+        ids_t.sort_unstable();
+        ids_t.dedup();
+        let mut items: Vec<(u32, [i64; 2])> = Vec::with_capacity(ids_t.len());
+        for &id in &ids_t {
+            let e = &mut self.acc[lw][id as usize];
+            items.push((id, *e));
+            *e = [0, 0];
+        }
+        ids_t.clear();
+        self.touched[lw] = ids_t;
+        if vis < 0 {
+            return Ok(());
+        }
         let nl = self.rank(lw, vis);
         if nl >= 0 {
             const QMAX: f64 = 255.0;
@@ -3577,7 +3594,8 @@ fn cascade_nodes<'py>(
     let mut cs = NodeCasc {
         mode: nmode, start, birth, fp, kind: kind_s, sbp: sbp_s, c2h,
         present, pc: vec![0; nl], rid_base, cur: vec![-1; nl],
-        dict: (0..nl).map(|_| std::collections::HashMap::new()).collect(),
+        acc: (0..nl).map(|_| vec![[0i64, 0i64]; c as usize]).collect(),
+        touched: (0..nl).map(|_| Vec::new()).collect(),
         rows, blob: Vec::new(), max_cn: 0,
     };
     let run_bytes: u64 = run_files.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
@@ -3621,6 +3639,21 @@ fn cascade_nodes<'py>(
     Ok((per_layer.iter().sum(), max_cn, per_layer))
 }
 
+/// 辺の cascade の dict（終点の vis → 値の列）の鍵の hasher。既定の SipHash は 1 回 20 ns 以上かかるので、掛け算 1 回のものに
+#[derive(Default, Clone, Copy)]
+struct MulHasher(u64);
+impl std::hash::Hasher for MulHasher {
+    #[inline]
+    fn finish(&self) -> u64 { self.0 }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes { self.0 = (self.0.rotate_left(5) ^ b as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15); }
+    }
+    #[inline]
+    fn write_i64(&mut self, v: i64) { self.0 = ((v as u64) ^ self.0).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29); }
+}
+type MulBuild = std::hash::BuildHasherDefault<MulHasher>;
+
 #[derive(Clone, Copy, PartialEq)]
 enum EMode { Cov, Mult }
 
@@ -3635,7 +3668,7 @@ struct EdgeCasc<'a> {
     uk: Vec<Vec<i64>>,
     erid_base: Vec<i64>,
     cur: Vec<i64>,
-    dict: Vec<std::collections::HashMap<i64, Vec<(u32, i64)>>>,
+    dict: Vec<std::collections::HashMap<i64, Vec<(u32, i64)>, MulBuild>>,
     rows: LayerRows,
     blob: Vec<u8>,
 }
@@ -3775,7 +3808,7 @@ fn cascade_edges<'py>(
     let rows = LayerRows::new(&tmp_dir, table, nl).map_err(|e| ioerr("rows", e))?;
     let mut cs = EdgeCasc {
         mode: emode, start, n, birth, fp, c2h, uk, erid_base, cur: vec![-1; nl],
-        dict: (0..nl).map(|_| std::collections::HashMap::new()).collect(),
+        dict: (0..nl).map(|_| std::collections::HashMap::default()).collect(),
         rows, blob: Vec::new(),
     };
     let run_bytes: u64 = run_files.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
