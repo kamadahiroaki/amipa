@@ -129,6 +129,7 @@ const VB_TEXT: Record<string, string> = { ok: '読み枠は保たれる', exondi
  *  注釈の行の点線＝注釈の CDS は参照と比べて機能喪失型の違い（読み枠のずれ・開始の喪失など）を持つが、注釈自身の翻訳は読み枠を保つ */
 function lofKind(gn: Gene): 'solid' | 'dotted' | 'refdiff' | null {
   const v = gn.vfx
+  if (v && v.a === 'nosrc') return null   // 11-21: 別の転写産物どうしの比べ（写した元が参照に無い）は判定しない。枠なし（従来の lof_st にも戻らない）
   if (v && (v.a === 'lof' || v.a === 'refdiff' || v.a === 'ok')) {
     if (v.a === 'refdiff') return 'refdiff'
     if (v.a === 'ok') return null
@@ -148,6 +149,7 @@ function vfxLines(gn: Gene): string[] { const v = gn.vfx; if (!v) return []; con
   else if (v.a === 'refdiff') out.push(`  ☆機能喪失の事象を 9 割以上の株が持つ（参照の側が外れ値の見込み）`)
   else if (v.a === 'partial') out.push('  （配列の違いは判定しない: 写しが部分的・CDS の端が決まらない・参照が擬似／部分）')
   else if (v.a === 'unaligned') out.push('  （配列の違いは判定しない: 参照と長さが大きく違い整列しない）')
+  else if (v.a === 'nosrc') out.push('  （機能喪失は判定しない: この注釈の転写産物の写した元が参照の注釈に無く、参照の選んだ別の転写産物と比べた違い。印は行に出さない）')
   if (v.b) out.push(`  株自身の注釈: ${VB_TEXT[v.b] ?? v.b}${v.baa ? `（${v.baa} aa${v.ref ? `／参照 ${v.ref} aa` : ''}）` : ''}${gn.proj != null ? '（同じ株の注釈の遺伝子）' : ''}`)
   if (v.cat) out.push(`  注釈の属性（参考）: ${v.cat.replace(/;/g, ' ')}`)
   return out }
@@ -1479,7 +1481,7 @@ function drawCore() {
           else if (lk === 'dotted') { g.strokeStyle = '#d62728'; g.lineWidth = 1.5; g.setLineDash([2, 2]); g.strokeRect(a + .5, yy0 - .5, Math.max(2, w - 1), GLH); g.setLineDash([]); g.lineWidth = 1 }   // 11-20: 配列では機能喪失だが株自身の注釈は読み枠を保つ＝赤の点線
           else if (lk === 'refdiff') { g.strokeStyle = '#f39c12'; g.lineWidth = 1.2; g.setLineDash([2, 2]); g.strokeRect(a + .5, yy0 - .5, Math.max(2, w - 1), GLH); g.setLineDash([]); g.lineWidth = 1 } }   // 参照と違うが 9 割以上の株が同じ＝橙の点線
         // 11-20: 配列の違いの事象の印（ミスセンス＝橙、読み枠を保つ indel＝青、終止獲得・フレームシフト・開始喪失＝赤、終止喪失＝紫、同義＝灰の点（1 コドンが 2 px 以上のときだけ））
-        if (gn.vfx?.ev?.length) { const pxCodon = 3 * (X(view[1] + 1) - X(view[0])) / Math.max(1, bpOfX(view[1] + 1) - bpOfX(view[0]))
+        if (gn.vfx?.ev?.length && gn.vfx.a !== 'nosrc') { const pxCodon = 3 * (X(view[1] + 1) - X(view[0])) / Math.max(1, bpOfX(view[1] + 1) - bpOfX(view[0]))
           for (const ev of gn.vfx.ev) { const ex = ev[1]; if (ex < p.c0 || ex > p.c1 + 1) continue; const [qa] = pxInPiece(p, ex, ex + 1, mode); if (qa < a - 1 || qa > b + 1) continue
             g.globalAlpha = ev[5] & 1 ? 0.45 : 1
             if (ev[0] === 0) { if (pxCodon >= 2) { g.fillStyle = VEV_COLOR[0]; g.fillRect(qa - 1, yy0 + GLH - 3, 2, 2) } }
@@ -1734,7 +1736,7 @@ cv.addEventListener('mousemove', e => {
     .concat(dhit.map(d => d.kind === 'redund' ? `冗長コンティグ ${d.path}（${fmtbp(d.bp)}）: 同じ株のほかのコンティグと 9 割以上を共有するので行には出していない。この株はここを 2 回以上持つ  座標 ${fmt(d.x0)}–${fmt(d.x1)}` : `この株の 2 つの通過が重なる（pid ${d.pid} と ${d.pid2}）: ここを 2 回通る  座標 ${fmt(d.x0)}–${fmt(d.x1)}（${fmt(d.x1 - d.x0 + 1)} 座標）`))
   let xx = x   // カーソルの座標（各行の並びでは片の中の比例から）
   if (inRows) { const p = (lastPieces.get(hid) || []).find(p => Math.min(p.px0, p.px1) <= e.offsetX && Math.max(p.px0, p.px1) >= e.offsetX); if (p) { const f = (e.offsetX - Math.min(p.px0, p.px1)) / Math.max(1, Math.abs(p.px1 - p.px0)); const ft = p.fwd ? f : 1 - f; let lo = p.c0, hi = p.c1 + 1; for (let it = 0; it < 30; it++) { const m = (lo + hi) / 2; if (fracOf(p, m) < ft) lo = m; else hi = m } xx = lo } }
-  if (genes.length && showGenes()) for (const gn of genes.filter(gn => gn.hid === hid && gn.x0 <= xx && gn.x1 >= xx).slice(0, 6)) lines.push(`遺伝子 ${gn.name || gn.locus || ('#' + gn.gid)}${gn.pseudo ? '（擬似）' : ''}  ${gn.type}${geneKind(gn) === 'rna' ? '（RNA 遺伝子）' : ''} 鎖 ${gn.strand}${gn.fwd ? '' : '（合意と逆向き）'}  ${fmtbp(gn.end - gn.start + 1)}  コンティグ ${fmt(gn.start)}–${fmt(gn.end)}  ${gn.product || ''}${gn.anchored ? '' : '  [錨なし: 位置は補間]'}${gn.proj != null ? `  [参照の注釈から写した。一致 ${Math.round((gn.frac ?? 1) * 100)}%]` : ''}` + (gn.vfx && (gn.vfx.a === 'lof' || gn.vfx.a === 'refdiff' || gn.vfx.a === 'ok' || gn.vfx.b) ? '\n' + vfxLines(gn).join('\n') : (() => { const lf = lof.get(gn.gid); if (!lf) return ''
+  if (genes.length && showGenes()) for (const gn of genes.filter(gn => gn.hid === hid && gn.x0 <= xx && gn.x1 >= xx).slice(0, 6)) lines.push(`遺伝子 ${gn.name || gn.locus || ('#' + gn.gid)}${gn.pseudo ? '（擬似）' : ''}  ${gn.type}${geneKind(gn) === 'rna' ? '（RNA 遺伝子）' : ''} 鎖 ${gn.strand}${gn.fwd ? '' : '（合意と逆向き）'}  ${fmtbp(gn.end - gn.start + 1)}  コンティグ ${fmt(gn.start)}–${fmt(gn.end)}  ${gn.product || ''}${gn.anchored ? '' : '  [錨なし: 位置は補間]'}${gn.proj != null ? `  [参照の注釈から写した。一致 ${Math.round((gn.frac ?? 1) * 100)}%]` : ''}` + (gn.vfx && (gn.vfx.a === 'lof' || gn.vfx.a === 'refdiff' || gn.vfx.a === 'ok' || gn.vfx.a === 'nosrc' || gn.vfx.b) ? '\n' + vfxLines(gn).join('\n') : (() => { const lf = lof.get(gn.gid); if (!lf) return ''
             if (isLof(lf.st)) return `  ★機能喪失の目安: ${LOF_TEXT[lf.st]}（${lf.aa} aa／参照 ${lf.ref ?? '?'} aa）`
             if (lf.st === 'refdiff') return `  ☆参照と違うが 9 割以上の株が同じ（参照の側が外れ値の見込み。${lf.aa} aa／参照 ${lf.ref ?? '?'} aa）`
             if (lf.st === 'partial') return '  （機能喪失の目安は判定しない: 写しが部分的・CDS の端が参照に揃わない・注釈が擬似／部分）'

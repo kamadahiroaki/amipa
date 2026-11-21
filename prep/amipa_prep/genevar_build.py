@@ -22,8 +22,10 @@
   11-21: 注釈の遺伝子も自分の CDS で A を持つ（以前は対の写しの A を借りていた）。比べる組（own_pair）: 注釈の転写産物のうち写した元
     （CAT の source_transcript、版番号を問わない）が参照の選んだ転写産物と同じものがあれば、それと参照の選んだ転写産物。無ければ注釈の選んだ
     転写産物と、その写した元に当たる参照の転写産物（無ければ参照の選んだもの）。ref_aa はその参照の転写産物の長さ。9 割の判定は写しと注釈で別々に数える
+    11-21（ユーザ判断）: B も同じ組の注釈の転写産物で（trunc の閾値も A が比べた参照の転写産物の長さ）。写した元の id があるのに参照に無い注釈は A を判定しない（状態 6）
 出力（npz）:
-  gene 表: gid, pair, a_st（0 対象外・1 判定して機能喪失なし・2 機能喪失・3 判定しない・4 機能喪失だが 9 割以上の株が同じ・5 整列できない）,
+  gene 表: gid, pair, a_st（0 対象外・1 判定して機能喪失なし・2 機能喪失・3 判定しない・4 機能喪失だが 9 割以上の株が同じ・5 整列できない・
+           6 判定しない（注釈の転写産物の写した元が参照の注釈に無く、別の転写産物どうしを比べた。事象は持つ＝ホバーにだけ出す。a_aa・a_ty は参考）),
            a_aa（機能喪失の事象の参照のアミノ酸位置）, a_ty（その種類）, cnt（8 種類の数, int32 × 8）, b_st, b_aa（株の注釈の翻訳のアミノ酸数）,
            ref_aa（参照のタンパク質のアミノ酸数。終止を除く）, cat（株の注釈の転写産物の CAT の属性の要約。無ければ空）
   事象表: ev_gid, ev_ty, ev_pos（参照のアミノ酸位置 1 始まり）, ev_ref, ev_alt（アミノ酸は文字コード。indel は欠失・挿入の塩基数、
@@ -449,8 +451,12 @@ def do_B(gid):
     R_gid = src_of[gid]; row = rows_g.setdefault(gid, newrow(gid))
     best, rows = pieces_of(gid)
     if rows is None: row[5] = 0; nb["nocds"] += 1; return
+    # 11-21: B も A（do_Aown）と同じ組（own_pair）の注釈の転写産物で、参照の長さも A が比べた参照の転写産物で見る
+    #   （以前は注釈自身の pick_parent と参照の選んだ転写産物。A と B が別の転写産物を見ることがあった）
+    hp, q, _ = own_pair_c(gid, best)
+    if hp != best: rows = C[cstart[gid][0]:cstart[gid][1]]; rows = rows[rows[:, 1] == hp]; best = hp
     chosen_par[gid] = best
-    rf = ref_cds(R_gid, None); row[7] = rf["naa"] if rf else 0
+    rf = ref_cds(R_gid, q); row[7] = rf["naa"] if rf else 0
     sk, se_, t11 = FL.ann(gid, best, gid in gpseudo); se_ = se_ or (gid, best) in sec
     if sk & 5: row[5] = 8; nb["partial"] += 1; return
     b = build_cds(gid, rows)
@@ -494,7 +500,9 @@ def _ref_ids(R_gid):
 def own_pair(gid, best):
     """注釈 gid の A で比べる (注釈の親, 参照の親 or None＝参照の選んだ親)。
     1) 注釈の転写産物のうち、写した元（source_transcript）が参照の選んだ転写産物と同じもの（版番号を問わない）→ 参照の選んだ親と
-    2) 無ければ注釈の選んだ転写産物 best と、その写した元に当たる参照の転写産物（無ければ参照の選んだ親）"""
+    2) 無ければ注釈の選んだ転写産物 best と、その写した元に当たる参照の転写産物（無ければ参照の選んだ親）
+    3つ目の値: "同じ元"・"元に当たる参照"・"元が参照に無い"（写した元の id はあるが参照の注釈に無い＝古い版にしか無い転写産物。
+      11-21 ユーザ判断: A は判定しない（状態 6）、事象はホバーにだけ出す）・"参照の選んだもの"（写した元の id が無い注釈）"""
     R_gid = src_of[gid]; ids = _ref_ids(R_gid)
     rb, _ = pieces_of(R_gid)
     rbid = _unv(TX.get(rb, ("", ""))[0]) if rb is not None else ""
@@ -503,14 +511,20 @@ def own_pair(gid, best):
         for p_ in dict.fromkeys(C[se_[0]:se_[1], 1].tolist()):
             if _unv(TX.get(p_, ("", ""))[1]) == rbid: return p_, None, "同じ元"
     src = _unv(TX.get(best, ("", ""))[1]); q = ids.get(src) if src else None
-    return best, q, ("元に当たる参照" if q is not None else "参照の選んだもの")
+    if q is not None: return best, q, "元に当たる参照"
+    return best, None, ("元が参照に無い" if src else "参照の選んだもの")
+_opc = {}
+def own_pair_c(gid, best):
+    r = _opc.get(gid)
+    if r is None: r = _opc[gid] = own_pair(gid, best)
+    return r
 def do_Aown(gid):
     R_gid = src_of[gid]; row = rows_g.setdefault(gid, newrow(gid))
     best, rows = pieces_of(gid)
     if rows is None:
         if cstart.get(R_gid) is None: nao["noncoding"] += 1; return
         row[1] = 3; nao["nocds"] += 1; return
-    hp, q, how = own_pair(gid, best)
+    hp, q, how = own_pair_c(gid, best)
     if hp != best: rows = C[cstart[gid][0]:cstart[gid][1]]; rows = rows[rows[:, 1] == hp]
     rf = ref_cds(R_gid, q); nao[how] += 1
     if rf is None: row[1] = 3; nao["nocds"] += 1; return
@@ -523,8 +537,11 @@ def do_Aown(gid):
     if rf["ext"]:
         e3 = extend3(P, iv, strand)
         if e3 is not None: H = np.concatenate([H, e3])
-    Rs = rf["sq"]
-    if len(H) == len(Rs) and np.array_equal(H, Rs): row[1] = 1; nao["same"] += 1; bycopy_own[(R_gid, rf["par"])].append(gid); return
+    Rs = rf["sq"]; nosrc = how == "元が参照に無い"   # 別の転写産物どうしの比べ: 判定しない（状態 6）、事象は残す（ホバー用）。9 割の数えにも入れない
+    if len(H) == len(Rs) and np.array_equal(H, Rs):
+        row[1] = 6 if nosrc else 1; nao["same"] += 1
+        if not nosrc: bycopy_own[(R_gid, rf["par"])].append(gid)
+        return
     ops = align(Rs, H)
     if ops is None: row[1] = 5; nao["toolarge"] += 1; return
     ev, lof = classify(Rs, H, ops, iv, strand, P, rf["sec"], rf["naa"])
@@ -533,7 +550,9 @@ def do_Aown(gid):
         row[4][e[0]] += 1; evs.append([gid] + e)
     if lof: row[1] = 2; row[2] = lof[1]; row[3] = lof[0]
     else: row[1] = 1
-    nao["aligned" if len(ops) != len(Rs) or (ops != 0).any() else "subst"] += 1; bycopy_own[(R_gid, rf["par"])].append(gid)
+    if nosrc: row[1] = 6
+    nao["aligned" if len(ops) != len(Rs) or (ops != 0).any() else "subst"] += 1
+    if not nosrc: bycopy_own[(R_gid, rf["par"])].append(gid)
 
 
 # ---- 処理の順（11-20 seqio §3.3）: 先に参照の CDS を参照のパスの順に作り、続けてパスの順に、そのパスの写し（A）と株の注釈（B）を片付ける。
@@ -545,7 +564,7 @@ for gid in todo:
     if r_ is not None: need.add((src_of[gid], b_))
 for gid in natives:
     b_, r_ = pieces_of(gid)
-    if r_ is not None: need.add((src_of[gid], None)); need.add((src_of[gid], own_pair(gid, b_)[1]))
+    if r_ is not None: need.add((src_of[gid], None)); need.add((src_of[gid], own_pair_c(gid, b_)[1]))
 ref_by = defaultdict(list)
 for key in need:
     se_ = cstart.get(key[0]); ref_by[int(C[se_[0], 2]) if se_ else -1].append(key)

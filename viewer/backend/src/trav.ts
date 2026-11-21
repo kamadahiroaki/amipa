@@ -757,7 +757,7 @@ export function gsetMask(gset: string): { keep: (g: any) => boolean; primary: (g
 }
 // 11-20: 配列の違いの効果（genevar_build.py → genex の va・vb・vcnt・vcat・vev）。種類の並びは genevar_build.py の EV と同じ
 const VEV_TY = ['syn', 'mis', 'stop_gained', 'stop_lost', 'start_lost', 'ins', 'del', 'fs']
-const VA_ST = ['', 'ok', 'lof', 'partial', 'refdiff', 'unaligned']
+const VA_ST = ['', 'ok', 'lof', 'partial', 'refdiff', 'unaligned', 'nosrc']   // 11-21: nosrc＝注釈の転写産物の写した元が参照に無い（判定しない。事象はホバーだけ）
 const VB_ST = ['', 'ok', 'exondiff', 'trunc', 'nostart', 'nostop', 'nomult3', '', 'partial']
 const VEV_MAX = 400   // 1 遺伝子で返す事象の上限（多いものは位置の順に先頭から）
 function decodeVev(blob: Buffer | null): Int32Array | null { if (!blob) return null; const u = zlib.inflateSync(blob); return new Int32Array(u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength)) }
