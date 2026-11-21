@@ -3592,7 +3592,12 @@ def main():
                     help="DB をこのローカル一時ディレクトリ(例 /tmp や $TMPDIR)でビルドし、完了後に --out-db へ "
                          "1 回の逐次コピーで確定する。共有FS(NFS/Lustre 等)上の SQLite ランダム書込(特に "
                          "nodes_rtree の B-tree ページ更新・読み戻し)がネットワーク律速のとき WG で有効。"
-                         "内容は不変(bit-identical)。ローカルに DB サイズ分の空きが必要(WG: 60〜145GB)。")
+                         "内容は不変(bit-identical)。ローカルに DB サイズ分の空きが必要(WG: 60〜145GB)。"
+                         "11-21 seqio x9: --build-direct auto（既定）なら、空きが足りないとき本体は --out-db に直接作り、"
+                         "spill と SQLite の並べ替えの一時だけここに置く")
+    ap.add_argument("--build-direct", choices=("auto", "yes", "no"), default="auto",
+                    help="本体を --out-db（共有 FS）に直接作るか。auto=--build-tmp の空きが本体＋spill の見込み"
+                         "（distill のトークン × 40 B ＋ 16 B）に足りなければ直接、yes=常に直接、no=常に --build-tmp")
     # 層スケジュールは budget に一本化。kindaware は viewer LOD 破綻(最上位極小層で layer_zoom が
     # 1.0 に張り付き層スキップ、中層爆発で deep zoom 一段大量描画→固まる)のため廃止した
     # ([[viewer-lod-use-budget-not-kindaware]])。--schedule/--kG/--kS/--merge-tail-frac は
@@ -4093,6 +4098,27 @@ def main():
     # ---- 6. DB 準備(--build-tmp 指定時はローカル一時領域でビルドし最後に out-db へ 1 回コピー) ----
     final_out_db = args.out_db
     work_db = final_out_db
+    # 11-21 seqio x9: 本体を node-local で組むか、--out-db に直接作るか（R-Tree のランダム書きが無くなり、
+    #   表は rowid の順に追記・索引は並べ替えてから書くだけなので、直接でも中身・配置は同じ。速さは x9 の実測を plans/sequential-io.md §9）
+    _direct = args.build_direct == "yes"
+    if args.build_tmp and args.build_direct == "auto":
+        try:
+            _Tt = int(json.load(open(os.path.join(args.distill, "meta.json"))).get("T")) if args.distill else 0
+        except Exception:
+            _Tt = 0
+        _need = _Tt * (40 + 16) + (10 << 30)
+        os.makedirs(args.build_tmp, exist_ok=True)
+        _free = shutil.disk_usage(args.build_tmp).free
+        if _free < _need:
+            _direct = True
+            log(f"build-direct: {args.build_tmp} の空き {_free / 1e9:.0f} GB < 見込み {_need / 1e9:.0f} GB → 本体は {final_out_db} に直接作る")
+    if _direct and args.build_tmp:
+        os.makedirs(args.build_tmp, exist_ok=True)
+        if args.ribbon_spill_dir is None:
+            args.ribbon_spill_dir = args.build_tmp          # spill はノードローカルに
+        os.environ.setdefault("SQLITE_TMPDIR", args.build_tmp)   # CREATE INDEX の並べ替えの一時も
+        log(f"build DB directly at {final_out_db}（spill・並べ替えの一時は {args.build_tmp}）")
+        args.build_tmp = None
     if args.build_tmp:
         os.makedirs(args.build_tmp, exist_ok=True)
         work_db = os.path.join(args.build_tmp, os.path.basename(final_out_db))
