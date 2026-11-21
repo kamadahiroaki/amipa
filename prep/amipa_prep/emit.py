@@ -65,6 +65,16 @@ _LAP = [None]
 _SPILL_ROWS = int(os.environ.get("AMIPA_EMIT_SPILL_ROWS", "0") or 0)
 
 
+def _write_run(p, cols, nk):
+    """disk 経路の run を書く。cascade を使うときは詰めた形（emit_core.write_run: 差分＋可変長。16〜24 → 2〜4 バイト/行）、
+    以前の関数（生の i64 しか読めない）を使うときは生の i64 の並び。cols は鍵の昇順に並んだ列（先頭 nk 本が鍵）"""
+    import emit_core as _ec
+    if _cascade_ok(_ec, "write_run"):
+        _ec.write_run(p, [np.ascontiguousarray(c, dtype=np.int64) for c in cols], int(nk))
+    else:
+        np.stack(cols, axis=1).astype(np.int64, copy=False).tofile(p)
+
+
 def _cascade_ok(ec, name):
     """disk 経路の層の集約を 1 回の流しでやる emit_core.cascade_*（11-21 seqio x9）を使えるか。
     空間順の採番（既定 off）と、古い emit_core では以前の関数（層ごとに merged を読み直す）を使う。
@@ -1294,7 +1304,7 @@ class _SumSpill:
                                           np.concatenate(self._bk), np.concatenate(self._bw))
         self._bk = []; self._bw = []; self._bn = 0
         p = os.path.join(self.dir, f"{self.prefix}{len(self.runs):04d}.bin")
-        np.stack([uk, uw], axis=1).astype(np.int64, copy=False).tofile(p)  # 交互 (key,w) i64
+        _write_run(p, [uk, uw], 1)  # (key,w)
         self.runs.append(p)
 
     def add(self, k, w):
@@ -1333,7 +1343,7 @@ class _TripleSpill:
         uc1 = c1[first]; uc2 = c2[first]
         counts = np.diff(np.append(first, c1.size)).astype(np.int64)   # w=1 → 重複数=count
         p = os.path.join(self.dir, f"{self.prefix}{len(self.runs):04d}.bin")
-        np.stack([uc1, uc2, counts], axis=1).astype(np.int64, copy=False).tofile(p)  # (c1,c2,count) i64×3
+        _write_run(p, [uc1, uc2, counts], 2)  # (c1,c2,count)
         self.runs.append(p)
 
     def add(self, c1, c2):
@@ -1370,7 +1380,7 @@ class _Sum2wSpill:
         sw1 = np.add.reduceat(w1, first).astype(np.int64)
         sw2 = np.add.reduceat(w2, first).astype(np.int64)
         p = os.path.join(self.dir, f"{self.prefix}{len(self.runs):04d}.bin")
-        np.stack([uk.astype(np.int64), sw1, sw2], axis=1).tofile(p)   # (key,w1,w2) i64×3
+        _write_run(p, [uk, sw1, sw2], 1)   # (key,w1,w2)
         self.runs.append(p)
 
     def add(self, k, w1, w2):
@@ -1626,7 +1636,7 @@ class _EdgeSpill:
         self.ba = []; self.bl = []; self.bn = 0
         ua, ul = self.ec.dedup_merge_set2(self._EMP, self._EMP, a, l)   # (a, b*C+contig) 昇順 unique
         p = os.path.join(self.spill, f"erun{len(self.runs):04d}.bin")
-        np.stack([ua, ul], axis=1).astype(np.int64, copy=False).tofile(p)  # 交互 (a, b*C+contig) i64
+        _write_run(p, [ua, ul], 2)  # (a, b*C+contig)
         self.runs.append(p)
 
     def add(self, a, b, gid):
@@ -2225,7 +2235,7 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                 uk, uw = emit_core.dedup_merge_sum(_EMP, _EMP, np.concatenate(_bk), np.concatenate(_bw))
                 _bk, _bw, _bn = [], [], 0
                 p = os.path.join(spill, f"run{len(runs):04d}.bin")
-                np.stack([uk, uw], axis=1).astype(np.int64, copy=False).tofile(p)  # 交互 (key,bp) i64
+                _write_run(p, [uk, uw], 1)  # (key,bp)
                 runs.append(p)
             for _k, _w in _node_chunks():                 # 副作用で edge_acc(_EdgeSpill)にも edge 三つ組が spill される
                 if _k.size == 0:

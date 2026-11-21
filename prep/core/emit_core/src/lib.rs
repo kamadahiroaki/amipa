@@ -3065,29 +3065,181 @@ fn dedup_merge_set2<'py>(
 //   spatial_order（既定 off、退行で不採用）は扱わない（呼び側が以前の関数を使う）。
 // ==========================================================================
 
-/// 幅 w（2 か 3）の i64 レコードの run ファイルを順に読む
+/// run ファイルの詰めた形（11-21 seqio x9）。見出し 24 バイト: magic 8・w u8・nk u8・予備 6・行数 u64。
+/// 行ごとに 先頭の列は前の行との差、2 列目（nk==2）は先頭の列が同じなら前の行との差・違えばそのまま、値の列は zigzag。
+/// どれも LEB128 の可変長。並びは鍵の昇順なので差は非負。全ゲノムで 16〜24 バイト/行 → 2〜4 バイト/行
+const RUN_MAGIC: &[u8; 8] = b"AMRUNv1\0";
+
+#[inline]
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    while v >= 0x80 {
+        out.push((v as u8) | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+/// 鍵の昇順に並んだ列（i64 の配列 w 本）を詰めた形の run ファイルに書く。返り値はファイルの大きさ
+#[pyfunction]
+fn write_run(path: String, cols: Vec<PyReadonlyArray1<'_, i64>>, nk: usize) -> PyResult<u64> {
+    use std::io::Write;
+    let w = cols.len();
+    if !(2..=3).contains(&w) || nk == 0 || nk > 2 || nk > w {
+        return Err(PyRuntimeError::new_err("write_run: 列は 2〜3 本、鍵は 1〜2 本"));
+    }
+    let sl: Vec<&[i64]> = cols.iter().map(|a| a.as_slice())
+        .collect::<Result<_, _>>().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let nrec = sl[0].len();
+    if sl.iter().any(|c| c.len() != nrec) {
+        return Err(PyRuntimeError::new_err("write_run: 列の長さが違う"));
+    }
+    let ioe = |e: std::io::Error| PyRuntimeError::new_err(format!("write_run {path}: {e}"));
+    let mut f = std::io::BufWriter::with_capacity(1 << 22, std::fs::File::create(&path).map_err(ioe)?);
+    let mut hdr = [0u8; 24];
+    hdr[..8].copy_from_slice(RUN_MAGIC);
+    hdr[8] = w as u8;
+    hdr[9] = nk as u8;
+    hdr[16..24].copy_from_slice(&(nrec as u64).to_le_bytes());
+    f.write_all(&hdr).map_err(ioe)?;
+    let mut buf: Vec<u8> = Vec::with_capacity(1 << 20);
+    let (mut p0, mut p1) = (0i64, 0i64);
+    for i in 0..nrec {
+        let c0 = sl[0][i];
+        let d0 = c0.wrapping_sub(p0);
+        if i > 0 && d0 < 0 {
+            return Err(PyRuntimeError::new_err("write_run: 鍵が昇順でない"));
+        }
+        put_varint(&mut buf, if i == 0 { c0 as u64 } else { d0 as u64 });
+        let mut c = 1;
+        if nk == 2 {
+            let c1 = sl[1][i];
+            if i > 0 && d0 == 0 {
+                let d1 = c1.wrapping_sub(p1);
+                if d1 < 0 { return Err(PyRuntimeError::new_err("write_run: 鍵が昇順でない")); }
+                put_varint(&mut buf, d1 as u64);
+            } else {
+                put_varint(&mut buf, c1 as u64);
+            }
+            p1 = c1;
+            c = 2;
+        }
+        while c < w {
+            let v = sl[c][i];
+            put_varint(&mut buf, ((v << 1) ^ (v >> 63)) as u64);
+            c += 1;
+        }
+        p0 = c0;
+        if buf.len() >= (1 << 20) - 64 {
+            f.write_all(&buf).map_err(ioe)?;
+            buf.clear();
+        }
+    }
+    f.write_all(&buf).map_err(ioe)?;
+    f.flush().map_err(ioe)?;
+    Ok(24 + f.get_ref().metadata().map_err(ioe)?.len().saturating_sub(24))
+}
+
+/// 幅 w（2 か 3）の i64 レコードの run ファイルを順に読む（詰めた形 AMRUNv1 か、生の i64 の並び）
 struct RecFile {
-    rdr: std::io::BufReader<std::fs::File>,
+    f: std::fs::File,
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
     w: usize,
+    packed: bool,
+    nk: usize,
+    left: u64,
+    p0: i64,
+    p1: i64,
+    first: bool,
 }
 impl RecFile {
     fn open(path: &str, w: usize) -> std::io::Result<Self> {
-        Ok(RecFile { rdr: std::io::BufReader::with_capacity(1 << 22, std::fs::File::open(path)?), w })
-    }
-    fn next(&mut self) -> std::io::Result<Option<[i64; 3]>> {
-        use std::io::Read;
-        let mut b = [0u8; 24];
-        let need = self.w * 8;
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(path)?;
+        let mut hdr = [0u8; 24];
         let mut got = 0;
-        while got < need {
-            let k = self.rdr.read(&mut b[got..need])?;
-            if k == 0 {
-                if got == 0 { return Ok(None); }
-                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "run の途中で切れている"));
-            }
+        while got < 24 {
+            let k = f.read(&mut hdr[got..])?;
+            if k == 0 { break; }
             got += k;
         }
+        let mut r = RecFile { f, buf: vec![0u8; 1 << 22], pos: 0, len: 0, w, packed: false, nk: 1,
+                              left: 0, p0: 0, p1: 0, first: true };
+        if got == 24 && &hdr[..8] == RUN_MAGIC {
+            if hdr[8] as usize != w {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData,
+                                               format!("{path}: 列の数 {} が期待 {w} と違う", hdr[8])));
+            }
+            r.packed = true;
+            r.nk = hdr[9] as usize;
+            r.left = u64::from_le_bytes(hdr[16..24].try_into().unwrap());
+        } else {
+            r.f.seek(SeekFrom::Start(0))?;
+        }
+        Ok(r)
+    }
+    #[inline]
+    fn fill(&mut self) -> std::io::Result<bool> {
+        use std::io::Read;
+        if self.pos < self.len { return Ok(true); }
+        self.len = self.f.read(&mut self.buf)?;
+        self.pos = 0;
+        Ok(self.len > 0)
+    }
+    #[inline]
+    fn byte(&mut self) -> std::io::Result<u8> {
+        if !self.fill()? {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "run の途中で切れている"));
+        }
+        let b = self.buf[self.pos];
+        self.pos += 1;
+        Ok(b)
+    }
+    #[inline]
+    fn varint(&mut self) -> std::io::Result<u64> {
+        let mut v = 0u64;
+        let mut sh = 0;
+        loop {
+            let b = self.byte()?;
+            v |= ((b & 0x7F) as u64) << sh;
+            if b < 0x80 { return Ok(v); }
+            sh += 7;
+        }
+    }
+    fn next(&mut self) -> std::io::Result<Option<[i64; 3]>> {
         let mut r = [0i64; 3];
+        if self.packed {
+            if self.left == 0 { return Ok(None); }
+            self.left -= 1;
+            let d0 = self.varint()? as i64;
+            let c0 = if self.first { d0 } else { self.p0 + d0 };
+            r[0] = c0;
+            let mut c = 1;
+            if self.nk == 2 {
+                let x = self.varint()? as i64;
+                let c1 = if !self.first && d0 == 0 { self.p1 + x } else { x };
+                r[1] = c1;
+                self.p1 = c1;
+                c = 2;
+            }
+            while c < self.w {
+                let z = self.varint()?;
+                r[c] = ((z >> 1) as i64) ^ -((z & 1) as i64);
+                c += 1;
+            }
+            self.p0 = c0;
+            self.first = false;
+            return Ok(Some(r));
+        }
+        let need = self.w * 8;
+        let mut b = [0u8; 24];
+        for i in 0..need {
+            if i == 0 {
+                if !self.fill()? { return Ok(None); }
+            }
+            b[i] = self.byte()?;
+        }
         for c in 0..self.w {
             r[c] = i64::from_le_bytes(b[c * 8..c * 8 + 8].try_into().unwrap());
         }
@@ -3428,6 +3580,7 @@ fn cascade_nodes<'py>(
         dict: (0..nl).map(|_| std::collections::HashMap::new()).collect(),
         rows, blob: Vec::new(), max_cn: 0,
     };
+    let run_bytes: u64 = run_files.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
     let mut mg = RunMerge::new(&run_files, w, 1).map_err(|e| ioerr("open runs", e))?;
     let mut last_leaf = -1i64;
     let mut vis = -1i64;
@@ -3462,8 +3615,8 @@ fn cascade_nodes<'py>(
     drop(cs);
     let per_layer = rows.insert(&db_path, table, "node_rowid", with_hb)?;
     if prof {
-        eprintln!("[emit_core] cascade_nodes({mode}): {} runs, merged I={nrec} stream+layers={:.1}s insert={:.1}s rows={}",
-                  run_files.len(), secs(t_stream), secs(t0.elapsed() - t_stream), per_layer.iter().sum::<i64>());
+        eprintln!("[emit_core] cascade_nodes({mode}): {} runs {:.2} GB ({:.1} B/行), merged I={nrec} stream+layers={:.1}s insert={:.1}s rows={}",
+                  run_files.len(), run_bytes as f64 / 1e9, run_bytes as f64 / (nrec.max(1) as f64), secs(t_stream), secs(t0.elapsed() - t_stream), per_layer.iter().sum::<i64>());
     }
     Ok((per_layer.iter().sum(), max_cn, per_layer))
 }
@@ -3625,6 +3778,7 @@ fn cascade_edges<'py>(
         dict: (0..nl).map(|_| std::collections::HashMap::new()).collect(),
         rows, blob: Vec::new(),
     };
+    let run_bytes: u64 = run_files.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
     let mut mg = RunMerge::new(&run_files, w, nk).map_err(|e| ioerr("open runs", e))?;
     let mut nrec: i64 = 0;
     let (mut last_a, mut sa) = (-1i64, -1i64);
@@ -3651,8 +3805,8 @@ fn cascade_edges<'py>(
     drop(cs);
     let per_layer = rows.insert(&db_path, table, "edge_rowid", with_hb)?;
     if prof {
-        eprintln!("[emit_core] cascade_edges({mode}): uk={:.1}s {} runs, merged I={nrec} stream+layers={:.1}s insert={:.1}s rows={}",
-                  secs(t_uk), run_files.len(), secs(t_stream - t_uk), secs(t0.elapsed() - t_stream), per_layer.iter().sum::<i64>());
+        eprintln!("[emit_core] cascade_edges({mode}): uk={:.1}s {} runs {:.2} GB ({:.1} B/行), merged I={nrec} stream+layers={:.1}s insert={:.1}s rows={}",
+                  secs(t_uk), run_files.len(), run_bytes as f64 / 1e9, run_bytes as f64 / (nrec.max(1) as f64), secs(t_stream - t_uk), secs(t0.elapsed() - t_stream), per_layer.iter().sum::<i64>());
     }
     Ok((per_layer.iter().sum(), per_layer))
 }
@@ -3679,6 +3833,7 @@ fn emit_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(emit_ribbon_contig_disk, m)?)?;
     m.add_function(wrap_pyfunction!(emit_edge_contig_cov_disk, m)?)?;
     m.add_function(wrap_pyfunction!(cascade_nodes, m)?)?;
+    m.add_function(wrap_pyfunction!(write_run, m)?)?;
     m.add_function(wrap_pyfunction!(cascade_edges, m)?)?;
     Ok(())
 }
