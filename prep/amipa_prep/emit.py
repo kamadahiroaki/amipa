@@ -61,8 +61,10 @@ def log(*a):
 
 
 _LAP = [None]
-# 試験用: disk 経路の spill の 1 回の量（行数）を小さくして run を多数に割る（AMIPA_EMIT_SPILL_ROWS。既定は各クラスの値）
-_SPILL_ROWS = int(os.environ.get("AMIPA_EMIT_SPILL_ROWS", "0") or 0)
+# disk 経路の spill の 1 回の量（行数）。帯・辺・多重度（node・edge）・逆位の 5 つの溜めが同時に育つので、これがメモリの山を決める
+# （以前は 4 億・2 億行で、v2 chr20 の最大 RSS 45 GB の大半）。run の数が増えても k-way マージ（cascade）は流すだけなので 1 億行に。
+# AMIPA_EMIT_SPILL_ROWS で変えられる（試験では 5 万行で run を多数に割って確かめた）
+_SPILL_ROWS = int(os.environ.get("AMIPA_EMIT_SPILL_ROWS", "0") or 0) or 100_000_000
 
 
 def _write_run(p, cols, nk):
@@ -2309,7 +2311,7 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
             _EMP = np.empty(0, np.int64)
             runs = []
             _bk, _bw, _bn = [], [], 0
-            _BUDGET = _SPILL_ROWS or 400_000_000        # ~6.4GB/run(deduped)。RAM 上限の定数(I 非依存)。
+            _BUDGET = _SPILL_ROWS        # 1 run の行数（11-21 x9: 4 億 → 1 億。RAM 上限の定数(I 非依存)）
             def _spill():
                 nonlocal _bk, _bw, _bn
                 if _bn == 0:
