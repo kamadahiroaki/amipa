@@ -1218,7 +1218,8 @@ def add_common(p, need_gfa=False):
     p.add_argument("--layout-init", choices=["pmds", "path", "random"], default="pmds",
                    help="レイアウトの初期配置（pmds=PivotMDS〈既定〉、path=パスの中の位置で 1 次元に並べる、random）")
     p.add_argument("--ribbon-disk", action="store_true",
-                   help="ハプロタイプの帯の計算をディスクに逃がし、メモリをノード数に比例する程度に抑える（大きいグラフ向け）")
+                   help="ハプロタイプの帯の計算を必ずディスクに逃がす（既定は emit が自動で選ぶ: パスのトークンが 500 万以上なら disk。"
+                        "メモリはノード数に比例する程度、速さも in-RAM より速い）")
     p.add_argument("--band", type=Path, help="染色体バンド（UCSC の cytoBand 形式）。座標は参照（--ref-key の規則で選んだもの）")
     p.add_argument("--gene", type=Path, help="参照の遺伝子。GTF（GENCODE など）か GFF3。座標は参照、gene 行が要る（gene 行の無い UCSC の GTF は --gff-dir で）")
     p.add_argument("--gene-ref-path", default=None, help="--gene を写すときに辿るパスの sample（既定は参照＝--ref-key の規則で選んだもの）")

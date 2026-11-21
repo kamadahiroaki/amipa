@@ -3453,13 +3453,18 @@ def main():
                          "サイズは (node,contig) インシデンス数 ≈ (node,hap)×1.4 で hap 索引と同オーダー; --gfa 必須")
     ap.add_argument("--no-ribbon-contig", dest="emit_ribbon_contig", action="store_false",
                     help="contig 索引を書かない")
-    ap.add_argument("--ribbon-disk", dest="ribbon_disk", action="store_true", default=False,
-                    help="contig node リボンの incidence を RAM に載せず sorted run を spill-dir へ吐き出し、"
-                         "Rust が k-way マージ+per-layer flush で発行(RAM=O(node), I 非依存)。WG 巨大 incidence"
-                         "(node×contig 被覆で 数十億)の OOM 回避用。chr22 では既定 in-RAM で十分。--rust-ribbon 前提。")
+    ap.add_argument("--ribbon-disk", dest="ribbon_disk", action="store_true", default=None,
+                    help="帯・逆位・多重度の incidence を RAM に載せず、整列した run を spill-dir へ吐き出し、"
+                         "Rust が k-way マージしながら層を深い方から 1 回の流しで発行する(RAM=O(node), I 非依存)。"
+                         "既定は自動: パスのトークンが --ribbon-disk-min-tokens 以上なら disk（11-21 seqio x9: chr20–22 で "
+                         "帯の段が in-RAM 640 s・RSS 43 GB に対し disk 128 s・31 GB。in-RAM の逐次マージが遅い）。--rust-ribbon 前提。")
+    ap.add_argument("--no-ribbon-disk", dest="ribbon_disk", action="store_false",
+                    help="帯の incidence を必ず RAM で畳む（小さいグラフの検証用）")
+    ap.add_argument("--ribbon-disk-min-tokens", type=int, default=5_000_000,
+                    help="--ribbon-disk の自動選択の閾値（distill のトークン数。既定 500 万）")
     ap.add_argument("--ribbon-spill-dir", dest="ribbon_spill_dir", default=None,
-                    help="--ribbon-disk の run/merged 一時ファイル置き場(既定=out-db の隣)。WG は spill が "
-                         "~run合計140GB+merged70GB になるので、job-local /tmp でなく容量のある共有FSを指定推奨。")
+                    help="disk 経路の run・一時ファイルの置き場(既定=DB を作る場所＝--build-tmp か out-db の隣)。"
+                         "全ゲノム MC（トークン 44 億）で run の合計が約 320 GB。ノードローカルの速いディスクに")
     ap.add_argument("--rtree", dest="emit_rtree", action="store_true", default=False,
                     help="[既定OFF] 3D R-Tree nodes_rtree を本体に書く。現行 viewer は描画・件数・絞り込みを "
                          "サイドカー <db>.tiled（tile_index.py、prep の tiled 段）だけで賄うので不要。"
@@ -3608,6 +3613,19 @@ def main():
     # --rust-all(既定ON)は個別フラグを一括点灯。--no-rust で全消灯、個別 --rust-* で選択点灯も可能。
     if args.rust_all:
         args.rust_geometry = args.rust_nodes = args.rust_edges = args.rust_ribbon = True
+    # 帯の disk 経路の自動選択（11-21 seqio x9）。トークン数は distill の meta（GFA だけならファイルの大きさから粗く）
+    if args.ribbon_disk is None:
+        _T = None
+        try:
+            if args.distill:
+                _T = int(json.load(open(os.path.join(args.distill, "meta.json"))).get("T"))
+        except Exception:
+            _T = None
+        if _T is None and args.gfa:
+            _T = os.path.getsize(args.gfa) // 8          # 粗い目安（P/W 行の 1 トークン ≈ 8 バイト）
+        args.ribbon_disk = bool(args.rust_ribbon and _T is not None and _T >= args.ribbon_disk_min_tokens)
+        log(f"ribbon-disk: {'disk' if args.ribbon_disk else 'in-RAM'}（自動。トークン {_T if _T is not None else '?'}"
+            f"・閾値 {args.ribbon_disk_min_tokens:,}）")
     t0 = time.time()
     _lap()
     # 参照の選び方は前処理の全段で 1 つ（pathnames.resolve_ref、11-17）。以前は既定 GRCh38 が無いと黙って参照座標を作らなかった
