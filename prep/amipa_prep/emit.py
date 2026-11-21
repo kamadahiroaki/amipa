@@ -90,6 +90,24 @@ def _build_pragmas(con):
     con.execute(f"PRAGMA threads={max(1, min(4, int(os.environ.get('NSLOTS', '1') or 1)))}")
 
 
+def _malloc_keep():
+    """glibc に、大きな塊を mmap せずヒープから取り、解放したものも OS に返さず使い回させる（11-21 seqio x9）。
+    パスごとの numpy の一時配列（1 パスあたり数十個・数 MB）と spill の溜めが毎回新しい mmap になり、そのページフォールトが
+    sys 時間の大半だった（全ゲノムの帯の段で minflt 4.7 億・sys 790 s）。M_MMAP_THRESHOLD は glibc の上限 32 MiB、
+    M_TRIM_THRESHOLD は int の上限。AMIPA_EMIT_NO_MALLOPT=1 で無効"""
+    if os.environ.get("AMIPA_EMIT_NO_MALLOPT"):
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6")
+        M_TRIM_THRESHOLD, M_MMAP_THRESHOLD = -1, -3
+        ok1 = libc.mallopt(M_MMAP_THRESHOLD, 32 << 20)
+        ok2 = libc.mallopt(M_TRIM_THRESHOLD, (1 << 31) - 1)
+        log(f"mallopt: mmap_threshold 32 MiB ({ok1}), trim_threshold 2 GiB ({ok2})")
+    except Exception as e:
+        log(f"mallopt: 使えない（{type(e).__name__}: {e}）")
+
+
 def _cascade_ok(ec, name):
     """disk 経路の層の集約を 1 回の流しでやる emit_core.cascade_*（11-21 seqio x9）を使えるか。
     空間順の採番（既定 off）と、古い emit_core では以前の関数（層ごとに merged を読み直す）を使う。
@@ -3791,6 +3809,7 @@ def main():
         log(f"ribbon-disk: {'disk' if args.ribbon_disk else 'in-RAM'}（自動。トークン {_T if _T is not None else '?'}"
             f"・閾値 {args.ribbon_disk_min_tokens:,}）")
     t0 = time.time()
+    _malloc_keep()
     _lap()
     # 参照の選び方は前処理の全段で 1 つ（pathnames.resolve_ref、11-17）。以前は既定 GRCh38 が無いと黙って参照座標を作らなかった
     if args.distill:
