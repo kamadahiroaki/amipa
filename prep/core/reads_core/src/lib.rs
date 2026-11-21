@@ -257,7 +257,21 @@ fn build_reads(
         let mut edge_sup: std::collections::HashMap<(u32, u32), u32> =
             std::collections::HashMap::new();
         if append {
-            {
+            // 集計の表は 2 つの形がある（scale, 11-21）: 形式 2 = leaf_cov(gfa_id PK)・edge_reads(a<b の 1 行)、
+            // 形式 1 = read_cov(node_name 'n<id>')・edge_read_support(名前・両向き 2 行)。あるほうから読み戻す
+            let has = |t: &str| -> rusqlite::Result<bool> {
+                conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1", [t], |r| r.get::<_, i64>(0)).map(|n| n > 0)
+            };
+            if has("leaf_cov")? {
+                let mut st = conn.prepare("SELECT gfa_id, cov_bases FROM leaf_cov")?;
+                let mut rows = st.query([])?;
+                while let Some(r) = rows.next()? {
+                    let gid: i64 = r.get(0)?;
+                    let cb: i64 = r.get::<_, Option<i64>>(1)?.unwrap_or(0);
+                    let o = lmap.ord_of(gid);
+                    if o >= 0 { cov_bases[o as usize] = cb; }
+                }
+            } else if has("read_cov")? {
                 let mut st = conn.prepare("SELECT node_name, cov_bases FROM read_cov")?;
                 let mut rows = st.query([])?;
                 while let Some(r) = rows.next()? {
@@ -271,7 +285,19 @@ fn build_reads(
                     }
                 }
             }
-            {
+            if has("edge_reads")? {
+                let mut st = conn.prepare("SELECT a, b, support FROM edge_reads")?;
+                let mut rows = st.query([])?;
+                while let Some(r) = rows.next()? {
+                    let a: i64 = r.get(0)?;
+                    let b: i64 = r.get(1)?;
+                    let sup: i64 = r.get::<_, Option<i64>>(2)?.unwrap_or(0);
+                    let (oa, ob) = (lmap.ord_of(a), lmap.ord_of(b));
+                    if oa >= 0 && ob >= 0 {
+                        edge_sup.insert((oa as u32, ob as u32), sup as u32);
+                    }
+                }
+            } else if has("edge_read_support")? {
                 let mut st = conn.prepare("SELECT source, target, support FROM edge_read_support")?;
                 let mut rows = st.query([])?;
                 while let Some(r) = rows.next()? {
@@ -517,43 +543,43 @@ fn build_reads(
             conn.execute("CREATE INDEX idx_read_aln_name ON read_aln(read_name)", [])?;
         }
 
-        // edge_read_support: サイドカー表(base の edges は改変しない)。両向き。backend が maxlayer で join。
-        // 集計値の表なので追記時も**丸ごと作り直す**（スキーマは v1 と同じ = 読み手は無改修）。
-        conn.execute("DROP TABLE IF EXISTS edge_read_support", [])?;
-        conn.execute(
-            "CREATE TABLE edge_read_support(source TEXT, target TEXT, support INTEGER)",
-            [],
+        // 辺のリード支持（形式 2、scale 11-21）: edge_reads(a, b, support) WITHOUT ROWID、a<b の葉の GFA id で 1 辺 1 行。
+        // 以前（形式 1）は edge_read_support(source TEXT, target TEXT) の両向き 2 行＋索引で、全ゲノムで 7.3 GB あった。
+        // 集計値の表なので追記時も丸ごと作り直す。キーの順に並べて挿入する（HashMap の順は毎回違った）
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS edge_read_support; DROP TABLE IF EXISTS edge_reads;
+             CREATE TABLE edge_reads(a INTEGER, b INTEGER, support INTEGER, PRIMARY KEY(a, b)) WITHOUT ROWID;",
         )?;
         {
+            let mut ev: Vec<(i64, i64, u32)> = edge_sup
+                .iter()
+                .map(|(&(a, b), &c)| (ids[a as usize], ids[b as usize], c))
+                .collect();
+            ev.sort_unstable();
             let tx2 = conn.transaction()?;
             {
-                let mut ins_es = tx2
-                    .prepare("INSERT INTO edge_read_support(source,target,support) VALUES(?,?,?)")?;
-                for (&(a, b), &cnt) in edge_sup.iter() {
-                    let na = format!("n{}", ids[a as usize]);
-                    let nb = format!("n{}", ids[b as usize]);
-                    ins_es.execute(params![na, nb, cnt as i64])?;
-                    ins_es.execute(params![nb, na, cnt as i64])?;
+                let mut ins_es = tx2.prepare("INSERT INTO edge_reads(a,b,support) VALUES(?,?,?)")?;
+                for (a, b, cnt) in ev {
+                    ins_es.execute(params![a, b, cnt as i64])?;
                 }
             }
             tx2.commit()?;
         }
-        conn.execute("CREATE INDEX idx_ers ON edge_read_support(source,target)", [])?;
 
         // read_cov(葉平均深度サマリ)。分子 cov_bases も保存する（追記時の加算のため）。
         let mut max_depth: f64 = 0.0;
         let mut depth_p99: f64 = 0.0;
         if !no_cov {
-            conn.execute("DROP TABLE IF EXISTS read_cov", [])?;
-            conn.execute(
-                "CREATE TABLE read_cov(node_name TEXT PRIMARY KEY, depth REAL, cov_bases INTEGER)",
-                [],
+            // 葉の深さ（形式 2）: leaf_cov(gfa_id INTEGER PRIMARY KEY)。以前は read_cov(node_name TEXT PRIMARY KEY)＋自動索引
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS read_cov; DROP TABLE IF EXISTS leaf_cov;
+                 CREATE TABLE leaf_cov(gfa_id INTEGER PRIMARY KEY, depth REAL, cov_bases INTEGER);",
             )?;
             let mut pos: Vec<f64> = Vec::new();
             let tx3 = conn.transaction()?;
             {
                 let mut ins_cov =
-                    tx3.prepare("INSERT INTO read_cov(node_name,depth,cov_bases) VALUES(?,?,?)")?;
+                    tx3.prepare("INSERT INTO leaf_cov(gfa_id,depth,cov_bases) VALUES(?,?,?)")?;
                 for o in 0..n_leaf {
                     let sz = sizes[o];
                     if sz > 0 && cov_bases[o] > 0 {
@@ -562,7 +588,7 @@ fn build_reads(
                             max_depth = d;
                         }
                         if d > 0.0 {
-                            ins_cov.execute(params![format!("n{}", ids[o]), d, cov_bases[o]])?;
+                            ins_cov.execute(params![ids[o], d, cov_bases[o]])?;
                             pos.push(d);
                         }
                     }

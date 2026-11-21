@@ -139,7 +139,10 @@ statsRouter.get('/max_coverage', (req, res) => {
   // (read_cov は小さく PK 走査で速い)。
   try {
     const rs = readsSchema(d)   // 'rd'(サイドカー) or 'main'(レガシー) or null
-    if (rs && d.prepare(`SELECT 1 FROM ${rs}.sqlite_master WHERE type='table' AND name='read_cov'`).get()) {
+    // 形式 2（scale 11-21）の leaf_cov か形式 1 の read_cov。depth の列は同じ
+    const rcT = !rs ? null : d.prepare(`SELECT 1 FROM ${rs}.sqlite_master WHERE type='table' AND name='leaf_cov'`).get() ? 'leaf_cov'
+      : d.prepare(`SELECT 1 FROM ${rs}.sqlite_master WHERE type='table' AND name='read_cov'`).get() ? 'read_cov' : null
+    if (rs && rcT) {
       // リード深度は高コピー領域で極端に歪む(chrY 実測 p50=43, max=2681)。素の MAX をスケール上限に
       // すると通常深度が全部 flat(~2%)になり色分けが見えない。→ p99 を既定上限に(外れ値は赤で飽和、
       // 通常域に階調が乗る)。ユーザは「最大深度」で手動上書き可。
@@ -153,11 +156,11 @@ statsRouter.get('/max_coverage', (req, res) => {
           maxCovCache.set(db, pv); res.json({ maxCoverage: pv }); return
         }
       } catch { /* read_meta が無い旧サイドカー: 下の走査へ */ }
-      const n = (d.prepare(`SELECT COUNT(*) AS n FROM ${rs}.read_cov WHERE depth>0`).get() as any).n as number
+      const n = (d.prepare(`SELECT COUNT(*) AS n FROM ${rs}.${rcT} WHERE depth>0`).get() as any).n as number
       let rv = 0
       if (n > 0) {
         const off = Math.max(0, Math.floor(0.99 * n) - 1)
-        const r = d.prepare(`SELECT depth AS v FROM ${rs}.read_cov WHERE depth>0 ORDER BY depth LIMIT 1 OFFSET ?`)
+        const r = d.prepare(`SELECT depth AS v FROM ${rs}.${rcT} WHERE depth>0 ORDER BY depth LIMIT 1 OFFSET ?`)
           .get(off) as { v: number } | undefined
         rv = r?.v ?? 0
       }
