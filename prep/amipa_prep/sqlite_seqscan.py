@@ -128,29 +128,38 @@ def _page_size(f):
 
 
 def leaf_pages(path, root, nio=32):
-    """表の B 木の葉のページ番号（昇順）。内部ページは層ごとに、nio 本の読みを同時に出す（11-03: 1 本ずつだと全ゲノムで 1.2 万ページに
-    419 秒＝1 回 35 ms。Lustre のランダム読みは待ち時間で決まるので、同時に出せば重なる）"""
+    """表の B 木の葉のページ番号（木の順）。内部ページは層ごとに、nio 本の読みを同時に出す（11-03: 1 本ずつだと全ゲノムで 1.2 万ページに
+    419 秒＝1 回 35 ms。Lustre のランダム読みは待ち時間で決まるので、同時に出せば重なる）。
+    11-21（seqio x8 A）: 葉は読まない。表の B 木の葉はすべて同じ深さにあるので、最左の枝を 1 本降りて深さを知り、葉の 1 つ上の層までを辿る。
+    以前は最後の層（葉 357 万ページ、全ゲノム）も 4 KB ずつ読んで型を確かめており、それが nodes.1 の 263 s の大半だった"""
     from concurrent.futures import ThreadPoolExecutor
     fd = os.open(path, os.O_RDONLY)
     try:
         with open(path, "rb") as f: PS, U = _page_size(f)
         def rd(p): return p, os.pread(fd, PS, (p - 1) * PS)
-        level = [root]; leaves = []
+        def kids(p, b):
+            h = 100 if p == 1 else 0; t = b[h]
+            if t != 5: raise ValueError(f"頁 {p} が表の B 木の内部ページでない（型 {t}）")
+            n = struct.unpack(">H", b[h + 3:h + 5])[0]; out = []
+            for i in range(n):
+                o = struct.unpack(">H", b[h + 12 + 2 * i:h + 14 + 2 * i])[0]; out.append(struct.unpack(">I", b[o:o + 4])[0])
+            out.append(struct.unpack(">I", b[h + 8:h + 12])[0])
+            return out
+        # 深さ: 最左の枝を降りる（葉の型 13 に着くまで）
+        depth = 0; p = root
+        while True:
+            _, b = rd(p); t = b[100 if p == 1 else 0]
+            if t == 13: break
+            depth += 1; p = kids(p, b)[0]
+        level = [root]
         with ThreadPoolExecutor(nio) as ex:
-            while level:
+            for _ in range(depth):   # 層 0..depth-1 が内部ページ。層 depth が葉（読まない）
                 # 読むのは番号の昇順、並びは木の順（層の中で左から右）を保つ。葉は木の順＝rowid の順
                 got = dict(ex.map(rd, sorted(set(level)))); nxt = []
-                for p in level:
-                    b = got[p]; h = 100 if p == 1 else 0; t = b[h]
-                    if t == 13: leaves.append(p); continue
-                    if t != 5: raise ValueError(f"頁 {p} が表の B 木でない（型 {t}）")
-                    n = struct.unpack(">H", b[h + 3:h + 5])[0]
-                    for i in range(n):
-                        o = struct.unpack(">H", b[h + 12 + 2 * i:h + 14 + 2 * i])[0]; nxt.append(struct.unpack(">I", b[o:o + 4])[0])
-                    nxt.append(struct.unpack(">I", b[h + 8:h + 12])[0])
+                for q in level: nxt += kids(q, got[q])
                 level = nxt
     finally: os.close(fd)
-    return np.array(leaves, np.int64), PS, U   # 木の順
+    return np.array(level, np.int64), PS, U   # 木の順
 
 
 def scan(path, table, cols, chunk_mb=64, nio=1, nio_interior=16, log=None):
