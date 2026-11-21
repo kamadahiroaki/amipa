@@ -3651,6 +3651,8 @@ impl std::hash::Hasher for MulHasher {
     }
     #[inline]
     fn write_i64(&mut self, v: i64) { self.0 = ((v as u64) ^ self.0).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29); }
+    #[inline]
+    fn write_u64(&mut self, v: u64) { self.0 = (v ^ self.0).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29); }
 }
 type MulBuild = std::hash::BuildHasherDefault<MulHasher>;
 
@@ -3844,6 +3846,116 @@ fn cascade_edges<'py>(
     Ok((per_layer.iter().sum(), per_layer))
 }
 
+
+// ==========================================================================
+// 11-21 seqio x9: graph.typed（path<TAB>kind<TAB>atom）の読み込みと木の基本の配列を Rust で。
+//   relayer_common.build_typed（Python）と同じ規則・同じ番号付け: 経路の各成分を (親の番号*64 + 成分) の鍵で引き、
+//   初めて見た鍵に番号を振る。前の行と共通の先頭の成分は前の行の番号をそのまま使う（同じ鍵なので結果は同じ）。
+//   全ゲノム（1.16 億行）で Python 485 s・辞書で RSS 十数 GB → 数十秒。
+// ==========================================================================
+#[pyfunction]
+fn parse_typed<'py>(py: Python<'py>, path: String) -> PyResult<(
+    Bound<'py, numpy::PyArray1<i32>>,  // parent（根は -1）
+    Bound<'py, numpy::PyArray1<u8>>,   // kind（0=L,1=G,2=S）
+    Bound<'py, numpy::PyArray1<i64>>,  // atom（葉の GFA id、内部は -1）
+    Bound<'py, numpy::PyArray1<i32>>,  // size（配下の葉の数）
+    Bound<'py, numpy::PyArray1<i32>>,  // depth（根 0）
+    i64,                               // 最大の子の数
+)> {
+    use numpy::IntoPyArray;
+    use std::io::BufRead;
+    let ioe = |e: std::io::Error| PyRuntimeError::new_err(format!("parse_typed {path}: {e}"));
+    let f = std::fs::File::open(&path).map_err(ioe)?;
+    let mut rdr = std::io::BufReader::with_capacity(1 << 24, f);
+    let mut parent: Vec<i32> = vec![-1];
+    let mut kind: Vec<u8> = vec![0];
+    let mut atom: Vec<i64> = vec![-1];
+    let mut id_of: std::collections::HashMap<u64, u32, MulBuild> = std::collections::HashMap::default();
+    let mut prev_c: Vec<u64> = Vec::new();
+    let mut prev_id: Vec<u32> = Vec::new();
+    let mut comps: Vec<u64> = Vec::new();
+    let mut line: Vec<u8> = Vec::new();
+    let bad = |m: &str| PyRuntimeError::new_err(format!("parse_typed {path}: {m}"));
+    loop {
+        line.clear();
+        let k = rdr.read_until(b'\n', &mut line).map_err(ioe)?;
+        if k == 0 { break; }
+        if line.last() == Some(&b'\n') { line.pop(); }
+        let mut it = line.split(|&b| b == b'\t');
+        let p = it.next().unwrap_or(&[]);
+        let kd = it.next().ok_or_else(|| bad("kind の欄が無い"))?;
+        let av: i64 = match it.next() {
+            Some(a) if !a.is_empty() => std::str::from_utf8(a).ok().and_then(|s| s.parse().ok())
+                .ok_or_else(|| bad("atom が整数でない"))?,
+            _ => -1,
+        };
+        comps.clear();
+        if p != b"0" {
+            for c in p.split(|&b| b == b':') {
+                let v: u64 = std::str::from_utf8(c).ok().and_then(|s| s.parse().ok())
+                    .ok_or_else(|| bad("経路の成分が整数でない"))?;
+                comps.push(v);
+            }
+        }
+        // 前の行と共通の先頭
+        let mut kc = 0;
+        while kc < comps.len() && kc < prev_c.len() && comps[kc] == prev_c[kc] { kc += 1; }
+        prev_c.truncate(kc);
+        prev_id.truncate(kc);
+        let mut cur: u32 = if kc == 0 { 0 } else { prev_id[kc - 1] };
+        for i in kc..comps.len() {
+            let key = (cur as u64) * 64 + comps[i];
+            let nid = match id_of.get(&key) {
+                Some(&x) => x,
+                None => {
+                    let x = parent.len() as u32;
+                    parent.push(cur as i32);
+                    kind.push(0);
+                    atom.push(-1);
+                    id_of.insert(key, x);
+                    x
+                }
+            };
+            prev_c.push(comps[i]);
+            prev_id.push(nid);
+            cur = nid;
+        }
+        kind[cur as usize] = match kd {
+            b"L" => 0, b"G" => 1, b"S" => 2,
+            _ => return Err(bad("kind が L/G/S でない")),
+        };
+        if av >= 0 { atom[cur as usize] = av; }
+    }
+    drop(id_of);
+    let n = parent.len();
+    let mut deg = vec![0i32; n];
+    for v in 1..n { deg[parent[v] as usize] += 1; }
+    let maxfan = deg.iter().copied().max().unwrap_or(0) as i64;
+    let mut size = vec![0i32; n];
+    for v in 0..n { if deg[v] == 0 { size[v] = 1; } }
+    for v in (1..n).rev() { let p = parent[v] as usize; size[p] += size[v]; }
+    let mut depth = vec![0i32; n];
+    for v in 1..n { depth[v] = depth[parent[v] as usize] + 1; }
+    Ok((parent.into_pyarray_bound(py), kind.into_pyarray_bound(py), atom.into_pyarray_bound(py),
+        size.into_pyarray_bound(py), depth.into_pyarray_bound(py), maxfan))
+}
+
+/// frontier-parent: fp[v] = v の最も近い「出現する」祖先（birth>=0）。根は -1。親 < 子の番号付けが前提（emit の Python ループと同じ）
+#[pyfunction]
+fn frontier_parent<'py>(py: Python<'py>, parent: PyReadonlyArray1<'py, i32>, birth: PyReadonlyArray1<'py, i64>)
+    -> PyResult<Bound<'py, numpy::PyArray1<i64>>> {
+    use numpy::IntoPyArray;
+    let parent = parent.as_slice().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let birth = birth.as_slice().map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    let n = parent.len();
+    let mut fp = vec![-1i64; n];
+    for v in 1..n {
+        let p = parent[v] as usize;
+        fp[v] = if birth[p] >= 0 { p as i64 } else { fp[p] };
+    }
+    Ok(fp.into_pyarray_bound(py))
+}
+
 #[pymodule]
 fn emit_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sum_i64, m)?)?;
@@ -3867,6 +3979,8 @@ fn emit_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(emit_edge_contig_cov_disk, m)?)?;
     m.add_function(wrap_pyfunction!(cascade_nodes, m)?)?;
     m.add_function(wrap_pyfunction!(write_run, m)?)?;
+    m.add_function(wrap_pyfunction!(parse_typed, m)?)?;
+    m.add_function(wrap_pyfunction!(frontier_parent, m)?)?;
     m.add_function(wrap_pyfunction!(cascade_edges, m)?)?;
     Ok(())
 }

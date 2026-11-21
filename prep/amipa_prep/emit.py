@@ -3831,20 +3831,33 @@ def main():
 
     _lap("bp")
     # ---- 2. typed 木を復元(単一情報源の build_typed) ----
-    parent, kind, atom = build_typed(args.typed)
-    n = len(parent)
-    deg, off, kids = csr_children(parent)
-    size = subtree_size(parent, deg)
-    nG = sum(1 for k in kind if k == 1); nS = sum(1 for k in kind if k == 2)
-    nL = sum(1 for k in kind if k == 0)
-    log(f"tree: nodes={n:,} N(root)={size[0]:,} (G={nG:,} S={nS:,} L={nL:,}) max_fanout={max(deg)}")
+    # 11-21 seqio x9: emit_core.parse_typed（build_typed と同じ規則・番号付け。全ゲノムで Python 485 s → 数十秒）。
+    # 古い emit_core か AMIPA_EMIT_PY_TYPED=1 なら以前の Python
+    _depth_pre = None
+    try:
+        import emit_core as _ect
+    except ImportError:
+        _ect = None
+    if _ect is not None and hasattr(_ect, "parse_typed") and not os.environ.get("AMIPA_EMIT_PY_TYPED"):
+        parent_np, kind_np, atom_np, size_np, _depth_pre, _maxfan = _ect.parse_typed(args.typed)
+        parent = parent_np; size = size_np
+        n = len(parent_np)
+    else:
+        parent, kind, atom = build_typed(args.typed)
+        n = len(parent)
+        deg, off, kids = csr_children(parent)
+        size = subtree_size(parent, deg)
+        _maxfan = max(deg)
+        # numpy ビュー(array モジュール → zero-copy)
+        parent_np = np.frombuffer(parent, np.int32)
+        size_np = np.frombuffer(size, np.int32)
+        atom_np = np.frombuffer(atom, np.int64)
+        kind_np = np.frombuffer(bytes(kind), np.uint8)
+    nG = int(np.count_nonzero(kind_np == 1)); nS = int(np.count_nonzero(kind_np == 2))
+    nL = int(np.count_nonzero(kind_np == 0))
+    log(f"tree: nodes={n:,} N(root)={int(size_np[0]):,} (G={nG:,} S={nS:,} L={nL:,}) max_fanout={_maxfan}")
 
     _lap("typed")
-    # numpy ビュー(array モジュール → zero-copy)
-    parent_np = np.frombuffer(parent, np.int32)
-    size_np = np.frombuffer(size, np.int32)
-    atom_np = np.frombuffer(atom, np.int64)
-    kind_np = np.frombuffer(bytes(kind), np.uint8)
 
     # ---- 4. 幾何: 葉座標を全ノードへボトムアップ集計(depth 準 level scatter) ----
     # (層化 §3 はこの後。budget の span-aware 重みに各ノードの bbox スパンを使うため先に幾何を出す)
@@ -3862,10 +3875,13 @@ def main():
         log(f"WARN: {n_missing:,} tree leaves have no npz coord (seeded empty)")
 
     # 4b. depth(root=0)。array モジュールで高速に。
-    depth_a = array('i', [0]) * n
-    for v in range(1, n):
-        depth_a[v] = depth_a[parent[v]] + 1
-    depth = np.frombuffer(depth_a, np.int32)
+    if _depth_pre is not None:
+        depth = _depth_pre
+    else:
+        depth_a = array('i', [0]) * n
+        for v in range(1, n):
+            depth_a[v] = depth_a[parent[v]] + 1
+        depth = np.frombuffer(depth_a, np.int32)
     maxdepth = int(depth.max())
 
     # 4c. 葉シード情報(両経路が使う)。sn/sr/lx/ly は leaf override・ref_pos でも参照。
@@ -3982,11 +3998,14 @@ def main():
 
     # ---- 5. frontier-parent(層間の代表継承)。エッジの層別代表引きに使用 ----
     #   fp[v] = v の最近傍の「出現するノード」(birth>=0)。出現しない中間ノードは飛ばす。
-    fp_a = array('l', [-1]) * n
-    for v in range(1, n):
-        p = parent[v]
-        fp_a[v] = p if birth_a[p] >= 0 else fp_a[p]
-    fp = np.frombuffer(fp_a, np.int64)
+    if _ect is not None and hasattr(_ect, "frontier_parent"):
+        fp = _ect.frontier_parent(np.ascontiguousarray(parent_np, dtype=np.int32), np.ascontiguousarray(birth, dtype=np.int64))
+    else:
+        fp_a = array('l', [-1]) * n
+        for v in range(1, n):
+            p = parent[v]
+            fp_a[v] = p if birth_a[p] >= 0 else fp_a[p]
+        fp = np.frombuffer(fp_a, np.int64)
 
     _lap("layers")
     # ---- 6. DB 準備(--build-tmp 指定時はローカル一時領域でビルドし最後に out-db へ 1 回コピー) ----
