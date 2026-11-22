@@ -150,17 +150,56 @@ export function nodeContigs(d: Database, rowid: number): number[] {
 /** ノードを通る hap（昇順）。hapcov1 のみ */
 export function nodeHapsFromHs(d: Database, hs: Buffer | null | undefined): number[] { return decodeHs(hs, covNHap(d)) }
 
+// ── 部分選択の hap の contig を、要求ごとにまとめて引く ────────────────────────
+// 行ごとに区間表と nctg_x を点引きすると、画面の行数 × 2 回の問い合わせになる（v2 chr20 でコンティグ選択が以前の 1.5〜3 倍遅かった）。
+// 部分選択の hap ごとに、対象の rowid の範囲に掛かる区間を 1 回で取り（hap あたり数十行）、nctg_x は rowid の IN で塊ごとに 1 回
+class ContigResolver {
+  private iv = new Map<number, { lo: Float64Array; c: Int32Array }>()
+  private ex = new Map<number, number[]>()
+  constructor(private d: Database, haps: Iterable<number>, rowids: number[]) {
+    if (!rowids.length) return
+    let mn = Infinity, mx = -Infinity
+    for (const r of rowids) { if (r < mn) mn = r; if (r > mx) mx = r }
+    const st = d.prepare(`SELECT lo, contig FROM nc.nctg WHERE hap = ?1
+      AND lo >= COALESCE((SELECT MAX(lo) FROM nc.nctg WHERE hap = ?1 AND lo <= ?2), ?2) AND lo <= ?3 ORDER BY lo`)
+    for (const h of haps) {
+      const rows = st.all(h, mn, mx) as { lo: number; contig: number }[]
+      this.iv.set(h, { lo: Float64Array.from(rows.map(r => r.lo)), c: Int32Array.from(rows.map(r => r.contig)) })
+    }
+    const u = [...new Set(rowids)]; const CH = 900
+    for (let i = 0; i < u.length; i += CH) {
+      const chunk = u.slice(i, i + CH)
+      for (const r of d.prepare(`SELECT node_rowid AS k, contig FROM nc.nctg_x WHERE node_rowid IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as { k: number; contig: number }[]) {
+        let a = this.ex.get(r.k); if (!a) { a = []; this.ex.set(r.k, a) } a.push(r.contig)
+      }
+    }
+  }
+  /** ノードで hap が通る contig（hap がノードを通ると分かっているとき） */
+  at(rowid: number, hap: number): number[] {
+    const out: number[] = []
+    const t = this.iv.get(hap)
+    if (t && t.lo.length) {
+      let a = 0, b = t.lo.length                    // lo ≤ rowid の最後
+      while (a < b) { const m = (a + b) >> 1; if (t.lo[m] <= rowid) a = m + 1; else b = m }
+      if (a > 0) out.push(t.c[a - 1])
+    }
+    const ex = this.ex.get(rowid)
+    if (ex) { const c2h = covContigToHap(this.d); for (const c of ex) if (c < c2h.length && c2h[c] === hap) out.push(c) }
+    return out
+  }
+}
+
 // ── 厳密判定（選択と交差するか）──────────────────────────────────────────────
-function hapsHit(d: Database, rowidForContig: number | null, haps: number[], plan: CovPlan, endB?: number | null): boolean {
+function hapsHit(cr: ContigResolver | null, rowidForContig: number | null, haps: number[], plan: CovPlan, endB?: number | null): boolean {
   for (const h of haps) if (plan.full.has(h)) return true
-  if (plan.partial.size === 0 || rowidForContig == null) return false
+  if (plan.partial.size === 0 || rowidForContig == null || !cr) return false
   for (const h of haps) {
     const sel = plan.partial.get(h); if (!sel) continue
-    const ca = contigsOfHapAt(d, rowidForContig, h)
+    const ca = cr.at(rowidForContig, h)
     if (endB == null) { if (ca.some(c => sel.has(c))) return true; continue }
     // 辺: 両端で同じ contig が通る（以前の辺の contig 列と同じ意味の近似。同じ hap が 2 本で両端を跨ぐ稀な場合だけ違う）
-    const cb = new Set(contigsOfHapAt(d, endB, h))
-    if (ca.some(c => sel.has(c) && cb.has(c))) return true
+    const cb = cr.at(endB, h)
+    if (ca.some(c => sel.has(c) && cb.includes(c))) return true
   }
   return false
 }
@@ -170,11 +209,16 @@ export function hapcovFilterNodes(d: Database, rowids: number[], ranges: [number
   const keep = new Set<number>(); if (!rowids.length) return keep
   const plan = covPlan(d, ranges); const H = covNHap(d)
   const CH = 900
+  const all: { k: number; haps: number[] }[] = []
   for (let i = 0; i < rowids.length; i += CH) {
     const chunk = rowids.slice(i, i + CH)
     const rows = d.prepare(`SELECT node_rowid AS k, hs FROM nc.ncov WHERE node_rowid IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as { k: number; hs: Buffer }[]
-    for (const r of rows) if (hapsHit(d, r.k, decodeHs(r.hs, H), plan)) keep.add(r.k)
+    for (const r of rows) all.push({ k: r.k, haps: decodeHs(r.hs, H) })
   }
+  // 部分選択の hap が通る行だけ contig を引く（まとめて）
+  const need = plan.partial.size ? all.filter(r => !r.haps.some(h => plan.full.has(h)) && r.haps.some(h => plan.partial.has(h))).map(r => r.k) : []
+  const cr = need.length ? new ContigResolver(d, plan.partial.keys(), need) : null
+  for (const r of all) if (hapsHit(cr, r.k, r.haps, plan)) keep.add(r.k)
   return keep
 }
 
@@ -230,10 +274,19 @@ export function hapcovFilterEdges(d: Database, eids: number[], ranges: [number, 
   const en = ends ?? edgeEnds(d, eids)
   const plan = covPlan(d, ranges)
   const sets = edgeHapSets(d, eids, en)
+  let cr: ContigResolver | null = null
+  if (plan.partial.size) {
+    const need: number[] = []
+    for (const id of eids) {
+      const s = sets.get(id); const e = en.get(id)
+      if (s && e && !s.some(h => plan.full.has(h)) && s.some(h => plan.partial.has(h))) need.push(e[0], e[1])
+    }
+    if (need.length) cr = new ContigResolver(d, plan.partial.keys(), need)
+  }
   for (const id of eids) {
     const s = sets.get(id); if (!s || !s.length) continue
     const e = en.get(id)
-    if (hapsHit(d, e ? e[0] : null, s, plan, e ? e[1] : null)) keep.add(id)
+    if (hapsHit(cr, e ? e[0] : null, s, plan, e ? e[1] : null)) keep.add(id)
   }
   return keep
 }
