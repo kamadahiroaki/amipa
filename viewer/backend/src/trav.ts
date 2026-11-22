@@ -297,6 +297,7 @@ export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: 
   const rows = t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ? ORDER BY hid, pid, i0').all(x1, x0) as TravRow[]
   const mo = opts.minOverlap ?? 0; const ma = effFloor(opts.minAnchors ?? 0, x0, x1)   // 錨が少ない断片（硬い領域のかけら）は既定で出さない。ヒト v2 は 50 錨未満が 8,964 本で、x≈1.52M の 1 か所に 5,298 本集中
   const out = rows.filter(r => r.nanch >= ma && (mo <= 0 || Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1 >= mo))
+  const colsScan = colsScanOf(rows.filter(r => r.nanch >= ma), x0, x1)   // travCols と同じ通過（床だけで絞る）で
   lap('rows'); try { markRepeats(t, out) } catch (e) { console.warn('[trav/range] markRepeats', e) }
   lap('markRepeats'); const copies = t.db.prepare('SELECT id, pid, hid, x0, x1, ia0, ia1, ib0, ib1, bpa, bpb FROM copies WHERE x0 <= ? AND x1 >= ? ORDER BY hid, pid').all(x1, x0) as CopyRow[]
   const perHap: Record<number, number> = {}
@@ -310,7 +311,7 @@ export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: 
   // 行に出ない 2 回目（紫）は求められたときだけ（11-11: 冗長コンティグのトークンを全部読むので、ヒトの初回で 23 秒かかっていた）
   if (opts.dups) try { const rs = redundSpans(t); lap('redund'); dups = [...rs.filter(d => d.x1 >= x0 && d.x0 <= x1), ...pieceOverlaps(out.filter(r => r.nanch >= 50 && !(r as any).fill))] } catch (e) { console.warn('[trav/range] dups', e) }
   lap('overlaps'); const tot = tm.reduce((a, b) => a + b[1], 0); if (tot > 2000) console.log(`[trav/range] ${x0}-${x1} rows ${out.length} ${tot}ms ` + tm.map(([k, v]) => `${k}=${v}`).join(' '))
-  return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps: repsOut, perHap, dups }
+  return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps: repsOut, perHap, dups, colsScan }
 }
 // 11-12: 索引 <db>.travx から。反復の判定・trim・コンティグの情報は前計算の列（trav_xindex.py）。窓に依らない（以前は表示範囲に入った行だけで判定していた）
 function txRows(t: Trav, x0: number, x1: number, hid?: number): TravRow[] {
@@ -325,14 +326,15 @@ function txRows(t: Trav, x0: number, x1: number, hid?: number): TravRow[] {
 }
 function travRangeX(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; dups?: boolean }): any {
   const mo = opts.minOverlap ?? 0; const ma = effFloor(opts.minAnchors ?? 0, x0, x1)
-  const out = txRows(t, x0, x1).filter(r => r.nanch >= ma && (mo <= 0 || Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1 >= mo))
+  const floored = txRows(t, x0, x1).filter(r => r.nanch >= ma); const colsScan = colsScanOf(floored, x0, x1)   // travCols と同じ通過（床だけで絞る）で
+  const out = floored.filter(r => mo <= 0 || Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1 >= mo)
     .sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
   const copies = (binQuery<CopyRow>(t.tx!, t.tx!.q.copies, x0, x1)).sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.id - b.id)
   const perHap: Record<number, number> = {}; for (const r of out) perHap[r.hid] = (perHap[r.hid] || 0) + 1
   const reps = binQuery<any>(t.tx!, t.tx!.q.reps, x0, x1).filter(r => r.tnanch >= ma).map(r => ({ id: r.id, pid: r.pid, hid: r.hid, i0: r.i0, i1: r.i1, bp: r.bp, x0: r.x0, x1: r.x1 }))
   let dups: Dup[] = []
   if (opts.dups) try { dups = [...redundSpans(t).filter(d => d.x1 >= x0 && d.x0 <= x1), ...pieceOverlaps(out.filter(r => r.nanch >= 50 && !(r as any).fill))] } catch (e) { console.warn('[trav/range] dups', e) }
-  return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps, perHap, dups }
+  return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps, perHap, dups, colsScan }
 }
 
 // 通過にコンティグの情報を付ける（11-10。構造変異を見るのにコンティグの切れ目と向きが要る）:
@@ -467,6 +469,14 @@ export function nodeNamesForRange(t: Trav, x0: number, x1: number, max = 5000): 
 //   （同じトークン列＝同じ番号。0 ＝最多、255 ＝その列に掛からない）、ins = 錨でないノードの bp（挿入の長さ）
 // を返す。トークンは distill の p_tok を通過の範囲だけ読む。走査が COLS_SCAN_MAX トークンを超える範囲は tooBig で断る（画面はブロックの段のまま）。
 const COLS_SCAN_MAX = Number(process.env.AMIPA_TRAV_COLS_MAX) || 30_000_000
+// 錨の列の走査量の見積もり: 通過のうち窓に掛かる割合（x が錨の番号に比例するとして）× トークン数 ＋ 余白。ヒトは 1 通過が 100 万トークンなので全長で数えると小さな窓でも断ってしまう。
+// travCols・travNodeSet が断る判定と、travRange が画面に返す colsScan（Anchors の段を押せるか）は必ずこの 1 つを使う（判定がずれると「押せるのに開けない」が起きる）
+function colsScanTok(rows: { x0: number; x1: number; i0: number; i1: number }[], x0: number, x1: number): number {
+  let ntok = 0; for (const r of rows) { const span = Math.max(1, r.x1 - r.x0 + 1); const ov = Math.max(0, Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1); ntok += Math.ceil((r.i1 - r.i0 + 1) * Math.min(1, ov / span) * 1.2) + 1000 }
+  return ntok
+}
+/** 画面向け: この範囲で錨の列を開けるか（ntok > max なら断られる）。rows は travCols と同じ床（effFloor）で絞った通過 */
+function colsScanOf(rows: { x0: number; x1: number; i0: number; i1: number }[], x0: number, x1: number) { return { ntok: colsScanTok(rows, x0, x1), max: COLS_SCAN_MAX, nrows: rows.length } }
 function b64(buf: ArrayBufferView): string { return Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString('base64') }
 function ensureCols(t: Trav): boolean {
   if (t.xOfDense && t.kindOfDense && t.bpOfDense && t.dist) return true
@@ -606,8 +616,7 @@ export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAncho
   ncol = Math.max(1, Math.min(W, Math.floor(ncol) || 1))
   const src0 = windowSource(t, x0, x1, minAnchors); if ('error' in src0) return { error: src0.error }
   const src = src0; const rows = src.rows
-  // 読む量の見積もり: 通過のうち窓に掛かる割合（x が錨の番号に比例するとして）× トークン数 ＋ 余白。ヒトは 1 通過が 100 万トークンなので全長で数えると小さな窓でも断ってしまう
-  let ntok = 0; for (const r of rows) { const span = Math.max(1, r.x1 - r.x0 + 1); const ov = Math.max(0, Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1); ntok += Math.ceil((r.i1 - r.i0 + 1) * Math.min(1, ov / span) * 1.2) + 1000 }
+  const ntok = colsScanTok(rows, x0, x1)
   if (ntok > COLS_SCAN_MAX) return { tooBig: true, ntok, max: COLS_SCAN_MAX, x0, x1 }
   const colOf = (x: number) => Math.min(ncol - 1, Math.floor((x - x0) * ncol / W))
   const nanch = new Uint16Array(ncol); for (let c = 0; c < ncol; c++) { const a = Math.ceil(c * W / ncol), b = Math.ceil((c + 1) * W / ncol); nanch[c] = Math.min(65535, Math.max(0, b - a)) }
@@ -850,7 +859,7 @@ export function travNodeSet(t: Trav, x0: number, x1: number, minAnchors = 50, ma
   x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1)); if (x1 < x0) return { error: 'empty', names: [] }
   const src = windowSource(t, x0, x1, minAnchors); if ('error' in src) return { error: src.error, names: [] }
   const rows = src.rows; const idf = idOf(t)
-  let ntok = 0; for (const r of rows) { const span = Math.max(1, r.x1 - r.x0 + 1); const ov = Math.max(0, Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1); ntok += Math.ceil((r.i1 - r.i0 + 1) * Math.min(1, ov / span) * 1.2) + 1000 }
+  const ntok = colsScanTok(rows, x0, x1)
   if (ntok > COLS_SCAN_MAX) return { tooBig: true, ntok, max: COLS_SCAN_MAX, names: [] }
   const seen = new Set<number>(); const names: string[] = []; const xs: number[] = []; let truncated = false; const T0 = Date.now()
   for (const r of rows) {
