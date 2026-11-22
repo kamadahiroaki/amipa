@@ -1047,8 +1047,8 @@ export default function App() {
   const pendingContigRef = useRef<string | null>(null)
   const onTravSelectContig = useCallback((path: string) => {
     const g = ribbonLevel === 'contig' ? pathGroups.find(x => x.key === path) : undefined
-    // 選ぶだけ（外さない）。11-10: 同じコンティグの片を 2 回クリックすると外れて「出ない」ように見えた。外すのはパスの一覧から
-    if (g) { if (ribbonSel.has(g.key)) showHint(`${path} は選択済み（外すときはパスの一覧から）`); else toggleRibbonGroup(g); setRibbonHidden(false); return }
+    // 11-22: もう一度クリックで外す（トグル）。Linear 側は選択中のコンティグの片に色の枠を付け、ツールチップも「グラフから外す」に変わるので、外れたことが分かる
+    if (g) { const on = !ribbonSel.has(g.key); toggleRibbonGroup(g); if (on) setRibbonHidden(false); showHint(on ? `${path} をグラフに表示` : `${path} をグラフから外した`); return }
     pendingContigRef.current = path
     if (ribbonLevel !== 'contig') { setRibbonLevel('contig'); showHint(`パスの単位をコンティグにして ${path} のリボンを描く`) }
   }, [ribbonLevel, pathGroups, toggleRibbonGroup, showHint, ribbonSel])
@@ -1967,21 +1967,34 @@ export default function App() {
                       </div>
                     ) })()}
                   <div style={{ overflowY: 'auto', flex: 1, padding: '0 4px 8px', borderTop: '1px solid var(--ui-border)' }}>
-                    {sortedPathGroups
-                      .filter(g => !ribbonSearch || g.key.toLowerCase().includes(ribbonSearch.toLowerCase()))
-                      .slice(0, 300).map(g => {
+                    {(() => {
+                      // 11-22: 行を詰める（28 → 20 px）。選んだパスは一覧の上に固定（sticky。スクロールしても見える）、外せば元の並びに戻る。
+                      //   選んだものは絞り込み（検索）と 300 件の上限に関係なく出す
+                      const q = ribbonSearch.toLowerCase()
+                      const selG = sortedPathGroups.filter(g => ribbonSel.has(g.key))
+                      const rest = sortedPathGroups.filter(g => !ribbonSel.has(g.key) && (!q || g.key.toLowerCase().includes(q))).slice(0, 300)
+                      const row = (g: PathGroup) => {
                         const sel = ribbonSel.get(g.key)
                         return (
                           <button key={g.key} onClick={() => toggleRibbonGroup(g)} className="ui-menu-item" aria-pressed={!!sel}
-                            style={{ minHeight: 28, padding: '4px 8px', marginTop: 2, background: sel ? 'var(--ui-accent-weak)' : undefined }}>
-                            <span style={{ width: 12, height: 12, borderRadius: 3, flex: '0 0 auto',
+                            style={{ minHeight: 20, padding: '1px 8px', gap: 6, background: sel ? 'var(--ui-accent-weak)' : undefined }}>
+                            <span style={{ width: 11, height: 11, borderRadius: 3, flex: '0 0 auto',
                               border: sel ? 'none' : '1px solid var(--ui-border-strong)',
                               background: sel ? '#' + sel.color.toString(16).padStart(6, '0') : 'transparent' }} />
                             <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.key}</span>
                             {ribbonLevel !== 'contig' && <span style={{ color: 'var(--ui-muted)', fontSize: 'var(--ui-fs-xs)' }} title="コンティグの数">{g.n_contigs}</span>}
                           </button>
                         )
-                      })}
+                      }
+                      return (<>
+                        {selG.length > 0 && (
+                          <div data-testid="paths-pinned" style={{ position: 'sticky', top: 0, zIndex: 1, background: 'var(--ui-panel, #fff)', borderBottom: '1px solid var(--ui-border)', maxHeight: 220, overflowY: 'auto', paddingTop: 2 }}>
+                            {selG.map(row)}
+                          </div>
+                        )}
+                        {rest.map(row)}
+                      </>)
+                    })()}
                   </div>
                 </>
               )}

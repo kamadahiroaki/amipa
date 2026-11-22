@@ -7,14 +7,14 @@ Compare order, orientation, deletions and duplications, one row per haplotype.
 ## Four levels
 
 Blocks › Anchors › Nodes › Bases. Narrow the range to go finer.
-Levels that cannot be opened at the current range are greyed out and cannot be clicked. Hover to see how far to narrow the range.
+Levels that cannot be opened at the current range are greyed out and cannot be clicked. Narrowing the range below about 25 kb (600 nodes) opens the Nodes level automatically. Hover to see how far to narrow the range.
 
 ## Colours and marks
 
 A one-line key above the rows explains the colours and marks of the current level.
 
 - Blocks: the colour is the block (same colour = same place across haplotypes). A purple frame with a left-pointing arrow marks a piece that runs against the main orientation of its contig (an inversion). Only reversed pieces carry an arrow. White gaps are deletions; black dashed frames are translocations
-- Anchors: the pale block colour means the same sequence as the majority. In narrow ranges, orange, blue, green, purple and so on are minority alleles (same colour = same sequence). In wide ranges, grey is sequence found only in that haplotype, and orange to red shows how many haplotypes share a minority allele. White means no anchors (a deletion); a black top edge is an insertion
+- Anchors: an allele is the sequence of nodes a haplotype passes within a column. The allele carried by most haplotypes is the majority allele (pale block colour); all others are minority alleles, including those found in one haplotype only. In narrow ranges minority alleles are orange, blue, green, purple and so on (same colour = same sequence). In wide ranges, an allele found only in that haplotype is grey, and a shared one is orange to red (redder = shared by more haplotypes). White means no anchors (a deletion). A black top edge is an insertion: non-anchor sequence longer than in the majority allele, independent of which allele it is
 - Hovering shows, on the first line, what happens in that haplotype at that position (inversion, deletion, insertion, minority allele, or a SNP at the Bases level)
 
 ## Row order and the tree
