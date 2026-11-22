@@ -18,6 +18,14 @@ A one-line key above the rows explains the colours and marks of the current leve
 - Arrows on graph ribbons depend on the unit. A contig ribbon shows the direction of the contig along its whole route, forward or reverse. Sample and haplotype ribbons show arrows only where they run against the reference (inversions). Clicking a piece in Linear shows that contig's ribbon; clicking again removes it. Where several ribbons pass the same node, they are drawn side by side, whatever the unit; elsewhere they are not shifted
 - Hovering shows, on the first line, what happens in that haplotype at that position (inversion, deletion, insertion, minority allele, or a SNP at the Bases level)
 
+## Contig route
+
+Clicking a piece in Linear shows that contig's ribbon on the graph and its route in a side panel. Clicking again closes both.
+
+- Plot: contig position across, reference position down. Blue is forward, red is reverse. Yellow bands mark reference intervals passed twice
+- Intervals passed twice: the two pieces that pass the interval, drawn as arrows on the reference axis
+- Table: intervals merged across reference jumps under 50 kb. "Go" moves Linear and the graph there; "Diff" lists SNPs, insertions and deletions against the reference (ranges up to 50 kb)
+
 ## Row order and the tree
 
 The tree on the left is built from differences in the visible range. Click a branch to select its haplotypes.
