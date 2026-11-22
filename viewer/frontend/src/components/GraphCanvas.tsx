@@ -947,7 +947,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         const ribItems = (ribbonsRef.current || [])
           .filter(r => (r.nodes && r.nodes.length) || (r.edges && r.edges.length))
           .map(r => ({ color: hex(r.color), stroke: hex(darken(r.color)), label: (r.label ?? 'ribbon').slice(0, 22) }))
-        if (ribItems.length) legendSecs.push({ caption: 'path ribbons', items: ribItems })
+        if (ribItems.length) legendSecs.push({ caption: ribbonsRef.current?.some(r => r.route) ? 'path ribbons (arrows: direction of the contig)' : 'path ribbons (arrows: inversions only)', items: ribItems })
       }
 
       // 幾何(ノード5点グリフ・エッジ細線＋太さクアッド・図版座標・物理mm)＋レイヤ付き SVG 直列化は

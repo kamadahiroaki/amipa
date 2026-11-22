@@ -15,6 +15,7 @@ A one-line key above the rows explains the colours and marks of the current leve
 
 - Blocks: the colour is the block (same colour = same place across haplotypes). A purple frame with a left-pointing arrow marks a piece that runs against the main orientation of its contig (an inversion). Only reversed pieces carry an arrow. White gaps are deletions; black dashed frames are translocations
 - Anchors: an allele is the sequence of nodes a haplotype passes within a column. The allele carried by most haplotypes is the majority allele (pale block colour); all others are minority alleles, including those found in one haplotype only. In narrow ranges minority alleles are orange, blue, green, purple and so on (same colour = same sequence). In wide ranges, an allele found only in that haplotype is grey, and a shared one is orange to red (redder = shared by more haplotypes). White means no anchors (a deletion). A black top edge is an insertion: non-anchor sequence longer than in the majority allele, independent of which allele it is
+- Arrows on graph ribbons depend on the unit. A contig ribbon shows the direction of the contig along its whole route, forward or reverse. Sample and haplotype ribbons show arrows only where they run against the reference (inversions). Clicking a piece in Linear shows that contig's ribbon; clicking again removes it
 - Hovering shows, on the first line, what happens in that haplotype at that position (inversion, deletion, insertion, minority allele, or a SNP at the Bases level)
 
 ## Row order and the tree

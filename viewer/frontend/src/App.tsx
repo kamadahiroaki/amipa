@@ -1966,6 +1966,13 @@ export default function App() {
                         )}
                       </div>
                     ) })()}
+                  {/* 11-22: リボンの矢印の意味（単位で規則が違う）。コンティグ＝道筋（drawRoute）の全体に進む向き、サンプル・ハプロタイプ＝逆位の区間だけ参照と逆の向き */}
+                  {ribbonSel.size > 0 && (
+                    <div data-testid="ribbon-arrow-note" style={{ padding: '0 12px 6px', fontSize: 'var(--ui-fs-xs)', color: 'var(--ui-muted)' }}
+                      title={ribbonLevel === 'contig' ? 'コンティグのリボンは、コンティグが通る順の道筋に、進む向きの矢印を順向き・逆向きとも付ける' : 'サンプル・ハプロタイプのリボンは、参照と逆向きに通る区間（逆位）だけに、暗い縁と進む向きの矢印を付ける'}>
+                      {ribbonLevel === 'contig' ? '矢印＝コンティグの進む向き（全体に付く）' : '矢印＝逆位の区間だけ（参照と逆向き）'}
+                    </div>
+                  )}
                   <div style={{ overflowY: 'auto', flex: 1, padding: '0 4px 8px', borderTop: '1px solid var(--ui-border)' }}>
                     {(() => {
                       // 11-22: 行を詰める（28 → 20 px）。選んだパスは一覧の上に固定（sticky。スクロールしても見える）、外せば元の並びに戻る。
