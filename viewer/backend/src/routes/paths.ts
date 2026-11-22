@@ -6,7 +6,7 @@ import { contigToHap, buildSelection, maskWhere, type Selection } from '../hapid
 import { spatialSource } from '../spatial'
 import { tiledInfo, tiledProblem, morton, zranges, rangesParams, buildTiledEdgesSql } from '../tiled'
 import { covFmt, rangeMaxFn, rangeSumFn, listAll } from '../covBlob'
-import { covKind, hasEdgeCov, covContigToHap, covNHap, decodeHs, qOfHap, edgeHapSets, nodeContigs } from '../covStore'
+import { covKind, hasEdgeCov, covNHap, decodeHs, hapcovRibbonBest, hapcovFilterEdges, nodeContigs } from '../covStore'
 
 import { sendBg } from '../bgClient'
 import { openAnc, ancOf, ancCode, ancSlice } from '../anc'
@@ -380,8 +380,7 @@ export function ribbonHandler(req: { query: any }, res: any): void {
       } else if (covKind(d) === 'hapcov1') {
         // 11-22 hapcov1: hap 集合＋hap ごとの q（最頻値＋例外）。選択の contig レンジを hap のレンジに直して最大の q を見る
         //   （hap の一部の contig だけを選んだ θ>0 は hap の q で近似。以前は contig の q）
-        const c2h = covContigToHap(d); const H = covNHap(d)
-        const hlo = c2h[Math.max(0, Math.min(lo, c2h.length - 1))], hhi = c2h[Math.max(0, Math.min(hi, c2h.length - 1))]
+        const H = covNHap(d)
         type HRow = { id: number; name: string; x: number; y: number; a: number; r: number; hs: Buffer; q: Buffer | null }
         const hrows = (hasBbox
           ? (() => { const sp = spOf(); return d.prepare(
@@ -395,11 +394,12 @@ export function ribbonHandler(req: { query: any }, res: any): void {
                     n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q
              FROM nodes n JOIN nc.ncov ncc ON ncc.node_rowid = n.rowid
              WHERE n.layer_index = ?`).all(L)) as HRow[]
-        for (const row of hrows) {
-          const haps = decodeHs(row.hs, H); let best = -1
-          for (const h of haps) { if (h < hlo) continue; if (h > hhi) break; const q = qOfHap(row.q, h); if (q > best) best = q }
-          if (best >= t) { covered.push({ id: row.id, name: row.name, x: row.x, y: row.y, a: row.a, r: row.r, frac: best / 255 }); hsOfId.set(row.id, haps) }
-        }
+        const dec = hrows.map(row => ({ id: row.id, haps: decodeHs(row.hs, H), q: row.q }))
+        const bestOf = hapcovRibbonBest(d, dec, lo, hi)
+        hrows.forEach((row, i) => {
+          const best = bestOf.get(row.id) ?? -1
+          if (best >= t) { covered.push({ id: row.id, name: row.name, x: row.x, y: row.y, a: row.a, r: row.r, frac: best / 255 }); hsOfId.set(row.id, dec[i].haps) }
+        })
       } else {
       const allRows = (hasBbox
         ? (() => { const sp = spOf(); return d.prepare(
@@ -459,8 +459,6 @@ export function ribbonHandler(req: { query: any }, res: any): void {
         }
       } else if (covKind(d) === 'hapcov1' && hasEdgeCov(d)) {
         // 11-22 hapcov1: 被覆ノードの名前を種に辺を引き、辺の hap 集合（ecov にあればそれ、無ければ両端の積）が選択の hap レンジに掛かるもの
-        const c2h = covContigToHap(d)
-        const hlo = c2h[Math.max(0, Math.min(lo, c2h.length - 1))], hhi = c2h[Math.max(0, Math.min(hi, c2h.length - 1))]
         const covNames = [...idByName.keys()]
         const CH = 800
         const erows: any[] = []
@@ -473,9 +471,9 @@ export function ribbonHandler(req: { query: any }, res: any): void {
         }
         const keepRows = erows.filter((e: any) => idByName.has(e.source) && idByName.has(e.target))
         const ends = new Map<number, [number, number]>(keepRows.map((e: any) => [e.eid as number, [idByName.get(e.source)!, idByName.get(e.target)!] as [number, number]]))
-        const sets = edgeHapSets(d, keepRows.map((e: any) => e.eid as number), ends, hsOfId)
+        const pass = hapcovFilterEdges(d, keepRows.map((e: any) => e.eid as number), [[lo, hi]], ends, hsOfId)
         edges = keepRows
-          .filter((e: any) => (sets.get(e.eid) ?? []).some(h => h >= hlo && h <= hhi))
+          .filter((e: any) => pass.has(e.eid))
           .map((e: any) => ({ su: idByName.get(e.source)!, tv: idByName.get(e.target)!,
                        sx: e.start_x, sy: e.start_y, ex: e.end_x, ey: e.end_y }))
       } else if (hasEdgeContigCov(d)) {

@@ -270,11 +270,11 @@ export function edgeHapSets(d: Database, eids: number[], ends: Map<number, [numb
 
 /** 辺の厳密判定（hapcov1）。ends が無ければ edges から引く */
 export function hapcovFilterEdges(d: Database, eids: number[], ranges: [number, number][],
-                                  ends?: Map<number, [number, number]>): Set<number> {
+                                  ends?: Map<number, [number, number]>, nodeHs?: Map<number, number[]>): Set<number> {
   const keep = new Set<number>(); if (!eids.length) return keep
   const en = ends ?? edgeEnds(d, eids)
   const plan = covPlan(d, ranges)
-  const sets = edgeHapSets(d, eids, en)
+  const sets = edgeHapSets(d, eids, en, nodeHs)
   let cr: ContigResolver | null = null
   if (plan.partial.size) {
     const need: number[] = []
@@ -290,4 +290,33 @@ export function hapcovFilterEdges(d: Database, eids: number[], ranges: [number, 
     if (hapsHit(cr, e ? e[0] : null, s, plan, e ? e[1] : null)) keep.add(id)
   }
   return keep
+}
+
+/** θ の帯（hapcov1）: 行ごとに、選択の contig レンジ [lo,hi] に掛かる hap の q の最大（-1 = 通らない）。
+ *  hap の contig を全部選んだ hap はそのまま、一部だけ選んだ hap はその contig がノードを通るときだけ数える（q は hap の値＝その hap の contig の q の最大） */
+export function hapcovRibbonBest(d: Database, rows: { id: number; haps: number[]; q: Buffer | null }[], lo: number, hi: number): Map<number, number> {
+  const plan = covPlan(d, [[lo, hi]]); const out = new Map<number, number>()
+  const pend: { r: typeof rows[number]; best: number }[] = []
+  for (const r of rows) {
+    let best = -1, part = false
+    for (const h of r.haps) {
+      if (plan.full.has(h)) { const q = qOfHap(r.q, h); if (q > best) best = q }
+      else if (plan.partial.has(h)) part = true
+    }
+    out.set(r.id, best)
+    if (part) pend.push({ r, best })
+  }
+  if (pend.length) {
+    const cr = new ContigResolver(d, plan.partial.keys(), pend.map(p => p.r.id))
+    for (const { r, best } of pend) {
+      let b = best
+      for (const h of r.haps) {
+        const sel = plan.partial.get(h); if (!sel) continue
+        const q = qOfHap(r.q, h); if (q <= b) continue
+        if (cr.at(r.id, h).some(c => sel.has(c))) b = q
+      }
+      out.set(r.id, b)
+    }
+  }
+  return out
 }
