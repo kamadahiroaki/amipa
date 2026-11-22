@@ -3652,7 +3652,7 @@ fn cascade_nodes<'py>(
             let n_hap = c2h.iter().copied().max().map(|x| x + 1).unwrap_or(0) as usize;
             let hd = hs_dir.clone().unwrap_or_else(|| tmp_dir.clone());
             let (pl, mhb, nivt, nx) = hapcov::insert_ncov(rows, side, c2h, n_hap, &present, &rid_base_v, &hd)?;
-            if prof { eprintln!("[emit_core] hapcov1 ncov: H={n_hap} max_hb={mhb} nctg={nivt} nctg_x={nx}"); }
+            if prof { eprintln!("[emit_core] hapcov1 ncov: H={n_hap} max_hb={mhb} nctg={nivt} x（2 本目以降の contig）={nx}"); }
             max_cn = mhb;
             pl
         }

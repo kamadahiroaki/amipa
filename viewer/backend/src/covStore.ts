@@ -3,10 +3,10 @@
 // 形は db_meta.cov_format で決まる（DB ごとに 1 回だけ判定）:
 //   'f0'      … 本体の node_contig_cov(node_rowid, blob=[u32 n][n×u32 contig][n×u8 q], hb)・edge_contig_cov（以前の形）
 //   'hapcov1' … サイドカー `<db>.ncov`（nc として ATTACH）・`<db>.ecov`（ec）。emit_core/src/hapcov.rs が書く:
-//       nc.ncov(node_rowid PK, hb, hs, q)   hs = hap 集合（先頭 1 B が形: 0 u16 配列／1 補集合／2 bitset／3 全 hap）
+//       nc.ncov(node_rowid PK, hb, hs, q, x) hs = hap 集合（先頭 1 B が形: 0 u16 配列／1 補集合／2 bitset／3 全 hap）
 //                                           q  = hap ごとの cov。NULL＝全部 255、それ以外は [最頻値 u8][(hap u16, q u8)…]
 //       nc.nctg(hap, lo, contig)            hap ごとに rowid の順で主 contig（その hap の最小の contig）が替わる所
-//       nc.nctg_x(node_rowid, contig)       同じ hap の 2 本目以降の contig
+//                                           x  = 同じ hap の 2 本目以降の contig（u32 LE の列、無ければ NULL。11-22 (b)）
 //       ec.ecov(edge_rowid PK, hs)          辺の hap 集合が両端ノードの hap 集合の積と違う辺だけ
 //   null      … 被覆が無い DB
 // 新しい形は行が細い（v2 で 1 行 2 KB → 平均 30 B）。読みの回数は以前と同じか少なく、増えるのは
@@ -112,34 +112,29 @@ export function covPlan(d: Database, ranges: [number, number][]): CovPlan {
 }
 
 // ── (node, hap) → contig ─────────────────────────────────────────────────────
-const stmtCache = new WeakMap<object, { prim: any; extra: any }>()
+const stmtCache = new WeakMap<object, { prim: any }>()
 function stmts(d: Database) {
   let s = stmtCache.get(d)
   if (!s) {
-    s = { prim: d.prepare('SELECT contig FROM nc.nctg WHERE hap = ? AND lo <= ? ORDER BY lo DESC LIMIT 1'),
-          extra: d.prepare('SELECT contig FROM nc.nctg_x WHERE node_rowid = ?') }
+    s = { prim: d.prepare('SELECT contig FROM nc.nctg WHERE hap = ? AND lo <= ? ORDER BY lo DESC LIMIT 1') }
     stmtCache.set(d, s)
   }
   return s
 }
-/** ノードで hap が通る contig（hap がノードを通ると分かっているときに使う） */
-export function contigsOfHapAt(d: Database, rowid: number, hap: number, extra?: number[]): number[] {
-  const s = stmts(d); const c2h = covContigToHap(d)
+/** ncov.x（u32 LE の列）を contig の列に */
+export function decodeX(x: Buffer | null | undefined): number[] {
   const out: number[] = []
-  const p = s.prim.get(hap, rowid) as { contig: number } | undefined
-  if (p) out.push(p.contig)
-  const ex = extra ?? (s.extra.all(rowid) as { contig: number }[]).map(r => r.contig)
-  for (const c of ex) if (c < c2h.length && c2h[c] === hap) out.push(c)
+  if (x) for (let o = 0; o + 3 < x.length; o += 4) out.push(x.readUInt32LE(o))
   return out
 }
 /** ノードを通る contig の全部（昇順）。/node_paths 用（1 ノード） */
 export function nodeContigs(d: Database, rowid: number): number[] {
   const k = covKind(d)
   if (k === 'hapcov1') {
-    const r = d.prepare('SELECT hs FROM nc.ncov WHERE node_rowid = ?').get(rowid) as { hs: Buffer } | undefined
+    const r = d.prepare('SELECT hs, x FROM nc.ncov WHERE node_rowid = ?').get(rowid) as { hs: Buffer; x: Buffer | null } | undefined
     if (!r) return []
     const H = covNHap(d); const haps = decodeHs(r.hs, H)
-    const ex = (stmts(d).extra.all(rowid) as { contig: number }[]).map(x => x.contig)
+    const ex = decodeX(r.x)
     const s = stmts(d); const out: number[] = []
     for (const h of haps) { const p = s.prim.get(h, rowid) as { contig: number } | undefined; if (p) out.push(p.contig) }
     out.push(...ex)
@@ -151,27 +146,43 @@ export function nodeContigs(d: Database, rowid: number): number[] {
 export function nodeHapsFromHs(d: Database, hs: Buffer | null | undefined): number[] { return decodeHs(hs, covNHap(d)) }
 
 // ── 部分選択の hap の contig を、要求ごとにまとめて引く ────────────────────────
-// 行ごとに区間表と nctg_x を点引きすると、画面の行数 × 2 回の問い合わせになる（v2 chr20 でコンティグ選択が以前の 1.5〜3 倍遅かった）。
-// 部分選択の hap ごとに、対象の rowid の範囲に掛かる区間を 1 回で取り（hap あたり数十行）、nctg_x は rowid の IN で塊ごとに 1 回
+// 行ごとに区間表を点引きすると、画面の行数ぶんの問い合わせになる（v2 chr20 でコンティグ選択が以前の 1.5〜3 倍遅かった）。
+// 部分選択の hap ごとに、対象の rowid を近いものどうしの塊に分け、塊ごとに掛かる区間を 1 回で取る（塊の間の区間は読まない。
+//   WG の GRCh38 のように区間の多い hap で、画面の行の rowid が層の中で散っていても読む量が増えない）。
+// 2 本目以降の contig は ncov の行の x（呼び手が行と一緒に読んだもの。無ければ rowid の IN で塊ごとに 1 回）
+const CLUSTER_GAP = 4096, CLUSTER_MAX = 64
 class ContigResolver {
   private iv = new Map<number, { lo: Float64Array; c: Int32Array }>()
   private ex = new Map<number, number[]>()
-  constructor(private d: Database, haps: Iterable<number>, rowids: number[]) {
+  constructor(private d: Database, haps: Iterable<number>, rowids: number[], xs?: Map<number, Buffer | null>) {
     if (!rowids.length) return
-    let mn = Infinity, mx = -Infinity
-    for (const r of rowids) { if (r < mn) mn = r; if (r > mx) mx = r }
+    const u = [...new Set(rowids)].sort((a, b) => a - b)
+    // rowid の塊（隙間 CLUSTER_GAP 以下でつなぐ。塊が多すぎれば隙間の小さい所から順に併せる）
+    let cl: [number, number][] = []
+    for (const r of u) { const l = cl[cl.length - 1]; if (l && r - l[1] <= CLUSTER_GAP) l[1] = r; else cl.push([r, r]) }
+    while (cl.length > CLUSTER_MAX) {
+      let bi = 0, bg = Infinity
+      for (let i = 0; i + 1 < cl.length; i++) { const g = cl[i + 1][0] - cl[i][1]; if (g < bg) { bg = g; bi = i } }
+      cl[bi][1] = cl[bi + 1][1]; cl.splice(bi + 1, 1)
+    }
     // ★better-sqlite3 は番号付きの ?1 を同じ番号で 2 回使うと引数の数を数え違える（Too many parameter values）。? を並べて同じ値を渡す
     const st = d.prepare(`SELECT lo, contig FROM nc.nctg WHERE hap = ?
       AND lo >= COALESCE((SELECT MAX(lo) FROM nc.nctg WHERE hap = ? AND lo <= ?), ?) AND lo <= ? ORDER BY lo`)
     for (const h of haps) {
-      const rows = st.all(h, h, mn, mn, mx) as { lo: number; contig: number }[]
-      this.iv.set(h, { lo: Float64Array.from(rows.map(r => r.lo)), c: Int32Array.from(rows.map(r => r.contig)) })
+      const lo: number[] = [], c: number[] = []
+      for (const [a, b] of cl) for (const r of st.all(h, h, a, a, b) as { lo: number; contig: number }[]) {
+        if (lo.length && r.lo <= lo[lo.length - 1]) continue     // 塊の境目で同じ区間を 2 回取ったもの
+        lo.push(r.lo); c.push(r.contig)
+      }
+      this.iv.set(h, { lo: Float64Array.from(lo), c: Int32Array.from(c) })
     }
-    const u = [...new Set(rowids)]; const CH = 900
-    for (let i = 0; i < u.length; i += CH) {
-      const chunk = u.slice(i, i + CH)
-      for (const r of d.prepare(`SELECT node_rowid AS k, contig FROM nc.nctg_x WHERE node_rowid IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as { k: number; contig: number }[]) {
-        let a = this.ex.get(r.k); if (!a) { a = []; this.ex.set(r.k, a) } a.push(r.contig)
+    if (xs) { for (const r of u) { const x = xs.get(r); if (x) this.ex.set(r, decodeX(x)) } }
+    else {
+      const CH = 900
+      for (let i = 0; i < u.length; i += CH) {
+        const chunk = u.slice(i, i + CH)
+        for (const r of d.prepare(`SELECT node_rowid AS k, x FROM nc.ncov WHERE node_rowid IN (${chunk.map(() => '?').join(',')}) AND x IS NOT NULL`).all(...chunk) as { k: number; x: Buffer }[])
+          this.ex.set(r.k, decodeX(r.x))
       }
     }
   }
@@ -210,15 +221,15 @@ export function hapcovFilterNodes(d: Database, rowids: number[], ranges: [number
   const keep = new Set<number>(); if (!rowids.length) return keep
   const plan = covPlan(d, ranges); const H = covNHap(d)
   const CH = 900
-  const all: { k: number; haps: number[] }[] = []
+  const all: { k: number; haps: number[] }[] = []; const xs = new Map<number, Buffer | null>()
   for (let i = 0; i < rowids.length; i += CH) {
     const chunk = rowids.slice(i, i + CH)
-    const rows = d.prepare(`SELECT node_rowid AS k, hs FROM nc.ncov WHERE node_rowid IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as { k: number; hs: Buffer }[]
-    for (const r of rows) all.push({ k: r.k, haps: decodeHs(r.hs, H) })
+    const rows = d.prepare(`SELECT node_rowid AS k, hs, x FROM nc.ncov WHERE node_rowid IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as { k: number; hs: Buffer; x: Buffer | null }[]
+    for (const r of rows) { all.push({ k: r.k, haps: decodeHs(r.hs, H) }); if (r.x) xs.set(r.k, r.x) }
   }
   // 部分選択の hap が通る行だけ contig を引く（まとめて）
   const need = plan.partial.size ? all.filter(r => !r.haps.some(h => plan.full.has(h)) && r.haps.some(h => plan.partial.has(h))).map(r => r.k) : []
-  const cr = need.length ? new ContigResolver(d, plan.partial.keys(), need) : null
+  const cr = need.length ? new ContigResolver(d, plan.partial.keys(), need, xs) : null
   for (const r of all) if (hapsHit(cr, r.k, r.haps, plan)) keep.add(r.k)
   return keep
 }
@@ -241,7 +252,7 @@ export function edgeEnds(d: Database, eids: number[]): Map<number, [number, numb
 
 /** 辺の hap 集合（hapcov1）。ecov にあればそれ、無ければ両端ノードの hap 集合の積。nodeHs は既に読んだノードの hap 集合（無ければ引く） */
 export function edgeHapSets(d: Database, eids: number[], ends: Map<number, [number, number]>,
-                            nodeHs?: Map<number, number[]>): Map<number, number[]> {
+                            nodeHs?: Map<number, number[]>, xsOut?: Map<number, Buffer | null>): Map<number, number[]> {
   const H = covNHap(d); const out = new Map<number, number[]>()
   const need = new Set<number>()
   for (const id of eids) { const e = ends.get(id); if (!e) continue; for (const n of e) if (!nodeHs?.has(n)) need.add(n) }
@@ -249,8 +260,9 @@ export function edgeHapSets(d: Database, eids: number[], ends: Map<number, [numb
   const nl = [...need]; const CH = 900
   for (let i = 0; i < nl.length; i += CH) {
     const chunk = nl.slice(i, i + CH)
-    for (const r of d.prepare(`SELECT node_rowid AS k, hs FROM nc.ncov WHERE node_rowid IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as { k: number; hs: Buffer }[])
-      hs.set(r.k, decodeHs(r.hs, H))
+    for (const r of d.prepare(`SELECT node_rowid AS k, hs, x FROM nc.ncov WHERE node_rowid IN (${chunk.map(() => '?').join(',')})`).all(...chunk) as { k: number; hs: Buffer; x: Buffer | null }[]) {
+      hs.set(r.k, decodeHs(r.hs, H)); if (xsOut) xsOut.set(r.k, r.x)
+    }
   }
   const exc = new Map<number, number[]>()
   if (hasEdgeCov(d)) {
@@ -270,11 +282,13 @@ export function edgeHapSets(d: Database, eids: number[], ends: Map<number, [numb
 
 /** 辺の厳密判定（hapcov1）。ends が無ければ edges から引く */
 export function hapcovFilterEdges(d: Database, eids: number[], ranges: [number, number][],
-                                  ends?: Map<number, [number, number]>, nodeHs?: Map<number, number[]>): Set<number> {
+                                  ends?: Map<number, [number, number]>, nodeHs?: Map<number, number[]>,
+                                  nodeXs?: Map<number, Buffer | null>): Set<number> {
   const keep = new Set<number>(); if (!eids.length) return keep
   const en = ends ?? edgeEnds(d, eids)
   const plan = covPlan(d, ranges)
-  const sets = edgeHapSets(d, eids, en, nodeHs)
+  const xs = new Map<number, Buffer | null>(nodeXs ?? [])
+  const sets = edgeHapSets(d, eids, en, nodeHs, xs)
   let cr: ContigResolver | null = null
   if (plan.partial.size) {
     const need: number[] = []
@@ -282,7 +296,8 @@ export function hapcovFilterEdges(d: Database, eids: number[], ranges: [number, 
       const s = sets.get(id); const e = en.get(id)
       if (s && e && !s.some(h => plan.full.has(h)) && s.some(h => plan.partial.has(h))) need.push(e[0], e[1])
     }
-    if (need.length) cr = new ContigResolver(d, plan.partial.keys(), need)
+    // 端点の x は edgeHapSets で読んだもの（＋呼び手が渡したもの）。nodeHs で渡されて読まなかった端点は x が無い → その分だけ引く
+    if (need.length) cr = new ContigResolver(d, plan.partial.keys(), need, need.every(n => xs.has(n)) ? xs : undefined)
   }
   for (const id of eids) {
     const s = sets.get(id); if (!s || !s.length) continue
@@ -294,7 +309,7 @@ export function hapcovFilterEdges(d: Database, eids: number[], ranges: [number, 
 
 /** θ の帯（hapcov1）: 行ごとに、選択の contig レンジ [lo,hi] に掛かる hap の q の最大（-1 = 通らない）。
  *  hap の contig を全部選んだ hap はそのまま、一部だけ選んだ hap はその contig がノードを通るときだけ数える（q は hap の値＝その hap の contig の q の最大） */
-export function hapcovRibbonBest(d: Database, rows: { id: number; haps: number[]; q: Buffer | null }[], lo: number, hi: number): Map<number, number> {
+export function hapcovRibbonBest(d: Database, rows: { id: number; haps: number[]; q: Buffer | null; x?: Buffer | null }[], lo: number, hi: number): Map<number, number> {
   const plan = covPlan(d, [[lo, hi]]); const out = new Map<number, number>()
   const pend: { r: typeof rows[number]; best: number }[] = []
   for (const r of rows) {
@@ -307,7 +322,7 @@ export function hapcovRibbonBest(d: Database, rows: { id: number; haps: number[]
     if (part) pend.push({ r, best })
   }
   if (pend.length) {
-    const cr = new ContigResolver(d, plan.partial.keys(), pend.map(p => p.r.id))
+    const cr = new ContigResolver(d, plan.partial.keys(), pend.map(p => p.r.id), new Map(pend.map(p => [p.r.id, p.r.x ?? null])))
     for (const { r, best } of pend) {
       let b = best
       for (const h of r.haps) {

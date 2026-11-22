@@ -2,9 +2,9 @@
 //!
 //! 旧（f0）: node_contig_cov(node_rowid, blob=[u32 n][n×u32 contig][n×u8 q], hb)・edge_contig_cov(edge_rowid, blob=[u32 n][n×u32 contig], hb)
 //! 新: サイドカー 2 本（本体には置かない）
-//!   `<db>.ncov`  ncov(node_rowid INTEGER PRIMARY KEY, hb, hs BLOB, q BLOB)
+//!   `<db>.ncov`  ncov(node_rowid INTEGER PRIMARY KEY, hb, hs BLOB, q BLOB, x BLOB)
+//!                  x = 同じ hap の 2 本目以降の contig（u32 LE の昇順の列、無ければ NULL。11-22 (b): 別表 nctg_x を行の中へ）
 //!                nctg(hap, lo, contig) WITHOUT ROWID … hap ごとに rowid の順で「その hap の主 contig」が替わる所
-//!                nctg_x(node_rowid, contig) WITHOUT ROWID … 同じ hap の 2 本目以降の contig
 //!                meta(key, value)
 //!   `<db>.ecov`  ecov(edge_rowid INTEGER PRIMARY KEY, hs BLOB) … 辺の hap 集合が両端ノードの hap 集合の積と違う辺だけ
 //!                （通る contig が無い辺で両端の積が空でないものは hs = 空集合で載る）
@@ -13,7 +13,7 @@
 //!   空集合は [0]。4 つのうち最も短いもの（同じ長さなら番号の小さい方）。
 //! q: hap ごとの cov（その hap の contig の q の最大。旧 rangeMax と同じ）。全部 255 なら NULL。
 //!   それ以外は [最頻値 u8][(hap u16, q u8) × 例外の数]（最頻値と違う hap だけ、hap の昇順）。最頻値が同数なら値の大きい方。
-//! (node, hap) の contig: nctg の hap の lo ≤ node_rowid の最後の行（主 contig）＋ nctg_x のその node の行のうち hap が同じもの。
+//! (node, hap) の contig: nctg の hap の lo ≤ node_rowid の最後の行（主 contig）＋ その行の x のうち hap が同じもの。
 //!
 //! 辺の判定のために、ノード側を書くときに層ごとの hs を一時ファイル `<hs_dir>/ncov_hs_{lw:03}.bin` に残す:
 //!   [u64 n][n×u32 vis（在圏ノードの番号、昇順＝rowid の順）][(n+1)×u64 offsets][bytes]（行の無いノードは長さ 0）
@@ -144,8 +144,7 @@ pub(crate) fn insert_ncov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
     std::fs::create_dir_all(hs_dir).map_err(ioe("hs_dir"))?;
     let mut conn = open_side(side_path,
         "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);\
-         CREATE TABLE ncov(node_rowid INTEGER PRIMARY KEY, hb INTEGER, hs BLOB, q BLOB);\
-         CREATE TABLE nctg_x(node_rowid INTEGER, contig INTEGER, PRIMARY KEY(node_rowid, contig)) WITHOUT ROWID;")?;
+         CREATE TABLE ncov(node_rowid INTEGER PRIMARY KEY, hb INTEGER, hs BLOB, q BLOB, x BLOB);")?;
     let mut last_primary: Vec<i64> = vec![-1; n_hap];
     let mut ivt: Vec<(u16, i64, u32)> = Vec::new();
     let mut n_extra: i64 = 0;
@@ -157,6 +156,7 @@ pub(crate) fn insert_ncov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
     let mut haps: Vec<u16> = Vec::new();
     let mut hq: Vec<u8> = Vec::new();
     let mut extra: Vec<u32> = Vec::new();
+    let mut xb: Vec<u8> = Vec::new();
     for (lw, p) in rows.paths.iter().enumerate() {
         let np = present[lw].len();
         let mut offs: Vec<u64> = Vec::with_capacity(np + 1);
@@ -165,8 +165,7 @@ pub(crate) fn insert_ncov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
         let mut r = std::io::BufReader::with_capacity(1 << 22, std::fs::File::open(p).map_err(ioe("open rows"))?);
         let tx = conn.transaction().map_err(|e| sqlite_err("begin", e))?;
         {
-            let mut ins = tx.prepare("INSERT INTO ncov(node_rowid,hb,hs,q) VALUES(?1,?2,?3,?4)").map_err(|e| sqlite_err("prep ncov", e))?;
-            let mut insx = tx.prepare("INSERT INTO nctg_x(node_rowid,contig) VALUES(?1,?2)").map_err(|e| sqlite_err("prep nctg_x", e))?;
+            let mut ins = tx.prepare("INSERT INTO ncov(node_rowid,hb,hs,q,x) VALUES(?1,?2,?3,?4,?5)").map_err(|e| sqlite_err("prep ncov", e))?;
             while let Some((rowid, hb)) = read_row(&mut r, &mut blob)? {
                 if rowid <= prev_rowid {
                     return Err(PyRuntimeError::new_err(format!("hapcov1: ノードの行が rowid の順でない（{prev_rowid} の後に {rowid}）")));
@@ -213,8 +212,10 @@ pub(crate) fn insert_ncov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
                 let hbv = haps.len() as i64;
                 let _ = hb;
                 if hbv > max_hb { max_hb = hbv; }
-                ins.execute(params![rowid, hbv, hs.as_slice(), q_val]).map_err(|e| sqlite_err("ins ncov", e))?;
-                for &c in &extra { insx.execute(params![rowid, c]).map_err(|e| sqlite_err("ins nctg_x", e))?; }
+                xb.clear();
+                for &c in &extra { xb.extend_from_slice(&c.to_le_bytes()); }
+                let x_val: Option<&[u8]> = if xb.is_empty() { None } else { Some(&xb[..]) };
+                ins.execute(params![rowid, hbv, hs.as_slice(), q_val, x_val]).map_err(|e| sqlite_err("ins ncov", e))?;
                 n_extra += extra.len() as i64;
                 bytes.extend_from_slice(&hs);
                 offs.push(bytes.len() as u64);
@@ -243,7 +244,7 @@ pub(crate) fn insert_ncov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
         for &(h, lo, c) in &ivt { ins.execute(params![h as i64, lo, c]).map_err(|e| sqlite_err("ins nctg", e))?; }
         let mut m = tx.prepare("INSERT INTO meta(key,value) VALUES(?1,?2)").map_err(|e| sqlite_err("prep meta", e))?;
         for (k, v) in [("format", FORMAT.to_string()), ("side", "node".to_string()), ("n_hap", n_hap.to_string()),
-                       ("max_hb", max_hb.to_string()), ("nctg_rows", n_ivt.to_string()), ("nctg_x_rows", n_extra.to_string())] {
+                       ("max_hb", max_hb.to_string()), ("nctg_rows", n_ivt.to_string()), ("x_contigs", n_extra.to_string())] {
             m.execute(params![k, v]).map_err(|e| sqlite_err("ins meta", e))?;
         }
     }

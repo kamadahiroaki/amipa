@@ -352,6 +352,7 @@ export function ribbonHandler(req: { query: any }, res: any): void {
       }
       let covered: { id: number; name: string; x: number; y: number; a: number; r: number; frac: number }[] = []
       const hsOfId = new Map<number, number[]>()   // 11-22 hapcov1: 読んだノードの hap 集合（辺を両端から作るとき再び引かない）
+      const xOfId = new Map<number, Buffer | null>() // 同じく 2 本目以降の contig（ncov.x）
       let invByMask = false; const invMask = new Set<number>()   // 11-12: tiledx の逆位マスクで決めた逆位のノード
       if (useMask && rsel) {
         // bbox 無し（層全体）はマスク付きの nodes_t / nodes_big を層だけで走査する
@@ -381,24 +382,24 @@ export function ribbonHandler(req: { query: any }, res: any): void {
         // 11-22 hapcov1: hap 集合＋hap ごとの q（最頻値＋例外）。選択の contig レンジを hap のレンジに直して最大の q を見る
         //   （hap の一部の contig だけを選んだ θ>0 は hap の q で近似。以前は contig の q）
         const H = covNHap(d)
-        type HRow = { id: number; name: string; x: number; y: number; a: number; r: number; hs: Buffer; q: Buffer | null }
+        type HRow = { id: number; name: string; x: number; y: number; a: number; r: number; hs: Buffer; q: Buffer | null; xb: Buffer | null }
         const hrows = (hasBbox
           ? (() => { const sp = spOf(); return d.prepare(
             `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y,
-                    n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q
+                    n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q, ncc.x AS xb
              FROM ${sp.from}
              CROSS JOIN nodes n ON n.rowid = rt.rowid
              JOIN nc.ncov ncc ON ncc.node_rowid = rt.rowid`).all(...sp.params) })()
           : d.prepare(
             `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y,
-                    n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q
+                    n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q, ncc.x AS xb
              FROM nodes n JOIN nc.ncov ncc ON ncc.node_rowid = n.rowid
              WHERE n.layer_index = ?`).all(L)) as HRow[]
-        const dec = hrows.map(row => ({ id: row.id, haps: decodeHs(row.hs, H), q: row.q }))
+        const dec = hrows.map(row => ({ id: row.id, haps: decodeHs(row.hs, H), q: row.q, x: row.xb }))
         const bestOf = hapcovRibbonBest(d, dec, lo, hi)
         hrows.forEach((row, i) => {
           const best = bestOf.get(row.id) ?? -1
-          if (best >= t) { covered.push({ id: row.id, name: row.name, x: row.x, y: row.y, a: row.a, r: row.r, frac: best / 255 }); hsOfId.set(row.id, dec[i].haps) }
+          if (best >= t) { covered.push({ id: row.id, name: row.name, x: row.x, y: row.y, a: row.a, r: row.r, frac: best / 255 }); hsOfId.set(row.id, dec[i].haps); xOfId.set(row.id, row.xb) }
         })
       } else {
       const allRows = (hasBbox
@@ -471,7 +472,7 @@ export function ribbonHandler(req: { query: any }, res: any): void {
         }
         const keepRows = erows.filter((e: any) => idByName.has(e.source) && idByName.has(e.target))
         const ends = new Map<number, [number, number]>(keepRows.map((e: any) => [e.eid as number, [idByName.get(e.source)!, idByName.get(e.target)!] as [number, number]]))
-        const pass = hapcovFilterEdges(d, keepRows.map((e: any) => e.eid as number), [[lo, hi]], ends, hsOfId)
+        const pass = hapcovFilterEdges(d, keepRows.map((e: any) => e.eid as number), [[lo, hi]], ends, hsOfId, xOfId)
         edges = keepRows
           .filter((e: any) => pass.has(e.eid))
           .map((e: any) => ({ su: idByName.get(e.source)!, tv: idByName.get(e.target)!,
