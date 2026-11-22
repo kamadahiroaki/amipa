@@ -151,6 +151,12 @@ function checkDb(dbPath: string): void {
       else if (inMain[feat]) ok(`${feat}: DB 本体に内蔵 — ${what}`)
       else if (feats.includes(feat)) warn(`${feat} が見つからない（features には書いてある）→ ${what}が使えない`)
     }
+    // 11-22 被覆（cov_format=hapcov1）: <db>.ncov・<db>.ecov が要る。無いと hap 絞り込みの厳密判定・θ の帯・ノードを通るパス・CNV が使えない
+    if (meta.cov_format === 'hapcov1') {
+      const nc = side('.ncov'), ec = side('.ecov')
+      if (nc && ec) ok(`被覆: サイドカー .ncov (${gb(fs.statSync(nc).size)}) + .ecov (${gb(fs.statSync(ec).size)}) — hapcov1`)
+      else bad(`被覆のサイドカーが無い（cov_format=hapcov1 なのに${nc ? '' : ' .ncov'}${ec ? '' : ' .ecov'} が無い）→ 被覆を使う機能が働かない`)
+    } else if (have.has('node_contig_cov')) ok('被覆: 本体の node_contig_cov（f0）')
     const dis = side('.distill')
     if (dis && fs.existsSync(path.join(dis, 'p_tok.npy'))) ok(`sidecar .distill — bubble MSA`)
     else if (feats.includes('distill_msa')) warn('.distill が無い/不完全 → bubble MSA パネルが使えない')

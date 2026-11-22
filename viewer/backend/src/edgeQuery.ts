@@ -6,6 +6,7 @@ import { tableCols, hbCoveringIdx, maxLayerOf } from './nodeQuery'
 import { readsSchema } from './db'
 import { spatialSource, visibleNamesSql } from './spatial'
 import type { Selection } from './hapidx'
+import { covKind } from './covStore'
 
 // リード由来のエッジ太さ(read_support)がこの DB にあるか。新スキーム= rd.edge_read_support(サイドカー),
 // レガシー= base edges.read_support 列。どちらも無ければ false(=太さ機能オフ、描画は壊れない)。
@@ -63,7 +64,8 @@ export function edgeRsExpr(d: any, mapq: number, layer?: number): string {
 
 // edge の hap-breadth(edge_contig_cov.hb)。可視ノード名経路の SELECT 断片＋LEFT JOIN。
 export function edgeExtraSel(d: any): { sel: string; join: string } {
-  if (!tableCols(d, 'edge_contig_cov').has('hb')) return { sel: '', join: '' }
+  // 11-22 hapcov1: 辺の hb は .tiled の edges_t に焼き込み済み（例外以外は両端の積なので本体からは引けない）
+  if (covKind(d) !== 'f0' || !tableCols(d, 'edge_contig_cov').has('hb')) return { sel: '', join: '' }
   // 被覆索引 idx_ecc_hb があれば 161 B/行の blob 行を読まずに hb を取る（ページ 10 分の 1）。
   return { sel: ', ecc.hb AS edge_hb',
            join: ` LEFT JOIN edge_contig_cov ecc${hbCoveringIdx(d, 'edge_contig_cov')}` +

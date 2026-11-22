@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { covKind } from '../covStore'
 import type Database from 'better-sqlite3'
 import { hapIdxInfo, hapIdxEdgeOk } from '../hapidx'
 import { getDb, dbBytes, HUGE_DB_BYTES, readsSchema } from '../db'
@@ -86,6 +87,7 @@ statsRouter.get('/stats', (req, res) => {
   // A-2 表示ソース: hap-breadth 列(node_contig_cov.hb)/通過多重度表(node_contig_mult)の有無。
   // 有→frontend が breadth/multiplicity ヒートマップのトグルを出す。
   const hbAvail = (() => {
+    if (covKind(d) === 'hapcov1') return true          // 11-22: hb は nc.ncov（と .tiled）にある
     try { d.prepare('SELECT hb FROM node_contig_cov LIMIT 1').get(); return true }
     catch { return false }
   })()
@@ -197,7 +199,7 @@ statsRouter.get('/max_hb', (req, res) => {
       v = 0                                  // 巨大 DB: node_contig_cov 全走査を回避
     } else {
       try {
-        const r = d.prepare('SELECT MAX(hb) AS v FROM node_contig_cov WHERE hb > 0')
+        const r = d.prepare(covKind(d) === 'hapcov1' ? 'SELECT MAX(hb) AS v FROM nc.ncov WHERE hb > 0' : 'SELECT MAX(hb) AS v FROM node_contig_cov WHERE hb > 0')
           .get() as { v: number | null } | undefined
         v = r?.v ?? 0
       } catch { v = 0 }

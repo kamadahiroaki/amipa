@@ -6,6 +6,7 @@
 import type { Database, Statement } from 'better-sqlite3'
 import { guardedAll, guardedFold, FETCH_MS, PROBE_CAP, HARD_ROW_CAP, type GuardResult } from './fetchGuard'
 import { buildSelection, maskWhere, exactFilterRowids, type Selection } from './hapidx'
+import { covKind, hasEdgeCov } from './covStore'
 import { readsSchema, hasTiledX } from './db'
 import { spatialSource, spatialCount } from './spatial'
 import { tiledInfo, zranges, buildTiledNodesSql, tiledNodesParams, tiledNodeMask,
@@ -314,7 +315,7 @@ function edgesViewport(d: Database, job: Extract<QueryJob, { kind: 'edges' }>, c
       //   （1 辺 20ms のランダム読み）。焼き込みで両方ともタイルの順読みだけになる。
       if (exq.has('hb')) {
         if (bakedHb) xsel += ', e.hb AS edge_hb'
-        else if (tableCols(d, 'edge_contig_cov').has('hb')) {
+        else if (covKind(d) === 'f0' && tableCols(d, 'edge_contig_cov').has('hb')) {
           xsel += ', ecc.hb AS edge_hb'
           xjoin += ` LEFT JOIN edge_contig_cov ecc${hbCoveringIdx(d, 'edge_contig_cov')} ON ecc.edge_rowid = e.eid`
         }
@@ -336,7 +337,8 @@ function edgesViewport(d: Database, job: Extract<QueryJob, { kind: 'edges' }>, c
       if (job.maxRows > 0 && rows.length > job.maxRows) { rows = rows.slice(0, job.maxRows); trunc = 'rows' }
       if (trunc === 'cancel') return { payload: [], rows: 0, ms: g.ms, truncated: 'cancel', layer: L }
       if (sel && rows.length > 0 && sel.exact) {
-        const keep = exactFilterRowids(d, 'edge_contig_cov', 'edge_rowid', rows.map(r => r.id as number), sel)
+        const keep = exactFilterRowids(d, 'edge_contig_cov', 'edge_rowid', rows.map(r => r.id as number), sel,
+          new Map(rows.map(r => [r.id as number, [r.src_id as number, r.tgt_id as number] as [number, number]])))
         rows = rows.filter(r => keep.has(r.id))
       }
       return { payload: rows, rows: rows.length, ms: g.ms, truncated: trunc, layer: L }
@@ -398,7 +400,7 @@ function edgesViewport(d: Database, job: Extract<QueryJob, { kind: 'edges' }>, c
 
   // 辺そのものの hap 判定（辺マスクが無いので blob で）。可視ノード側の絞り込みだけだと
   // 「両端が hap のノードだが hap は通らない辺」が 8-17% 混ざる（functions/hapfilter/RESULTS.md §3）。
-  if (sel && rows.length > 0 && tableCols(d, 'edge_contig_cov').size > 0) {
+  if (sel && rows.length > 0 && hasEdgeCov(d)) {
     const keep = exactFilterRowids(d, 'edge_contig_cov', 'edge_rowid',
       rows.map(r => r.id as number), sel)
     rows = rows.filter(r => keep.has(r.id))
