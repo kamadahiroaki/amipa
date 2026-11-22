@@ -14,8 +14,8 @@ maxlayer を読むだけ（読取専用）。
   node_reads(gfa_id, chunk_no, postings BLOB)                  -- 転置索引: ノード→通過リード
                                                                --   aln_id(チャンク内相対 delta+varint)
   read_aln(aln_id PK, sample_no, voff[, read_name])            -- read→位置(voff=非圧縮バイトオフセット)
-  read_cov(node_name PK, depth, cov_bases)                     -- 概観ヒートマップ用(葉平均深度＋分子)
-  edge_read_support(source, target, support)                   -- エッジ太さ(base の edges は触らない)
+  leaf_cov(gfa_id PK, depth, cov_bases)                        -- 概観ヒートマップ用(葉平均深度＋分子)。形式 1 は read_cov(node_name PK)
+  edge_reads(a, b, support) WITHOUT ROWID, PK(a,b), a<b        -- エッジ太さ(base の edges は触らない)。形式 1 は edge_read_support(名前・両向き)
   read_meta(key, value)                                        -- scheme/容器の設定/base_db 等
 実体 = 各サンプルの `<out-dir>/<sample>.gaf.zst`。取得は voff→フレーム→そのフレームだけ展開。
 
@@ -404,7 +404,7 @@ def main():
     else:
         # 旧スキーマ(read_node / bgzf_path 時代の read_src)も含めて作り直す（冪等）
         for t in ("read_node", "node_reads", "read_aln", "read_src", "read_cov",
-                  "edge_read_support", "read_chunk"):
+                  "edge_read_support", "leaf_cov", "edge_reads", "read_chunk"):
             cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.execute("CREATE TABLE read_src(sample_no INTEGER PRIMARY KEY, sample_id TEXT, "
                     "path TEXT, container TEXT, n_reads INTEGER)")
@@ -436,7 +436,10 @@ def main():
                 "max_depth": repr(max_depth), "depth_p99": repr(depth_p99),
                 "skip_rate": f"{skip:.4f}",
                 "maxlayer": str(ml), "base_db": os.path.abspath(args.db),
-                "out_dir": os.path.abspath(args.out_dir)}
+                "out_dir": os.path.abspath(args.out_dir),
+                # 集計の表の形（scale, 11-21）: 2 = edge_reads(a<b の葉 id、1 辺 1 行、WITHOUT ROWID)・leaf_cov(gfa_id PK)。
+                # 1（このキーが無い）= edge_read_support(名前・両向き 2 行)・read_cov(node_name PK)
+                "aux_format": "2"}
         for k, v in meta.items():
             con.execute("INSERT OR REPLACE INTO read_meta VALUES(?,?)", (k, v))
 
@@ -500,14 +503,23 @@ def main():
     cov_bases = np.zeros(lmap.n, dtype=np.int64)     # 葉序数添字
     edge_sup = {}   # 葉↔葉リード横断数(無向 sorted pair, 元 id)
     if args.append:
-        for nm, cb in cur.execute("SELECT node_name, cov_bases FROM read_cov"):
-            o = lmap.ord_of(int(nm[1:]))
-            if o >= 0:
-                cov_bases[o] = int(cb or 0)
-        for s, t, sup in cur.execute("SELECT source, target, support FROM edge_read_support"):
-            a, b = int(s[1:]), int(t[1:])
-            if a < b:                                 # 両向き 2 行のうち片側だけ拾う
-                edge_sup[(a, b)] = int(sup)
+        have_t = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        # 集計の表は形式 2（leaf_cov・edge_reads）か形式 1（read_cov・edge_read_support）。あるほうから読み戻す
+        covq = ("SELECT gfa_id, cov_bases FROM leaf_cov" if "leaf_cov" in have_t else
+                "SELECT CAST(substr(node_name, 2) AS INTEGER), cov_bases FROM read_cov" if "read_cov" in have_t else None)
+        if covq:
+            for gid, cb in cur.execute(covq):
+                o = lmap.ord_of(int(gid))
+                if o >= 0:
+                    cov_bases[o] = int(cb or 0)
+        if "edge_reads" in have_t:
+            for a, b, sup in cur.execute("SELECT a, b, support FROM edge_reads"):
+                edge_sup[(int(a), int(b))] = int(sup)
+        elif "edge_read_support" in have_t:
+            for s, t, sup in cur.execute("SELECT source, target, support FROM edge_read_support"):
+                a, b = int(s[1:]), int(t[1:])
+                if a < b:                                 # 両向き 2 行のうち片側だけ拾う
+                    edge_sup[(a, b)] = int(sup)
 
     aln_id = base_aln_id
     tot = miss = 0
@@ -612,32 +624,31 @@ def main():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)")
     con.commit()
 
-    # edge_read_support(サイドカー表; base の edges は触らない)。両向き。追記時は丸ごと作り直す
-    # （集計値の表なのでスキーマは v1 と同じ = viewer / tile_index は無改修で読める）。
+    # 辺のリード支持（形式 2、scale 11-21。Rust と同じ）: edge_reads(a<b の葉 id、1 辺 1 行、WITHOUT ROWID)をキーの順に。
+    # 追記時は丸ごと作り直す。形式 1 の edge_read_support（名前・両向き 2 行＋索引）は消す
     cur.execute("DROP TABLE IF EXISTS edge_read_support")
-    cur.execute("CREATE TABLE edge_read_support(source TEXT, target TEXT, support INTEGER)")
-    esrows = []
-    for (a, b), cnt in edge_sup.items():
-        esrows.append((f"n{a}", f"n{b}", cnt)); esrows.append((f"n{b}", f"n{a}", cnt))
+    cur.execute("DROP TABLE IF EXISTS edge_reads")
+    cur.execute("CREATE TABLE edge_reads(a INTEGER, b INTEGER, support INTEGER, PRIMARY KEY(a, b)) WITHOUT ROWID")
+    esrows = sorted((a, b, cnt) for (a, b), cnt in edge_sup.items())
     for i in range(0, len(esrows), 200000):
-        cur.executemany("INSERT INTO edge_read_support VALUES(?,?,?)", esrows[i:i+200000])
-    cur.execute("CREATE INDEX idx_ers ON edge_read_support(source,target)")
+        cur.executemany("INSERT INTO edge_reads VALUES(?,?,?)", esrows[i:i+200000])
     con.commit()
-    print(f"edge_read_support: {len(edge_sup):,} 葉↔葉エッジ(maxlayer={ml} は backend で適用)", file=sys.stderr)
+    print(f"edge_reads: {len(edge_sup):,} 葉↔葉エッジ(maxlayer={ml} は backend で適用)", file=sys.stderr)
 
     max_depth = depth_p99 = 0.0
     if not args.no_cov:
-        print("read_cov(深度サマリ) 書込中 ...", file=sys.stderr)
+        print("leaf_cov(深度サマリ) 書込中 ...", file=sys.stderr)
         cur.execute("DROP TABLE IF EXISTS read_cov")
-        cur.execute("CREATE TABLE read_cov(node_name TEXT PRIMARY KEY, depth REAL, cov_bases INTEGER)")
+        cur.execute("DROP TABLE IF EXISTS leaf_cov")
+        cur.execute("CREATE TABLE leaf_cov(gfa_id INTEGER PRIMARY KEY, depth REAL, cov_bases INTEGER)")
         with np.errstate(divide='ignore', invalid='ignore'):
             depth = np.where(lmap.sizes > 0, cov_bases / np.maximum(lmap.sizes, 1), 0.0)
         rows = []
         for o in np.nonzero(depth > 0)[0]:
-            rows.append((f"n{int(lmap.ids[o])}", float(depth[o]), int(cov_bases[o])))
+            rows.append((int(lmap.ids[o]), float(depth[o]), int(cov_bases[o])))
             if len(rows) >= 200000:
-                cur.executemany("INSERT INTO read_cov VALUES(?,?,?)", rows); rows.clear()
-        cur.executemany("INSERT INTO read_cov VALUES(?,?,?)", rows)
+                cur.executemany("INSERT INTO leaf_cov VALUES(?,?,?)", rows); rows.clear()
+        cur.executemany("INSERT INTO leaf_cov VALUES(?,?,?)", rows)
         con.commit()
         pos = depth[depth > 0]
         if pos.size:

@@ -69,7 +69,7 @@ if DEFAULT_DECOMPOSER not in DECOMPOSERS:
 # xdepth（座標ごとのリードの深さ）は reads と trav の両方があるときだけ。genes（株ごとの GFF をパスに写す）は --gff-dir のときだけ。
 # ann（参照座標の反復・変異の注釈、Traversals の塩基の段）は --ann-rmsk / --ann-vcf / --ann-bed のときだけ。
 # tiled は reads の後: 葉層のリード支持(rs)を edges_t に焼き込むため。reads を後から足したら tiled も作り直す
-STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "genes", "ann", "annot", "reads", "rlabel", "xdepth", "tiled", "bundle"]
+STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "genes", "ann", "annot", "reads", "rlabel", "xdepth", "rcompact", "tiled", "bundle"]
 
 STATE_VERSION = 1
 
@@ -108,6 +108,19 @@ def sig(p: Path) -> str:
                     return f"db{m.get('built_at')}:{m.get('emitter_rev')}:{p.stat().st_size}"
             except Exception:
                 pass                      # 読めないときは通常のファイル署名に落ちる
+        if str(p).endswith(".reads") and p.is_file():
+            # ★リード索引は、中身（サンプルとチャンク）で署名する（scale, 11-21）。rcompact 段が node_reads を詰め直すと
+            #   ファイルの mtime は変わるが、整列もチャンクも同じ。mtime を見ると詰め直しのたびに rlabel・xdepth がやり直しになる
+            import sqlite3, hashlib
+            try:
+                con = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+                h = hashlib.sha256()
+                for q in ("SELECT * FROM read_src ORDER BY sample_no", "SELECT * FROM read_chunk ORDER BY chunk_no"):
+                    for r in con.execute(q): h.update(repr(r).encode())
+                con.close()
+                return f"reads{h.hexdigest()[:16]}"
+            except Exception:
+                pass                      # 古い形（read_chunk 無し）などは通常のファイル署名
         if p.is_dir():
             n = tot = mt = 0
             for root, _, files in os.walk(p):
@@ -587,7 +600,7 @@ def build_stages(b: Bundle, a) -> dict:
              # 11-12: 範囲の問い合わせの索引（階層ビン・前計算した反復の判定とコンティグの情報・染色体の帯）と位置で読む配列（xbp・葉の累積数・dense_of_x）
              [py, str(PKG / "trav_xindex.py"), str(tmp_trav), str(b.distill), str(b.travx) + ".tmp", "--db", str(b.db)],
              # 11-12: 通過のトークンを合意座標のタイルにまとめる（cols・nodeset・genes が全ゲノムの配列を引かずに読む）
-             [py, str(PKG / "trav_xtiles.py"), str(tmp_trav), str(b.distill), str(b.xtiles) + ".tmp"],
+             [py, str(PKG / "trav_xtiles.py"), str(tmp_trav), str(b.distill), str(b.xtiles) + ".tmp", "--threads", str(threads)],
              # 11-16: パスの座標（参照 256 bp・ほか 16 kb ごと）→ 合意座標の点。go("chr1:…") が数ページの読みで引く。中で .tmp に書いて置き換える
              [py, str(PKG / "trav_refx.py"), str(tmp_trav), str(b.distill), str(b.refx)],
              ["mv", "-f", str(tmp_trav), str(b.trav)],
@@ -598,6 +611,7 @@ def build_stages(b: Bundle, a) -> dict:
             cleanup=[tmp_trav, str(b.travx) + ".tmp", str(b.travx) + ".tmp.arr", str(b.xtiles) + ".tmp", str(b.anc) + ".tmp"],
             inputs=[b.distill, b.db], outputs=[b.trav, b.travx, b.xtiles, b.anc, b.refx],
             env={**thread_env(1), "NUMBA_NUM_THREADS": "1"},
+            key_exclude=["--threads"],   # xtiles の圧縮のスレッド数は出力を変えない
             note="Traversals の錨・座標・通過（種は参照パス）",
         )
 
@@ -737,6 +751,17 @@ def build_stages(b: Bundle, a) -> dict:
             inputs=[b.trav, reads_side], outputs=[b.xdepth], env=thread_env(1),
             key_exclude=["--tmp"],   # 一時領域の場所は出力を変えない（emit と同じ）
             note="座標ごとのリードの深さ（Traversals 用）",
+        )
+
+    # リード索引の詰め直し（scale, 11-21）: node_reads を (gfa_id, chunk_no) の順に並べ直す（形は同じ。viewer の範囲の読みが
+    #   サンプル数に比例して散らなくなる）。reads 系の最後（xdepth の後）。追記（add-reads）の後にも回す。詰め直し済みで追記が無ければ何もしない
+    if a.reads or reads_side.exists():
+        st["rcompact"] = Stage(
+            "rcompact",
+            [[py, str(PKG / "reads_compact.py"), str(reads_side), "--tmp", str(tmp)]],
+            inputs=[reads_side], outputs=[reads_side], env=thread_env(1),
+            key_exclude=["--tmp"],
+            note="リード索引の詰め直し（node_reads を (gfa_id, chunk_no) の順に）",
         )
 
     # タイル索引（既定で作る。★本体は R-Tree を持たないので、viewer にはこれが唯一の空間索引）:
@@ -1091,6 +1116,8 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
         "ann":       dict(slots=1, total=8, hours=0.1),
         "xdepth":    dict(slots=1, total=clamp(0.3 * g + 8, 8, 48), hours=0.1 + g / 50),
         "rlabel":    dict(slots=1, total=8, hours=0.1),
+        # rcompact（11-21）: SQLite の頁キャッシュ 2 GB＋Python。時間は .reads の大きさに比例（実測は sequential-io.md §7.7）
+        "rcompact":  dict(slots=1, total=8, hours=0.1 + g / 100),
         "bundle":    dict(slots=1, total=8, hours=0.1),
     }
 
@@ -1354,7 +1381,7 @@ def main():
         if not a.reads:
             die("--reads SAMPLE=GAF を指定する")
         # リード支持は edges_t に焼き込んであるので、タイル索引も作り直す（無ければ作る）
-        execute(b, a, ["reads", "tiled", "bundle"])
+        execute(b, a, ["reads", "rcompact", "tiled", "bundle"])
         return
     if a.cmd == "add-read-labels":
         if not getattr(a, "read_labels", None):

@@ -182,8 +182,12 @@ def main():
     rd_path = a.db + ".reads"
     if os.path.exists(rd_path):
         src.execute("ATTACH DATABASE ? AS rd", (f"file:{rd_path}?mode=ro",))
-        if src.execute("SELECT 1 FROM rd.sqlite_master WHERE type='table' AND name='edge_read_support'").fetchone():
-            rs_mode = "sidecar"
+        # 形式 2（scale 11-21）: edge_reads(a<b の葉 id、1 辺 1 行)。形式 1: edge_read_support(名前・両向き 2 行)
+        if src.execute("SELECT 1 FROM rd.sqlite_master WHERE type='table' AND name='edge_reads'").fetchone():
+            rs_mode = "sidecar"; rs_sql = ("SELECT 'n' || a, 'n' || b, support FROM rd.edge_reads "
+                                           "UNION ALL SELECT 'n' || b, 'n' || a, support FROM rd.edge_reads")
+        elif src.execute("SELECT 1 FROM rd.sqlite_master WHERE type='table' AND name='edge_read_support'").fetchone():
+            rs_mode = "sidecar"; rs_sql = "SELECT source, target, support FROM rd.edge_read_support"
     ecols = {r[1] for r in src.execute("PRAGMA table_info(edges)")}
     if rs_mode is None and "read_support" in ecols: rs_mode = "column"
     log(t0, f"edge hb={'有' if has_ehb else '無'} read_support={rs_mode or '無し'}")
@@ -290,7 +294,7 @@ CREATE TABLE edges_t(layer INTEGER, mkey INTEGER, eid INTEGER, side INTEGER,
             # <db>.reads の edge_read_support(source,target,support) は葉名が鍵。層内の名前→rowid 表で
             # (sid,tid) に解き、鍵 sid*(n_ids+1)+tid で sorted+searchsorted。viewer の join と同じく向きは区別する
             keys, vals, nrs = [], [], 0
-            rcur = src.execute("SELECT source, target, support FROM rd.edge_read_support")
+            rcur = src.execute(rs_sql)   # 形式 2 も名前・両向きの行に直して同じ処理
             while True:
                 rr = rcur.fetchmany(CHUNK)
                 if not rr: break

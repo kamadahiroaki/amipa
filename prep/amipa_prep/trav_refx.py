@@ -14,7 +14,7 @@ GRCh38・CHM13）が --ref-step、その他が --other-step。読み手は前後
 import argparse, json, os, sqlite3, sys, time
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from trav_arrays import get_array
+from trav_arrays import get_array, NpyRange
 from pathnames import sample_of
 
 ap = argparse.ArgumentParser(); ap.add_argument("trav"); ap.add_argument("distill"); ap.add_argument("out")
@@ -31,7 +31,7 @@ if BP is None:
 BP = BP.astype(np.int64); isA = ((K == 1) | (K == 2)) & (X >= 0)
 try: p_start = np.load(f"{a.distill}/p_start.npy")   # コンティグ上の開始（W 行の SeqStart。11-04 より前の distill には無い → 0）
 except Exception: p_start = None
-p_off = np.load(f"{a.distill}/p_off.npy"); p_tok = np.load(f"{a.distill}/p_tok.npy", mmap_mode="r")
+p_off = np.load(f"{a.distill}/p_off.npy"); p_tok = NpyRange(f"{a.distill}/p_tok.npy")  # mmap せず pread（scale, 11-21）
 haps = dict(tr.execute("SELECT hid, hap FROM haps"))
 paths = tr.execute("SELECT pid, path, hid FROM paths ORDER BY pid").fetchall()
 refhid = set()

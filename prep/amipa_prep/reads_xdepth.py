@@ -27,6 +27,35 @@ BLOCK = 4096
 def log(t0, m): print(f"[{time.time() - t0:7.1f}s] {m}", flush=True)
 
 
+def _rows_chunk_major(rc, tmp, logf):
+    """node_reads の行を (チャンク, gfa_id) の順に返す。追記したままの索引は rowid の順がそれ（チャンクの中は gfa_id の順）。
+    reads_compact.py で詰め直した索引（read_meta の node_reads_order=gfa）は rowid の順が (gfa_id, chunk_no) なので、1 回順に読んで
+    チャンクごとの一時ファイルに分け、チャンクの番号の順に読み戻す（scale, 11-21）。一時ファイルの大きさは node_reads の中身とほぼ同じ"""
+    try: order = dict(rc.execute("SELECT key, value FROM read_meta")).get("node_reads_order")
+    except sqlite3.Error: order = None
+    if order != "gfa":
+        yield from rc.execute("SELECT gfa_id, chunk_no, postings FROM node_reads"); return
+    import struct
+    d = tempfile.mkdtemp(prefix="xdepth_split.", dir=tmp); fs = {}; nb = 0
+    try:
+        for gid, cn, blob in rc.execute("SELECT gfa_id, chunk_no, postings FROM node_reads"):
+            f = fs.get(cn)
+            if f is None: f = fs[cn] = open(os.path.join(d, f"c{cn}"), "wb", buffering=1 << 20)
+            f.write(struct.pack("<qI", gid, len(blob))); f.write(blob); nb += 12 + len(blob)
+        for f in fs.values(): f.close()
+        logf(f"詰め直した索引: チャンク {len(fs)} 個に分けた（一時 {nb / 1e9:.2f} GB）")
+        for cn in sorted(fs):
+            p = os.path.join(d, f"c{cn}")
+            with open(p, "rb", buffering=1 << 20) as f:
+                while True:
+                    h = f.read(12)
+                    if not h: break
+                    gid, ln = struct.unpack("<qI", h); yield gid, cn, f.read(ln)
+            os.remove(p)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("--db", required=True); ap.add_argument("--out"); ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp"))
     ap.add_argument("--batch", type=int, default=200_000); ap.add_argument("--gap", type=int, default=200, help="整列の錨の座標がこれを超えて飛んだら別の片")
@@ -99,7 +128,7 @@ def main():
                 u_, c_ = np.unique(xr[m], return_counts=True); open_[sn]["vis"][u_] += c_.astype(np.uint32)   # np.add.at は遅い（11-02）
         gids, cns, blobs = [], [], []
     prev_cn = None
-    for gid, cn, blob in rc.execute("SELECT gfa_id, chunk_no, postings FROM node_reads"):
+    for gid, cn, blob in _rows_chunk_major(rc, a.tmp, lambda m: log(t0, m)):
         if prev_cn is not None and cn != prev_cn:
             drain(); close_chunk(prev_cn); sn0 = ch_s[prev_cn]
             if last_chunk[sn0] == prev_cn and sn0 in open_: flush(sn0, open_.pop(sn0)); done.add(sn0)   # そのサンプルの最後のチャンクを読み終えた

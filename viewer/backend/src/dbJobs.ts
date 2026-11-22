@@ -16,7 +16,7 @@ import {
 } from './nodeQuery'
 import {
   edgesHasSigns, edgeRsExpr, edgeExtraSel, buildSignedEdgesBatchSql, visibleNodesSql,
-  edgeHasRs, edgeRsJoin,
+  edgeHasRs, edgeRsJoin, leafIdSql,
 } from './edgeQuery'
 
 export type GuardFn = (stmt: Statement, params: any[],
@@ -247,12 +247,17 @@ function nodesViewport(d: Database, job: Extract<QueryJob, { kind: 'nodes' }>, c
 
   // リード深度トラック: rd.read_cov(サイドカー) or 本体 read_cov があれば coverage をそちらへ差し替える。
   const rcSchema = readsSchema(d)   // 'rd' or 'main' or null
-  const hasRc = !!rcSchema &&
-    !!d.prepare(`SELECT 1 FROM ${rcSchema}.sqlite_master WHERE type='table' AND name='read_cov'`).get()
+  // 形式 2（scale 11-21）: leaf_cov(gfa_id INTEGER PRIMARY KEY)。形式 1: read_cov(node_name TEXT PRIMARY KEY)
+  const rcV2 = !!rcSchema &&
+    !!d.prepare(`SELECT 1 FROM ${rcSchema}.sqlite_master WHERE type='table' AND name='leaf_cov'`).get()
+  const hasRc = !!rcSchema && (rcV2 ||
+    !!d.prepare(`SELECT 1 FROM ${rcSchema}.sqlite_master WHERE type='table' AND name='read_cov'`).get())
   if (hasRc) {
-    // 新 read_cov は node_name PK。葉 node_name で LEFT JOIN。
+    // 葉 node_name で LEFT JOIN（形式 2 は 'n<整数>' の整数で）。
+    const rcJoin = rcV2 ? ` LEFT JOIN ${rcSchema}.leaf_cov rc ON rc.gfa_id = ${leafIdSql('n.node_name')}`
+                        : ` LEFT JOIN ${rcSchema}.read_cov rc ON rc.node_name = n.node_name`
     const g = ctx.guard(d.prepare(buildNodesSql('rc.depth', 'NULL', refsel, ex.sel + attr.sel,
-      ex.join + attr.join + ` LEFT JOIN ${rcSchema}.read_cov rc ON rc.node_name = n.node_name`, sp)), sp.params, gopt)
+      ex.join + attr.join + rcJoin, sp)), sp.params, gopt)
     return done(g, post(parseNodes(g.rows)))
   }
   try {

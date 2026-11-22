@@ -28,6 +28,21 @@ rd = sqlite3.connect(f"file:{reads}?mode=ro", uri=True)
 if "read_name" not in {r[1] for r in rd.execute("PRAGMA table_info(read_aln)")}:
     sys.exit("リード索引にリード名が無い（--reads-no-names で作った）。ラベルは名前で突き合わせるので付けられない")
 sn_of = {sid: sn for sn, sid in rd.execute("SELECT sample_no, sample_id FROM read_src")}
+# サンプルの整列は read_chunk の aln_id の範囲（base_aln_id+1 .. base_aln_id+n_aln、サンプルが替わればチャンクも替わる）だけを読む（scale, 11-21）。
+# 以前は read_aln をサンプルごとに全行走査していた（sample_no に索引は無い）ので、サンプル数 × 全整列数に比例した。
+# 範囲は aln_id の昇順に読むので、行の順は以前の全行走査（rowid の順）と同じ。read_chunk が無い古い索引は以前の読み方
+_has_chunk = rd.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='read_chunk'").fetchone() is not None
+def _sample_alns(sn):
+    if not _has_chunk:
+        yield from rd.execute("SELECT aln_id, read_name FROM read_aln WHERE sample_no=?", (sn,)); return
+    rng = []
+    for b, n in rd.execute("SELECT base_aln_id, n_aln FROM read_chunk WHERE sample_no=? ORDER BY base_aln_id", (sn,)):
+        lo, hi = int(b) + 1, int(b) + int(n)
+        if hi < lo: continue
+        if rng and lo <= rng[-1][1] + 1: rng[-1][1] = max(rng[-1][1], hi)
+        else: rng.append([lo, hi])
+    for lo, hi in rng:
+        yield from rd.execute("SELECT aln_id, read_name FROM read_aln WHERE aln_id BETWEEN ? AND ? AND sample_no=?", (lo, hi, sn))
 
 tmp = out + ".tmp"
 if os.path.exists(tmp): os.remove(tmp)
@@ -55,7 +70,7 @@ for spec in a.labels:
     log(f"{sample}: 表 {len(name_lid):,} 本・ラベル {len(lid_of)} 種（{', '.join(lid_of)}）" + (f"・読めない行 {bad:,}" if bad else ""))
     # 2. そのサンプルの整列を読み流して突き合わせる（名前の索引を 1 本ずつ引くより速い）
     n_aln = n_hit = 0; hit_names = set(); buf = []
-    for aid, nm in rd.execute("SELECT aln_id, read_name FROM read_aln WHERE sample_no=?", (sn,)):
+    for aid, nm in _sample_alns(sn):
         n_aln += 1; lid = name_lid.get(nm)
         if lid is None: continue
         n_hit += 1; hit_names.add(nm); buf.append((aid, lid))

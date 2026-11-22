@@ -291,10 +291,13 @@ fn build(
     }
     // ── リード支持の出所 ──
     let mut rs_mode = "";
+    let mut rs_v2 = false;   // 形式 2 の edge_reads（meta に書く rs_mode は "sidecar" のまま）
     if let Some(rp) = reads_path.as_deref() {
         if std::path::Path::new(rp).exists() {
             src.execute("ATTACH DATABASE ?1 AS rd", [format!("file:{rp}?mode=ro")]).map_err(|e| err("attach reads", e))?;
-            if has_table(&src, "rd.", "edge_read_support") { rs_mode = "sidecar" }
+            // 形式 2（scale 11-21）: edge_reads(a<b の葉 id、1 辺 1 行)。形式 1: edge_read_support(名前・両向き 2 行)
+            if has_table(&src, "rd.", "edge_reads") { rs_mode = "sidecar"; rs_v2 = true }
+            else if has_table(&src, "rd.", "edge_read_support") { rs_mode = "sidecar" }
         }
     }
     let ecols = table_cols(&src, "edges");
@@ -454,7 +457,11 @@ fn build(
             let mut rs_map: Vec<(u64, i64)> = Vec::new();
             let leaf_rs = rs_mode == "sidecar" && l == max_l;
             if leaf_rs {
-                let mut st = src.prepare("SELECT source, target, support FROM rd.edge_read_support").map_err(|e| err("ers", e))?;
+                // 形式 2 は形式 1 と同じ「名前・両向き」の行に直して流す（以降の処理と結果は同じ）
+                let q = if rs_v2 {
+                    "SELECT 'n' || a, 'n' || b, support FROM rd.edge_reads UNION ALL SELECT 'n' || b, 'n' || a, support FROM rd.edge_reads"
+                } else { "SELECT source, target, support FROM rd.edge_read_support" };
+                let mut st = src.prepare(q).map_err(|e| err("ers", e))?;
                 let mut rows = st.query([]).map_err(|e| err("ers", e))?;
                 let mut nrs = 0u64;
                 while let Some(r) = rows.next().map_err(|e| err("ers", e))? {
