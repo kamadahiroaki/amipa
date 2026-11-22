@@ -136,6 +136,18 @@ def _create_indexes(con, db_path, sqls, what=""):
     con.commit()
 
 
+# 被覆の表の形（11-22 seqio next、amipa-lab plans/sequential-io.md §11）。"hapcov1" = サイドカー <db>.ncov・<db>.ecov
+# （hap 集合＋q の最頻値と例外＋contig の区間表、辺は両端の積と違うものだけ）。"f0" = 本体の node_contig_cov・edge_contig_cov（以前の形）。
+# hapcov1 は disk の cascade 経路でだけ書ける（main が決めて、ここに入れる）
+_COV_FORMAT = ["f0"]
+_COV_MAX_HB = [None]       # hapcov1 のノードの hb の最大（cascade_nodes が返す。db_meta.max_hb）
+
+
+def _cov_side(out_db, which):
+    """hapcov1 のサイドカーの書き先（作業中の DB の隣）。f0 なら None"""
+    return (out_db + "." + which) if _COV_FORMAT[0] == "hapcov1" else None
+
+
 def _cascade_ok(ec, name):
     """disk 経路の層の集約を 1 回の流しでやる emit_core.cascade_*（11-21 seqio x9）を使えるか。
     空間順の採番（既定 off）と、古い emit_core では以前の関数（層ごとに merged を読み直す）を使う。
@@ -2226,7 +2238,8 @@ def _contigcov_tables(cur, n_contig, levels):
     #   hb(A-2) = このノードを通る distinct haplotype 数(太さ/クラスタ被覆用の事前計算スカラー)。
     #   contig 単位でなく hap 単位なので 1サンプル複数 contig の過剰計上を排除。NULL=未計算(rust 経路は
     #   当面 NULL、後で Rust climb 内に統合)。viewer は rowid で相乗り取得し粗ズームの毎フレーム集計を回避。
-    cur.execute("CREATE TABLE node_contig_cov(node_rowid INTEGER PRIMARY KEY, blob BLOB, hb INTEGER)")
+    if _COV_FORMAT[0] != "hapcov1":                   # hapcov1 はサイドカー <db>.ncov に書く（本体に表を作らない）
+        cur.execute("CREATE TABLE node_contig_cov(node_rowid INTEGER PRIMARY KEY, blob BLOB, hb INTEGER)")
     cur.execute("CREATE TABLE contigcov_meta(n_contig INTEGER, levels INTEGER)")
     cur.execute("INSERT INTO contigcov_meta(n_contig,levels) VALUES(?,?)", (n_contig, levels))
     cur.execute("CREATE INDEX IF NOT EXISTS idx_contig_dict_hap ON contig_dict(haplotype)")
@@ -2238,7 +2251,8 @@ def _edge_contigcov_table(cur):
        edge_contig_cov.edge_rowid は edges.rowid と一致(INTEGER PRIMARY KEY=rowid 別名, 二次索引ゼロ=最小)。
        hb(A-2) = このエッジを通る distinct haplotype 数(flubble flow/エッジ太さ用の事前計算スカラー)。"""
     cur.execute("DROP TABLE IF EXISTS edge_contig_cov")
-    cur.execute("CREATE TABLE edge_contig_cov(edge_rowid INTEGER PRIMARY KEY, blob BLOB, hb INTEGER)")
+    if _COV_FORMAT[0] != "hapcov1":                   # hapcov1 はサイドカー <db>.ecov
+        cur.execute("CREATE TABLE edge_contig_cov(edge_rowid INTEGER PRIMARY KEY, blob BLOB, hb INTEGER)")
 
 
 def _pack_contig_rows(rid_base, node_local, cids, covs, ins_chunk, contig2hap=None):
@@ -2433,9 +2447,13 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
             else:
                 _c2h = np.ascontiguousarray(_build_contig2hap(contig_meta)[0], dtype=np.int64)  # A-2 hb
                 if _cascade_ok(emit_core, "cascade_nodes"):
+                    _side = _cov_side(out_db, "ncov")
                     rows_written, _mx, _pl = emit_core.cascade_nodes(
                         out_db, "cov", runs, spill, int(C), birth, death, fp, int(start), int(maxlayer),
-                        sbp=np.ascontiguousarray(sbp, dtype=np.float64), contig2hap=_c2h)
+                        sbp=np.ascontiguousarray(sbp, dtype=np.float64), contig2hap=_c2h,
+                        **({"cov_out": _side, "hs_dir": os.path.join(spill, "ncov_hs")} if _side else {}))
+                    if _side:
+                        _COV_MAX_HB[0] = int(_mx)
                 else:
                     rows_written, _pl = emit_core.emit_ribbon_contig_disk(
                         out_db, runs, merged, birth, death, fp, sbp, _c2h,
@@ -3228,10 +3246,12 @@ def emit_edge_contig_cov(cur, con, gfa, sids, ord_ids, row2node, rep_at,
             _c2h = (np.ascontiguousarray(contig2hap, dtype=np.int64) if contig2hap is not None
                     else np.zeros(0, np.int64))   # A-2 hb(空=hb NULL)
             if _cascade_ok(emit_core, "cascade_edges"):
+                _side = _cov_side(out_db, "ecov")
                 rows_written, _pl = emit_core.cascade_edges(
                     out_db, "cov", edge_runs, spill, int(C),
                     np.ascontiguousarray(en_i, dtype=np.int64), np.ascontiguousarray(en_j, dtype=np.int64),
-                    birth, fp, int(start), int(maxlayer), int(ntree), contig2hap=_c2h)
+                    birth, fp, int(start), int(maxlayer), int(ntree), contig2hap=_c2h,
+                    **({"cov_out": _side, "hs_dir": os.path.join(spill, "ncov_hs")} if _side else {}))
             else:
                 rows_written, _pl = emit_core.emit_edge_contig_cov_disk(
                     out_db, np.ascontiguousarray(en_i, dtype=np.int64),
@@ -3695,6 +3715,10 @@ def main():
                          "帯の段が in-RAM 640 s・RSS 43 GB に対し disk 128 s・31 GB。in-RAM の逐次マージが遅い）。--rust-ribbon 前提。")
     ap.add_argument("--no-ribbon-disk", dest="ribbon_disk", action="store_false",
                     help="帯の incidence を必ず RAM で畳む（小さいグラフの検証用）")
+    ap.add_argument("--cov-format", choices=("hapcov1", "f0"), default="hapcov1",
+                    help="被覆の表の形（11-22）。hapcov1（既定）= サイドカー <db>.ncov・<db>.ecov（hap 集合＋q の最頻値と例外＋contig の区間表、"
+                         "辺は両端の積と違うものだけ。v2 全ゲノムで約 1/80）。帯は disk の cascade 経路で発行する。"
+                         "f0 = 本体の node_contig_cov・edge_contig_cov（以前の形）")
     ap.add_argument("--ribbon-disk-min-tokens", type=int, default=5_000_000,
                     help="--ribbon-disk の自動選択の閾値（distill のトークン数。既定 500 万）")
     ap.add_argument("--ribbon-spill-dir", dest="ribbon_spill_dir", default=None,
@@ -3861,6 +3885,26 @@ def main():
         args.ribbon_disk = bool(args.rust_ribbon and _T is not None and _T >= args.ribbon_disk_min_tokens)
         log(f"ribbon-disk: {'disk' if args.ribbon_disk else 'in-RAM'}（自動。トークン {_T if _T is not None else '?'}"
             f"・閾値 {args.ribbon_disk_min_tokens:,}）")
+    # 被覆の表の形。hapcov1 は disk の cascade 経路でだけ書ける → 必要なら disk にする。書けない構成なら f0 に戻す
+    if args.cov_format == "hapcov1":
+        try:
+            import emit_core as _ecx
+            _cas = _cascade_ok(_ecx, "cascade_nodes") and _cascade_ok(_ecx, "cascade_edges") and args.rust_ribbon
+            if _cas:
+                import inspect as _insp
+                _cas = "cov_out" in (_ecx.cascade_nodes.__text_signature__ or "")
+        except Exception:
+            _cas = False
+        if not _cas:
+            log("cov-format: hapcov1 を書ける emit_core（cascade・cov_out）が無い / --no-rust → f0 で書く")
+            args.cov_format = "f0"
+        elif args.ribbon_disk is False:
+            log("cov-format: hapcov1 は disk の cascade 経路が要るので --no-ribbon-disk を無視する")
+            args.ribbon_disk = True
+        elif not args.ribbon_disk:
+            log("cov-format: hapcov1 → 帯は disk の cascade 経路で発行する")
+            args.ribbon_disk = True
+    _COV_FORMAT[0] = args.cov_format
     t0 = time.time()
     _malloc_keep()
     _lap()
@@ -4160,6 +4204,11 @@ def main():
         args.out_db = work_db     # 以降のビルド(copyfile/connect/Rust db_path/fsync)は全て work_db を使う
         log(f"build DB on local staging: {work_db}  (→ 完了後 {final_out_db} へコピー)")
     shutil.copyfile(args.template, args.out_db)
+    # 前の実行の被覆サイドカーを残さない（f0 で作り直したのに古い .ncov があると viewer が hapcov1 と取り違える）
+    for _p in {final_out_db, args.out_db}:
+        for _ext in (".ncov", ".ecov"):
+            try: os.remove(_p + _ext)
+            except OSError: pass
     if os.path.exists(final_out_db + ".ncol"):          # 前の DB の列ファイルを残さない（11-21 seqio x8 B）
         os.unlink(final_out_db + ".ncol")
     con = sqlite3.connect(args.out_db)
@@ -5018,6 +5067,8 @@ def main():
     _build_hb_covering_idx(cur, con, t0, args.out_db)
     _feat = [t for t in ("leaf_seq", "node_hap_mult", "node_contig_inv", "node_contig_cov")
              if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()]
+    if _COV_FORMAT[0] == "hapcov1" and os.path.exists(args.out_db + ".ncov"):
+        _feat.append("hapcov")      # 被覆はサイドカー <db>.ncov・<db>.ecov（cov_format=hapcov1）
     if all(cur.execute("SELECT name FROM sqlite_master WHERE type='index' AND name=?",
                        (_ix,)).fetchone() for _ix in ("idx_ncc_hb", "idx_ecc_hb")):
         _feat.append("hb_idx")      # hb の被覆索引あり(viewer が INDEXED BY で強制する)
@@ -5063,6 +5114,7 @@ def main():
     for _k, _v in (("built_at", time.strftime("%Y-%m-%d %H:%M:%S")),
                    ("emitter_rev", _rev),
                    *((("hap_mult_min_cn", str(_MULT_MIN_CN[0])),) if _MULT_MIN_CN[0] > 1 else ()),
+                   *((("cov_format", "hapcov1"),) if _COV_FORMAT[0] == "hapcov1" else ()),
                    ("features", ",".join(_feat)),
                    ("inputs", json.dumps(_inp, ensure_ascii=False)),
                    ("argv", " ".join(sys.argv[1:]))):
@@ -5087,6 +5139,8 @@ def main():
         _maxima["max_hb"] = cur.execute(f"SELECT MAX(hb) FROM node_contig_cov{_hbix} WHERE hb>0").fetchone()[0] or 0
     # max_mult(通過多重度スケール上限=格納 cn(u8)の最大)は emit_hap_mult が build 時に in-memory/Rust から
     # 返した値を使う。node_hap_mult 全走査(WG 172M 行≈7分)を build/起動の双方で回避。
+    if _COV_FORMAT[0] == "hapcov1" and _COV_MAX_HB[0] is not None:
+        _maxima["max_hb"] = int(_COV_MAX_HB[0])
     if _max_mult_build is not None:
         _maxima["max_mult"] = int(_max_mult_build)
     for _k, _v in _maxima.items():
@@ -5135,6 +5189,15 @@ def main():
         except OSError:
             pass
         os.remove(work_db)
+        # hapcov1 のサイドカーも同じ所へ（作業中の DB の隣に書いた）
+        for _ext in (".ncov", ".ecov"):
+            if os.path.exists(work_db + _ext):
+                shutil.copyfile(work_db + _ext, final_out_db + _ext)
+                try:
+                    _fd = os.open(final_out_db + _ext, os.O_RDWR); os.fsync(_fd); os.close(_fd)
+                except OSError:
+                    pass
+                os.remove(work_db + _ext)
         try: os.rmdir(args.build_tmp)                      # 実行ごとに一意なディレクトリなので空になったら消す（ノードの /tmp に残さない）
         except OSError: pass
         log(f"staged copy done ({time.time()-_tcp:.1f}s); local work DB removed")

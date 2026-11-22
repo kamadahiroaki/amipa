@@ -82,6 +82,40 @@ impl MaskCalc {
     }
 }
 
+/// hapcov1（11-22 seqio next）の hs（hap 集合）を復号して f に hap を順に渡す。
+/// 先頭 1 B が形: 0 = u16 の昇順配列、1 = 補集合の u16 昇順配列、2 = bitset、3 = 全 hap（emit_core hapcov.rs と同じ）
+fn hs_for_each(b: &[u8], h: usize, mut f: impl FnMut(usize)) {
+    if b.is_empty() { return }
+    let p = &b[1..];
+    match b[0] {
+        0 => { for c in p.chunks_exact(2) { f(u16::from_le_bytes([c[0], c[1]]) as usize) } }
+        1 => {
+            let n = p.len() / 2; let mut j = 0usize;
+            for x in 0..h {
+                if j < n && u16::from_le_bytes([p[2 * j], p[2 * j + 1]]) as usize == x { j += 1; continue }
+                f(x)
+            }
+        }
+        2 => {
+            for (i, &by) in p.iter().enumerate() {
+                let mut v = by;
+                while v != 0 { let t = v.trailing_zeros() as usize; let x = i * 8 + t; if x < h { f(x) } v &= v - 1 }
+            }
+        }
+        3 => { for x in 0..h { f(x) } }
+        _ => {}
+    }
+}
+fn hs_vec(b: &[u8], h: usize) -> Vec<u16> { let mut v = Vec::new(); hs_for_each(b, h, |x| v.push(x as u16)); v }
+fn mask_of_haps(haps: impl Iterator<Item = usize>, words: usize, bits: usize, bucket: bool, out: &mut [u64]) {
+    for w in out.iter_mut() { *w = 0 }
+    for h in haps {
+        let bit = if bucket { h % bits } else { h };
+        let w = bit >> 6;
+        if w < words { out[w] |= 1u64 << (bit & 63) }
+    }
+}
+
 /// contig_dict → (c2h, n_hap)。hap_id は distinct (sample, haplotype) を contig_id 昇順で採番（hap_index.build_hap_map と同一）
 fn build_hap_map(con: &Connection) -> PyResult<(Vec<i32>, usize)> {
     let mut st = con
@@ -226,8 +260,20 @@ fn build(
         .collect();
     log(&t0, &format!("{db}: world W={w_world:.4} layers={} g_L={:?} max_rowid={n_ids}", max_l + 1, g_l));
 
+    // ── 11-22 hapcov1: 被覆はサイドカー <db>.ncov・<db>.ecov（db_meta.cov_format=hapcov1）。あれば nc・ec として開く ──
+    let cov_fmt: String = src.query_row("SELECT value FROM db_meta WHERE key='cov_format'", [], |r| r.get(0)).unwrap_or_default();
+    let hapcov = cov_fmt == "hapcov1";
+    if hapcov {
+        for (ext, al) in [("ncov", "nc"), ("ecov", "ec")] {
+            let p = format!("{db}.{ext}");
+            if !std::path::Path::new(&p).exists() {
+                return Err(PyRuntimeError::new_err(format!("cov_format=hapcov1 なのに {p} が無い")));
+            }
+            src.execute(&format!("ATTACH DATABASE ?1 AS {al}"), [format!("file:{p}?mode=ro")]).map_err(|e| err("attach cov", e))?;
+        }
+    }
     // ── hap マスク / hb（node_contig_cov から自前計算）──
-    let ncc_cols = table_cols(&src, "node_contig_cov");
+    let ncc_cols = if hapcov { vec!["hb".to_string(), "hs".to_string()] } else { table_cols(&src, "node_contig_cov") };
     let has_hb = ncc_cols.iter().any(|c| c == "hb");
     let (c2h, n_hap) = if ncc_cols.is_empty() { (Vec::new(), 0) } else { build_hap_map(&src)? };
     let (mut words, mut mode) = (0usize, "exact");
@@ -239,7 +285,42 @@ fn build(
     let nn = (n_ids + 1) as usize;
     let mut hb: Vec<i64> = vec![i64::MIN; nn];
     let mut hm: Vec<u64> = vec![0; nn * words];
-    if !ncc_cols.is_empty() && (has_hb || words > 0) {
+    // bucket のときだけ、辺の hb（両端の積の大きさ）のためにノードの hs を持つ（exact はマスクの AND の popcount で足りる）
+    let mut node_hs: Option<(Vec<u64>, Vec<u8>)> = None;
+    if hapcov && (has_hb || words > 0) {
+        let n_hap_c: usize = src.query_row("SELECT value FROM nc.meta WHERE key='n_hap'", [], |r| r.get::<_, String>(0))
+            .map_err(|e| err("nc.meta", e))?.parse().unwrap_or(0);
+        if n_hap_c != n_hap {
+            return Err(PyRuntimeError::new_err(format!("ncov の n_hap {n_hap_c} と contig_dict の hap の数 {n_hap} が違う")));
+        }
+        let keep_hs = mode == "bucket";
+        let mut offs: Vec<u64> = if keep_hs { vec![0; nn + 1] } else { Vec::new() };
+        let mut bytes: Vec<u8> = Vec::new();
+        let mut st = src.prepare("SELECT node_rowid, hb, hs FROM nc.ncov").map_err(|e| err("ncov", e))?;
+        let mut rows = st.query([]).map_err(|e| err("ncov", e))?;
+        let mut n = 0u64;
+        let mut tmp = vec![0u64; words];
+        let mut last = 0usize;
+        while let Some(r) = rows.next().map_err(|e| err("ncov", e))? {
+            let id: i64 = r.get(0).map_err(|e| err("ncov", e))?;
+            if id < 0 || id as usize >= nn { continue }
+            hb[id as usize] = r.get::<_, Option<i64>>(1).map_err(|e| err("ncov hb", e))?.unwrap_or(i64::MIN);
+            let b: Vec<u8> = r.get::<_, Option<Vec<u8>>>(2).map_err(|e| err("ncov hs", e))?.unwrap_or_default();
+            if words > 0 {
+                let mut hv = Vec::new(); hs_for_each(&b, n_hap, |x| hv.push(x));
+                mask_of_haps(hv.into_iter(), words, 64 * words, mode == "bucket", &mut tmp);
+                hm[id as usize * words..(id as usize + 1) * words].copy_from_slice(&tmp);
+            }
+            if keep_hs {
+                for k in last + 1..=id as usize { offs[k] = bytes.len() as u64 }
+                bytes.extend_from_slice(&b);
+                offs[id as usize + 1] = bytes.len() as u64; last = id as usize + 1;
+            }
+            n += 1;
+        }
+        if keep_hs { for k in last + 1..=nn { offs[k] = bytes.len() as u64 } node_hs = Some((offs, bytes)) }
+        log(&t0, &format!("ncov（hapcov1）から hb・hm={words} 語({mode}, H={n_hap}) を {n} 行計算した"));
+    } else if !ncc_cols.is_empty() && (has_hb || words > 0) {
         let sql = format!("SELECT node_rowid, {}, {} FROM node_contig_cov",
                           if has_hb { "hb" } else { "NULL" }, if words > 0 { "blob" } else { "NULL" });
         let mut st = src.prepare(&sql).map_err(|e| err("node_contig_cov", e))?;
@@ -261,11 +342,33 @@ fn build(
                           if has_hb { "有" } else { "無" }, words));
     }
     // ── 辺の hb / hm（edge_contig_cov）──
-    let ecc_cols = table_cols(&src, "edge_contig_cov");
-    let has_ehb = ecc_cols.iter().any(|c| c == "hb");
+    let ecc_cols = if hapcov { Vec::new() } else { table_cols(&src, "edge_contig_cov") };
+    let has_ehb = hapcov || ecc_cols.iter().any(|c| c == "hb");
     let ne = (n_eids + 1) as usize;
     let mut ehb: Vec<i64> = vec![i64::MIN; ne];
     let mut ehm: Vec<u64> = vec![0; ne * words];
+    // hapcov1: 例外の辺（両端の積と違う）だけ ec.ecov にある。それ以外は層ごとの書き出しのときに両端から作る
+    let mut eexc: Vec<bool> = if hapcov { vec![false; ne] } else { Vec::new() };
+    if hapcov {
+        let mut st = src.prepare("SELECT edge_rowid, hs FROM ec.ecov").map_err(|e| err("ecov", e))?;
+        let mut rows = st.query([]).map_err(|e| err("ecov", e))?;
+        let mut n = 0u64;
+        let mut tmp = vec![0u64; words];
+        while let Some(r) = rows.next().map_err(|e| err("ecov", e))? {
+            let id: i64 = r.get(0).map_err(|e| err("ecov", e))?;
+            if id < 0 || id as usize >= ne { continue }
+            let b: Vec<u8> = r.get::<_, Option<Vec<u8>>>(1).map_err(|e| err("ecov hs", e))?.unwrap_or_default();
+            let hv = hs_vec(&b, n_hap);
+            ehb[id as usize] = if hv.is_empty() { i64::MIN } else { hv.len() as i64 };
+            if words > 0 {
+                mask_of_haps(hv.iter().map(|&x| x as usize), words, 64 * words, mode == "bucket", &mut tmp);
+                ehm[id as usize * words..(id as usize + 1) * words].copy_from_slice(&tmp);
+            }
+            eexc[id as usize] = true;
+            n += 1;
+        }
+        log(&t0, &format!("ecov（hapcov1）の例外の辺 {n} 行を読んだ（ほかの辺は両端の hap 集合の積）"));
+    }
     if !ecc_cols.is_empty() && (has_ehb || words > 0) {
         let use_idx = words == 0 && has_index(&src, "idx_ecc_hb");
         let sql = format!("SELECT edge_rowid, {}, {} FROM edge_contig_cov{}",
@@ -519,6 +622,28 @@ fn build(
             }
             drop(rs_map);
             if leaf_rs { log(&t0, &format!("  read_support → 葉辺 {rs_hit}/{} に付与", es.len())) }
+            // hapcov1: 例外でない辺の hb・hm は両端ノードの hap 集合の積（空なら hb NULL・マスク 0＝以前の「行の無い辺」と同じ）
+            if hapcov {
+                for e in &es {
+                    let eu = e.eid as usize;
+                    if eu >= ne || eexc[eu] { continue }
+                    let (a, b) = (ln.rowid[e.ps as usize] as usize, ln.rowid[e.pt as usize] as usize);
+                    let mut cnt: i64 = 0;
+                    for w in 0..words {
+                        let v = hm[a * words + w] & hm[b * words + w];
+                        ehm[eu * words + w] = v; cnt += v.count_ones() as i64;
+                    }
+                    if let Some((offs, bytes)) = node_hs.as_ref() {
+                        let sa = hs_vec(&bytes[offs[a] as usize..offs[a + 1] as usize], n_hap);
+                        let sb = hs_vec(&bytes[offs[b] as usize..offs[b + 1] as usize], n_hap);
+                        let (mut i, mut j) = (0usize, 0usize); cnt = 0;
+                        while i < sa.len() && j < sb.len() { if sa[i] < sb[j] { i += 1 } else if sa[i] > sb[j] { j += 1 } else { cnt += 1; i += 1; j += 1 } }
+                    } else if words == 0 {
+                        cnt = 0;
+                    }
+                    ehb[eu] = if cnt > 0 { cnt } else { i64::MIN };
+                }
+            }
             // 端点ごとに 1 行（side 0=source, 1=target）。(mkey, eid, side) 順に書く
             let mut order: Vec<(i64, u32, u8)> = Vec::with_capacity(es.len() * 2);
             for (i, e) in es.iter().enumerate() {

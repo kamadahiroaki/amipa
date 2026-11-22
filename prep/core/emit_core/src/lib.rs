@@ -15,6 +15,8 @@ use pyo3::prelude::*;
 use rusqlite::params;
 use std::time::{Duration, Instant};
 
+mod hapcov;
+
 // 速度プロファイル用: 環境変数 EMIT_CORE_PROFILE=1 のときだけ phase 別内訳を stderr へ出す。
 // 出力(DB)は一切変えない(stderr のみ) → chr22 は byte 一致のまま。rep_at(fp climb)/sort/SQLite write の
 // 実時間割合を測り、rayon 並列(rep_at)と複数行 INSERT バッチ化(write)のどちらが効くかを決める材料にする。
@@ -3551,7 +3553,7 @@ fn present_lists(birth: &[i64], death: &[i64], start: i64, maxlayer: i64) -> Vec
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
 #[pyo3(signature = (db_path, mode, run_files, tmp_dir, c, birth, death, fp, start, maxlayer,
-                    sbp=None, contig2hap=None, baseline=None, kind=None, min_cn=1))]
+                    sbp=None, contig2hap=None, baseline=None, kind=None, min_cn=1, cov_out=None, hs_dir=None))]
 fn cascade_nodes<'py>(
     _py: Python<'py>,
     db_path: String,
@@ -3569,6 +3571,8 @@ fn cascade_nodes<'py>(
     baseline: Option<PyReadonlyArray1<'py, i64>>,
     kind: Option<PyReadonlyArray1<'py, u8>>,
     min_cn: i64,
+    cov_out: Option<String>,
+    hs_dir: Option<String>,
 ) -> PyResult<(i64, i64, Vec<i64>)> {
     let m = |e: numpy::NotContiguousError| PyRuntimeError::new_err(e.to_string());
     let birth = birth.as_slice().map_err(m)?;
@@ -3637,10 +3641,23 @@ fn cascade_nodes<'py>(
         }
     }
     let t_stream = t0.elapsed();
-    let max_cn = cs.max_cn as i64;
+    let mut max_cn = cs.max_cn as i64;
     let rows = std::mem::replace(&mut cs.rows, LayerRows { paths: vec![], w: vec![], nrows: vec![] });
+    let present = std::mem::take(&mut cs.present);
+    let rid_base_v = cs.rid_base.clone();
     drop(cs);
-    let per_layer = rows.insert(&db_path, table, "node_rowid", with_hb)?;
+    // 11-22 hapcov1: mode=cov で cov_out（<db>.ncov）を渡されたら本体の node_contig_cov ではなくサイドカーに書く（max_cn の位置に hb の最大を返す）
+    let per_layer = match (&cov_out, nmode) {
+        (Some(side), NMode::Cov) => {
+            let n_hap = c2h.iter().copied().max().map(|x| x + 1).unwrap_or(0) as usize;
+            let hd = hs_dir.clone().unwrap_or_else(|| tmp_dir.clone());
+            let (pl, mhb, nivt, nx) = hapcov::insert_ncov(rows, side, c2h, n_hap, &present, &rid_base_v, &hd)?;
+            if prof { eprintln!("[emit_core] hapcov1 ncov: H={n_hap} max_hb={mhb} nctg={nivt} nctg_x={nx}"); }
+            max_cn = mhb;
+            pl
+        }
+        _ => rows.insert(&db_path, table, "node_rowid", with_hb)?,
+    };
     if prof {
         eprintln!("[emit_core] cascade_nodes({mode}): {} runs {:.2} GB ({:.1} B/行), merged I={nrec} stream+layers={:.1}s insert={:.1}s rows={}",
                   run_files.len(), run_bytes as f64 / 1e9, run_bytes as f64 / (nrec.max(1) as f64), secs(t_stream), secs(t0.elapsed() - t_stream), per_layer.iter().sum::<i64>());
@@ -3754,7 +3771,7 @@ impl<'a> EdgeCasc<'a> {
 /// cascade で書く。emit_edge_contig_cov_disk・emit_hap_mult_edge_disk（spatial_order=None）と同じ行を書く。返り値 (行数, 層ごとの行数)
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
-#[pyo3(signature = (db_path, mode, run_files, tmp_dir, c, en_i, en_j, birth, fp, start, maxlayer, n, contig2hap=None))]
+#[pyo3(signature = (db_path, mode, run_files, tmp_dir, c, en_i, en_j, birth, fp, start, maxlayer, n, contig2hap=None, cov_out=None, hs_dir=None))]
 fn cascade_edges<'py>(
     _py: Python<'py>,
     db_path: String,
@@ -3770,6 +3787,8 @@ fn cascade_edges<'py>(
     maxlayer: i64,
     n: i64,
     contig2hap: Option<PyReadonlyArray1<'py, i64>>,
+    cov_out: Option<String>,
+    hs_dir: Option<String>,
 ) -> PyResult<(i64, Vec<i64>)> {
     let m = |e: numpy::NotContiguousError| PyRuntimeError::new_err(e.to_string());
     let en_i = en_i.as_slice().map_err(m)?;
@@ -3846,8 +3865,21 @@ fn cascade_edges<'py>(
     }
     let t_stream = t0.elapsed();
     let rows = std::mem::replace(&mut cs.rows, LayerRows { paths: vec![], w: vec![], nrows: vec![] });
+    let uk_v = std::mem::take(&mut cs.uk);
+    let erid_base_v = cs.erid_base.clone();
     drop(cs);
-    let per_layer = rows.insert(&db_path, table, "edge_rowid", with_hb)?;
+    // 11-22 hapcov1: mode=cov で cov_out（<db>.ecov）を渡されたら、両端ノードの hap 集合の積と違う辺だけサイドカーに書く
+    let per_layer = match (&cov_out, emode) {
+        (Some(side), EMode::Cov) => {
+            let n_hap = c2h.iter().copied().max().map(|x| x + 1).unwrap_or(0) as usize;
+            let hd = hs_dir.clone().unwrap_or_else(|| tmp_dir.clone());
+            let (pl, nexc, nempty) = hapcov::insert_ecov(rows, side, c2h, n_hap, &uk_v, &erid_base_v, n, &hd)?;
+            let tot: usize = uk_v.iter().map(|u| u.len()).sum();
+            if prof { eprintln!("[emit_core] hapcov1 ecov: 辺 {tot} のうち例外 {nexc}（うち空集合 {nempty}）"); }
+            pl
+        }
+        _ => rows.insert(&db_path, table, "edge_rowid", with_hb)?,
+    };
     if prof {
         eprintln!("[emit_core] cascade_edges({mode}): uk={:.1}s {} runs {:.2} GB ({:.1} B/行), merged I={nrec} stream+layers={:.1}s insert={:.1}s rows={}",
                   secs(t_uk), run_files.len(), run_bytes as f64 / 1e9, run_bytes as f64 / (nrec.max(1) as f64), secs(t_stream - t_uk), secs(t0.elapsed() - t_stream), per_layer.iter().sum::<i64>());

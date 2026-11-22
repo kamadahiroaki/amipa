@@ -117,6 +117,14 @@ def main():
             os.replace(tmp, out)
             log(t0, f"完了(tiled_core): {out} {os.path.getsize(out)/1e9:.2f} GB  nodes {meta['node_rows']:,} / edges {meta['edges']:,}")
             return 0
+    # 11-22 hapcov1（被覆がサイドカー <db>.ncov・<db>.ecov）は tiled_core だけが読める
+    try:
+        _cf = src.execute("SELECT value FROM db_meta WHERE key='cov_format'").fetchone()
+    except sqlite3.Error:
+        _cf = None
+    if _cf and _cf[0] == "hapcov1":
+        log(t0, "ERROR: cov_format=hapcov1 の DB は tiled_core（Rust）で作る（numpy 実装は f0 の node_contig_cov しか読まない）")
+        return 2
     x0, x1, y0, y1 = world_of(src, st, t0); W = x1 - x0
     gL = [max(0, min(30, int(round(np.log2(a.k_tiles * lz[L] / W))))) for L in range(maxL + 1)]
     n_ids = int(src.execute("SELECT MAX(rowid) FROM nodes").fetchone()[0])
