@@ -11,9 +11,10 @@ import { getDbDir } from './db'
 import { distillFor } from './routes/bubbleMsa'
 import { openDistill } from './distill'
 import { refHidOf, type Trav } from './trav'
+import { readTiles, rowTokens } from './xtiles'
 
 type RefRow = { pid: number; x0: number; x1: number; dir: number; bp: number; bp0: number }
-type Seg = { k: number; pid: number; frag: number; dir: number; chrom: string; r0: number; r1: number; c0: number; c1: number; x0: number; x1: number; nanch: number; fine: { r0: number; r1: number; c0: number; c1: number; x0: number; x1: number; dir: number; tdir: number }[] }
+type Seg = { k: number; pid: number; frag: number; dir: number; chrom: string; r0: number; r1: number; c0: number; c1: number; x0: number; x1: number; nanch: number; fine: { id: number; pid: number; i0: number; r0: number; r1: number; c0: number; c1: number; x0: number; x1: number; dir: number; tdir: number }[] }
 
 function refRowsOf(t: Trav): RefRow[] {
   const c = (t as any).__refRows as RefRow[] | undefined; if (c) return c
@@ -74,6 +75,20 @@ function refAt(t: Trav, x: number, hint?: number): { chrom: string; bp: number }
   return { chrom, bp: Math.round(best!.bp) }
 }
 
+// 除外コンティグの通過 <db>.excl（prep trav_excl.py）。無い・.trav と合わない（作った時の大きさが違う）ときは null
+function exclDb(t: Trav): { q: any } | null {
+  const c = (t as any).__excl; if (c !== undefined) return c
+  let r: { q: any } | null = null
+  try {
+    const base = path.join(getDbDir(), path.basename(t.dbFile)); const cands = [base + '.excl']; try { cands.push(fs.realpathSync(base) + '.excl') } catch { /* */ }
+    const f = cands.find(p => { try { return fs.existsSync(p) } catch { return false } })
+    if (f) { const d = new Database(f, { readonly: true, fileMustExist: true }); const m = Object.fromEntries((d.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map(o => [o.key, o.value]))
+      if (Number(m.trav_size) === fs.statSync(t.file).size) r = { q: d.prepare('SELECT pid, x0, x1, dir, c0, c1, nanch FROM excl WHERE hid = ? AND x0 <= ? AND x1 >= ?') }
+      else console.warn(`[excl] ${f} は今の .trav と合わない（作り直す）`) }
+  } catch (e) { console.warn('[excl]', e); r = null }
+  ;(t as any).__excl = r; return r
+}
+
 export function travContigRoute(t: Trav, pathName: string, maxRows = 5000): any {
   const T0 = Date.now(); const lap: Record<string, number> = {}; let tl = T0; const mark = (k: string) => { const n = Date.now(); lap[k] = n - tl; tl = n }
   const pids = t.paths.filter(p => p.path === pathName).map(p => p.pid)
@@ -110,7 +125,7 @@ export function travContigRoute(t: Trav, pathName: string, maxRows = 5000): any 
   for (const r of rows) {
     if (!r.ra || !r.rb || r.ra.chrom !== r.rb.chrom) continue
     const rdir = r.rb.bp >= r.ra.bp ? 1 : -1
-    const fine = { r0: r.ra.bp, r1: r.rb.bp, c0: r.c0, c1: r.c1, x0: r.x0, x1: r.x1, dir: rdir, tdir: r.dir >= 0 ? 1 : -1 }
+    const fine = { id: r.id, pid: r.pid, i0: r.i0, r0: r.ra.bp, r1: r.rb.bp, c0: r.c0, c1: r.c1, x0: r.x0, x1: r.x1, dir: rdir, tdir: r.dir >= 0 ? 1 : -1 }
     const s = segs[segs.length - 1]
     if (s && s.frag === r.frag && s.dir === rdir && s.chrom === r.ra.chrom && Math.abs(r.ra.bp - s.r1) < JUMP && (r.ra.bp - s.r1) * rdir > -JUMP / 10) {
       s.r1 = r.rb.bp; s.c1 = r.c1; s.x0 = Math.min(s.x0, r.x0); s.x1 = Math.max(s.x1, r.x1); s.nanch += r.nanch; s.fine.push(fine); continue }
@@ -123,9 +138,58 @@ export function travContigRoute(t: Trav, pathName: string, maxRows = 5000): any 
     const lo = Math.max(Math.min(A.r0, A.r1), Math.min(B.r0, B.r1)), hi = Math.min(Math.max(A.r0, A.r1), Math.max(B.r0, B.r1))
     if (hi - lo >= 200) dups.push({ a: A.k, b: B.k, chrom: A.chrom, r0: lo, r1: hi })
   }
+  // 同じ株の除外コンティグ（冗長として行に出さないもの）の通過のうち、この道筋の区間と合意座標で重なるもの（<db>.excl。無い DB は null）
+  let excl: any[] | null = null
+  { const E = exclDb(t); if (E) { excl = []; const hid = t.paths[pids[0]].hid; const seen = new Set<string>()
+      for (const sg of segs) for (const f of sg.fine) for (const e of E.q.all(hid, f.x1, f.x0) as { pid: number; x0: number; x1: number; dir: number; c0: number; c1: number; nanch: number }[]) {
+        const key = `${e.pid}:${e.x0}:${e.x1}`; if (seen.has(key) || excl.length >= 200) continue; seen.add(key)
+        const xs = e.dir >= 0 ? e.x0 : e.x1, xe = e.dir >= 0 ? e.x1 : e.x0
+        const ra = refAt(t, xs) ?? refAt(t, Math.round((xs + xe) / 2)), rb = refAt(t, xe, ra?.bp) ?? ra
+        if (!ra || !rb) continue
+        excl.push({ path: t.paths[e.pid]?.path || '', x0: e.x0, x1: e.x1, chrom: ra.chrom, r0: ra.bp, r1: rb.bp, c0: e.c0, c1: e.c1, nanch: e.nanch, dir: rb.bp >= ra.bp ? 1 : -1 }) } } }
   // 断片の境目（クリップ）: 隣り合う断片の間のコンティグ上の隙間
   const clips = frags.slice(1).map((fr, i) => ({ after: i, c0: frags[i].s + frags[i].bp, c1: fr.s }))
   const refHap = t.haps[refHidOf(t)] || ''
   return { path: pathName, hap: t.haps[t.paths[pids[0]].hid] || '', refHap, ctgLen: frags.length ? frags[frags.length - 1].s + frags[frags.length - 1].bp : 0,
-    frags: frags.map(f => ({ pid: f.pid, c0: f.s, c1: f.s + f.bp })), refHid: refHidOf(t), segs, dups, clips, nrows: rows.length, truncated: rows.length >= maxRows, refx: !!refxDb(t), ms: Date.now() - T0, lap }
+    frags: frags.map(f => ({ pid: f.pid, c0: f.s, c1: f.s + f.bp })), refHid: refHidOf(t), segs, dups, clips, excl, nrows: rows.length, truncated: rows.length >= maxRows, refx: !!refxDb(t), ms: Date.now() - T0, lap }
+}
+
+/** 区間 k の内訳を細かく（11-22）: その区間の通過の行のトークンを .xtiles から読み（その行の合意座標の範囲のタイルだけ）、錨を道の順にたどって
+ *  参照座標で 3 kb 以上飛ぶ所・向きが変わる所で切る（試作 route.py と同じ規則）。錨の参照座標はコンティグ上で 500 bp ごとに 1 つ引く（それより細かい飛びは見ない）。
+ *  読みの上限: タイルの合計 MAX_BYTES。超えるときは error（区間が長すぎる） */
+const FINE_MAX_BYTES = 96 * 1024 * 1024
+export function travContigFine(t: Trav, pathName: string, k: number): any {
+  const T0 = Date.now()
+  const xt = t.xt; if (!xt) return { error: 'この DB には .xtiles が無いので細かい内訳は出せない' }
+  const route = travContigRouteCached(t, pathName); if (route.error) return route
+  const sg = (route.segs as Seg[]).find(s => s.k === k); if (!sg) return { error: `区間 #${k} は無い` }
+  let bytes = 0; for (const f of sg.fine) { const a = f.x0 >> xt.S, b = f.x1 >> xt.S; bytes += xt.offs[Math.min(xt.ntile, b + 1)] - xt.offs[Math.max(0, a)] }
+  if (bytes > FINE_MAX_BYTES) return { error: `区間が長すぎる（読む量 ${(bytes / 1e6).toFixed(0)} MB）` }
+  const fs0 = route.frags as { pid: number; c0: number }[]; const startOf = (pid: number) => fs0.find(f => f.pid === pid)?.c0 ?? 0
+  const runs: { r0: number; r1: number; c0: number; c1: number; n: number }[] = []
+  let cur: { r0: number; r1: number; c0: number; c1: number; n: number; dir: number } | null = null
+  const push = () => { if (cur && cur.n >= 3) runs.push({ r0: cur.r0, r1: cur.r1, c0: cur.c0, c1: cur.c1, n: cur.n }) }
+  let hint: number | undefined
+  for (const f of sg.fine) {
+    const tA = f.x0 >> xt.S, tB = f.x1 >> xt.S; const T = rowTokens(xt, readTiles(xt, tA, tB), tA, f.id)
+    // コンティグ上の位置: 行の始まり（c0）から道の順にトークンの bp を足す。rowTokens はトークン番号の順（道の順）
+    let c = f.c0, lastC = -Infinity
+    for (let i = 0; i < T.n; i++) {
+      const bp = T.bp[i]; const here = c; c += bp
+      if (!T.anchor[i] || here - lastC < 500) continue
+      lastC = here; const r = refAtFast(t, T.x[i], hint); if (!r || r.chrom !== sg.chrom) continue; hint = r.bp
+      if (cur && Math.abs(r.bp - cur.r1) < 3000 && (cur.dir === 0 || Math.sign(r.bp - cur.r1) === 0 || Math.sign(r.bp - cur.r1) === cur.dir)) {
+        if (cur.dir === 0 && r.bp !== cur.r1) cur.dir = Math.sign(r.bp - cur.r1); cur.r1 = r.bp; cur.c1 = here + bp; cur.n++ }
+      else { push(); cur = { r0: r.bp, r1: r.bp, c0: here, c1: here + bp, n: 1, dir: 0 } }
+    }
+  }
+  push(); void startOf
+  return { k, runs, bytes, ms: Date.now() - T0 }
+}
+// 内訳用: 同じ合意座標の近くを何度も引くので、直前の答えの参照の行を先に試す（refAt と同じ答え）
+function refAtFast(t: Trav, x: number, hint?: number) { return refAt(t, x, hint) }
+const routeCache = new Map<string, any>()
+function travContigRouteCached(t: Trav, pathName: string): any {
+  const key = t.file + '|' + pathName; const c = routeCache.get(key); if (c) return c
+  const r = travContigRoute(t, pathName); routeCache.set(key, r); while (routeCache.size > 64) routeCache.delete(routeCache.keys().next().value as string); return r
 }

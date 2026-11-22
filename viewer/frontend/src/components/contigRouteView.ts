@@ -5,9 +5,11 @@
 //   4. 差分（選んだ範囲で、この株の配列が参照とどこで違うか: SNP・挿入・欠失）。塩基段と同じ /api/bubble_msa/ranges を 2 行だけで
 export interface CRFine { r0: number; r1: number; c0: number; c1: number; x0: number; x1: number; dir: number; tdir: number }
 export interface CRSeg { k: number; pid: number; frag: number; dir: number; chrom: string; r0: number; r1: number; c0: number; c1: number; x0: number; x1: number; nanch: number; fine: CRFine[] }
-export interface CRResp { path: string; hap: string; refHap: string; refHid: number; ctgLen: number; frags: { pid: number; c0: number; c1: number }[]; segs: CRSeg[]; dups: { a: number; b: number; chrom: string; r0: number; r1: number }[]; clips: { after: number; c0: number; c1: number }[]; truncated?: boolean; ms?: number; error?: string }
+export interface CRExcl { path: string; chrom: string; r0: number; r1: number; c0: number; c1: number; dir: number; nanch: number }
+export interface CRResp { excl?: CRExcl[] | null; path: string; hap: string; refHap: string; refHid: number; ctgLen: number; frags: { pid: number; c0: number; c1: number }[]; segs: CRSeg[]; dups: { a: number; b: number; chrom: string; r0: number; r1: number }[]; clips: { after: number; c0: number; c1: number }[]; truncated?: boolean; ms?: number; error?: string }
 export interface CRCtx {
   goX(x0: number, x1: number): void                                   // Linear（とグラフ）をその合意座標の範囲へ
+  fine(k: number): Promise<{ error?: string; runs?: { r0: number; r1: number; c0: number; c1: number; n: number }[] }>   // 区間 k の細かい内訳（.xtiles）
   diff(x0: number, x1: number, pids: number[], refHid: number): Promise<{ error?: string; events?: CREvent[]; nsnp?: number; nins?: number; ndel?: number; insBp?: number; delBp?: number; refStart?: number; cols?: number }>
   close(): void
 }
@@ -16,7 +18,7 @@ export interface CREvent { kind: 'SNP' | '挿入' | '欠失'; at: number; len: n
 const fmt = (n: number) => Math.round(n).toLocaleString('en-US')
 const kb = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(2) + ' Mb' : n >= 1e3 ? (n / 1e3).toFixed(1) + ' kb' : Math.round(n) + ' bp'
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
-const FWD = '#1f6feb', REV = '#d1242f', DUP = '#bf8700', DUPBG = 'rgba(191,135,0,.18)', CLIP = '#8c959f'
+const FWD = '#1f6feb', REV = '#d1242f', DUP = '#bf8700', DUPBG = 'rgba(191,135,0,.18)', CLIP = '#8c959f', EXCL = '#8250df'
 const DIFF_MAX_BP = 50_000   // 差分を出す範囲の上限（塩基段と同じく 1 要求の量を抑える）
 
 /** fine の中で参照座標 r に当たる合意座標 x（道の向きに沿って線形） */
@@ -35,9 +37,11 @@ export function renderContigRoute(el: HTMLElement, d: CRResp, ctx: CRCtx) {
   const chrom = [...chromBp].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
   const dupsOf = (k: number) => d.dups.filter(u => u.a === k || u.b === k)
   const short = (c: string) => c.replace(/^.*\./, '')
+  const short2 = (p: string) => p.includes('#') ? p.slice(p.lastIndexOf('#') + 1) : p
   let html = `<div class="cr-head"><b>${esc(d.path)}</b><span class="cr-muted">${kb(d.ctgLen)}・参照 ${esc(d.refHap.split('#')[0])}</span><button class="cr-x" title="閉じる">×</button></div>`
-  html += `<div class="cr-key"><span><i style="background:${FWD}"></i>順</span><span><i style="background:${REV}"></i>逆</span><span><i style="background:${DUP}"></i>2 回通る</span><span><i style="border-top:2px dashed ${CLIP};height:0"></i>断片の境目</span></div>`
+  html += `<div class="cr-key"><span><i style="background:${FWD}"></i>順</span><span><i style="background:${REV}"></i>逆</span><span><i style="background:${DUP}"></i>2 回通る</span><span><i style="border-top:2px dashed ${CLIP};height:0"></i>断片の境目</span>${d.excl && d.excl.length ? `<span><i style="background:${EXCL}"></i>除外コンティグ</span>` : ''}</div>`
   html += `<svg class="cr-dot" viewBox="0 0 420 300" width="100%"></svg>`
+  if (d.excl === null || d.excl === undefined) html += `<div class="cr-note">除外コンティグの重なりはこの DB では出せない（.excl が無い）</div>`
   if (d.dups.length) html += `<div class="cr-sub">2 回通る区間</div><div class="cr-bps"></div>`
   html += `<div class="cr-sub">道筋（参照で 50 kb 未満の飛びはまとめる）</div><table class="cr-tbl"><thead><tr><th>#</th><th></th><th>参照</th><th>長さ</th><th>コンティグ</th><th></th></tr></thead><tbody></tbody></table>`
   if (d.truncated) html += `<div class="cr-note">通過が多いので先頭の一部だけ</div>`
@@ -76,17 +80,23 @@ export function renderContigRoute(el: HTMLElement, d: CRResp, ctx: CRCtx) {
     const len = u.r1 - u.r0, pad = Math.max(len, 3000); const lo = u.r0 - pad, hi = u.r1 + pad
     const box = document.createElement('div'); box.className = 'cr-bp'
     const A = byK.get(u.a)!, B = byK.get(u.b)!
-    box.innerHTML = `<div class="cr-muted">#${u.a} と #${u.b}: ${short(u.chrom)}:${fmt(u.r0)}–${fmt(u.r1)}（${kb(len)}）<button class="cr-go" data-act="go">移動</button><button class="cr-go" data-act="diff">差分</button></div><svg viewBox="0 0 420 82" width="100%"></svg><div class="cr-diffbox"></div>`
+    const ex = (d.excl || []).filter(e => e.chrom === u.chrom && Math.max(e.r0, e.r1) >= u.r0 && Math.min(e.r0, e.r1) <= u.r1)   // この区間に重なる除外コンティグ（3 回目以降）
+    const nl = 2 + ex.length
+    box.innerHTML = `<div class="cr-muted">#${u.a} と #${u.b}${ex.length ? ` と除外 ${ex.map(e => esc(short2(e.path))).join('・')}` : ''}: ${short(u.chrom)}:${fmt(u.r0)}–${fmt(u.r1)}（${kb(len)}）<button class="cr-go" data-act="go">移動</button><button class="cr-go" data-act="diff">差分</button></div><svg viewBox="0 0 420 ${34 + 24 * nl}" width="100%"></svg><div class="cr-diffbox"></div>`
     const svg = box.querySelector('svg')!; const L = 10, W = 400; const X = (v: number) => L + (v - lo) / (hi - lo) * W
-    mk(svg, 'rect', { x: X(u.r0), y: 4, width: Math.max(1, X(u.r1) - X(u.r0)), height: 60, fill: DUPBG, stroke: DUP, 'stroke-dasharray': '3 2' })
-    mk(svg, 'line', { x1: L, x2: L + W, y1: 66, y2: 66, stroke: '#8c959f' })
-    ;([[lo, 'start'], [u.r0, 'end'], [u.r1, 'start'], [hi, 'end']] as [number, string][]).forEach(([v, an]) => mk(svg, 'text', { x: X(v) + (an === 'start' ? 2 : -2), y: 78, 'text-anchor': an, 'font-size': 9, fill: '#57606a' }, fmt(v)))
+    const AX = 18 + 24 * nl
+    mk(svg, 'rect', { x: X(u.r0), y: 4, width: Math.max(1, X(u.r1) - X(u.r0)), height: AX - 6, fill: DUPBG, stroke: DUP, 'stroke-dasharray': '3 2' })
+    mk(svg, 'line', { x1: L, x2: L + W, y1: AX, y2: AX, stroke: '#8c959f' })
+    ;([[lo, 'start'], [u.r0, 'end'], [u.r1, 'start'], [hi, 'end']] as [number, string][]).forEach(([v, an]) => mk(svg, 'text', { x: X(v) + (an === 'start' ? 2 : -2), y: AX + 12, 'text-anchor': an, 'font-size': 9, fill: '#57606a' }, fmt(v)))
     ;[A, B].forEach((s, i) => { const y = 20 + i * 24
       for (const f of s.fine) { const fl = Math.min(f.r0, f.r1), fh = Math.max(f.r0, f.r1); if (fh < lo || fl > hi) continue
         const a = Math.max(lo, Math.min(hi, f.r0)), b = Math.max(lo, Math.min(hi, f.r1)); const col = f.dir > 0 ? FWD : REV
         mk(svg, 'line', { x1: X(a), x2: X(b), y1: y, y2: y, stroke: col, 'stroke-width': 4 })
         const dd = Math.sign(b - a) * 6; if (dd) mk(svg, 'path', { d: `M${X(b)} ${y} l${-dd} -5 l0 10 z`, fill: col }) }
       mk(svg, 'text', { x: L + 2, y: y - 6, 'font-size': 10, fill: '#24292f' }, `#${s.k} ${s.dir > 0 ? '順' : '逆'}`) })
+    ex.forEach((e, i) => { const y = 20 + (2 + i) * 24; const a = Math.max(lo, Math.min(hi, e.r0)), b = Math.max(lo, Math.min(hi, e.r1))
+      mk(svg, 'line', { x1: X(a), x2: X(b), y1: y, y2: y, stroke: EXCL, 'stroke-width': 4 }); const dd = Math.sign(b - a) * 6; if (dd) mk(svg, 'path', { d: `M${X(b)} ${y} l${-dd} -5 l0 10 z`, fill: EXCL })
+      mk(svg, 'text', { x: L + 2, y: y - 6, 'font-size': 10, fill: EXCL }, `${short2(e.path)} ${e.dir > 0 ? '順' : '逆'}（除外コンティグ）`) })
     box.addEventListener('click', e => { const act = (e.target as HTMLElement).dataset?.act; if (!act) return
       const xr = xRangeOfRef(A, u.r0, u.r1) ?? [A.x0, A.x1]
       if (act === 'go') ctx.goX(xr[0], xr[1]); else diffInto(box.querySelector('.cr-diffbox') as HTMLElement, xr[0], xr[1], `#${u.a} の ${kb(len)}`) })
@@ -102,7 +112,11 @@ export function renderContigRoute(el: HTMLElement, d: CRResp, ctx: CRCtx) {
     tr.innerHTML = `<td>#${s.k}</td><td style="color:${s.dir > 0 ? FWD : REV};font-weight:700">${s.dir > 0 ? '→' : '←'}</td><td class="num">${s.chrom !== chrom ? esc(short(s.chrom)) + ':' : ''}${fmt(s.r0)} → ${fmt(s.r1)}</td><td class="num">${kb(span)}</td><td class="num">${fmt(s.c0)}–${fmt(s.c1)}</td><td>${marks}<button class="cr-go" data-act="go">移動</button><button class="cr-go" data-act="diff" ${span > DIFF_MAX_BP ? `disabled title="${kb(DIFF_MAX_BP)} を超える区間は、2 回通る区間か狭い区間で"` : ''}>差分</button></td>`
     tb.appendChild(tr)
     const tr2 = document.createElement('tr'); tr2.className = 'cr-sub2'; const td = document.createElement('td'); td.colSpan = 6
-    td.innerHTML = (s.fine.length > 1 ? `<details><summary>内訳 ${s.fine.length} 区間</summary><table class="cr-tbl"><tbody>${s.fine.map(f => `<tr><td class="num">${fmt(f.r0)} → ${fmt(f.r1)}</td><td class="num">${kb(Math.abs(f.r1 - f.r0))}</td><td class="num">コンティグ ${fmt(f.c0)}–${fmt(f.c1)}</td></tr>`).join('')}</tbody></table></details>` : '') + '<div class="cr-diffbox"></div>'
+    td.innerHTML = `<details><summary>内訳</summary><div class="cr-fine cr-muted">読み込み中…</div></details><div class="cr-diffbox"></div>`
+    const det = td.querySelector('details')!; let loaded = false
+    det.addEventListener('toggle', () => { if (!det.open || loaded) return; loaded = true; const box = td.querySelector('.cr-fine') as HTMLElement
+      void ctx.fine(s.k).then(r => { const runs = r.runs && r.runs.length ? r.runs : s.fine.map(f => ({ r0: f.r0, r1: f.r1, c0: f.c0, c1: f.c1, n: 0 }))
+        box.classList.remove('cr-muted'); box.innerHTML = `${r.error ? `<div class="cr-note">${esc(r.error)}（通過の単位で出す）</div>` : ''}<table class="cr-tbl"><tbody>${runs.map(f => `<tr><td class="num">${fmt(f.r0)} → ${fmt(f.r1)}</td><td class="num">${kb(Math.abs(f.r1 - f.r0))}</td><td class="num">コンティグ ${fmt(f.c0)}–${fmt(f.c1)}</td></tr>`).join('')}</tbody></table>` }) })
     tr2.appendChild(td); tb.appendChild(tr2)
     tr.addEventListener('click', e => { const act = (e.target as HTMLElement).dataset?.act; if (act === 'go') ctx.goX(s.x0, s.x1); else if (act === 'diff') diffInto(td.querySelector('.cr-diffbox') as HTMLElement, s.x0, s.x1, `#${s.k}`) })
   })

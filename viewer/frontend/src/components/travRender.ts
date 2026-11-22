@@ -589,6 +589,7 @@ async function openRoute(pn: string) {
   ;(window as any).__amipaRouteMs = d.ms
   renderContigRoute(el, d, {
     close: closeRoute,
+    fine: async (k: number) => { try { const r = await getJson(`/api/trav/contigfine?db=${encodeURIComponent(db)}&path=${encodeURIComponent(pn)}&k=${k}`); return await r.json() } catch (e) { return { error: String(e) } } },
     goX: (x0, x1) => { if (!root) return; const pad = Math.max(2, Math.round((x1 - x0) * 0.05)); pushHist(); view = [Math.max(0, x0 - pad), Math.min(root.R - 1, x1 + pad)]; userMoved = true; draw(); loadRange() },
     diff: async (x0, x1, pids, refHid) => {
       if (!root) return { error: '読み込み中' }

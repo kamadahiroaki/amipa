@@ -23,8 +23,8 @@ A one-line key above the rows explains the colours and marks of the current leve
 Clicking a piece in Linear shows that contig's ribbon on the graph and its route in a side panel. Clicking again closes both.
 
 - Plot: contig position across, reference position down. Blue is forward, red is reverse. Yellow bands mark reference intervals passed twice
-- Intervals passed twice: the two pieces that pass the interval, drawn as arrows on the reference axis
-- Table: intervals merged across reference jumps under 50 kb. "Go" moves Linear and the graph there; "Diff" lists SNPs, insertions and deletions against the reference (ranges up to 50 kb)
+- Intervals passed twice: the two pieces that pass the interval, drawn as arrows on the reference axis. Excluded (redundant) contigs of the same haplotype that overlap are added in purple (databases with `.excl`)
+- Table: intervals merged across reference jumps under 50 kb. "Details" splits it at reference jumps of 3 kb or more; "Go" moves Linear and the graph there; "Diff" lists SNPs, insertions and deletions against the reference (ranges up to 50 kb)
 
 ## Row order and the tree
 

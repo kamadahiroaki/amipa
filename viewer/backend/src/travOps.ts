@@ -6,7 +6,7 @@ import fs from 'fs'
 import { getDbDir } from './db'
 import { TravCancelled } from './travCancel'
 import { dataAvail } from './availability'
-import { travContigRoute } from './contigRoute'
+import { travContigRoute, travContigFine } from './contigRoute'
 import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travPathBp, type Trav } from './trav'
 
 export interface OpResult { status: number; json: any }
@@ -47,6 +47,7 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   msa: q => withT(q, t => { const t0 = Date.now(); const o: any = travMsa(t, q.req || {}, { label: q.label, flank: q.flank != null ? Number(q.flank) : 0, cap: q.cap != null ? Number(q.cap) : null, maxLeaves: q.maxLeaves != null ? Number(q.maxLeaves) : null, maxTokens: q.maxTokens ? Number(q.maxTokens) : undefined }); if (o && !o.error) o.ms = Date.now() - t0; return o }),
   readname: q => withT(q, t => travReadName(t, Number(q.a))),
   contig: q => withT(q, t => { if (!q.path) return { error: 'path が要る' }; return travContigRoute(t, String(q.path)) }),   // 11-22: コンティグの道筋（contigRoute.ts）
+  contigfine: q => withT(q, t => { if (!q.path) return { error: 'path が要る' }; return travContigFine(t, String(q.path), Number(q.k)) }),   // 区間の細かい内訳（.xtiles）
   genelof: q => withT(q, t => travGeneLof(t, (Array.isArray(q.gids) ? q.gids : []).filter((x: unknown) => Number.isInteger(x)))),
   genedensity: q => withT(q, t => travGeneDensity(t, Number(q.x0) || 0, Number(q.x1) || 1e12, Number(q.nbin) || 300, minanch(q))),
 }
