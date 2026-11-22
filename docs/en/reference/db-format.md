@@ -11,6 +11,8 @@ graph.amipa/
   manifest.json        inventory (version, contents, size and sha256 of each file)
   graph.db             main DB (multi-layer SQLite)
   graph.db.tiled       required: tile index for drawing (the viewer's only spatial index)
+  graph.db.ncov        coverage: which haplotypes and contigs pass each node (DBs with cov_format=hapcov1; below)
+  graph.db.ecov        coverage: haplotypes passing edges that cannot be derived from the end nodes (same)
   graph.db.distill/    optional: path walks and sequences (input for the base row of Linear)
   graph.db.annot       optional: reference annotations mapped onto nodes (bands, genes, regions)
   graph.db.reads       optional: read alignment index (append-only chunks; samples can be added later)
@@ -57,14 +59,23 @@ Multi-layer SQLite.
 |---|---|
 | `nodes` / `edges` | Nodes and edges of each layer (coordinates, radius, orientation, size, coverage) |
 | `stats` | Node count per layer and the calibration of which layer to show at which zoom |
-| `node_contig_cov` and others | Which haplotypes pass which nodes (ribbons, filtering) |
+| `contig_dict` / `contigcov_meta` | The list of contigs (numbered in sample, haplotype, contig order) |
 | `ref_contigs` / `nodes.ref_bp` | Reference coordinates (coordinate search and display) |
 | `leaf_seq` | Sequences of leaf nodes |
 | `db_meta` | Version, build time, list of features (`features`) |
 
 In `nodes`, the row order (rowid) is by layer and, within a layer, in tree order; `(layer_index, node_name)` is unique (index `idx_nodes_pk`). In `edges`, `(layer_index, source, target)` is unique (`idx_edges_pk`). DBs built before 2026-11 had these as the tables' primary keys (implicit indexes); the contents and the way to query them are the same.
 
-`node_hap_mult` (per-haplotype copy number) holds only haplotypes with cn ≥ 2 when `db_meta.hap_mult_min_cn` is 2. For leaf and flubble nodes (`nodes.kind` 0 and 2), a haplotype that passes the node (the haplotype of a contig in `node_contig_cov`) but has no entry has cn 1. Older DBs without `hap_mult_min_cn` hold every passing haplotype (cn ≥ 1).
+`node_hap_mult` (per-haplotype copy number) holds only haplotypes with cn ≥ 2 when `db_meta.hap_mult_min_cn` is 2. For leaf and flubble nodes (`nodes.kind` 0 and 2), a haplotype that passes the node (in the coverage haplotype set below) but has no entry has cn 1. Older DBs without `hap_mult_min_cn` hold every passing haplotype (cn ≥ 1).
+
+## Coverage (which haplotypes and contigs pass nodes and edges)
+
+Used by ribbons, filtering, the list of paths through a node, and copy-number display. The layout is given by `db_meta.cov_format`.
+
+- `hapcov1` (default from 2026-11): two sidecars.
+  - `graph.db.ncov`: `ncov(node_rowid, hb, hs, q)` holds, per node, the set of passing haplotypes `hs` (the shortest of: ascending array, its complement, a bitset, or "all"; the first byte gives the form), its size `hb`, and the per-haplotype coverage fraction `q` (NULL if all are 255; otherwise the most common value plus the haplotypes that differ). The passing contigs are looked up from `nctg(hap, lo, contig)` (for each haplotype, where its contig changes along the node row order) and `nctg_x(node_rowid, contig)` (the second and later contigs of the same haplotype).
+  - `graph.db.ecov`: `ecov(edge_rowid, hs)` holds only edges whose haplotype set differs from the intersection of the two end nodes' sets. For all other edges the set is that intersection.
+- `f0` (older DBs): `node_contig_cov` and `edge_contig_cov` in the main DB, one row per node or edge listing the passing contig ids and coverage fractions. The viewer still reads these.
 
 The viewer offers only the features that `features` and the files present allow. Missing parts do not break the whole; only that feature is disabled.
 

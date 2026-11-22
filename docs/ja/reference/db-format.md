@@ -11,6 +11,8 @@ graph.amipa/
   manifest.json        目録（版・入っているもの・各ファイルの大きさと sha256）
   graph.db             本体（多層 SQLite）
   graph.db.tiled       必須: 描画用のタイル索引（閲覧側の唯一の空間の索引）
+  graph.db.ncov        被覆: どのハプロタイプ・コンティグがノードを通るか（cov_format=hapcov1 の DB。下記）
+  graph.db.ecov        被覆: 辺を通るハプロタイプのうち、両端のノードから導けないもの（同上）
   graph.db.distill/    任意: パスの通り道と塩基配列の中間データ（Linear の塩基の段の材料）
   graph.db.annot       任意: 参照の注釈をノードに写したもの（染色体バンド・遺伝子・領域）
   graph.db.reads       任意: リードの整列の索引（チャンク追記型。サンプルを後から足せる）
@@ -57,14 +59,23 @@ graph.amipa/
 |---|---|
 | `nodes` / `edges` | 各層のノードと辺（座標・半径・向き・大きさ・被覆） |
 | `stats` | 層ごとのノード数と、どの拡大率でどの層を出すかの較正値 |
-| `node_contig_cov` ほか | どのハプロタイプがどのノードを通るか（帯の表示・絞り込み） |
+| `contig_dict` / `contigcov_meta` | コンティグの一覧（番号はサンプル・ハプロタイプ・コンティグの順） |
 | `ref_contigs` / `nodes.ref_bp` | 参照座標（座標での検索・座標の表示） |
 | `leaf_seq` | 葉ノードの塩基配列 |
 | `db_meta` | 版・作成日時・入っている機能の一覧（`features`） |
 
 `nodes` は行の順（rowid）が層の順・層の中は木の順で、`(layer_index, node_name)` の組は一意（索引 `idx_nodes_pk`）。`edges` は `(layer_index, source, target)` が一意（`idx_edges_pk`）。2026-11 より前の DB ではこれが表の主キー（暗黙の索引）だった。中身と引き方は同じ。
 
-`node_hap_mult`（ハプロタイプごとのコピー数）は、`db_meta` の `hap_mult_min_cn` が 2 のとき cn が 2 以上の hap だけを持つ。葉と flubble（`nodes.kind` 0・2）のノードを通る hap（`node_contig_cov` の contig の hap）で行に無いものは cn 1。`hap_mult_min_cn` が無い古い DB は通る全 hap（cn≧1）を持つ。
+`node_hap_mult`（ハプロタイプごとのコピー数）は、`db_meta` の `hap_mult_min_cn` が 2 のとき cn が 2 以上の hap だけを持つ。葉と flubble（`nodes.kind` 0・2）のノードを通る hap（下の被覆の hap 集合）で行に無いものは cn 1。`hap_mult_min_cn` が無い古い DB は通る全 hap（cn≧1）を持つ。
+
+## 被覆（どのハプロタイプ・コンティグがノードと辺を通るか）
+
+帯の表示・絞り込み・ノードを通るパスの一覧・コピー数の表示が使う。形は `db_meta` の `cov_format` で決まる。
+
+- `hapcov1`（2026-11 以降の既定）: サイドカー 2 本。
+  - `graph.db.ncov`: `ncov(node_rowid, hb, hs, q)` は各ノードを通るハプロタイプの集合 `hs`（番号の昇順の配列・その補集合・ビット列・全部、のうち最も短い形。先頭 1 バイトが形）と、その数 `hb`、ハプロタイプごとの被覆の割合 `q`（すべて 255 なら NULL、それ以外は最頻値と、それと違うハプロタイプの組）。どのコンティグが通るかは `nctg(hap, lo, contig)`（ハプロタイプごとに、ノードの行の順で通るコンティグが替わる所）と `nctg_x(node_rowid, contig)`（同じハプロタイプの 2 本目以降のコンティグ）から引く。
+  - `graph.db.ecov`: `ecov(edge_rowid, hs)` は、辺を通るハプロタイプの集合が両端のノードの集合の積と違う辺だけを持つ。それ以外の辺の集合は両端の積。
+- `f0`（それより前の DB）: 本体の `node_contig_cov`・`edge_contig_cov`。行ごとに通るコンティグの番号と被覆の割合を並べた形。閲覧側はこちらもそのまま読む。
 
 閲覧側は `features` と実際のファイルの有無を見て、使える機能だけを出す。足りないものがあっても全体は壊れず、その機能だけが無効になる。
 

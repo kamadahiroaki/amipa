@@ -119,7 +119,7 @@ SQLite。`label(lid, sample_no, label)` がサンプルごとのラベルの辞�
 | `nodes` / `edges` | 各解像度層のノードとエッジ（座標・半径・向き・サイズ・被覆） |
 | （`nodes_rtree`） | 旧形式の空間索引。現在は本体に持たない。旧 DB に残っていても閲覧側は使わない（空間索引は `graph.db.tiled`） |
 | `stats` | 層ごとのノード数と、どのズームでどの層を出すかの較正値 |
-| `node_contig_cov` ほか | どのハプロタイプがどのノードを通るか（リボン表示・絞り込み） |
+| `contig_dict` | コンティグの一覧。どのハプロタイプ・コンティグがどのノードを通るか（被覆）は、2026-11 以降はサイドカー `graph.db.ncov`・`graph.db.ecov`（`db_meta.cov_format=hapcov1`）、それより前は本体の `node_contig_cov`・`edge_contig_cov` |
 | `ref_contigs` / `nodes.ref_bp` | 参照座標（座標での検索・座標軸表示） |
 | `leaf_seq` | 葉ノードの塩基配列 |
 | `db_meta` | 版・作成日時・入っている機能の一覧（`features`） |
