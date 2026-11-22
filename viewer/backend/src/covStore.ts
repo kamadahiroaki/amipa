@@ -160,10 +160,11 @@ class ContigResolver {
     if (!rowids.length) return
     let mn = Infinity, mx = -Infinity
     for (const r of rowids) { if (r < mn) mn = r; if (r > mx) mx = r }
-    const st = d.prepare(`SELECT lo, contig FROM nc.nctg WHERE hap = ?1
-      AND lo >= COALESCE((SELECT MAX(lo) FROM nc.nctg WHERE hap = ?1 AND lo <= ?2), ?2) AND lo <= ?3 ORDER BY lo`)
+    // ★better-sqlite3 は番号付きの ?1 を同じ番号で 2 回使うと引数の数を数え違える（Too many parameter values）。? を並べて同じ値を渡す
+    const st = d.prepare(`SELECT lo, contig FROM nc.nctg WHERE hap = ?
+      AND lo >= COALESCE((SELECT MAX(lo) FROM nc.nctg WHERE hap = ? AND lo <= ?), ?) AND lo <= ? ORDER BY lo`)
     for (const h of haps) {
-      const rows = st.all(h, mn, mx) as { lo: number; contig: number }[]
+      const rows = st.all(h, h, mn, mn, mx) as { lo: number; contig: number }[]
       this.iv.set(h, { lo: Float64Array.from(rows.map(r => r.lo)), c: Int32Array.from(rows.map(r => r.contig)) })
     }
     const u = [...new Set(rowids)]; const CH = 900
