@@ -13,6 +13,7 @@ import { openDistill } from './distill'
 import { refHidOf, travPathBp, type Trav } from './trav'
 import { readTiles, rowTokens } from './xtiles'
 
+type CRFineLike = { c0: number; c1: number }
 type RefRow = { id: number; pid: number; x0: number; x1: number; dir: number; bp: number; bp0: number }
 type Seg = { k: number; pid: number; frag: number; dir: number; chrom: string; r0: number; r1: number; c0: number; c1: number; x0: number; x1: number; nanch: number; fine: { id: number; pid: number; i0: number; i1: number; r0: number; r1: number; c0: number; c1: number; x0: number; x1: number; dir: number; tdir: number }[] }
 
@@ -95,6 +96,7 @@ const pathTail = (p: string) => p.includes('#') ? p.slice(p.lastIndexOf('#') + 1
  *  軸の株の行のトークンから .xtiles で探し、そのトークンのパス上の位置を travPathBp で出す（どちらも bp の精度）。取れなければ null（呼び手は .refx の補間に戻る） */
 /** 錨 1 つ（合意座標 xx・ノード d）を軸の株の行の中で探し、そのトークンのパス上の位置（bp の精度）。軸の株がそのノードを通らなければ null */
 // 1 要求で bp の精度に詰める作業の上限（11-23）: 軸の株の行を探す回数。超えたら残りの端は .refx の補間（全ゲノムの大きなコンティグで、内側へ探し続けて 30 秒かかった）
+export const exDbg: Record<string, number> = {}; const dbg = (k: string) => { exDbg[k] = (exDbg[k] || 0) + 1 }
 let exactSkipped = false   // 上限（回数・時間）で探すのをやめた（＝対応が無いとは言えない）
 let exactBudget = Infinity, exactDeadline = Infinity   // 時間の上限は最後の防波堤（冷えた Lustre で 1 回の travPathBp が 1 秒かかることがある）
 function axisExactAt(t: Trav, A: Axis, xx: number, d: number): AxPos | null {
@@ -105,11 +107,11 @@ function axisExactAt(t: Trav, A: Axis, xx: number, d: number): AxPos | null {
     let lo = 0, hi = R.length - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (R[m].x0 <= xx) lo = m + 1; else hi = m - 1 }
     for (let i = Math.min(hi, R.length - 1); i >= 0 && (R[i] as any).mx >= xx; i--) { const r = R[i]; if (r.x0 > xx || r.x1 < xx) continue
       const U = rowTokens(xt, tls, tt, r.id); for (let k = 0; k < U.n; k++) { if (U.d[k] !== d) continue
-        let b = travPathBp(t, [[r.pid, U.ti[k]]], xx, xx)
+        dbg('node'); let b = travPathBp(t, [[r.pid, U.ti[k]]], xx, xx)
         if (!('error' in b) && b[0] && !b[0].exact && exactBudget > 0) { exactBudget -= 4; const W = 8 << xt.S; b = travPathBp(t, [[r.pid, U.ti[k]]], xx - W, xx + W) }
-        if (!('error' in b) && b[0] && b[0].exact) return { chrom: pathTail(t.paths[r.pid]?.path || ''), bp: b[0].bp, pid: r.pid }
-        break } }
-    return null
+        if (!('error' in b) && b[0] && b[0].exact) { dbg('ok'); return { chrom: pathTail(t.paths[r.pid]?.path || ''), bp: b[0].bp, pid: r.pid } }
+        dbg('notexact'); break } }
+    dbg('try'); return null
   }
 
 function exactEnd(t: Trav, A: Axis, row: { id: number; pid: number; i0: number; i1: number }, which: 'first' | 'last'): { c: number; x: number; ax: AxPos | null } | null {
@@ -123,21 +125,21 @@ function exactEnd(t: Trav, A: Axis, row: { id: number; pid: number; i0: number; 
   // 端の錨から内側へ: まず端の点のタイルの中の錨（近い順に 60 個）、だめなら .refx のその行の点（内側へ 40 個まで。参照 256 bp・ほかの株 16 kb ごと）のまわりで同じことをする。
   //   端の錨が軸の株に無いノード（その株だけの配列で終わる）ときに、軸の株も通る最初の錨を bp の精度で取る（その錨のコンティグ上の位置も返す）
   const pts = (which === 'first' ? X.firstN : X.lastN).all(row.pid, row.i0, row.i1) as { bp: number; x: number; ti: number }[]
-  const stopAt = exactBudget - 24   // 端 1 つあたりの上限（軸の株の行を探す回数）
+  const stopAt = exactBudget - 120   // 端 1 つあたりの上限（軸の株の行を探す回数）
   for (const pt of pts) {
     if (exactBudget <= stopAt || Date.now() > exactDeadline) { if (exactBudget <= 0 || Date.now() > exactDeadline) exactSkipped = true; break }
     if (exactBudget <= 0) break; exactBudget -= 3
     const tile = pt.x >> xt.S; const tl = readTiles(xt, Math.max(0, tile - 1), tile + 1); const T = rowTokens(xt, tl, Math.max(0, tile - 1), row.id)
     const cand: number[] = []; for (let i = 0; i < T.n; i++) if (T.anchor[i] && (which === 'first' ? T.ti[i] >= pt.ti : T.ti[i] <= pt.ti)) cand.push(i)
     cand.sort((a, b) => Math.abs(T.ti[a] - pt.ti) - Math.abs(T.ti[b] - pt.ti))
-    for (const ci of cand.slice(0, 16)) {
+    for (const ci of cand.slice(0, 48)) {
       if (exactBudget <= 0 || exactBudget <= stopAt) break
       const ax = onAxis(T.x[ci], T.d[ci]); if (!ax) continue
       let c = pt.bp; if (T.ti[ci] !== pt.ti) { const cb = travPathBp(t, [[row.pid, T.ti[ci]]], T.x[ci], T.x[ci]); if (!('error' in cb) && cb[0] && cb[0].bp >= 0) c = cb[0].bp }
       return { c, x: T.x[ci], ax }
     }
   }
-  return { c: pt0.bp, x: pt0.x, ax: null }
+  dbg('endfail'); return { c: pt0.bp, x: pt0.x, ax: null }
 }
 
 // 除外コンティグの通過 <db>.excl（prep trav_excl.py）。無い・.trav と合わない（作った時の大きさが違う）ときは null
@@ -155,6 +157,7 @@ function exclDb(t: Trav): { q: any } | null {
 }
 
 export function travContigRoute(t: Trav, pathName: string, opt: { axis?: string; wx0?: number; wx1?: number } = {}, maxRows = 5000): any {
+  for (const k in exDbg) delete exDbg[k]
   const T0 = Date.now(); const lap: Record<string, number> = {}; let tl = T0; const mark = (k: string) => { const n = Date.now(); lap[k] = n - tl; tl = n }
   const pids = t.paths.filter(p => p.path === pathName).map(p => p.pid)
   if (!pids.length) return { error: `コンティグ ${pathName} は無い` }
@@ -168,7 +171,7 @@ export function travContigRoute(t: Trav, pathName: string, opt: { axis?: string;
   const startOf = (pid: number) => { if (!pst || !D) return 0; const pi = D.names[pid] === t.paths[pid].path ? pid : D.pidx.get(t.paths[pid].path); return pi == null ? 0 : (pst[pi] ?? 0) }
   mark('pstart')
   if (A.kind !== 'cons') refRowsOf(t, A.hid); mark('refRows'); exactBudget = 5000; exactDeadline = Date.now() + 4000
-  let nExact = 0, nEnds = 0, unmapped = 0
+  let nExact = 0, nEnds = 0, unmapped = 0, nConflict = 0
   const q = t.db.prepare('SELECT id, pid, i0, i1, x0, x1, dir, nanch, bp, bp0, fill FROM trav WHERE pid = ? ORDER BY i0')
   type Row = { id: number; pid: number; i0: number; i1: number; x0: number; x1: number; dir: number; nanch: number; bp: number; bp0: number; fill: number }
   const frags = pids.map(pid => ({ pid, s: startOf(pid), bp: t.paths[pid].bp })).sort((a, b) => a.s - b.s)
@@ -195,6 +198,23 @@ export function travContigRoute(t: Trav, pathName: string, opt: { axis?: string;
     }
   })
   rows.sort((a, b) => a.c0 - b.c0); mark('rows+ref'); exactBudget = Infinity; exactDeadline = Infinity
+  // 11-23: 端の 2 つが通過の長さと釣り合わない行（分節重複が合意座標で 1 つにまとまり、同じ x を参照が 2 か所で通る所）は、もう一方の端に合わせた
+  //   組み直しを 2 通り作り、前後の行との続き具合で選ぶ（8p23.1 で、7.4 Mb の写しを通る行の始まりが 12.1 Mb の写しに写って縦に跳んでいた）
+  if (A.kind !== 'cons') for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]; if (!r.ra || !r.rb || r.ra.chrom !== r.rb.chrom) continue
+    const span = Math.abs(r.rb.bp - r.ra.bp), lim = r.bp * 1.5 + 20_000; if (span <= lim) continue
+    dbg('fixTry')
+    const xs = r.dir >= 0 ? r.x0 : r.x1, xe = r.dir >= 0 ? r.x1 : r.x0; const sg = (r.rb.bp >= r.ra.bp ? 1 : -1)
+    const refIn2 = (a: number, b: number, hint: number) => { for (let k = 0; k <= 32; k++) { const v = axisAt(t, A, Math.round(a + (b - a) * k / 32), hint); if (v) return v } return null }
+    const optA = { ra: r.ra, rb: refIn2(xe, xs, r.ra.bp + sg * r.bp) }, optB = { ra: refIn2(xs, xe, r.rb.bp - sg * r.bp), rb: r.rb }
+    const prev = i > 0 ? rows[i - 1].rb : null, next = i + 1 < rows.length ? rows[i + 1].ra : null
+    const score = (o: { ra: { chrom: string; bp: number } | null; rb: { chrom: string; bp: number } | null }) => { if (!o.ra || !o.rb || o.ra.chrom !== o.rb.chrom || Math.abs(o.rb.bp - o.ra.bp) > lim) return Infinity
+      // 前後の行との差を、コンティグ上の隙間で割り引く（隙間の大きい側の続き具合は当てにならない）
+      const gp = i > 0 ? 1 + Math.max(0, r.c0 - rows[i - 1].c1) / 10_000 : 1, gn = i + 1 < rows.length ? 1 + Math.max(0, rows[i + 1].c0 - r.c1) / 10_000 : 1
+      return (prev && prev.chrom === o.ra.chrom ? Math.abs(o.ra.bp - prev.bp) / gp : 1e9) + (next && next.chrom === o.rb.chrom ? Math.abs(next.bp - o.rb.bp) / gn : 1e9) }
+    const sa = score(optA), sb = score(optB); if (sa === Infinity && sb === Infinity) { dbg('fixNone'); continue }
+    const o = sa <= sb ? optA : optB; r.ra = o.ra; r.rb = o.rb
+  }
   // 区間にまとめる（同じ断片・同じ向き・同じ染色体・参照で 50 kb 未満の飛びで、進む向きに続く）
   const JUMP = 50_000; const segs: Seg[] = []
   for (const r of rows) {
@@ -207,10 +227,14 @@ export function travContigRoute(t: Trav, pathName: string, opt: { axis?: string;
     segs.push({ k: segs.length + 1, pid: r.pid, frag: r.frag, dir: rdir, chrom: r.ra.chrom, r0: r.ra.bp, r1: r.rb.bp, c0: r.c0, c1: r.c1, x0: r.x0, x1: r.x1, nanch: r.nanch, fine: [fine] })
   }
   // 区間の端（最初の通過の始まり・最後の通過の終わり）を bp の精度に（参照・合意座標のとき。ほかの株は通過ごとに済み）
-  if (A.kind !== 'hap') { exactBudget = 300; exactDeadline = Date.now() + 2000
+  if (A.kind !== 'hap') { exactBudget = 6000; exactDeadline = Date.now() + 2500
     for (const sg of segs) { const f0 = sg.fine[0], f1 = sg.fine[sg.fine.length - 1]
       const ea = exactEnd(t, A, f0, 'first'), eb = exactEnd(t, A, f1, 'last'); nEnds += 2
-      if (ea?.ax && ea.ax.chrom === sg.chrom) { f0.r0 = sg.r0 = ea.ax.bp; nExact++ } if (eb?.ax && eb.ax.chrom === sg.chrom) { f1.r1 = sg.r1 = eb.ax.bp; nExact++ } }
+      // 11-23: 補間の値から通過の長さ以上離れた答えは採らない。分節重複が合意座標で 1 つにまとまった所では、同じノードを参照が別の写しの位置で通り、
+      //   その位置へ跳んでいた（8p23.1 の #4 の縦の跳び。端のノードは 12.1 Mb の写しで、コンティグは 7.4 Mb の写しを通っていた）
+      const tol = (f: CRFineLike) => Math.max(2 * Math.abs(f.c1 - f.c0), 50_000)
+      if (ea?.ax && ea.ax.chrom === sg.chrom) { if (Math.abs(ea.ax.bp - f0.r0) <= tol(f0)) { f0.r0 = sg.r0 = ea.ax.bp; nExact++ } else nConflict++ }
+      if (eb?.ax && eb.ax.chrom === sg.chrom) { if (Math.abs(eb.ax.bp - f1.r1) <= tol(f1)) { f1.r1 = sg.r1 = eb.ax.bp; nExact++ } else nConflict++ } }
     exactBudget = Infinity; exactDeadline = Infinity }
   mark('exact')
   // 2 回通る区間（参照座標で 200 bp 以上重なる区間の組）
@@ -233,8 +257,8 @@ export function travContigRoute(t: Trav, pathName: string, opt: { axis?: string;
   // 断片の境目（クリップ）: 隣り合う断片の間のコンティグ上の隙間
   const clips = frags.slice(1).map((fr, i) => ({ after: i, c0: frags[i].s + frags[i].bp, c1: fr.s }))
   const refHap = t.haps[refHidOf(t)] || ''
-  return { path: pathName, hap: t.haps[t.paths[pids[0]].hid] || '', axis: A, exactEnds: [nExact, nEnds], unmapped, refHap, ctgLen: frags.length ? frags[frags.length - 1].s + frags[frags.length - 1].bp : 0,
-    frags: frags.map(f => ({ pid: f.pid, c0: f.s, c1: f.s + f.bp })), refHid: refHidOf(t), segs, dups, clips, excl, nrows: rows.length, truncated: rows.length >= maxRows, refx: !!refxDb(t), ms: Date.now() - T0, lap }
+  return { path: pathName, hap: t.haps[t.paths[pids[0]].hid] || '', axis: A, exactEnds: [nExact, nEnds], unmapped, conflicts: nConflict, refHap, ctgLen: frags.length ? frags[frags.length - 1].s + frags[frags.length - 1].bp : 0,
+    frags: frags.map(f => ({ pid: f.pid, c0: f.s, c1: f.s + f.bp })), refHid: refHidOf(t), segs, dups, clips, excl, nrows: rows.length, truncated: rows.length >= maxRows, refx: !!refxDb(t), ms: Date.now() - T0, lap, dbg: { ...exDbg } }
 }
 
 /** 区間 k の内訳を細かく（11-22）: その区間の通過の行のトークンを .xtiles から読み（その行の合意座標の範囲のタイルだけ）、錨を道の順にたどって

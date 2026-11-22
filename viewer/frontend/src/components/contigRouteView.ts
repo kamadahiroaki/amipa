@@ -75,7 +75,9 @@ export function renderContigRoute(el: HTMLElement, d: CRResp, ctx: CRCtx) {
     mk(svg, 'rect', { x: L, y: T, width: W, height: H, fill: 'none', stroke: '#d0d7de' })
     for (const u of d.dups) { if (u.chrom !== chrom) continue; const m = (u.r0 + u.r1) / 2; mk(svg, 'rect', { x: L, y: Y(m) - 3, width: W, height: 6, fill: DUPBG }); mk(svg, 'line', { x1: L, x2: L + W, y1: Y(m), y2: Y(m), stroke: DUP, 'stroke-dasharray': '4 3' }) }
     for (const c of d.clips) mk(svg, 'line', { x1: X(c.c0), x2: X(c.c0), y1: T, y2: T + H, stroke: CLIP, 'stroke-dasharray': '3 3' })
-    for (const s of onC) for (const f of s.fine) mk(svg, 'line', { x1: X(f.c0), x2: X(f.c1), y1: Y(f.r0), y2: Y(f.r1), stroke: f.dir > 0 ? FWD : REV, 'stroke-width': 2.5, 'stroke-linecap': 'round' })
+    // 1 本の通過の中で参照が大きく跳ぶもの（分節重複が合意座標でまとまり、通過が写しの間を渡る所。8p23.1 の逆位の切れ目など）は、線でなく細い灰の破線で（内訳で細かく見られる）
+    const jump = (f: CRFine) => Math.abs(f.r1 - f.r0) > 3 * Math.abs(f.c1 - f.c0) + 50_000
+    for (const s of onC) for (const f of s.fine) mk(svg, 'line', jump(f) ? { x1: X(f.c0), x2: X(f.c1), y1: Y(f.r0), y2: Y(f.r1), stroke: '#8c959f', 'stroke-width': 1, 'stroke-dasharray': '3 3' } : { x1: X(f.c0), x2: X(f.c1), y1: Y(f.r0), y2: Y(f.r1), stroke: f.dir > 0 ? FWD : REV, 'stroke-width': 2.5, 'stroke-linecap': 'round' })
     for (const s of onC) { if (Math.abs(X(s.c1) - X(s.c0)) < 14 && Math.abs(Y(s.r1) - Y(s.r0)) < 14 && segs.length > 12) continue; const cx = (X(s.c0) + X(s.c1)) / 2, cy = (Y(s.r0) + Y(s.r1)) / 2; mk(svg, 'text', { x: cx + 4, y: cy - 4, 'font-size': 10, fill: '#57606a' }, '#' + s.k) }
     const isC = d.axis?.kind === 'cons'; const ty = (v: number) => isC ? (v / 1e6).toFixed(2) + 'M' : (v / 1e6).toFixed(v >= 1e7 ? 1 : 2)
     mk(svg, 'text', { x: L - 4, y: T + 10, 'text-anchor': 'end', 'font-size': 10, fill: '#57606a' }, ty(y1)); mk(svg, 'text', { x: L - 4, y: T + H, 'text-anchor': 'end', 'font-size': 10, fill: '#57606a' }, ty(y0))
@@ -127,7 +129,8 @@ export function renderContigRoute(el: HTMLElement, d: CRResp, ctx: CRCtx) {
   segs.forEach((s, i) => {
     if (i > 0 && segs[i - 1].frag !== s.frag) { const c = d.clips.find(c => c.after === segs[i - 1].frag); const tr = document.createElement('tr'); tr.className = 'cr-clip'; tr.innerHTML = `<td></td><td></td><td colspan="4">断片の境目（クリップ${c ? `・コンティグ ${fmt(c.c0)}–${fmt(c.c1)}` : ''}）</td>`; tb.appendChild(tr) }
     const ds = dupsOf(s.k); const span = Math.abs(s.r1 - s.r0)
-    const marks = ds.map(u => `<span class="cr-chip" title="${short(u.chrom)}:${fmt(u.r0)}–${fmt(u.r1)} を #${u.a === s.k ? u.b : u.a} でも通る">2 回 ${kb(u.r1 - u.r0)}</span>`).join('')
+    const jumps = s.fine.filter(f => Math.abs(f.r1 - f.r0) > 3 * Math.abs(f.c1 - f.c0) + 50_000).length
+    const marks = (jumps ? `<span class="cr-chip" style="border-color:#8c959f;color:#57606a;background:#f6f8fa" title="1 本の通過の中で${esc(axisName(d.axis))}の位置が大きく跳ぶ（重複の写しの間を渡る所）。内訳で細かく見られる">跳び ${jumps}</span>` : '') + ds.map(u => `<span class="cr-chip" title="${short(u.chrom)}:${fmt(u.r0)}–${fmt(u.r1)} を #${u.a === s.k ? u.b : u.a} でも通る">2 回 ${kb(u.r1 - u.r0)}</span>`).join('')
     const tr = document.createElement('tr')
     tr.innerHTML = `<td>#${s.k}</td><td style="color:${s.dir > 0 ? FWD : REV};font-weight:700">${s.dir > 0 ? '→' : '←'}</td><td class="num">${s.chrom !== chrom ? esc(short(s.chrom)) + ':' : ''}${fmt(s.r0)} → ${fmt(s.r1)}</td><td class="num">${kb(span)}</td><td class="num">${fmt(s.c0)}–${fmt(s.c1)}</td><td>${marks}<button class="cr-go" data-act="go">移動</button><button class="cr-go" data-act="diff" ${span > DIFF_MAX_BP ? `disabled title="${kb(DIFF_MAX_BP)} を超える区間は、2 回通る区間か狭い区間で"` : ''}>差分</button></td>`
     tb.appendChild(tr)

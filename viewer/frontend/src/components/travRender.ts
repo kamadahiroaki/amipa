@@ -2287,7 +2287,9 @@ async function resolveTarget(t: Target): Promise<GoResult> {
       const qs = t.kind === 'ref' ? `chrom=${enc(t.chrom)}${t.ref ? '&ref=' + enc(t.ref) : ''}` : `path=${enc(t.path)}`
       const j = await (await fetch(`/api/trav/refx?db=${enc(db)}&${qs}&start=${t.start}&end=${t.end}`)).json()
       if (!j.ok) return { ok: false, target: t, reason: j.reason || j.error || '見つからない' }
-      return { ok: true, target: t, resolved: { x0: j.x0, x1: j.x1 }, note: (j.gap ? `錨の無い所（最寄りの錨まで ${fmtbp(j.gapBp)}）` : '') + (j.index ? '' : '（索引 .refx が無いので粗い）'), hits: j.alts }
+      // 11-23: 参照のこの区間が合意座標で離れた塊に分かれるとき（MAPT の逆位など）は、いちばん大きい塊を開き、ほかの塊は候補に
+      const sp = Array.isArray(j.split) && j.split.length > 1 ? (j.split as { x0: number; x1: number; frac: number }[]).filter(c => c.frac >= 0.02) : null
+      return { ok: true, target: t, resolved: { x0: j.x0, x1: j.x1 }, note: (j.gap ? `錨の無い所（最寄りの錨まで ${fmtbp(j.gapBp)}）` : '') + (sp && sp.length > 1 ? `合意座標で ${sp.length} か所に分かれる（大きい所を開いた）` : '') + (j.index ? '' : '（索引 .refx が無いので粗い）'), hits: sp && sp.length > 1 ? sp.map(c => ({ x0: c.x0, x1: c.x1, name: `${Math.round(c.frac * 100)}%` })) : j.alts }
     }
     if (t.kind === 'gene') {
       const j = await (await fetch(`/api/trav/findgene?db=${enc(db)}&q=${enc(t.name)}&limit=300`)).json()   // 索引の無い DB は株ごとの当たりなので多めに（60 だと 1 遺伝子の株で埋まった）

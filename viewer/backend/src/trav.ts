@@ -158,7 +158,7 @@ function refxOf(t: Trav): RefX | null {
   ;(t as any).__refx = r; return r
 }
 /** 区間 [a, b) の x の範囲。端は前後の点を線形に補う（点の間の x の差が bp の差に釣り合わない＝再編成をまたぐときは近い方の点に寄せる） */
-function refxRange(t: Trav, R: RefX, pid: number, a: number, b: number): { x0: number; x1: number; gap?: boolean; gapBp?: number } | null {
+function refxRange(t: Trav, R: RefX, pid: number, a: number, b: number): { x0: number; x1: number; gap?: boolean; gapBp?: number; split?: { x0: number; x1: number; frac: number }[] } | null {
   const at = (pos: number): { x: number; d: number } | null => {
     const lo = R.below.get(pid, pos) as { bp: number; x: number } | undefined, hi = R.above.get(pid, pos) as { bp: number; x: number } | undefined
     if (!lo && !hi) return null; if (!lo) return { x: hi!.x, d: hi!.bp - pos }; if (!hi) return { x: lo.x, d: pos - lo.bp }
@@ -171,7 +171,19 @@ function refxRange(t: Trav, R: RefX, pid: number, a: number, b: number): { x0: n
   const ins = R.inside.get(pid, a, b) as { a: number | null; b: number | null; n: number }
   const xs = [p.x, q.x]; if (ins && ins.n) xs.push(ins.a!, ins.b!)
   const gapBp = ins && ins.n ? 0 : Math.min(p.d, q.d)
-  return { x0: Math.min(...xs), x1: Math.max(...xs), ...(gapBp > 4 * R.step ? { gap: true, gapBp } : {}) }
+  let x0 = Math.min(...xs), x1 = Math.max(...xs)
+  // 11-23: 区間の中で x が大きく飛ぶ（参照のこの区間の一部が合意座標の離れた所に置かれている）ときは、点を x で塊に分け、点の多い塊を返す（ほかの塊は split に）。
+  //   以前は最小〜最大を返し、chr17:45.3–46.7 Mb（MAPT の逆位）で、間の別の染色体（chr18 の頭）まで含む範囲を開いていた
+  let split: { x0: number; x1: number; frac: number }[] | undefined
+  const expect = Math.max(2000, (b - a) * R.xPerBp)
+  if (x1 - x0 > 4 * expect && ins && ins.n) {
+    const st = (R as any).__pts || ((R as any).__pts = R.db.prepare('SELECT x FROM refx WHERE pid = ? AND bp >= ? AND bp < ? LIMIT 200000'))
+    const px = (st.raw(true).all(pid, a, b) as [number][]).map(r => r[0]).sort((u, v) => u - v)
+    if (px.length >= 2) { const G = Math.max(2000, expect * 0.2); const cl: { x0: number; x1: number; n: number }[] = []
+      for (const v of px) { const c = cl[cl.length - 1]; if (c && v - c.x1 <= G) { c.x1 = v; c.n++ } else cl.push({ x0: v, x1: v, n: 1 }) }
+      if (cl.length > 1) { cl.sort((u, v) => v.n - u.n); x0 = cl[0].x0; x1 = cl[0].x1; split = cl.map(c => ({ x0: c.x0, x1: c.x1, frac: Math.round(100 * c.n / px.length) / 100 })) } }
+  }
+  return { x0, x1, ...(split ? { split } : {}), ...(gapBp > 4 * R.step ? { gap: true, gapBp } : {}) }
 }
 /** パスのトークン番号 → コンティグ上の位置（11-16、Linear の BED の書き出し）。items＝[pid, ti]。x0..x1＝そのトークンが入っている窓（合意座標）。
  *  手前の最寄りの .refx の点（同じ通過の中、参照 256 bp・その他 16 kb 以内）の bp に、その点から ti の手前までのトークンの bp を .xtiles から足す。
