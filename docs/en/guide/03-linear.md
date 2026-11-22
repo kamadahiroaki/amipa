@@ -24,6 +24,10 @@ Clicking a piece in Linear shows that contig's ribbon on the graph and its route
 
 - Plot: contig position across, reference position down. Blue is forward, red is reverse. Yellow bands mark reference intervals passed twice
 - Intervals passed twice: the two pieces that pass the interval, drawn as arrows on the reference axis. Excluded (redundant) contigs of the same haplotype that overlap are added in purple (databases with `.excl`)
+- Partner: choose the reference, the consensus coordinate or another haplotype in the panel header. Interval ends are placed at the same node in the partner, to the base (ends without a matching node are filled from the nearest one)
+- Unit: choosing a haplotype shows all of its contigs that pass the current Linear range (contigs stacked in the plot)
+- With the consensus as the diff partner, the comparison is against the "majority sequence" built from the most common character in each column (not a real sequence)
+- URL parameters `route=<contig>`, `rax=ref|cons|hap:<haplotype>` and `rhap=<haplotype>` open the panel directly
 - Table: intervals merged across reference jumps under 50 kb. "Details" splits it at reference jumps of 3 kb or more; "Go" moves Linear and the graph there; "Diff" lists SNPs, insertions and deletions against the reference (ranges up to 50 kb)
 
 ## Row order and the tree
