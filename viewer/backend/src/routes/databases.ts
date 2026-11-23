@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { covKind } from '../covStore'
 import fs from 'fs'
 import { execSync } from 'child_process'
 import { READONLY } from '../config'
@@ -62,7 +63,7 @@ databasesRouter.get('/version', (req, res) => {
           seq: has('leaf_seq'),
           inv: has('node_contig_inv'),
           mult: has('node_hap_mult'),
-          contigcov: has('node_contig_cov'),
+          contigcov: has('node_contig_cov') || covKind(d) === 'hapcov1',
         },
         avail: (() => {
           const v = { ...dataAvail(db) }

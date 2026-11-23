@@ -268,8 +268,57 @@ class Checker:
                             + (f" / edge_hm {self.n_rows('edge_hm'):,} 行" if ed
                                else " / ★edge_hm 無し(エッジ側の絞り込み不可)"))
 
+    def cov_format(self):
+        if "db_meta" not in self.tabs:
+            return "f0"
+        return self.one("SELECT value FROM db_meta WHERE key='cov_format'") or "f0"
+
+    def hapcov_open(self):
+        """hapcov1 のサイドカー（.ncov・.ecov）を開く。無ければ None"""
+        import os
+        out = {}
+        for ext in ("ncov", "ecov"):
+            p = next((c for c in (self.path + "." + ext, os.path.realpath(self.path) + "." + ext) if os.path.exists(c)), None)
+            if not p:
+                return None
+            out[ext] = sqlite3.connect(f"file:{p}?mode=ro", uri=True)
+        return out
+
     def check_ribbon(self):
         f = "⑤ リボン(sample/hap/contig 被覆)"
+        if self.cov_format() == "hapcov1":
+            # 11-22 hapcov1: 被覆はサイドカー <db>.ncov（hap 集合＋q＋contig の区間表）・<db>.ecov（両端の積と違う辺）
+            if not self.need_tables(f, "contig_dict", "contigcov_meta"):
+                return
+            sc = self.hapcov_open()
+            if not sc:
+                self.rec(f, NG, "cov_format=hapcov1 なのに .ncov / .ecov が無い")
+                return
+            nc, ec = sc["ncov"], sc["ecov"]
+            C = self.n_rows("contig_dict")
+            meta = dict(nc.execute("SELECT key, value FROM meta").fetchall())
+            nn = nc.execute("SELECT COUNT(*) FROM ncov").fetchone()[0]
+            ni = nc.execute("SELECT COUNT(*) FROM nctg").fetchone()[0]
+            ee = ec.execute("SELECT COUNT(*) FROM ecov").fetchone()[0]
+            ne = self.one("SELECT MAX(rowid) FROM edges") or 0
+            # 中身の筋: ノードの hb は hs の hap の数、区間表は通る hap ごとに引ける（葉の標本で）
+            bad = 0
+            H = int(meta.get("n_hap", 0))
+            for rid, hb, hs in nc.execute("SELECT node_rowid, hb, hs FROM ncov ORDER BY node_rowid DESC LIMIT 200"):
+                t, p = hs[0], hs[1:]
+                k = {0: len(p) // 2, 1: H - len(p) // 2, 2: sum(bin(b).count("1") for b in p), 3: H}.get(t, -1)
+                if k != hb:
+                    bad += 1
+                if t == 0 and k > 0:
+                    h0 = int.from_bytes(p[:2], "little")
+                    if not nc.execute("SELECT 1 FROM nctg WHERE hap=? AND lo<=? LIMIT 1", (h0, rid)).fetchone():
+                        bad += 1
+            if not C or not nn or bad:
+                self.rec(f, NG, f"contig_dict={C} ncov={nn} 不整合 {bad} 件")
+            else:
+                self.rec(f, OK, f"hapcov1: contig {C:,} / H={H} / ncov {nn:,} 行 / 区間表 {ni:,} 行 / "
+                                f"ecov（例外の辺）{ee:,}/{ne:,} 行 / max_hb={meta.get('max_hb')}")
+            return
         if not self.need_tables(f, "contig_dict", "node_contig_cov", "contigcov_meta"):
             return
         C = self.n_rows("contig_dict")
@@ -285,6 +334,11 @@ class Checker:
 
     def check_hb_idx(self):
         f = "⑥ hb 被覆索引(リボン/エッジ幅の被覆読み)"
+        if self.cov_format() == "hapcov1":
+            # 11-22 hapcov1: 行が細い（hb・hs・q）ので被覆索引は要らない。辺の hb は .tiled の edges_t に焼き込み
+            hb_t = "hb" in self.tl_cols("edges_t") if self.tl else False
+            self.rec(f, OK if hb_t else NG, "hapcov1: 被覆索引は不要（ncov の行が細い）" + (" / 辺の hb は .tiled に焼き込み" if hb_t else " / ★.tiled の edges_t に hb が無い"))
+            return
         want = {"idx_ncc_hb", "idx_ecc_hb"}
         have = want & self.idxs
         if have == want:

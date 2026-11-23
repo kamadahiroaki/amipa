@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { covKind } from '../covStore'
 import type Database from 'better-sqlite3'
 import { hapIdxInfo, hapIdxEdgeOk } from '../hapidx'
 import { getDb, dbBytes, HUGE_DB_BYTES, readsSchema } from '../db'
@@ -86,6 +87,7 @@ statsRouter.get('/stats', (req, res) => {
   // A-2 表示ソース: hap-breadth 列(node_contig_cov.hb)/通過多重度表(node_contig_mult)の有無。
   // 有→frontend が breadth/multiplicity ヒートマップのトグルを出す。
   const hbAvail = (() => {
+    if (covKind(d) === 'hapcov1') return true          // 11-22: hb は nc.ncov（と .tiled）にある
     try { d.prepare('SELECT hb FROM node_contig_cov LIMIT 1').get(); return true }
     catch { return false }
   })()
@@ -139,7 +141,10 @@ statsRouter.get('/max_coverage', (req, res) => {
   // (read_cov は小さく PK 走査で速い)。
   try {
     const rs = readsSchema(d)   // 'rd'(サイドカー) or 'main'(レガシー) or null
-    if (rs && d.prepare(`SELECT 1 FROM ${rs}.sqlite_master WHERE type='table' AND name='read_cov'`).get()) {
+    // 形式 2（scale 11-21）の leaf_cov か形式 1 の read_cov。depth の列は同じ
+    const rcT = !rs ? null : d.prepare(`SELECT 1 FROM ${rs}.sqlite_master WHERE type='table' AND name='leaf_cov'`).get() ? 'leaf_cov'
+      : d.prepare(`SELECT 1 FROM ${rs}.sqlite_master WHERE type='table' AND name='read_cov'`).get() ? 'read_cov' : null
+    if (rs && rcT) {
       // リード深度は高コピー領域で極端に歪む(chrY 実測 p50=43, max=2681)。素の MAX をスケール上限に
       // すると通常深度が全部 flat(~2%)になり色分けが見えない。→ p99 を既定上限に(外れ値は赤で飽和、
       // 通常域に階調が乗る)。ユーザは「最大深度」で手動上書き可。
@@ -153,11 +158,11 @@ statsRouter.get('/max_coverage', (req, res) => {
           maxCovCache.set(db, pv); res.json({ maxCoverage: pv }); return
         }
       } catch { /* read_meta が無い旧サイドカー: 下の走査へ */ }
-      const n = (d.prepare(`SELECT COUNT(*) AS n FROM ${rs}.read_cov WHERE depth>0`).get() as any).n as number
+      const n = (d.prepare(`SELECT COUNT(*) AS n FROM ${rs}.${rcT} WHERE depth>0`).get() as any).n as number
       let rv = 0
       if (n > 0) {
         const off = Math.max(0, Math.floor(0.99 * n) - 1)
-        const r = d.prepare(`SELECT depth AS v FROM ${rs}.read_cov WHERE depth>0 ORDER BY depth LIMIT 1 OFFSET ?`)
+        const r = d.prepare(`SELECT depth AS v FROM ${rs}.${rcT} WHERE depth>0 ORDER BY depth LIMIT 1 OFFSET ?`)
           .get(off) as { v: number } | undefined
         rv = r?.v ?? 0
       }
@@ -194,7 +199,7 @@ statsRouter.get('/max_hb', (req, res) => {
       v = 0                                  // 巨大 DB: node_contig_cov 全走査を回避
     } else {
       try {
-        const r = d.prepare('SELECT MAX(hb) AS v FROM node_contig_cov WHERE hb > 0')
+        const r = d.prepare(covKind(d) === 'hapcov1' ? 'SELECT MAX(hb) AS v FROM nc.ncov WHERE hb > 0' : 'SELECT MAX(hb) AS v FROM node_contig_cov WHERE hb > 0')
           .get() as { v: number | null } | undefined
         v = r?.v ?? 0
       } catch { v = 0 }
@@ -230,6 +235,9 @@ statsRouter.get('/max_mult', (req, res) => {
       } catch { v = 0 }
     }
   }
+  // 疎な形（db_meta.hap_mult_min_cn>1）で格納が 1 行も無くても、通る hap があれば cn 1 が最大
+  try { const r = d.prepare("SELECT value FROM db_meta WHERE key = 'hap_mult_min_cn'").get() as { value: string } | undefined
+        if (r && Number(r.value) > 1 && v === 0) v = 1 } catch { /* db_meta 無し */ }
   maxMultCache.set(db, v)
   res.json({ maxMult: v })
 })

@@ -117,6 +117,14 @@ def main():
             os.replace(tmp, out)
             log(t0, f"完了(tiled_core): {out} {os.path.getsize(out)/1e9:.2f} GB  nodes {meta['node_rows']:,} / edges {meta['edges']:,}")
             return 0
+    # 11-22 hapcov1（被覆がサイドカー <db>.ncov・<db>.ecov）は tiled_core だけが読める
+    try:
+        _cf = src.execute("SELECT value FROM db_meta WHERE key='cov_format'").fetchone()
+    except sqlite3.Error:
+        _cf = None
+    if _cf and _cf[0] == "hapcov1":
+        log(t0, "ERROR: cov_format=hapcov1 の DB は tiled_core（Rust）で作る（numpy 実装は f0 の node_contig_cov しか読まない）")
+        return 2
     x0, x1, y0, y1 = world_of(src, st, t0); W = x1 - x0
     gL = [max(0, min(30, int(round(np.log2(a.k_tiles * lz[L] / W))))) for L in range(maxL + 1)]
     n_ids = int(src.execute("SELECT MAX(rowid) FROM nodes").fetchone()[0])
@@ -182,8 +190,12 @@ def main():
     rd_path = a.db + ".reads"
     if os.path.exists(rd_path):
         src.execute("ATTACH DATABASE ? AS rd", (f"file:{rd_path}?mode=ro",))
-        if src.execute("SELECT 1 FROM rd.sqlite_master WHERE type='table' AND name='edge_read_support'").fetchone():
-            rs_mode = "sidecar"
+        # 形式 2（scale 11-21）: edge_reads(a<b の葉 id、1 辺 1 行)。形式 1: edge_read_support(名前・両向き 2 行)
+        if src.execute("SELECT 1 FROM rd.sqlite_master WHERE type='table' AND name='edge_reads'").fetchone():
+            rs_mode = "sidecar"; rs_sql = ("SELECT 'n' || a, 'n' || b, support FROM rd.edge_reads "
+                                           "UNION ALL SELECT 'n' || b, 'n' || a, support FROM rd.edge_reads")
+        elif src.execute("SELECT 1 FROM rd.sqlite_master WHERE type='table' AND name='edge_read_support'").fetchone():
+            rs_mode = "sidecar"; rs_sql = "SELECT source, target, support FROM rd.edge_read_support"
     ecols = {r[1] for r in src.execute("PRAGMA table_info(edges)")}
     if rs_mode is None and "read_support" in ecols: rs_mode = "column"
     log(t0, f"edge hb={'有' if has_ehb else '無'} read_support={rs_mode or '無し'}")
@@ -290,7 +302,7 @@ CREATE TABLE edges_t(layer INTEGER, mkey INTEGER, eid INTEGER, side INTEGER,
             # <db>.reads の edge_read_support(source,target,support) は葉名が鍵。層内の名前→rowid 表で
             # (sid,tid) に解き、鍵 sid*(n_ids+1)+tid で sorted+searchsorted。viewer の join と同じく向きは区別する
             keys, vals, nrs = [], [], 0
-            rcur = src.execute("SELECT source, target, support FROM rd.edge_read_support")
+            rcur = src.execute(rs_sql)   # 形式 2 も名前・両向きの行に直して同じ処理
             while True:
                 rr = rcur.fetchmany(CHUNK)
                 if not rr: break

@@ -31,7 +31,12 @@ def tx_rank(attrs):
 def pick_parent(order, cds_bp, attrs_of):
     """order: 親の出た順のリスト、cds_bp: 親 → CDS の合計 bp、attrs_of: 親 → 最初の CDS 行の attrs。選んだ親を返す"""
     if not order: return None
-    rk = {p: tx_rank(attrs_of.get(p, "")) for p in order}
+    return pick_parent_rk(order, cds_bp, {p: tx_rank(attrs_of.get(p, "")) for p in order})
+
+
+def pick_parent_rk(order, cds_bp, rk):
+    """pick_parent と同じ。attrs の代わりに親 → tx_rank の結果（gcol.Flags.rank）を渡す"""
+    if not order: return None
     cand = [p for p in order if not rk[p][0]] or list(order)
     best = None; bk = None
     for p in cand:   # 同点は先に出た親

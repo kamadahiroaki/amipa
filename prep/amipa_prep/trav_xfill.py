@@ -6,9 +6,10 @@ import numpy as np
 ap = argparse.ArgumentParser(); ap.add_argument('trav'); ap.add_argument('distill'); ap.add_argument('--bin', type=int, default=1000)
 a = ap.parse_args(); t0 = time.time(); B = a.bin
 T = sqlite3.connect(a.trav)
-X = np.frombuffer(T.execute("select blob from arrays where name='x_of_dense'").fetchone()[0], np.int32).astype(np.int64)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from trav_arrays import get_array, put_array, NpyRange
+X = get_array(T, 'x_of_dense').astype(np.int64)   # 11-20: 256 MiB ごとの行に分かれている（全ゲノムで 1 行目だけ読み、範囲外で落ちた）
 N1 = len(X)
-D = a.distill; tok = np.load(D + '/p_tok.npy', mmap_mode='r'); off = np.load(D + '/p_off.npy'); NP = len(off) - 1 if len(off) > 1 else 0
+D = a.distill; tok = NpyRange(D + '/p_tok.npy'); off = np.load(D + '/p_off.npy'); NP = len(off) - 1 if len(off) > 1 else 0   # p_tok は mmap せず pread（scale, 11-21）
 sid = np.load(D + '/s_id.npy'); sbp = np.load(D + '/s_bp.npy'); bp = np.zeros(N1, np.int64); bp[sid] = sbp
 nbin = int(X.max()) // B + 2
 keys = []; ws = []; xs = []
@@ -36,6 +37,5 @@ node = uk // nbin
 order = np.lexsort((-wsum, node)); firstm = np.ones(len(order), bool); firstm[1:] = node[order][1:] != node[order][:-1]; best = order[firstm]
 xfill = np.full(N1, -1, np.int32); xfill[node[best]] = np.round(xw[best] / np.maximum(1, wsum[best])).astype(np.int32)
 filled = (xfill >= 0).sum(); nonanchor = ((X < 0)).sum() - 1
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from trav_arrays import put_array
 cur = T.cursor(); put_array(cur, 'x_fill', xfill); cur.execute("INSERT OR REPLACE INTO meta VALUES ('xfill_bin', ?)", (str(B),)); T.commit()
 print(f'x_fill: 錨でない葉 {nonanchor:,} のうち {filled:,} に座標 ({time.time()-t0:.0f}s)', file=sys.stderr)

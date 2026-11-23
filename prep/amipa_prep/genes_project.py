@@ -1,23 +1,32 @@
 #!/usr/bin/env python3
 """参照の遺伝子注釈を、ノードの共有で各ハプロタイプのパスに写す（2026-10-27）。
 
-使い方: genes_project.py <in.genes> <distill_dir> <out.genes> [--min-frac 0.3] [--gap 0.5]
+使い方: genes_project.py <in.genes> <distill_dir> <out.genes> [--min-frac 0.3] [--gap 0.5] [--into-annotated]
+  --into-annotated（11-20。cli の --gene-sets annot,proj）: 注釈のあるパス（参照の sample 以外）にも写す。写しは gene.gset = 2 で、
+    viewer の Genes の Projection／Both でだけ出る（既定の組 Annotation には入らない）。genevar_build.py はこの写しで、株の注釈と参照の写しを比べる
 
 - 注釈のあるパス（参照）のトークン位置を各ノードに付け（refpos[dense] = 参照の何番目のトークンか、最初の出現）、
   注釈の無いパスのトークンを参照の位置に引き直す。遺伝子 [s0, e0) は、その位置が範囲に入るトークンの連なりとして各パスに現れる。
 - 連なりは、パス上で遺伝子の長さの gap 倍（最小 200 トークン）以内の隙間なら繋ぐ。連なりが 1 本のパスに 2 つ以上あれば 2 コピー。
 - 写した遺伝子の一致率 frac ＝ 連なりの中で参照の遺伝子と共有するノードの bp ÷ 参照の遺伝子の bp。min-frac 未満は捨てる。
 - 子（CDS・エキソン・UTR）は最長の転写産物だけ写す（行数を抑えるため）。
-- 出力は入力の複製に行を足したもの。足した gene には proj 列（写した元の gid）と frac 列を付ける（元の注釈は proj = NULL）。
+- 出力は入力の全表に行を足したもの。足した gene には proj 列（写した元の gid）と frac 列を付ける（元の注釈は proj = NULL）。
+  11-20 seqio: 入力の複製＋追記＋Lustre 上の VACUUM をやめ、ノードローカル（--tmp）の新しいファイルに表を 1 つずつ主キーの順に書いて、
+  二次索引は最後に張り、Lustre へ写す。--gcol-out で遺伝子の列ファイル（gcol.py）も書く
 """
 import sys, os, shutil, sqlite3, argparse, time
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cds_rules import pick_parent
+from pathnames import resolve_ref_distill, sample_of
 
 ap = argparse.ArgumentParser()
 ap.add_argument("genes"); ap.add_argument("distill"); ap.add_argument("out")
 ap.add_argument("--min-frac", type=float, default=0.3); ap.add_argument("--gap", type=float, default=0.5)
+ap.add_argument("--into-annotated", action="store_true", help="注釈のあるパスにも参照の遺伝子を写す（--gene-sets annot,proj。gene.gset = 2。viewer で注釈と写しを比べる・genevar_build.py の物差し A）")
+ap.add_argument("--gcol-out", default="", help="遺伝子の列ファイル（gcol.py。genelof・genevar・genex が順に読む）も書く")
+ap.add_argument("--tmp", default=os.environ.get("TMPDIR", ""), help="新しい .genes を書く場所（ノードローカル。既定 $TMPDIR）")
+ap.add_argument("--ref-key", default="", help="写す元の参照の sample（既定は pathnames.resolve_ref の規則）。.genes に path_gff があるときだけ使う")
 a = ap.parse_args()
 T0 = time.time()
 def log(m): print(f"[{time.time()-T0:7.1f}s] {m}", flush=True)
@@ -31,21 +40,30 @@ bp_of = np.zeros(N + 1, np.int64)                      # dense（1 始まり）�
 bp_of[s_id.astype(np.int64)] = s_bp
 log(f"ノード {N:,} パス {len(p_names):,}")
 
-if os.path.exists(a.out): os.remove(a.out)
-shutil.copyfile(a.genes, a.out)
-con = sqlite3.connect(a.out); cur = con.cursor()
+# 11-20 seqio §3.2: 入力は読み取りだけ。出力は最後にノードローカルの新しいファイルへ表ごとに主キーの順に書き、Lustre へ写す
+#   （以前は入力を複製して行を足し、Lustre の上で VACUUM していた＝ファイル全体を 3 回書いていた）
+con = sqlite3.connect(f"file:{a.genes}?mode=ro", uri=True); cur = con.cursor()
 cols = [r[1] for r in cur.execute("PRAGMA table_info(gene)")]
-if "proj" not in cols: cur.execute("ALTER TABLE gene ADD COLUMN proj INTEGER"); cur.execute("ALTER TABLE gene ADD COLUMN frac REAL")
 ref_pids = sorted(r[0] for r in cur.execute("SELECT DISTINCT pid FROM gene"))
-log(f"注釈のあるパス {ref_pids}")
+# 11-18: 注釈のあるパス（genes_build.py の path_gff）には写さない。写す元は参照の sample のパス（参照に注釈が無ければ注釈のある全パス）。
+#   以前は遺伝子の無いパス全部へ、遺伝子のある全パスから写していた（全株に注釈があると、遺伝子の無い小さなコンティグに株の数だけ重なった写しが付く）
+annotated = set()
+if cur.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='path_gff'").fetchone():
+    annotated = {r[0] for r in cur.execute("SELECT pid FROM path_gff")}
+    REF, _why = resolve_ref_distill(a.distill, a.ref_key or None)
+    rp_ = [p for p in ref_pids if sample_of(p_names[p]).lower() == REF.lower()]
+    if rp_ and len(rp_) < len(ref_pids): log(f"写す元は参照 {REF} のパス {len(rp_)} 本（注釈のある他のパス {len(ref_pids) - len(rp_)} 本は写す元にしない）")
+    if rp_: ref_pids = rp_
+log(f"写す元のパス {ref_pids[:20]}{' …' if len(ref_pids) > 20 else ''}、注釈のあるパス {len(annotated):,}（そこには写さない）")
 
-genes = cur.execute("SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0, k.so, k.eo FROM gene g JOIN gene_tok k ON k.gid = g.gid").fetchall()
+_rin = ",".join(str(int(p)) for p in ref_pids) or "-1"   # 写す元のパスの遺伝子だけ読む（11-18: 全株に注釈があると他の行は数百万）
+genes = cur.execute(f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0, k.so, k.eo FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid IN ({_rin})").fetchall()
 # 子: 遺伝子ごとに最長の転写産物（CDS があれば CDS の bp、無ければエキソンの bp が最大の親）
-feats = cur.execute("SELECT f.fid, f.gid, f.type, f.parent, f.phase, f.strand, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.type IN ('CDS','exon','five_prime_UTR','three_prime_UTR') ORDER BY f.fid").fetchall()
+feats = cur.execute(f"SELECT f.fid, f.gid, f.type, f.parent, f.phase, f.strand, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.pid IN ({_rin}) AND f.type IN ('CDS','exon','five_prime_UTR','three_prime_UTR') ORDER BY f.fid").fetchall()
 # 11-17: CDS のある遺伝子は cds_rules.pick_parent（MANE_Select ＞ Ensembl_canonical ＞ CDS の bp、LoF・NMD・_NF の転写産物を除く）で選ぶ。
 #   genelof_build.py・trav.ts の travGeneLof と同じ規則（写しと元の遺伝子で同じ転写産物を比べる）
 cds_attrs = {}
-for gid_, par_, at_ in cur.execute("SELECT gid, parent, attrs FROM feature WHERE type IN ('CDS','cds') ORDER BY fid"):
+for gid_, par_, at_ in cur.execute(f"SELECT gid, parent, attrs FROM feature WHERE pid IN ({_rin}) AND type IN ('CDS','cds') ORDER BY fid"):
     cds_attrs.setdefault((gid_, par_), at_ or "")
 byg = {}
 for f in feats: byg.setdefault(f[1], []).append(f)
@@ -80,7 +98,7 @@ if 0 < len(ref_pids) <= 64:
     for k_, rp in enumerate(ref_pids):
         u_ = np.unique(np.asarray(p_tok[int(p_off[rp]):int(p_off[rp + 1])]).astype(np.int64)); rmask[u_] |= np.uint64(1 << k_)
     for pi in range(len(p_names)):
-        if pi in refset: continue
+        if pi in refset or (pi in annotated and not a.into_annotated): continue
         pa, pb = int(p_off[pi]), int(p_off[pi + 1])
         if pb - pa < 50: continue
         bits = int(np.bitwise_or.reduce(rmask[np.asarray(p_tok[pa:pb])]))
@@ -95,7 +113,7 @@ else:
     pr_n = np.concatenate(pr_n) if pr_n else np.zeros(0, np.int64); pr_r = np.concatenate(pr_r) if pr_r else np.zeros(0, np.int64)
     o_ = np.lexsort((pr_r, pr_n)); pr_n = pr_n[o_]; pr_r = pr_r[o_]
     for pi in range(len(p_names)):
-        if pi in refset: continue
+        if pi in refset or (pi in annotated and not a.into_annotated): continue
         pa, pb = int(p_off[pi]), int(p_off[pi + 1])
         if pb - pa < 50 or pr_n.size == 0: continue
         u_ = np.unique(np.asarray(p_tok[pa:pb]).astype(np.int64)); lo_ = np.searchsorted(pr_n, u_, "left"); hi_ = np.searchsorted(pr_n, u_, "right"); m_ = hi_ > lo_
@@ -145,7 +163,7 @@ for k_ref, rp in enumerate(ref_pids):
                 rseq = r[ii]; same = (np.sign(np.diff(rseq)).sum() >= 0) if ii.size >= 2 else (oo[ii[0]] == rori[r[ii[0]]])
                 strand = g[4] if same else ('-' if g[4] == '+' else '+' if g[4] == '-' else g[4])
                 ngid = next_gid; next_gid += 1; nproj += 1
-                out_g.append((ngid, pi, g[2], g[3], strand, g[5], g[6], g[7], g[8], g[9], None, g[0], round(fr, 3)))
+                out_g.append((ngid, pi, g[2], g[3], strand, g[5], g[6], g[7], g[8], g[9], None, g[0], round(fr, 3), 2 if pi in annotated else 1))
                 # 境界のノードが参照と同じなら参照のオフセット（格納向き）、違えばノード全体（ウォークの向きで先頭／末尾 → 格納向きに直す）
                 def full0(k): L_ = int(bp_of[t[k]]); return 0 if oo[k] else max(0, L_ - 1)
                 def full1(k): L_ = int(bp_of[t[k]]); return max(0, L_ - 1) if oo[k] else 0
@@ -222,14 +240,51 @@ for k_ref, rp in enumerate(ref_pids):
                     out_ft.append((nfid, k0_, k1_ + 1, fo0, fo1))
     log(f"参照 {p_names[rp]}: 写し {nproj:,}（累計）")
 
-cur.executemany("INSERT INTO gene(gid, pid, start, end, strand, type, name, locus, product, pseudo, fid, proj, frac) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", out_g)
-cur.executemany("INSERT INTO gene_tok VALUES (?,?,?,?,?)", out_gt)
-cur.executemany("INSERT INTO feature(fid, pid, type, parent, phase, strand, start, end, gid) VALUES (?,?,?,?,?,?,?,?,?)", out_f)
-cur.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", out_ft)
+# ---- 出力: 新しいファイル（ノードローカル）に、表を 1 つずつ主キーの順に書く。足す行の id は元の最大より大きいので、元の行の後ろに付ければ順になる ----
+import tempfile
+tdir = tempfile.mkdtemp(prefix="genes_project.", dir=a.tmp or None)
+tmpdb = os.path.join(tdir, "out.genes")
+o = sqlite3.connect(tmpdb, uri=True); o.execute("PRAGMA journal_mode=OFF"); o.execute("PRAGMA synchronous=OFF")
+o.execute(f"ATTACH DATABASE 'file:{os.path.abspath(a.genes)}?mode=ro' AS src")
+objs = cur.execute("SELECT type, name, sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY rowid").fetchall()
+tabs = [(n, q) for t, n, q in objs if t == "table" and not n.startswith("sqlite_")]
+adds = {"gene": out_g, "gene_tok": out_gt, "feature": out_f, "feature_tok": out_ft}
+for name, sql in tabs:
+    if name == "gene_qc": continue   # 作り直す（以前も DROP して作っていた）
+    o.execute(sql)
+    tcols = [r[1] for r in cur.execute(f'PRAGMA table_info("{name}")')]
+    if name == "gene":
+        # 以前と同じ ALTER（sqlite_master の sql が同じになる）。gset … 0 = 元の注釈、1 = 注釈の無いパスへの写し（既定の遺伝子の組に入る）、
+        #   2 = 注釈のあるパスへの写し（--into-annotated。写しの組だけ）
+        if "proj" not in tcols: o.execute("ALTER TABLE gene ADD COLUMN proj INTEGER"); o.execute("ALTER TABLE gene ADD COLUMN frac REAL")
+        if "gset" not in tcols: o.execute("ALTER TABLE gene ADD COLUMN gset INTEGER")
+        ocols = [r[1] for r in o.execute('PRAGMA table_info("gene")')]
+        sel = ", ".join(("coalesce(gset, 0)" if c == "gset" else c) if c in tcols else ("0" if c == "gset" else "NULL") for c in ocols)
+        o.execute(f"INSERT INTO main.gene({', '.join(ocols)}) SELECT {sel} FROM src.gene ORDER BY rowid")
+        o.executemany("INSERT INTO main.gene(gid, pid, start, end, strand, type, name, locus, product, pseudo, fid, proj, frac, gset) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", out_g)
+        continue
+    qc = ", ".join(f'"{c}"' for c in tcols)
+    o.execute(f'INSERT INTO main."{name}"(rowid, {qc}) SELECT rowid, {qc} FROM src."{name}" ORDER BY rowid')
+    if name == "gene_tok": o.executemany("INSERT INTO main.gene_tok VALUES (?,?,?,?,?)", out_gt)
+    elif name == "feature": o.executemany("INSERT INTO main.feature(fid, pid, type, parent, phase, strand, start, end, gid) VALUES (?,?,?,?,?,?,?,?,?)", out_f)
+    elif name == "feature_tok": o.executemany("INSERT INTO main.feature_tok VALUES (?,?,?,?,?)", out_ft)
+    o.commit()
+log(f"表を書いた（{len(tabs)} 表）")
 # 11-17: 写しの点検（genelof_build.py・trav.ts が読む）。unanch … 端を決められなかった CDS の端の数（> 0 なら機能喪失の目安は partial）
-cur.execute("DROP TABLE IF EXISTS gene_qc"); cur.execute("CREATE TABLE gene_qc(gid INTEGER PRIMARY KEY, unanch INT)")
-cur.executemany("INSERT INTO gene_qc VALUES (?,?)", sorted(unanch.items()))
-cur.execute("INSERT OR REPLACE INTO meta VALUES ('projected', ?)", (f"{nproj} genes from pids {ref_pids}, min_frac {a.min_frac}, {time.strftime('%Y-%m-%d %H:%M')}",))
-con.commit(); con.execute("VACUUM"); con.close()
+o.execute("CREATE TABLE gene_qc(gid INTEGER PRIMARY KEY, unanch INT)")
+o.executemany("INSERT INTO gene_qc VALUES (?,?)", sorted(unanch.items()))
+o.execute("INSERT OR REPLACE INTO meta VALUES ('projected', ?)", (f"{nproj} genes from pids {ref_pids}, min_frac {a.min_frac}, {time.strftime('%Y-%m-%d %H:%M')}",))
+o.execute("INSERT OR REPLACE INTO meta VALUES ('gene_sets', ?)", ("annot,proj" if a.into_annotated else "annot",))
+o.commit()
+for t, n, q in objs:   # 二次索引は最後に張る
+    if t == "index" and not n.startswith("sqlite_"): o.execute(q)
+o.commit(); o.execute("DETACH DATABASE src"); o.close(); con.close()
+log("索引を張った")
+if a.gcol_out:
+    import gcol
+    gcol.save(gcol.build(tmpdb, log), a.gcol_out)
+    log(f"→ {a.gcol_out}（{os.path.getsize(a.gcol_out) / 1e9:.2f} GB）")
+shutil.copyfile(tmpdb, a.out + ".copying"); os.replace(a.out + ".copying", a.out)
+shutil.rmtree(tdir, ignore_errors=True)
 log(f"端を参照に無いノードまで広げた: 遺伝子の端 {next_ext[0]:,}、子の端 {next_ext[1]:,}")
 log(f"写した遺伝子 {nproj:,}（2 コピー以上の遺伝子×パス {ncopy2:,}）子 {len(out_f):,} → {a.out} ({os.path.getsize(a.out)/1e6:.0f} MB)")

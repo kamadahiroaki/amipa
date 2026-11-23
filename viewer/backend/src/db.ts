@@ -58,6 +58,7 @@ export function getDb(filename: string): Database.Database {
   attachAnnot(db, dbPath)
   attachReads(db, dbPath)
   attachTiled(db, dbPath)
+  attachCov(db, dbPath)
   cache.set(filename, db)
   return db
 }
@@ -128,11 +129,30 @@ function attachTiledX(db: Database.Database, tiledPath: string): void {
 export function hasTiledXInv(db: Database.Database): boolean {
   if (!hasTiledX(db)) return false
   const c = (db as any).__txinv; if (c != null) return c
-  let v = false; try { v = (db.prepare('PRAGMA tq.table_info(nx)').all() as { name: string }[]).some(r => r.name === 'im0') } catch { v = false }
-  ;(db as any).__txinv = v; return v
+  let v = false; let w = 0; try { const cs = (db.prepare('PRAGMA tq.table_info(nx)').all() as { name: string }[]).map(r => r.name); v = cs.includes('im0'); while (cs.includes('im' + w)) w++ } catch { v = false }
+  ;(db as any).__txinv = v; (db as any).__txinvW = w; return v
 }
+/** 逆位マスクの語数（11-20: 64 hap ごとに 1 語。以前は im0・im1 の 2 語固定で 128 hap まで） */
+export function tiledXInvWords(db: Database.Database): number { hasTiledXInv(db); return (db as any).__txinvW || 0 }
 export function hasTiledX(db: Database.Database): boolean {
   try { return !!db.prepare("SELECT 1 FROM pragma_database_list WHERE name='tq'").get() } catch { return false }
+}
+
+// 11-22 被覆のサイドカー（db_meta.cov_format=hapcov1）: `<db>.ncov` を nc、`<db>.ecov` を ec として ATTACH（読み手は covStore.ts）。
+// data/db は実体への symlink のことがあるので、symlink 側と実体側の両方を探す。無ければ何もしない（f0 の DB は本体の表を読む）
+function attachCov(db: Database.Database, dbPath: string): void {
+  const bases = [dbPath]
+  try { const rp = fs.realpathSync(dbPath); if (rp !== dbPath) bases.push(rp) } catch { /* */ }
+  for (const [ext, al] of [['.ncov', 'nc'], ['.ecov', 'ec']] as const) {
+    for (const b of bases) {
+      const p = b + ext
+      try {
+        if (!fs.existsSync(p)) continue
+        db.prepare(`ATTACH DATABASE ? AS ${al}`).run(p)
+        break
+      } catch (e) { console.warn('cov sidecar attach failed:', p, String(e)); break }
+    }
+  }
 }
 
 export const READS_SUFFIX = '.reads'

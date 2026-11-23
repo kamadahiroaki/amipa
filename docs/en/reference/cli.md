@@ -49,7 +49,12 @@ All subcommands except `status` accept the same set of options; options unrelate
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--gff-dir DIR` | — | Per-strain GFF directory. File names `<sample>.{gff,gff3,gtf}[.gz,.zst]`. Builds `<db>.genes` and related files (genes in Linear) |
+| `--gff-dir DIR` | — | Per-strain GFF directory. File names `<sample>.{gff,gff3,gtf}[.gz,.zst]`, or `<sample>.<hap>[.<word>...].gff3.gz` for one haplotype. Builds `<db>.genes` and related files (genes in Linear) |
+| `--gff-index FILE` | — | Index of annotation files (HPRC index as distributed; columns sample, haplotype, reference, file_location, ...). Files are looked up by name in `--gff-dir`, then next to the index |
+| `--gff-index-ref NAME` | — | Use only index rows whose reference column is NAME. With several files for one haplotype in `--gff-dir`, choose by this word in the file name |
+| `--gff-attrs {full,compact}` | `full` | `compact`: drop attributes equal to the parent's on child lines (smaller DB; the GFF written back differs from the input) |
+| `--gff-skip-types LIST` | — | GFF feature types not to read (comma-separated, e.g. `intron,start_codon,stop_codon`) |
+| `--gene-sets {annot,annot,proj}` | `annot` | `annot`: each haplotype's own annotation; haplotypes without one get the reference annotation projected. `annot,proj`: also project the reference onto annotated haplotypes (the viewer's Genes Source can then show Annotation, Projection or Both, so the two can be compared) |
 | `--band FILE` | — | Chromosome bands (UCSC cytoBand, reference coordinates) |
 | `--gene FILE` | — | Reference genes (GTF/GFF3, reference coordinates; gene lines required) |
 | `--gene-ref-path SAMPLE` | the reference | Sample of the path followed when mapping `--gene` |

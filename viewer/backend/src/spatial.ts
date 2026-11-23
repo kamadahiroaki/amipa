@@ -13,7 +13,7 @@
 import type Database from 'better-sqlite3'
 import { tiledInfo, zranges, rangesCte, rangesParams, tiledProblem, type TiledInfo } from './tiled'
 import { maskWhere, type Selection } from './hapidx'
-import { hasTiledX, hasTiledXInv } from './db'
+import { hasTiledX, hasTiledXInv, tiledXInvWords } from './db'
 
 export interface Rect { x1: number; x2: number; y1: number; y2: number }
 export interface SpatialSource {
@@ -48,7 +48,7 @@ export function spatialSource(d: Database.Database, L: number, rect: Rect,
   // 11-12: <db>.tiledx（tq）があれば合意座標の列も（同じ鍵の連続した読み）。無ければ NULL
   const tx = hasTiledX(d)
   const inv = tx && hasTiledXInv(d)
-  const xs = (tx ? ', q.tx AS tx, q.tk AS tk, q.tf AS tf, q.ta AS ta, q.tb AS tb' : ', NULL AS tx, NULL AS tk, NULL AS tf, NULL AS ta, NULL AS tb') + (inv ? ', q.im0 AS im0, q.im1 AS im1' : ', NULL AS im0, NULL AS im1')
+  const xs = (tx ? ', q.tx AS tx, q.tk AS tk, q.tf AS tf, q.ta AS ta, q.tb AS tb' : ', NULL AS tx, NULL AS tk, NULL AS tf, NULL AS ta, NULL AS tb') + (inv ? Array.from({ length: Math.max(2, tiledXInvWords(d)) }, (_, i) => `, q.im${i} AS im${i}`).join('') : ', NULL AS im0, NULL AS im1')   // 11-20: 語数は DB による
   const xj = (mk: string) => tx ? ` LEFT JOIN tq.nx q ON q.layer=n.layer AND q.mkey=${mk} AND q.id=n.id` : ''
   const from = `(${rangesCte(rg.length)}
     SELECT ${T_COLS('n')}${xs}

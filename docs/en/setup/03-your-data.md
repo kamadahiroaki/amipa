@@ -68,7 +68,7 @@ There are two ways to add genes.
 
 | Option | Input | On screen |
 |---|---|---|
-| `--gff-dir <directory>` | GFF3/GTF per strain | Under each haplotype row in Linear, that strain's genes. Strains without annotation get genes projected from annotated ones |
+| `--gff-dir <directory>` | GFF3/GTF per strain or per haplotype | Under each haplotype row in Linear, that haplotype's genes. Haplotypes without annotation get genes projected from the reference |
 | `--gene <file>` | GTF/GFF3 for the reference only | Gene colouring and labels on the graph, jump to a gene by name |
 
 You can use both.
@@ -86,19 +86,57 @@ Files in the directory are named after the sample of the path names (the part be
 | `GRCh38#chr20` | `GRCh38.gff3.gz`, `GRCh38.gtf`, ... |
 | `GCF_000148365.1#1#NC_017631.1` | `GCF_000148365.1.gff`, ... |
 | `CASBIT01` (no `#`) | `CASBIT01.gff`, ... |
+| `HG00438#1#JAHBCB010000023.1` | `HG00438.1.gff3.gz` (this haplotype only), or `HG00438.gff3.gz` (all haplotypes of the sample) |
+
+A file can be for one haplotype: put the haplotype number after the sample, `<sample>.<hap>.gff3.gz`. Further dot-separated words before the extension are allowed, so the HPRC files `HG00438.1.hg38.gff3.gz` and `CHM13.hg38.gff3.gz` can be used without renaming. A haplotype file is used for that haplotype only; a sample file (`<sample>.gff3.gz` or `<sample>.<word>.gff3.gz`) is used for the haplotypes of that sample that have no file of their own. Genes are matched by sample, haplotype and seqid, so both haplotypes may use the same contig names (`HG002#1#chr1` and `HG002#2#chr1`).
+
+If two files fit the same haplotype (for example `HG00438.1.hg38.gff3.gz` and `HG00438.1.chm13.gff3.gz`), the run stops and lists them. Choose with `--gff-index-ref hg38` (keeps the files whose name contains the word `hg38`) or with an index file (below).
 
 The GFF seqid (column 1) must equal the contig of the path name (`chr20` for `GRCh38#chr20`, `MT` for `HG00438#2#MT#0`).
 
 | Situation | What happens |
 |---|---|
 | No file found for any sample | Stops and prints the expected file names. Rename to match |
-| Files missing for some samples | Logs their names and continues. Those strains get genes projected from annotated strains through shared nodes |
+| Files missing for some samples or haplotypes | Logs their names and continues. Those haplotypes get genes projected through shared nodes from the reference (from all annotated paths if the reference has no annotation) |
 | Seqids differ from the path contigs (e.g. GFF `NC_001133.9`, path `S288C#0#chrI`) | That strain gets no genes; the log says "グラフの seqid の行が 1 行も無い" (no lines for the graph's seqids). Rename the seqids or prepare a GFF that matches the path names |
 | GFF has seqids not in the graph | Those lines are skipped. You can pass a whole-genome annotation to a one-chromosome graph; memory follows only the lines that are used |
 | GTF without gene lines (UCSC `ncbiRefSeq.gtf`, `refGene.gtf`: only transcript, exon, CDS) | Genes are reconstructed from the transcripts sharing a gene_id |
 | Graph without paths, or `--no-trav` | The gene stage is skipped (the log says why) |
 
 Every line of the input GFF for the graph's seqids, and every `#` line, is kept in the DB ([DB format](../reference/db-format.md#genes)).
+
+### Index file (`--gff-index`)
+
+Annotation collections such as the Human Pangenome Reference Consortium (HPRC) gene annotations come with an index that lists one file per haplotype. Give the index unchanged:
+
+```bash
+amipa prep run --gfa graph.gfa --out graph.amipa --threads 16 \
+    --gff-dir gff/ --gff-index gff/Year1_assemblies_v2_genbank_CAT_genes.index --gff-index-ref hg38
+```
+
+The index may be tab- or comma-separated. Columns are found by their header:
+
+| Column | Header names | Values |
+|---|---|---|
+| sample | `sample`, `sample_id` | sample of the path names |
+| haplotype | `haplotype`, `hap` | `1`, `2`, `paternal`, `maternal`, `pat`, `mat`; `-` or empty means all haplotypes of the sample |
+| reference (optional) | `reference`, `ref` | used with `--gff-index-ref` to keep one set of files |
+| file | `file_location`, `location`, `path`, `file` | a URL (`s3://...`, `https://...`) or a path |
+
+Each file is looked up by its file name in `--gff-dir`, then next to the index file. Download the files first and keep their names. Rows whose file is not found are listed in the log; those haplotypes get projected genes. Rows for samples that are not in the graph are skipped. If the index lists more than one reference and `--gff-index-ref` is not given, the run stops and lists them. An index entry takes priority over a file found by its name in `--gff-dir`, so the reference annotation (for example `GRCh38.gff3.gz`) can sit in `--gff-dir` while the haplotype files come from the index.
+
+### Annotations for every haplotype
+
+When a haplotype has its own annotation, Linear shows that annotation and no projected copy. When a gene line carries a `source_gene` attribute (the HPRC CAT annotations do: the GENCODE gene it was transferred from) and that gene is in the reference annotation, the two are linked. Version suffixes are ignored (`ENSG00000181404.17` matches `ENSG00000181404.14`). Linked genes are grouped with the reference gene in Linear as projected copies are: presence, copy number, and the loss-of-function check compare them with the reference gene. In the gene tooltip, projected copies are marked as projected; a haplotype's own annotation is not.
+
+Projected copies are made only for haplotypes without an annotation file, and only from the reference (if the reference has an annotation file; otherwise from all annotated paths).
+
+Annotations transferred to many haplotypes repeat the transcript attributes on every exon and CDS line. Two options keep the DB small:
+
+| Option | Effect |
+|---|---|
+| `--gff-attrs compact` | On lines with a parent, drop attributes equal to the parent's (the attributes used for transcript choice, such as `tag` and `transcript_type`, are kept). HPRC CAT, chr20–22: 190 MB to 45 MB of attributes per haplotype. The GFF written back from the DB then differs from the input on those lines |
+| `--gff-skip-types intron,start_codon,stop_codon` | Do not read these feature types |
 
 ### Reference genes (`--gene`)
 
@@ -193,6 +231,7 @@ amipa prep add-annot --out graph.amipa --gene gencode.gtf.gz        # --band / -
 amipa prep add-reads --out graph.amipa --reads HG002=HG002.gaf.gz
 amipa prep add-read-labels --out graph.amipa --read-labels HG002=HG002.labels.tsv
 amipa prep run --out graph.amipa --only genes --gff-dir gff/        # per-strain genes
+amipa prep run --out graph.amipa --only genes --gff-dir gff/ --gff-index gff/index.tsv --gff-index-ref hg38   # per-haplotype genes from an index
 amipa prep run --out graph.amipa --only ann --ann-rmsk rmsk.txt.gz  # reference annotations
 amipa prep run --out graph.amipa --only trav                        # Linear index
 amipa prep run --out graph.amipa --only xdepth                      # read depth

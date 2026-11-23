@@ -29,15 +29,15 @@ def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 tr = sqlite3.connect(f"file:{trav}?mode=ro", uri=True)
 hid_of = dict(tr.execute("SELECT pid, hid FROM paths"))
 g = sqlite3.connect(f"file:{genes}?mode=ro", uri=True)
-has_proj = any(c[1] == "proj" for c in g.execute("PRAGMA table_info(gene)"))
+_gcols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}; has_proj = "proj" in _gcols; has_orth = "orth" in _gcols   # 11-18: orth は写しと同じく元の遺伝子にまとめる
 has_x = g.execute("SELECT 1 FROM sqlite_master WHERE name='gene_x'").fetchone() is not None
 if not has_x: sys.exit("gene_x が無い（genes_index.py を先に）")
 
-canon = g.execute(f"SELECT gid, pid, name, locus, type, pseudo, product, fid FROM gene {'WHERE proj IS NULL' if has_proj else ''}").fetchall()
+canon = g.execute(f"SELECT gid, pid, name, locus, type, pseudo, product, fid FROM gene {('WHERE proj IS NULL' + (' AND orth IS NULL' if has_orth else '')) if has_proj else ''}").fetchall()
 log(f"参照の注釈 {len(canon):,}")
 # 写し（自分を含む）の座標。全行を 1 回順に読む
 cp = defaultdict(list)
-q = f"SELECT {'coalesce(g.proj, g.gid)' if has_proj else 'g.gid'}, g.pid, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid"
+q = f"SELECT {('coalesce(g.proj, g.orth, g.gid)' if has_orth else 'coalesce(g.proj, g.gid)') if has_proj else 'g.gid'}, g.pid, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid{' WHERE coalesce(g.gset, 0) != 2' if 'gset' in _gcols else ''}"   # 11-20: 注釈のあるパスへの写し（gset 2）は数えない
 n_copy = 0
 for c, pid, a, b in g.execute(q):
     if a is None or a < 0: continue

@@ -24,7 +24,18 @@ npy = a.nodes_npy
 if not npy:
     st = os.stat(a.db); cand = os.path.join(os.path.dirname(os.path.abspath(a.db)), "work", f"super_nodes.{st.st_size}_{int(st.st_mtime)}.npy")
     npy = cand if os.path.exists(cand) else None
-if npy:
+A = None
+if not a.nodes_npy:
+    try:   # 11-21 seqio x8 B: ノードの列ファイル <db>.ncol（emit が書く）があり本体と合えば、その 3 列を順に読む
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import ncol
+        nc = ncol.open_for(a.db, sqlite3.connect(f"file:{a.db}?mode=ro", uri=True), ["layer_index", "node_name", "parent_name"], log=log)
+        if nc is not None:
+            A = np.stack([nc.get("layer_index", np.int64), nc.get("node_name"), nc.get("parent_name")], axis=1); log(f"ノード表 {nc.path}（{len(A):,} 行）")
+    except Exception as e:
+        log(f"列ファイルを読めない: {e}"); A = None
+if A is not None:
+    pass
+elif npy:
     A = np.load(npy); log(f"ノード表 {npy}（{len(A):,} 行）")
 else:
     enc = lambda c: f"(CASE substr({c},1,1) WHEN 'n' THEN 0 WHEN 'G' THEN 1 WHEN 'S' THEN 2 ELSE 3 END) * {SH} + CAST(substr({c},2) AS INTEGER)"

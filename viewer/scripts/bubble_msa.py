@@ -338,6 +338,37 @@ def main():
             "SELECT rowid FROM nodes WHERE layer_index=? AND node_name IN (%s)"
             % ",".join("?" * len(chunk)), [maxlayer] + chunk).fetchall()]
     touch_cid = set()
+    # 11-22 hapcov1: 被覆はサイドカー <db>.ncov（hap 集合）。前絞り込みなので S を触る hap の contig を全部（上位集合）
+    _cf = None
+    try:
+        _cf = con.execute("SELECT value FROM db_meta WHERE key='cov_format'").fetchone()
+    except sqlite3.Error:
+        pass
+    _nc = None
+    if _cf and _cf[0] == "hapcov1":
+        _dbf = con.execute("PRAGMA database_list").fetchone()[2]
+        _nc = _dbf + ".ncov" if os.path.exists(_dbf + ".ncov") else None
+    if _nc and rowids:
+        ncon = sqlite3.connect(f"file:{_nc}?mode=ro", uri=True)
+        H = int(ncon.execute("SELECT value FROM meta WHERE key='n_hap'").fetchone()[0])
+        c2h = []; _last = None
+        for _cid, _s, _h in con.execute("SELECT contig_id, sample, haplotype FROM contig_dict ORDER BY contig_id"):
+            if (_s, _h) != _last: _last = (_s, _h); c2h.append([])
+            c2h[-1].append(int(_cid))
+        haps = set()
+        for i in range(0, len(rowids), 400):
+            chunk = rowids[i:i + 400]
+            for (hs,) in ncon.execute("SELECT hs FROM ncov WHERE node_rowid IN (%s)" % ",".join("?" * len(chunk)), chunk):
+                if not hs: continue
+                t, p = hs[0], hs[1:]
+                if t == 0: haps.update(np.frombuffer(p, "<u2").tolist())
+                elif t == 1: haps.update(set(range(H)) - set(np.frombuffer(p, "<u2").tolist()))
+                elif t == 2: haps.update(int(x) for x in np.nonzero(np.unpackbits(np.frombuffer(p, np.uint8), bitorder="little"))[0] if x < H)
+                elif t == 3: haps.update(range(H))
+        ncon.close()
+        for h in haps:
+            if h < len(c2h): touch_cid.update(c2h[h])
+        rowids = []
     if rowids:
         for i in range(0, len(rowids), 400):
             chunk = rowids[i:i + 400]

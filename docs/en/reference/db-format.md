@@ -11,6 +11,8 @@ graph.amipa/
   manifest.json        inventory (version, contents, size and sha256 of each file)
   graph.db             main DB (multi-layer SQLite)
   graph.db.tiled       required: tile index for drawing (the viewer's only spatial index)
+  graph.db.ncov        coverage: which haplotypes and contigs pass each node (DBs with cov_format=hapcov1; below)
+  graph.db.ecov        coverage: haplotypes passing edges that cannot be derived from the end nodes (same)
   graph.db.distill/    optional: path walks and sequences (input for the base row of Linear)
   graph.db.annot       optional: reference annotations mapped onto nodes (bands, genes, regions)
   graph.db.reads       optional: read alignment index (append-only chunks; samples can be added later)
@@ -28,6 +30,7 @@ graph.amipa/
   graph.db.segnames    optional: internal node names ↔ original segment names (only for non-integer ids)
   graph.db.rlabel      optional: read labels (e.g. paternal / maternal)
   graph.db.collapse    optional: differences of collapsed bubbles and mapping to original nodes (with --collapse)
+  graph.db.ncol        optional: some columns of the main DB's nodes as plain arrays in row order (read by later preprocessing stages; not used by the viewer)
   reads/               optional: read records (seekable zstd GAF)
   work/                intermediate files and logs (used for resuming; can be removed before distribution)
   state.json           which stages have finished
@@ -56,10 +59,23 @@ Multi-layer SQLite.
 |---|---|
 | `nodes` / `edges` | Nodes and edges of each layer (coordinates, radius, orientation, size, coverage) |
 | `stats` | Node count per layer and the calibration of which layer to show at which zoom |
-| `node_contig_cov` and others | Which haplotypes pass which nodes (ribbons, filtering) |
+| `contig_dict` / `contigcov_meta` | The list of contigs (numbered in sample, haplotype, contig order) |
 | `ref_contigs` / `nodes.ref_bp` | Reference coordinates (coordinate search and display) |
 | `leaf_seq` | Sequences of leaf nodes |
 | `db_meta` | Version, build time, list of features (`features`) |
+
+In `nodes`, the row order (rowid) is by layer and, within a layer, in tree order; `(layer_index, node_name)` is unique (index `idx_nodes_pk`). In `edges`, `(layer_index, source, target)` is unique (`idx_edges_pk`). DBs built before 2026-11 had these as the tables' primary keys (implicit indexes); the contents and the way to query them are the same.
+
+`node_hap_mult` (per-haplotype copy number) holds only haplotypes with cn ≥ 2 when `db_meta.hap_mult_min_cn` is 2. For leaf and flubble nodes (`nodes.kind` 0 and 2), a haplotype that passes the node (in the coverage haplotype set below) but has no entry has cn 1. Older DBs without `hap_mult_min_cn` hold every passing haplotype (cn ≥ 1).
+
+## Coverage (which haplotypes and contigs pass nodes and edges)
+
+Used by ribbons, filtering, the list of paths through a node, and copy-number display. The layout is given by `db_meta.cov_format`.
+
+- `hapcov1` (default from 2026-11): two sidecars.
+  - `graph.db.ncov`: `ncov(node_rowid, hb, hs, q, x)` holds, per node, the set of passing haplotypes `hs` (the shortest of: ascending array, its complement, a bitset, or "all"; the first byte gives the form), its size `hb`, and the per-haplotype coverage fraction `q` (NULL if all are 255; otherwise the most common value plus the haplotypes that differ). The passing contigs are looked up from `nctg(hap, lo, contig)` (for each haplotype, where its contig changes along the node row order) and the row's `x` (the second and later contigs of the same haplotype, as 4-byte ids).
+  - `graph.db.ecov`: `ecov(edge_rowid, hs)` holds only edges whose haplotype set differs from the intersection of the two end nodes' sets. For all other edges the set is that intersection.
+- `f0` (older DBs): `node_contig_cov` and `edge_contig_cov` in the main DB, one row per node or edge listing the passing contig ids and coverage fractions. The viewer still reads these.
 
 The viewer offers only the features that `features` and the files present allow. Missing parts do not break the whole; only that feature is disabled.
 
@@ -71,22 +87,25 @@ The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are
 
 ## Genes
 
-`graph.db.genes`. Keeps each strain's GFF3 as is, with tables the viewer uses to place genes, CDS and exons on each row. Of the input GFF, every line whose seqid is on a graph path and every `#` line is kept, and `GET /api/trav/gff?db=&acc=` writes it back unchanged (`acc` is the GFF file name, i.e. the path sample). Lines with seqids not in the graph are not read.
+`graph.db.genes`. Keeps each strain's GFF3 as is, with tables the viewer uses to place genes, CDS and exons on each row. Of the input GFF, every line whose seqid is on a graph path and every `#` line is kept, and `GET /api/trav/gff?db=&acc=` writes it back unchanged (`acc` is the annotation file name, i.e. the path sample, or `sample#hap` for a per-haplotype file). Lines with seqids not in the graph are not read. When built with `--gff-attrs compact` (`meta.gff_attrs`), lines with a parent have fewer attributes than the input, and lines of the types in `--gff-skip-types` (`meta.gff_skip_types`) are absent.
 
 | Table | Content |
 |---|---|
 | `feature` | Every GFF data line: the 9 columns as is (`attrs` is column 9 verbatim), `id`, `parent` (row of the first Parent), `gid` (owning gene), `lineno` |
 | `feature_tok` | Path range of each line (only lines whose seqid is on a graph path) |
 | `gff_header` | Lines starting with `#` (`##gff-version`, `##sequence-region`, ...) |
-| `gene` / `gene_tok` | Units the viewer draws (gene, pseudogene, RNA, ...; CDS merged into gene) and their path ranges. Genes projected to unannotated paths through shared nodes carry `proj` (source) and `frac` (match fraction) |
+| `gene` / `gene_tok` | Units the viewer draws (gene, pseudogene, RNA, ...; CDS merged into gene) and their path ranges. Genes projected to unannotated paths through shared nodes carry `proj` (source) and `frac` (match fraction). A haplotype's own gene linked to a reference gene through `source_gene` carries `orth` (the reference gene's `gid`) |
+| `path_gff` | Paths with an annotation file (`pid`, annotation name `src`, file name `file`). Only other paths receive projected genes |
 
-`meta.format` 2 or higher means `feature` and the tables after it exist. With format 1, gene-level display still works.
+`meta.format` 2 or higher means `feature` and the tables after it exist; 4 or higher adds `orth` and `path_gff`. With format 1, gene-level display still works.
 
 Projected genes have `gene_qc(gid, unanch)` (number of CDS ends that could not be aligned to the source; if 1 or more, no loss-of-function call is made).
 
 ### Gene lane index and loss-of-function indications
 
 `graph.db.genex`. Each row of `g_b` is one gene (including projections). `lof_st` is the loss-of-function indication; its values follow `meta.lof_states` (`ok,fs,trunc,nostart,nocds,partial,refdiff`; the last two were added later, so older indexes have only 0–4).
+
+Newer indexes also have these columns. `gs` holds gene-set bits (1 = Annotation, 2 = Projection). `va` is the sequence-effect call against the reference transcript (low 4 bits: 1 no loss of function, 2 loss of function, 3 not judged, 4 loss of function shared by most haplotypes, 5 not aligned, 6 not judged because the annotation transcript was projected from a transcript absent from the reference annotation (events are still stored); high bits: type of the loss-of-function event). `vb` is the check of the haplotype's own annotation (1 ok, 2 CDS boundaries differ from the projection, 3 internal stop, 4 no start, 5 no stop, 6 length not a multiple of 3, 8 not judged). `vcnt` counts events per type (synonymous, missense, stop gained, stop lost, start lost, insertion, deletion, frameshift). `vev` lists the events (zlib-compressed int32, 6 columns: type, reference amino-acid position, reference, alternative, token on the haplotype path, flag). `pair` links a haplotype's own gene to the projection on the same path.
 
 | Value | Name | Meaning |
 |---|---|---|
@@ -126,6 +145,31 @@ The orientation and order of the consensus coordinate follow the reference path 
 ## Read labels
 
 `graph.db.rlabel`. SQLite. `label(lid, sample_no, label)` is the per-sample label dictionary and `aln_label(aln_id, lid)` maps alignments to labels. `reads_size` in `meta` is the size of `graph.db.reads` when the labels were made; if it no longer matches (the read index was rebuilt), the viewer ignores this file. Alignments not in the table are unlabelled and are shown as "no label" within labelled samples.
+
+## Node column file
+
+`graph.db.ncol`. The columns of the main DB's `nodes` table that the annotation stage (annotate) and the Linear index stage read for every row, stored as plain arrays in row (rowid) order.
+Reading it is faster than reading the whole table through SQLite (in large DBs the table's pages are scattered through the file). The emit stage writes it together with the main DB.
+The viewer does not use it, so it is not listed in the manifest and can be removed before distribution. For an existing DB, build it with `python3 prep/amipa_prep/ncol.py build graph.db` (one pass over the main DB).
+If it does not match the main DB (different row count or different values in sampled rows), it is ignored and the stages read the main DB.
+
+Format (version 1):
+
+- An 11-byte magic `AMIPA-NCOL\n`, the header length (u32, little-endian) and the header as JSON (UTF-8), zero-padded to a multiple of 4096 bytes.
+- Then each column starting at a 4096-byte boundary, one value per row (little-endian). Row i (from 0) is rowid i + 1.
+- Header: `nrows`, `layers` (`[layer, first rowid, row count]` per layer), `columns` (`name`, `dtype`, `offset`, `null` per column), `source` (what wrote it).
+  With numpy, `np.fromfile(path, dtype, count=nrows, offset=offset)` reads one column.
+
+| Column | Type | Content |
+|---|---|---|
+| `layer_index` | int16 | layer |
+| `node_name`, `parent_name` | int64 | the name as an integer: kind × 2^40 + number (kind 0 for leaves `n`, 1 for `G`, 2 for `S`; `n123` is 123, `G45` is 2^40 + 45) |
+| `ref_contig_id` | int32 | reference contig |
+| `ref_bp`, `ref_bp_end` | int64 | reference coordinates |
+| `ref_multi` | int8 | 1 if the reference path passes the node more than once (or the node spans several reference contigs) |
+| `xCoord`, `yCoord` | float64 | coordinates |
+
+Missing values are -1 in integer columns and NaN in real columns. Not written for DBs with node names outside this form (`n`, `G` or `S` followed by an integer).
 
 ## Checking
 

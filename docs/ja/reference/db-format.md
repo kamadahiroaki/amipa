@@ -11,6 +11,8 @@ graph.amipa/
   manifest.json        目録（版・入っているもの・各ファイルの大きさと sha256）
   graph.db             本体（多層 SQLite）
   graph.db.tiled       必須: 描画用のタイル索引（閲覧側の唯一の空間の索引）
+  graph.db.ncov        被覆: どのハプロタイプ・コンティグがノードを通るか（cov_format=hapcov1 の DB。下記）
+  graph.db.ecov        被覆: 辺を通るハプロタイプのうち、両端のノードから導けないもの（同上）
   graph.db.distill/    任意: パスの通り道と塩基配列の中間データ（Linear の塩基の段の材料）
   graph.db.annot       任意: 参照の注釈をノードに写したもの（染色体バンド・遺伝子・領域）
   graph.db.reads       任意: リードの整列の索引（チャンク追記型。サンプルを後から足せる）
@@ -28,6 +30,7 @@ graph.amipa/
   graph.db.segnames    任意: 内部のノード名と元のセグメント名の対応（整数でない id のグラフだけ）
   graph.db.rlabel      任意: リードのラベル（例: 父由来・母由来）
   graph.db.collapse    任意: 畳んだバブルの差分と元のノードとの対応（--collapse のとき）
+  graph.db.ncol        任意: 本体のノードの一部の列を行の順に並べた列ファイル（前処理の後の段が読む。閲覧には使わない）
   reads/               任意: リードの実体（seekable zstd の GAF）
   work/                中間物とログ（再開に使う。配布するときは削ってよい）
   state.json           どの段まで終わったかの記録
@@ -56,10 +59,23 @@ graph.amipa/
 |---|---|
 | `nodes` / `edges` | 各層のノードと辺（座標・半径・向き・大きさ・被覆） |
 | `stats` | 層ごとのノード数と、どの拡大率でどの層を出すかの較正値 |
-| `node_contig_cov` ほか | どのハプロタイプがどのノードを通るか（帯の表示・絞り込み） |
+| `contig_dict` / `contigcov_meta` | コンティグの一覧（番号はサンプル・ハプロタイプ・コンティグの順） |
 | `ref_contigs` / `nodes.ref_bp` | 参照座標（座標での検索・座標の表示） |
 | `leaf_seq` | 葉ノードの塩基配列 |
 | `db_meta` | 版・作成日時・入っている機能の一覧（`features`） |
+
+`nodes` は行の順（rowid）が層の順・層の中は木の順で、`(layer_index, node_name)` の組は一意（索引 `idx_nodes_pk`）。`edges` は `(layer_index, source, target)` が一意（`idx_edges_pk`）。2026-11 より前の DB ではこれが表の主キー（暗黙の索引）だった。中身と引き方は同じ。
+
+`node_hap_mult`（ハプロタイプごとのコピー数）は、`db_meta` の `hap_mult_min_cn` が 2 のとき cn が 2 以上の hap だけを持つ。葉と flubble（`nodes.kind` 0・2）のノードを通る hap（下の被覆の hap 集合）で行に無いものは cn 1。`hap_mult_min_cn` が無い古い DB は通る全 hap（cn≧1）を持つ。
+
+## 被覆（どのハプロタイプ・コンティグがノードと辺を通るか）
+
+帯の表示・絞り込み・ノードを通るパスの一覧・コピー数の表示が使う。形は `db_meta` の `cov_format` で決まる。
+
+- `hapcov1`（2026-11 以降の既定）: サイドカー 2 本。
+  - `graph.db.ncov`: `ncov(node_rowid, hb, hs, q, x)` は各ノードを通るハプロタイプの集合 `hs`（番号の昇順の配列・その補集合・ビット列・全部、のうち最も短い形。先頭 1 バイトが形）と、その数 `hb`、ハプロタイプごとの被覆の割合 `q`（すべて 255 なら NULL、それ以外は最頻値と、それと違うハプロタイプの組）。どのコンティグが通るかは `nctg(hap, lo, contig)`（ハプロタイプごとに、ノードの行の順で通るコンティグが替わる所）と、行の `x`（同じハプロタイプの 2 本目以降のコンティグ。4 バイトの番号の列）から引く。
+  - `graph.db.ecov`: `ecov(edge_rowid, hs)` は、辺を通るハプロタイプの集合が両端のノードの集合の積と違う辺だけを持つ。それ以外の辺の集合は両端の積。
+- `f0`（それより前の DB）: 本体の `node_contig_cov`・`edge_contig_cov`。行ごとに通るコンティグの番号と被覆の割合を並べた形。閲覧側はこちらもそのまま読む。
 
 閲覧側は `features` と実際のファイルの有無を見て、使える機能だけを出す。足りないものがあっても全体は壊れず、その機能だけが無効になる。
 
@@ -71,22 +87,25 @@ graph.amipa/
 
 ## 遺伝子
 
-`graph.db.genes`。株ごとの GFF3 をそのまま持ち、閲覧側が行ごとに遺伝子・CDS・エキソンを置くための表。入力の GFF のうち、グラフのパスにある seqid の行と `#` の行は 1 行も落とさず、`GET /api/trav/gff?db=&acc=` で入力どおりに書き出せる（`acc` は GFF のファイル名＝パス名のサンプル）。グラフに無い seqid の行は読まない。
+`graph.db.genes`。株ごとの GFF3 をそのまま持ち、閲覧側が行ごとに遺伝子・CDS・エキソンを置くための表。入力の GFF のうち、グラフのパスにある seqid の行と `#` の行は 1 行も落とさず、`GET /api/trav/gff?db=&acc=` で入力どおりに書き出せる（`acc` は注釈ファイルの名前＝パス名のサンプル、ハプロタイプごとのファイルは `サンプル#hap`）。グラフに無い seqid の行は読まない。`--gff-attrs compact` で作ったとき（`meta.gff_attrs`）は、親のある行の属性が入力より少なく、`--gff-skip-types` の型（`meta.gff_skip_types`）の行は無い。
 
 | 表 | 内容 |
 |---|---|
 | `feature` | GFF の全データ行。9 列をそのまま（`attrs` は第 9 列の原文）、`id`・`parent`（最初の Parent の行）・`gid`（属する遺伝子）・`lineno` |
 | `feature_tok` | 各行のパス上の範囲（グラフのパスにある seqid の行だけ） |
 | `gff_header` | `#` で始まる行（`##gff-version`、`##sequence-region` など） |
-| `gene` / `gene_tok` | 閲覧側が描く単位（gene・pseudogene・RNA など。CDS は gene に併合）と、そのパス上の範囲。注釈の無いパスへノードの共有で写した遺伝子は `proj`（写した元）と `frac`（一致率）を持つ |
+| `gene` / `gene_tok` | 閲覧側が描く単位（gene・pseudogene・RNA など。CDS は gene に併合）と、そのパス上の範囲。注釈の無いパスへノードの共有で写した遺伝子は `proj`（写した元）と `frac`（一致率）を持つ。ハプロタイプ自身の注釈で、参照の遺伝子に `source_gene` で結び付いたものは `orth`（参照の遺伝子の `gid`）を持つ |
+| `path_gff` | 注釈ファイルのあるパス（`pid`、注釈の名前 `src`、ファイル名 `file`）。ここに無いパスにだけ写す |
 
-`meta.format` が 2 以上なら `feature` 以下がある。1 のサイドカーでも遺伝子単位の表示は動く。
+`meta.format` が 2 以上なら `feature` 以下がある。4 以上なら `orth` と `path_gff` がある。1 のサイドカーでも遺伝子単位の表示は動く。
 
 写しには `gene_qc(gid, unanch)` が付く（CDS の端を元に揃えられなかった数。1 以上なら機能喪失の目安は判定しない）。
 
 ### 遺伝子の帯の索引と機能喪失の目安
 
 `graph.db.genex`。`g_b` の 1 行が遺伝子（写しを含む）1 つ。`lof_st` は機能喪失の目安で、値は `meta.lof_states` の並び（`ok,fs,trunc,nostart,nocds,partial,refdiff`。後ろの 2 つは後から足したので、古い索引には 0〜4 しか無い）。
+
+新しい索引には次の列もある。`gs` は遺伝子の組のビット（1 = Annotation、2 = Projection）。`va` は参照の転写産物に対する配列の違いの判定（下位 4 ビット: 1 機能喪失なし、2 機能喪失、3 判定しない、4 機能喪失だが大多数の株が同じ、5 整列できない、6 判定しない（注釈の転写産物の写した元が参照の注釈に無く、別の転写産物と比べた。事象は持つ）。上位: 機能喪失の事象の種類）、`vb` は株自身の注釈の判定（1 ok、2 CDS の境界が写しと違う、3 途中に終止、4 開始が無い、5 終止が無い、6 長さが 3 の倍数でない、8 判定しない）、`vcnt` は事象の種類ごとの数（同義、ミスセンス、終止獲得、終止喪失、開始喪失、挿入、欠失、フレームシフトの順）、`vev` は事象の一覧（zlib で圧縮した int32 の 6 列: 種類、参照のアミノ酸位置、参照、代わり、株のパスのトークン、印）、`pair` は同じ株の注釈と写しの対。
 
 | 値 | 名前 | 意味 |
 |---|---|---|
@@ -126,6 +145,31 @@ graph.amipa/
 ## リードのラベル
 
 `graph.db.rlabel`。SQLite。`label(lid, sample_no, label)` がサンプルごとのラベルの辞書、`aln_label(aln_id, lid)` が整列 → ラベル。`meta` の `reads_size` は作ったときの `graph.db.reads` の大きさで、閲覧側は合わなければ（リードの索引を作り直した後）このファイルを使わない。表に無い整列はラベル無しで、ラベルを持つサンプルの中では「no label」として並ぶ。
+
+## ノードの列ファイル
+
+`graph.db.ncol`。本体の `nodes` 表のうち、注釈の段（annotate）と Linear の索引の段がすべての行を読む列だけを、行の順（rowid の順）に生の配列で並べたもの。
+本体の表を SQLite で全行読むより速い（大きな DB では表のページがファイルの中で散っているため）。emit の段が本体と同時に書く。
+閲覧側は使わないので manifest には載らず、配布するときは削ってよい。既存の DB には `python3 prep/amipa_prep/ncol.py build graph.db` で後から作れる（本体を 1 回読む）。
+本体と合わないとき（行の数や見本の行の値が違うとき）は使われず、各段は本体を読む。
+
+形式（版 1）:
+
+- 先頭に 11 バイトの印 `AMIPA-NCOL\n`、見出しの長さ（u32、リトルエンディアン）、見出しの JSON（UTF-8）。ここまでを 4096 バイトの倍数に 0 で埋める。
+- 続けて列ごとに、4096 バイトの境界から行の数だけの値（リトルエンディアン）。行 i（0 始まり）は rowid i + 1。
+- 見出し: `nrows`（行の数）、`layers`（層ごとの `[層, 最初の rowid, 行の数]`）、`columns`（列ごとの `name`・`dtype`・`offset`・`null`）、`source`（作ったもの）。
+  numpy なら `np.fromfile(path, dtype, count=nrows, offset=offset)` で 1 列を読める。
+
+| 列 | 型 | 内容 |
+|---|---|---|
+| `layer_index` | int16 | 層 |
+| `node_name`・`parent_name` | int64 | 名前を整数にしたもの: 種類 × 2^40 ＋ 番号（種類は葉 `n` が 0、`G` が 1、`S` が 2。`n123` は 123、`G45` は 2^40 ＋ 45） |
+| `ref_contig_id` | int32 | 参照のコンティグ |
+| `ref_bp`・`ref_bp_end` | int64 | 参照の座標 |
+| `ref_multi` | int8 | 参照のパスが 2 回以上通る（または複数の参照のコンティグに掛かる）ノードなら 1 |
+| `xCoord`・`yCoord` | float64 | 座標 |
+
+値の無い所は整数の列で -1、実数の列で NaN。名前がこの形（`n`・`G`・`S` と整数）でないノードのある DB には作らない。
 
 ## 点検
 

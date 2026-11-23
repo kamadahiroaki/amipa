@@ -10,7 +10,8 @@
     var    … 遺伝子密度の「株で違う」印（参照の注釈だけ）: 写しの一致率が 0.8 未満の株がある、または xd を（錨 --minanch 以上の通過で）覆う
              ハプロタイプのどれかで、写しの数（自分の株は自分も数える）が 1 でない
 - gene_name(gid, pid, name, locus, product) … 参照の注釈（写しでない行）だけの名前の表。検索はこれをなめ、写しは idx_gene_proj で引く
-- 索引 idx_gene_proj ON gene(proj)
+- 索引 idx_gene_proj ON gene(proj)（orth 列があれば idx_gene_orth も）
+11-18: orth（ハプロタイプ別の注釈の遺伝子 → 参照の遺伝子）のある行は写しと同じ扱い（参照の注釈でない・var の数に入る）
 - meta: gene_x_minanch, gene_x_nperhap（写しが無いときの密度の割り算: 通るハプロタイプ数）
 """
 import argparse, os, sqlite3, sys, time
@@ -27,8 +28,10 @@ anchor_x = np.where(((K == 1) | (K == 2)) & (X >= 0), X, -1)   # dense → 錨�
 hid_of = dict(tr.execute("SELECT pid, hid FROM paths"))
 p_off = np.load(f"{a.distill}/p_off.npy"); p_tok = np.load(f"{a.distill}/p_tok.npy", mmap_mode="r")
 g = sqlite3.connect(a.genes); g.execute("PRAGMA journal_mode=OFF"); g.execute("PRAGMA synchronous=OFF")
-has_proj = any(c[1] == "proj" for c in g.execute("PRAGMA table_info(gene)"))
-rows = np.array(g.execute(f"SELECT g.gid, g.pid, k.s0, k.e0, {'g.proj IS NULL' if has_proj else '1'} FROM gene g JOIN gene_tok k ON k.gid = g.gid ORDER BY g.pid, k.s0").fetchall(), dtype=np.int64).reshape(-1, 5)   # 11-18: 0 件でも 2 次元に
+_cols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}; has_proj = "proj" in _cols; has_orth = "orth" in _cols
+# 11-18: orth（genes_build.py。ハプロタイプ別の注釈の遺伝子が対応する参照の遺伝子）も写しと同じく「元の遺伝子」の側に数える
+SRC = "coalesce(proj, orth)" if has_orth else "proj"; CANON = "(g.proj IS NULL AND g.orth IS NULL)" if has_orth else "g.proj IS NULL"
+rows = np.array(g.execute(f"SELECT g.gid, g.pid, k.s0, k.e0, {CANON if has_proj else '1'} FROM gene g JOIN gene_tok k ON k.gid = g.gid ORDER BY g.pid, k.s0").fetchall(), dtype=np.int64).reshape(-1, 5)   # 11-18: 0 件でも 2 次元に
 log(f"遺伝子 {len(rows):,}（参照の注釈 {int(rows[:, 4].sum()):,}）")
 gid, pid, s0, e0, canon = rows.T
 x0 = np.full(len(rows), -1, np.int64); x1 = np.full(len(rows), -1, np.int64); xd = np.full(len(rows), -1, np.int64)
@@ -60,7 +63,7 @@ log(f"座標: x0 のある遺伝子 {int((x0 >= 0).sum()):,}、xd のある参�
 # var（参照の注釈だけ）
 var = np.zeros(len(rows), np.uint8); nperhap = 1
 if has_proj:
-    pr = np.array(g.execute("SELECT proj, pid, frac FROM gene WHERE proj IS NOT NULL").fetchall(), dtype=np.float64).reshape(-1, 3)
+    pr = np.array(g.execute(f"SELECT {SRC}, pid, coalesce(frac, 1.0) FROM gene WHERE {SRC} IS NOT NULL{' AND coalesce(gset, 0) != 2' if 'gset' in _cols else ''}").fetchall(), dtype=np.float64).reshape(-1, 3)   # 11-20: 注釈のあるパスへの写し（gset 2）は数えない（同じ株の注釈と二重になる）
     H = max(hid_of.values()) + 1
     if len(pr):
         ph = np.array([hid_of.get(int(q), -1) for q in pr[:, 1]], np.int64); okh = ph >= 0
@@ -88,10 +91,11 @@ else:
     nperhap = len({hid_of.get(int(p), -1) for p in np.unique(pid)}) or 1
 
 g.executescript("DROP TABLE IF EXISTS gene_x; CREATE TABLE gene_x(gid INTEGER PRIMARY KEY, x0 INTEGER, x1 INTEGER, xd INTEGER, var INTEGER);")
-g.executemany("INSERT INTO gene_x VALUES (?,?,?,?,?)", zip(gid.tolist(), x0.tolist(), x1.tolist(), xd.tolist(), var.tolist()))
+_o = np.argsort(gid, kind="stable")   # 11-20 seqio: gid の順に挿入する（表の頁が gid の順に並び、genex が順に読める。中身は同じ）
+g.executemany("INSERT INTO gene_x VALUES (?,?,?,?,?)", zip(gid[_o].tolist(), x0[_o].tolist(), x1[_o].tolist(), xd[_o].tolist(), var[_o].tolist()))
 g.executescript(f"""DROP TABLE IF EXISTS gene_name;
-CREATE TABLE gene_name AS SELECT gid, pid, name, locus, product FROM gene {'WHERE proj IS NULL' if has_proj else ''};
-CREATE INDEX IF NOT EXISTS idx_gene_proj ON gene(proj);""" if has_proj else """DROP TABLE IF EXISTS gene_name;
+CREATE TABLE gene_name AS SELECT gid, pid, name, locus, product FROM gene g WHERE {CANON};
+CREATE INDEX IF NOT EXISTS idx_gene_proj ON gene(proj);{' CREATE INDEX IF NOT EXISTS idx_gene_orth ON gene(orth);' if has_orth else ''}""" if has_proj else """DROP TABLE IF EXISTS gene_name;
 CREATE TABLE gene_name AS SELECT gid, pid, name, locus, product FROM gene;""")
 g.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", [("gene_x_minanch", str(a.minanch)), ("gene_x_nperhap", str(nperhap)), ("gene_x_built", time.strftime("%Y-%m-%d %H:%M"))])
 g.commit(); g.close()

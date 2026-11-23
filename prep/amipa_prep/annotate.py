@@ -41,6 +41,28 @@ from textio import open_text as _open_text   # noqa: E402  .gz/.zst（11-17）
 from pathnames import contig_of, sample_of    # noqa: E402
 
 
+_LAP = [None]
+
+
+def _lap(name=None):
+    """前の _lap からの壁時間・user・sys と最大 RSS を stderr に 1 行（段ごとの内訳。11-21 seqio x8）。name=None は起点を置くだけ"""
+    import resource, time
+    r = resource.getrusage(resource.RUSAGE_SELF); now = (time.perf_counter(), r.ru_utime, r.ru_stime)
+    if name is not None and _LAP[0] is not None:
+        a = _LAP[0]
+        vm = {}
+        try:
+            for ln in open("/proc/self/status"):
+                if ln.startswith(("VmSize:", "VmPeak:", "VmRSS:")): vm[ln.split(":")[0]] = int(ln.split()[1]) / 1048576
+        except OSError:
+            pass
+        print(f"[annotate 時間] {name:<24} 壁 {now[0] - a[0]:8.1f} s  user {now[1] - a[1]:8.1f}  sys {now[2] - a[2]:7.1f}  "
+              f"最大 RSS {r.ru_maxrss / 1048576:5.1f} GB"
+              + (f"  RSS {vm.get('VmRSS', 0):5.1f}・仮想 {vm.get('VmSize', 0):5.1f}（最大 {vm.get('VmPeak', 0):5.1f}）GB" if vm else ""),
+              file=sys.stderr, flush=True)
+    _LAP[0] = now
+
+
 # --- 大規模(WG)向け: 出力を全て貯めず chunk 単位で書き出しメモリ上限を切る ---
 _READ_CHUNK = 2_000_000     # nodes の fetchmany 単位
 _WRITE_CHUNK = 200_000      # executemany の 1 バッチ行数(blob 含むので控えめ)
@@ -59,6 +81,20 @@ def _pack_gene_blob(fids, ss, es, exs):
     rec["e"] = es
     rec["ex"] = exs
     return struct.pack("<I", int(fids.size)) + rec.tobytes()
+
+
+def _pack_gene_pool(fids, ss, es, exs, starts):
+    """_pack_gene_blob をまとめて（11-21 seqio x8 C1）。レコードはノードごとに連続して並び、starts はノードの先頭の添字（昇順）。
+    戻り値: (cnt, off, pool)。ノード k の blob は pool[off[k] : off[k] + 4 + 13 * cnt[k]] で、_pack_gene_blob と同じバイト列
+    （u32 の数を前に置いた GENE_REC の並び）。以前はノードごとに小さな構造体の配列と bytes を作っていた（全ゲノムで 3,360 万＋3,700 万回）"""
+    n = int(fids.size); starts = np.asarray(starts, np.int64)
+    cnt = np.diff(np.append(starts, n))
+    rec = np.empty(n, GENE_REC)
+    rec["fid"] = fids; rec["s"] = ss; rec["e"] = es; rec["ex"] = exs
+    hdr = cnt.astype("<u4").view(np.uint8)                      # ノードごとの 4 バイト
+    pool = np.insert(rec.view(np.uint8), np.repeat(starts * 13, 4), hdr)   # 同じ位置への挿入は与えた順に入る
+    off = starts * 13 + 4 * np.arange(starts.size, dtype=np.int64)
+    return cnt, off, pool
 
 
 def _executemany_chunked(cur, sql, rows_iter, con=None, chunk=_WRITE_CHUNK):
@@ -95,6 +131,172 @@ _ANNOT_COLS = (("band_id", "INTEGER"), ("band_multi", "INTEGER"),
                ("gene_cnt", "INTEGER"), ("gene_blob", "BLOB"),
                ("region_class", "INTEGER"))
 
+# node_annot の id が指す辞書の表（サイドカーに同梱する。写す順もこの順）
+DICT_TABLES = ("band_dict", "feature_dict", "region_dict", "gene_exons",
+               "annot_track", "track_dict", "annot_meta")
+
+
+def inherit_source(con, main_path, sidecar_path, skip):
+    """前回の結果（node_annot の列と辞書の表）をどこから引き継ぐか。既存のサイドカーがあればそこ。
+    無ければ、本体に旧い node_annot があって今回書かない列を持つときだけ本体（サイドカーより前の DB）。それ以外は引き継がない（None）。
+    11-21 seqio x8 D: 以前はサイドカーが無ければ必ず本体の辞書の表を写していた。新しく emit した本体には無く、旧い本体では
+    散った読みで全ゲノム 60–100 s かかっていた。今回のトラックが全部書き直すなら、本体の旧い辞書は使われない"""
+    if sidecar_path and os.path.exists(sidecar_path):
+        return sidecar_path
+    have = {r[1] for r in con.execute("PRAGMA table_info(node_annot)")}
+    if any(c in have and c not in skip for c, _ in _ANNOT_COLS):
+        return main_path
+    return None
+
+
+def open_dict_db(main_path, sidecar_path, src_path=None):
+    """辞書の表を作る一時 DB（ノードローカルの $TMPDIR）を開き、前回の辞書を引き継ぐ（11-20 seqio §3.5）。
+
+    以前は辞書を本体 DB に作り（DROP/DELETE/INSERT）、最後にサイドカーへ写していた。本体を書き換えるので
+    「本体は不変」の約束（manifest のハッシュ・配信中の読み手）が破れ、本体の freelist も増えていた。
+    今は本体を読み取り専用で開き、辞書はここに作る。引き継ぎ元は node_annot の列（load_existing）と同じ:
+    inherit_source が決めた src_path（既存のサイドカー、旧い本体、または None＝引き継がない）。今回走らせないトラックの辞書を残すため。
+    写すのは以前と同じ `INSERT INTO t SELECT * FROM s.t`（SQLite の転送最適化で rowid も保たれる）。索引も写す（以前は本体に残っていた）"""
+    import tempfile
+    fd, path = tempfile.mkstemp(prefix="annot_dict.", suffix=".db", dir=os.environ.get("TMPDIR") or None)
+    os.close(fd); os.unlink(path)
+    d = sqlite3.connect(f"file:{path}", uri=True)
+    d.execute("PRAGMA journal_mode=OFF"); d.execute("PRAGMA synchronous=OFF")
+    if src_path is None:
+        return d, path
+    d.execute("ATTACH DATABASE ? AS s", (f"file:{os.path.abspath(src_path)}?mode=ro",))
+    for t in DICT_TABLES:
+        ddl = d.execute("SELECT sql FROM s.sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()
+        if not ddl or not ddl[0]:
+            continue
+        d.execute(ddl[0])
+        d.execute(f"INSERT INTO main.{t} SELECT * FROM s.{t}")
+    for (sql,) in d.execute("SELECT sql FROM s.sqlite_master WHERE type='index' AND sql IS NOT NULL AND tbl_name IN (%s)"
+                            % ",".join("?" * len(DICT_TABLES)), DICT_TABLES).fetchall():
+        d.execute(sql)
+    d.commit()
+    d.execute("DETACH DATABASE s")
+    return d, path
+
+
+_SH = 1 << 40
+_NAME_RE = re.compile(r"([nGS])(\d+)")
+_COLS_BAND = ("ref_contig_id", "ref_bp", "ref_bp_end")
+_COLS_GENE = ("layer_index", "node_name", "ref_contig_id", "ref_bp", "ref_bp_end", "ref_multi", "xCoord", "yCoord")
+_COLS_REGION = ("layer_index", "node_name", "parent_name", "xCoord", "yCoord")
+_KIND = {"layer_index": "int", "node_name": "name", "parent_name": "name", "ref_contig_id": "int", "ref_bp": "int",
+         "ref_bp_end": "int", "ref_multi": "int", "xCoord": "real", "yCoord": "real"}
+
+
+class NodeCols:
+    """本体 nodes の要る列を **1 回の順読み**で配列に持つ（11-20 seqio §3.1 の読み手側・項目 5）。
+
+    以前は band・gene・region の範囲・region の行で、本体の nodes を `NOT INDEXED` で 4 回全走査していた。
+    本体の nodes は葉のページが索引のページと入り混じって物理的に散っており（seqio §2 P1）、全ゲノムで 1 回 29 分前後・
+    annot 全体で待ち 54 分＋sys 60 分だった。ここでは sqlite_seqscan でファイルを前から 1 回だけ読み、要る列を取り出す。
+    行は rowid の順（SQLite の NOT INDEXED 走査と同じ順）。
+      整数の列: NULL は -1（ref_bp などは 0 以上なので区別できる）
+      名前の列: 接頭辞（n=0, G=1, S=2）* 2^40 ＋ 整数（trav_super と同じ符号）。NULL と空文字は -1
+      実数の列: float64、NULL は NaN
+    名前が n/G/S＋整数の形でない行があるとき（seqscan はそれを区別できない）と、seqscan が使えないときは、
+    SQL の走査（1 回）に戻り、形でない名前には 3 * 2^40 ＋ 通し番号を振る（名前ごとに別の符号）。"""
+
+    def __init__(self, db_path, con, cols, ncol_path=None):
+        self.cols = [c for c in _KIND if c in set(cols)]
+        t0 = __import__("time").time()
+        got = None
+        if ncol_path is not False:            # 11-21 seqio x8 B: 列ファイル <db>.ncol があればそれを順に読む（本体を走査しない）
+            got = self._ncol(db_path, con, ncol_path)
+            self.src = "ncol"
+        if got is None:
+            got = self._seqscan(db_path)
+            self.src = "seqscan"
+        if got is None:
+            got = self._sql(con)
+            self.src = "sql"
+        rid, A = got
+        self.rid = rid
+        for j, c in enumerate(self.cols):
+            if isinstance(A, dict):            # 列ファイル: 列ごとの配列（写さない）
+                setattr(self, c, A[c])
+            else:
+                v = A[:, j]
+                if not v.flags.c_contiguous:   # SQL の走査の表（行ごと）。seqscan の表は列ごとに連続なので写さない（11-21）
+                    v = v.copy()
+                setattr(self, c, v.view(np.float64) if _KIND[c] == "real" else v)
+        del A
+        self.n = rid.size
+        print(f"[annotate] nodes の列 {', '.join(self.cols)} を 1 回で読んだ（{self.src}）: {self.n:,} 行 "
+              f"({__import__('time').time() - t0:.1f}s)", flush=True)
+
+    def _seqscan(self, db_path):
+        try:
+            import sqlite_seqscan
+            rid, A = sqlite_seqscan.scan(db_path, "nodes", [(c, _KIND[c]) for c in self.cols],
+                                         log=lambda *x: print(*x, file=sys.stderr, flush=True))
+        except Exception as e:
+            print(f"  [nodes] 順読みに失敗したので SQL で走査する: {e}", file=sys.stderr)
+            return None
+        bad = any(_KIND[c] == "name" and bool(((A[:, j] >= 0) & ((A[:, j] >> 40) == 3)).any())
+                  for j, c in enumerate(self.cols))
+        if bad:
+            print("  [nodes] n/G/S＋整数の形でない名前がある → SQL で走査する", file=sys.stderr)
+            return None
+        return rid, A
+
+    def _ncol(self, db_path, con, path):
+        """列ファイルから (rid, {列: 配列})。整数の列は int64・NULL は -1、実数は float64・NULL は NaN（seqscan と同じ値）"""
+        import ncol
+        log = lambda m: print(m, file=sys.stderr, flush=True)
+        if path:                            # 明示された場所（既定は <db>.ncol）
+            if not os.path.exists(path):
+                log(f"  [ncol] {path} が無い"); return None
+            try:
+                nc = ncol.Ncol(path)
+                ok, why = ncol.matches_db(con, nc)
+                if not ok: raise ValueError(why)
+                miss = [c for c in self.cols if c not in nc.cols]
+                if miss: raise ValueError(f"列が無い: {miss}")
+            except Exception as e:
+                log(f"  [ncol] {path} を使わない: {e}"); return None
+        else:
+            nc = ncol.open_for(db_path, con, self.cols, log=log)
+            if nc is None:
+                return None
+        A = {c: nc.get(c, np.float64 if _KIND[c] == "real" else np.int64) for c in self.cols}   # 整数は int64、NULL は -1（seqscan と同じ）
+        log(f"  [ncol] {nc.path} から {nc.n:,} 行・{len(self.cols)} 列")
+        return np.arange(1, nc.n + 1, dtype=np.int64), A
+
+    def _sql(self, con):
+        other = {}
+        def enc(v):
+            if v is None or v == "":
+                return -1
+            m = _NAME_RE.fullmatch(v)
+            if m:
+                return "nGS".index(m.group(1)) * _SH + int(m.group(2))
+            return other.setdefault(v, 3 * _SH + len(other))
+        q = con.execute(f"SELECT rowid, {', '.join(self.cols)} FROM nodes NOT INDEXED")
+        rids, parts = [], []
+        while True:
+            recs = q.fetchmany(_READ_CHUNK)
+            if not recs:
+                break
+            m = len(recs)
+            rids.append(np.fromiter((r[0] for r in recs), np.int64, m))
+            blk = np.empty((m, len(self.cols)), np.int64)
+            for j, c in enumerate(self.cols):
+                k = _KIND[c]
+                if k == "name":
+                    blk[:, j] = np.fromiter((enc(r[j + 1]) for r in recs), np.int64, m)
+                elif k == "int":
+                    blk[:, j] = np.fromiter((-1 if r[j + 1] is None else r[j + 1] for r in recs), np.int64, m)
+                else:
+                    blk[:, j] = np.fromiter((np.nan if r[j + 1] is None else r[j + 1] for r in recs), np.float64, m).view(np.int64)
+            parts.append(blk)
+        return (np.concatenate(rids) if rids else np.zeros(0, np.int64),
+                np.concatenate(parts) if parts else np.zeros((0, len(self.cols)), np.int64))
+
 
 class AnnotAccum:
     """3 トラックの結果を **rowid をそのまま添字にした配列**へ貯め、最後に `node_annot` を
@@ -120,9 +322,11 @@ class AnnotAccum:
     + blob 実体(chr22 からの外挿で 4-10GB) ≒ 8-13GB。旧実装の maxvmem 82.5GB より小さい。
     """
 
-    def __init__(self, con, con_path=None):
+    def __init__(self, con, con_path=None, dcon=None, dcon_path=None):
         self.con = con
         self.con_path = con_path
+        self.dcon = dcon         # 辞書の表（band_dict など）を持つ一時 DB。最後にサイドカーへ写す（11-20: 本体には書かない）
+        self.dcon_path = dcon_path
         self.n = int(con.execute("SELECT MAX(rowid) FROM nodes").fetchone()[0] or 0)
         self.band_id = None      # int32, -1 = 無し（band_id は 0 始まりなので 0 は有効値）
         self.band_multi = None   # int8,  -1 = 無し
@@ -168,6 +372,32 @@ class AnnotAccum:
             n += 1
         return n
 
+    def add_gene_pool(self, pool):
+        """_pack_gene_pool の pool を gene_buf の後ろに足し、その先頭の位置（0 始まり）を返す"""
+        self._need_gene()
+        base = len(self.gene_buf)
+        self.gene_buf += memoryview(pool)
+        return base
+
+    def set_gene(self, rid, cnt, pos):
+        """rowid の配列に、数と blob の位置（gene_buf の中、0 始まり）を書く。feed_gene と同じく後から来たものが勝つ"""
+        self._need_gene()
+        self.gene_cnt[rid] = cnt
+        self.gene_ptr[rid] = pos + 1
+        return int(np.asarray(rid).size)
+
+    def feed_band_arrays(self, rid, bid, multi):
+        """feed_band と同じ（rowid ごとに 1 回だけ来る前提。rowid は一意）"""
+        self._need_band()
+        self.band_id[rid] = bid
+        self.band_multi[rid] = multi
+        return int(rid.size)
+
+    def feed_region_arrays(self, rid, cls):
+        self._need_region()
+        self.region[rid] = cls
+        return int(rid.size)
+
     def feed_region(self, rows):
         self._need_region()
         n = 0
@@ -176,13 +406,15 @@ class AnnotAccum:
             n += 1
         return n
 
-    def load_existing(self, skip=(), sidecar_path=None):
+    def load_existing(self, skip=(), sidecar_path=None, src_path=None):
         """既存 `node_annot` を順次読みして配列へ復元する。今回のトラックが上書きする列は
         `skip` で読み飛ばす（WG では gene_blob 列が 10GB 規模なので、gene を走らせる時に
         それを読まないだけで大きく違う）。部分再実行でも他トラックの値を失わないための処置。"""
-        # サイドカーが在ればそちらを引き継ぐ（新方式の既定）。無ければ主 DB の旧 node_annot。
+        # サイドカーが在ればそちらを引き継ぐ（新方式の既定）。無ければ主 DB の旧 node_annot（inherit_source）。
+        if src_path is None:
+            return 0
         src = self.con
-        if sidecar_path and os.path.exists(sidecar_path):
+        if sidecar_path and os.path.abspath(src_path) == os.path.abspath(sidecar_path):
             src = sqlite3.connect(f"file:{sidecar_path}?mode=ro", uri=True)
         have = {r[1] for r in src.execute("PRAGMA table_info(node_annot)")}
         if not have:
@@ -241,67 +473,7 @@ class AnnotAccum:
         """
         if sidecar_path is not None:
             return self._write_sidecar(sidecar_path)
-        cur = self.con.cursor()
-        cols = []
-        if self.band_id is not None:
-            cols += ["band_id", "band_multi"]
-        if self.gene_cnt is not None:
-            cols += ["gene_cnt", "gene_blob"]
-        if self.region is not None:
-            cols += ["region_class"]
-        if not cols:
-            return 0
-        typ = dict(_ANNOT_COLS)
-        # ★先に DROP せず **一時表へ書き切ってから差し替える**。途中で落ちても既存の
-        #   node_annot が残る（先に DROP する版だと、書き込み中の失敗で全消失する）。
-        cur.execute("DROP TABLE IF EXISTS node_annot_new")
-        cur.execute("CREATE TABLE node_annot_new(node_rowid INTEGER PRIMARY KEY, "
-                    + ", ".join(f"{c} {typ[c]}" for c in cols) + ")")
-        # 「どれか 1 つでも値がある行」だけ書く（旧実装の UPSERT と同じ集合になる）
-        mask = np.zeros(self.n + 1, bool)
-        if self.band_id is not None:
-            mask |= self.band_id >= 0
-            mask |= self.band_multi >= 0
-        if self.gene_cnt is not None:
-            mask |= self.gene_cnt > 0
-        if self.region is not None:
-            mask |= self.region >= 0
-        mask[0] = False
-        rids = np.nonzero(mask)[0]
-        sql = (f"INSERT INTO node_annot_new(node_rowid, {', '.join(cols)}) VALUES ("
-               + ",".join("?" * (len(cols) + 1)) + ")")
-        total = 0
-        for i0 in range(0, rids.size, _WRITE_CHUNK):
-            chunk = rids[i0:i0 + _WRITE_CHUNK]
-            batch = []
-            for rid in chunk.tolist():
-                rec = [rid]
-                if self.band_id is not None:
-                    b = int(self.band_id[rid]); m = int(self.band_multi[rid])
-                    rec.append(None if b < 0 else b)
-                    rec.append(None if m < 0 else m)
-                if self.gene_cnt is not None:
-                    c = int(self.gene_cnt[rid]); p = int(self.gene_ptr[rid])
-                    rec.append(None if c <= 0 else c)
-                    rec.append(None if p == 0 else
-                               bytes(self.gene_buf[p - 1:p - 1 + 4 + 13 * c]))
-                if self.region is not None:
-                    g = int(self.region[rid])
-                    rec.append(None if g < 0 else g)
-                batch.append(rec)
-            cur.executemany(sql, batch)
-            total += len(batch)
-            self.con.commit()
-        # ★被覆索引 idx_na_cov は **ここでは作らない**（別ジョブ prep/amipa_prep/annot_index.py）。
-        #   viewer の高速経路は node_annot を rowid で点引きするので索引は必須だが、
-        #   作成自体は速い（chr22 2,779,533 行で temp_store=MEMORY なら 0.98s）。
-        #   分離したのは時間のためではなく、この実装が最後まで DB に書かないので
-        #   段を長くすると途中失敗で全トラック分を失うため。
-        # 書き切ってから差し替え（ここまで来なければ旧 node_annot がそのまま残る）
-        cur.execute("DROP TABLE IF EXISTS node_annot")
-        cur.execute("ALTER TABLE node_annot_new RENAME TO node_annot")
-        self.con.commit()
-        return total
+        raise RuntimeError("主 DB 内への書き込み（--into-db）は廃止した（11-20。本体は読み取り専用で開く）")
 
 
     def _write_sidecar(self, path):
@@ -327,12 +499,19 @@ class AnnotAccum:
         dcur.execute("CREATE TABLE node_annot(node_rowid INTEGER PRIMARY KEY, "
                      + ", ".join(f"{c} {typ[c]}" for c in cols) + ")")
         total = 0
-        for batch in self._batches(cols):
+        import time
+        t_ins = 0.0; it = self._batches(cols)
+        while True:
+            batch = next(it, None)
+            if batch is None:
+                break
+            t0 = time.perf_counter()
             dcur.executemany(
                 f"INSERT INTO node_annot(node_rowid, {', '.join(cols)}) VALUES ("
                 + ",".join("?" * (len(cols) + 1)) + ")", batch)
-            total += len(batch)
+            total += len(batch); t_ins += time.perf_counter() - t0
         dst.commit()
+        _lap(f"write.1 行（挿入 {t_ins:.0f} s）")
         # 被覆索引: viewer の高速経路が rowid で点引きするのに必須（無いと 269x 遅い）。
         # 表が物理連続なのでここは順次スキャンで済む。
         idx_cols = [c for c in ("band_id", "gene_cnt", "region_class") if c in cols]
@@ -347,21 +526,21 @@ class AnnotAccum:
         #   同じファイルに同居していれば、サイドカーを差し替えるだけで整合が保たれ、
         #   複数バージョンを並べて置ける（ファイル名で切り替え）。
         #   辞書は小さい（chr22 で最大 9,164 行 / WG でも feature_dict 78,733 + gene_exons 423,778）。
-        dst.execute("ATTACH DATABASE ? AS m", (self.con_path,))
+        #   11-20: 辞書は本体 DB に作らず、メモリ上の dcon に作ってここで写す（本体は読み取り専用で開く）。
+        #   写し方は以前（本体を ATTACH して INSERT … SELECT *、転送最適化で rowid も保つ）と同じ。索引は写さない
+        _lap("write.2 索引")
         n_dict = {}
-        for t in ("band_dict", "feature_dict", "region_dict", "gene_exons",
-                  "annot_track", "track_dict", "annot_meta"):
-            try:
-                ddl = dst.execute(
-                    "SELECT sql FROM m.sqlite_master WHERE type='table' AND name=?", (t,)
-                ).fetchone()
-                if not ddl or not ddl[0]:
-                    continue
-                dst.execute(ddl[0])
-                dst.execute(f"INSERT INTO {t} SELECT * FROM m.{t}")
-                n_dict[t] = dst.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
-            except sqlite3.Error:
-                pass                     # その辞書は今回作られていない
+        self.dcon.commit()
+        dst.execute("ATTACH DATABASE ? AS m", (self.dcon_path,))
+        for t in DICT_TABLES:
+            ddl = dst.execute(
+                "SELECT sql FROM m.sqlite_master WHERE type='table' AND name=?", (t,)
+            ).fetchone()
+            if not ddl or not ddl[0]:
+                continue                 # その辞書は今回作られていない
+            dst.execute(ddl[0])
+            dst.execute(f"INSERT INTO {t} SELECT * FROM m.{t}")
+            n_dict[t] = dst.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
         dst.commit()
         dst.execute("DETACH DATABASE m")
         if n_dict:
@@ -369,6 +548,7 @@ class AnnotAccum:
                   + ", ".join(f"{k}={v:,}" for k, v in sorted(n_dict.items())))
         dst.close()
         os.replace(tmp, path)
+        _lap("write.3 辞書")
         return total
 
     def _cols(self):
@@ -382,7 +562,8 @@ class AnnotAccum:
         return cols
 
     def _batches(self, cols):
-        """書く行を rowid 昇順の chunk で生成する（write/_write_sidecar 共用）。"""
+        """書く行を rowid 昇順の chunk で生成する（write/_write_sidecar 共用）。
+        11-21 C3: 列ごとに作って zip する（以前は 1 行ずつ int() と bytes の切り出し）。無しは None、blob は gene_buf の切り出し"""
         mask = np.zeros(self.n + 1, bool)
         if self.band_id is not None:
             mask |= self.band_id >= 0
@@ -393,24 +574,29 @@ class AnnotAccum:
             mask |= self.region >= 0
         mask[0] = False
         rids = np.nonzero(mask)[0]
+        mv = memoryview(self.gene_buf) if self.gene_cnt is not None else None
+
+        def opt(a, none):
+            """数の配列 → Python の int のリスト。none が真の所は None"""
+            o = a.astype(np.int64).astype(object)
+            o[none] = None
+            return o.tolist()
+
         for i0 in range(0, rids.size, _WRITE_CHUNK):
-            batch = []
-            for rid in rids[i0:i0 + _WRITE_CHUNK].tolist():
-                rec = [rid]
-                if self.band_id is not None:
-                    b = int(self.band_id[rid]); m = int(self.band_multi[rid])
-                    rec.append(None if b < 0 else b)
-                    rec.append(None if m < 0 else m)
-                if self.gene_cnt is not None:
-                    c = int(self.gene_cnt[rid]); pt = int(self.gene_ptr[rid])
-                    rec.append(None if c <= 0 else c)
-                    rec.append(None if pt == 0 else
-                               bytes(self.gene_buf[pt - 1:pt - 1 + 4 + 13 * c]))
-                if self.region is not None:
-                    g = int(self.region[rid])
-                    rec.append(None if g < 0 else g)
-                batch.append(rec)
-            yield batch
+            r = rids[i0:i0 + _WRITE_CHUNK]
+            colv = [r.tolist()]
+            if self.band_id is not None:
+                b = self.band_id[r]; m = self.band_multi[r]
+                colv += [opt(b, b < 0), opt(m, m < 0)]
+            if self.gene_cnt is not None:
+                c = self.gene_cnt[r]; pt = self.gene_ptr[r]
+                colv.append(opt(c, c <= 0))
+                a = (pt - 1).tolist(); e = (pt - 1 + 4 + 13 * c.astype(np.int64)).tolist()
+                colv.append([None if p_ == 0 else bytes(mv[a_:e_]) for p_, a_, e_ in zip(pt.tolist(), a, e)])
+            if self.region is not None:
+                g = self.region[r]
+                colv.append(opt(g, g < 0))
+            yield list(zip(*colv))
 
 
 def _pansn_contig(nm):
@@ -468,7 +654,7 @@ def load_cytoband(path, name2cid):
 # ---------------------------------------------------------------------------
 # band (cytoBand): 各 rowid(=node×layer) に band_id/band_multi。GROUP BY 不要=順次スキャン。
 # ---------------------------------------------------------------------------
-def annotate_band(con, band_path, ref_key, source, acc):
+def annotate_band(con, dcon, band_path, ref_key, source, acc, cols=None):
     name2cid, cid2name = load_ref_contigs(con, ref_key)
     per = load_cytoband(band_path, name2cid)
     if not per:
@@ -485,7 +671,7 @@ def annotate_band(con, band_path, ref_key, source, acc):
         bid += len(rows)
         contig_bands[cid] = (starts, ids)
 
-    cur = con.cursor()
+    cur = dcon.cursor()                  # 辞書は dcon（本体には書かない）
     cur.execute("DROP TABLE IF EXISTS band_dict")
     cur.execute("CREATE TABLE band_dict("
                 "band_id INTEGER PRIMARY KEY, contig_id INTEGER, name TEXT, gie_stain TEXT)")
@@ -529,13 +715,45 @@ def annotate_band(con, band_path, ref_key, source, acc):
             for i in np.nonzero(valid)[0]:
                 yield (int(rid[i]), int(band_id[i]), int(multi[i]))
 
-    n = acc.feed_band(rows_gen())        # DB へは書かず配列へ。書き出しは main の acc.write()
+    def band_of(rid, cid, bp, bpe):
+        """rows_gen と同じ計算を配列で（行ごとに独立）"""
+        m = rid.size
+        bpe = np.where(bpe > bp, bpe, bp + 1)
+        mid = (bp + bpe) // 2
+        hipos = np.maximum(bp, bpe - 1)
+        band_id = np.full(m, -1, dtype=np.int64)
+        multi = np.zeros(m, dtype=np.int64)
+        for cv in np.unique(cid):
+            c = int(cv)
+            if c not in contig_bands:
+                continue
+            sel = cid == cv
+            starts, ids = contig_bands[c]
+            last = len(starts) - 1
+            jm = np.clip(np.searchsorted(starts, mid[sel], side="right") - 1, 0, last)
+            jl = np.clip(np.searchsorted(starts, bp[sel], side="right") - 1, 0, last)
+            jh = np.clip(np.searchsorted(starts, hipos[sel], side="right") - 1, 0, last)
+            band_id[sel] = ids[jm]
+            multi[sel] = (jl != jh).astype(np.int64)
+        valid = band_id >= 0
+        counters["skipped"] += int((~valid).sum())
+        return rid[valid], band_id[valid], multi[valid]
+
+    if cols is not None:                 # 11-20: 1 回の順読みで持った列から（本体を走査しない）
+        n = 0
+        sel = np.flatnonzero(cols.ref_bp != -1)          # ref_bp IS NOT NULL
+        for i0 in range(0, sel.size, _READ_CHUNK):
+            s_ = sel[i0:i0 + _READ_CHUNK]
+            r_, b_, m_ = band_of(cols.rid[s_], cols.ref_contig_id[s_], cols.ref_bp[s_], cols.ref_bp_end[s_])
+            n += acc.feed_band_arrays(r_, b_, m_)
+    else:
+        n = acc.feed_band(rows_gen())        # DB へは書かず配列へ。書き出しは main の acc.write()
     cur.execute("CREATE TABLE IF NOT EXISTS annot_track("
                 "track TEXT, kind TEXT, ref_key TEXT, source TEXT, note TEXT)")
     cur.execute("DELETE FROM annot_track WHERE track='band'")
     cur.execute("INSERT INTO annot_track VALUES (?,?,?,?,?)",
                 ("band", "band", ref_key, source, f"{n} rows / {len(band_rows)} bands"))
-    con.commit()
+    dcon.commit()
     print(f"[annotate band] node_annot rows(band)={n} band_dict={len(band_rows)} "
           f"(ref={ref_key}, skipped {counters['skipped']} w/o band-ref contig)")
 
@@ -609,10 +827,54 @@ def load_gtf(path, name2cid, gene_types=None):
     return genes, exons
 
 
-def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
-                  distill_dir=None, ref_path_key="grch38"):
+class _NpySlices:
+    """.npy の 1 次元配列から区間を pread で読む（mmap しない）。11-21 seqio x8: np.load(mmap_mode="r") は p_tok（全ゲノム 17.6 GB）を
+    丸ごと仮想メモリに写すので、s_vmem（仮想メモリの上限）を gene と region でそれぞれ 17.6 GB 食っていた（読むのは参照のパスの区間だけ）"""
+
+    def __init__(self, path):
+        self.path = path
+        with open(path, "rb") as f:
+            ver = np.lib.format.read_magic(f)
+            shape, fortran, dtype = (np.lib.format.read_array_header_1_0(f) if ver == (1, 0)
+                                     else np.lib.format.read_array_header_2_0(f))
+            self.off = f.tell()
+        if len(shape) != 1:
+            raise ValueError(f"{path} は 1 次元でない")
+        self.n = shape[0]; self.dtype = dtype
+
+    def __getitem__(self, sl):
+        a, b, _ = sl.indices(self.n)
+        return np.fromfile(self.path, dtype=self.dtype, count=max(b - a, 0), offset=self.off + a * self.dtype.itemsize)
+
+
+class _LeafBlobs:
+    """葉の blob（11-21 C1。以前は {元の id: (数, bytes)} の辞書）。元の id の昇順に、数と gene_buf の中の位置を持つ"""
+
+    def __init__(self):
+        self.oid = np.zeros(0, np.int64); self.cnt = np.zeros(0, np.int64); self.pos = np.zeros(0, np.int64)
+
+    def set(self, oid, cnt, pos):
+        o = np.argsort(oid, kind="stable"); oid = oid[o]
+        last = np.concatenate((oid[1:] != oid[:-1], [True])) if oid.size else np.zeros(0, bool)   # 同じ id は後のもの（辞書と同じ）
+        self.oid = oid[last]; self.cnt = cnt[o][last]; self.pos = pos[o][last]
+
+    def __len__(self):
+        return int(self.oid.size)
+
+    def feed(self, acc, rid, oid):
+        """葉の行（rowid・元の id）のうち blob のあるものを acc へ"""
+        if not self.oid.size or not rid.size:
+            return
+        j = np.minimum(np.searchsorted(self.oid, oid), self.oid.size - 1)
+        hit = self.oid[j] == oid
+        acc.set_gene(rid[hit], self.cnt[j[hit]], self.pos[j[hit]])
+
+
+def annotate_gene(con, dcon, gtf_path, ref_key, source, acc, gene_types=None,
+                  distill_dir=None, ref_path_key="grch38", cols=None):
     name2cid, cid2name = load_ref_contigs(con, ref_key)
     genes, exons = load_gtf(gtf_path, name2cid, gene_types)
+    _lap("gene.1 GTF")
     if not genes:
         sys.exit(f"[annotate] 注釈（GTF/GFF3）に、参照 {ref_key} のコンティグ（{sorted(set(cid2name.values()))[:8]}…）と seqid が一致する gene 行が無い（命名/型フィルタ?）")
 
@@ -628,7 +890,7 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
         fid += 1
     nfeat = fid
 
-    cur = con.cursor()
+    cur = dcon.cursor()                  # 辞書は dcon（本体には書かない）
     cur.execute("CREATE TABLE IF NOT EXISTS track_dict("
                 "track_id INTEGER PRIMARY KEY, kind TEXT, name TEXT, ref_key TEXT, source TEXT)")
     cur.execute("CREATE TABLE IF NOT EXISTS feature_dict("
@@ -669,7 +931,7 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
         import os
         names_d = open(os.path.join(distill_dir, "p_names.txt")).read().splitlines()
         p_off = np.load(os.path.join(distill_dir, "p_off.npy"))
-        p_tok = np.load(os.path.join(distill_dir, "p_tok.npy"), mmap_mode="r")
+        p_tok = _NpySlices(os.path.join(distill_dir, "p_tok.npy"))
         s_id = np.load(os.path.join(distill_dir, "s_id.npy"))
         s_bp = np.load(os.path.join(distill_dir, "s_bp.npy"))
         id_map = np.load(os.path.join(distill_dir, "id_map.npy"))
@@ -717,7 +979,8 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
                     exon = np.zeros(od.size, np.uint8)
                 LA_d.append(od); LA_f.append(np.full(od.size, feature_id, np.int64))
                 LA_s.append(np.maximum(os_, gs)); LA_e.append(np.minimum(oe, ge)); LA_x.append(exon)
-        leaf_blob = {}
+        _lap("gene.2 葉の walk")
+        leaf_blob = _LeafBlobs()
         if LA_d:
             Ad = np.concatenate(LA_d); Af = np.concatenate(LA_f)
             As = np.concatenate(LA_s); Ae = np.concatenate(LA_e); Ax = np.concatenate(LA_x)
@@ -729,14 +992,15 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
             keep = np.empty(key.size, bool); keep[0] = True; keep[1:] = key[1:] != key[:-1]
             Ad = Ad[keep]; Af = Af[keep].astype(np.uint32)
             As = As[keep].astype(np.uint32); Ae = Ae[keep].astype(np.uint32); Ax = Ax[keep]
-            uq, si = np.unique(Ad, return_index=True)   # Ad は key 順=dense 昇順
-            ei = np.append(si[1:], Ad.size)
-            for i in range(uq.size):
-                a2, b2 = int(si[i]), int(ei[i])
-                leaf_blob[int(id_map[int(uq[i]) - 1])] = (   # dense は 1-based → id_map[d-1]=元id
-                    b2 - a2, _pack_gene_blob(Af[a2:b2], As[a2:b2], Ae[a2:b2], Ax[a2:b2]))
-                if b2 - a2 > stats["maxcnt"]:
-                    stats["maxcnt"] = b2 - a2
+            # Ad は key 順＝dense の昇順。葉ごとの blob を 1 本の pool にまとめて詰める（11-21 C1。以前は葉ごとに _pack_gene_blob）
+            si = np.flatnonzero(np.concatenate(([True], Ad[1:] != Ad[:-1])))
+            uq = Ad[si]
+            cnt, off, pool = _pack_gene_pool(Af, As, Ae, Ax, si)
+            del Af, As, Ae
+            leaf_blob.set(id_map[uq - 1].astype(np.int64), cnt, acc.add_gene_pool(pool) + off)   # dense は 1-based → id_map[d-1]=元id
+            del pool
+            if cnt.size and int(cnt.max()) > stats["maxcnt"]:
+                stats["maxcnt"] = int(cnt.max())
             stats["assoc"] += int(Ad.size); stats["exonic"] += int(Ax.sum()); stats["nodes"] += uq.size
         print(f"  [gene walk] ref-path={ref_path_key} paths={walked} "
               f"leaf-assoc={stats['assoc']} leaf-nodes={len(leaf_blob)}")
@@ -816,15 +1080,13 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
         A_ex = np.concatenate(P_ex)
         o2 = np.argsort(A_node, kind="stable")        # ノードでグループ化(contig 内の小ソート)
         A_node = A_node[o2]; A_fid = A_fid[o2]; A_s = A_s[o2]; A_e = A_e[o2]; A_ex = A_ex[o2]
-        uniq, start_idx = np.unique(A_node, return_index=True)
-        end_idx = np.append(start_idx[1:], A_node.size)
+        start_idx = np.flatnonzero(np.concatenate(([True], A_node[1:] != A_node[:-1])))
+        uniq = A_node[start_idx]
         stats["nodes"] += uniq.size
+        cnt, off, pool = _pack_gene_pool(A_fid, A_s, A_e, A_ex, start_idx)   # 11-21 C1: ノードごとの blob をまとめて
         if uniq.size:
-            stats["maxcnt"] = max(stats["maxcnt"], int((end_idx - start_idx).max()))
-        for k in range(uniq.size):
-            a, b = int(start_idx[k]), int(end_idx[k])
-            blob = _pack_gene_blob(A_fid[a:b], A_s[a:b], A_e[a:b], A_ex[a:b])
-            yield (int(rid[int(uniq[k])]), int(b - a), blob)
+            stats["maxcnt"] = max(stats["maxcnt"], int(cnt.max()))
+        acc.set_gene(rid[uniq], cnt, acc.add_gene_pool(pool) + off)
 
     def blobs():
         # 1回のフルスキャンで葉(n<id>: walk 由来 leaf_blob を即書き)と super-node(G/S: 範囲射影)を両方処理。
@@ -848,13 +1110,11 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
             recs = rcur.fetchmany(_READ_CHUNK)
             if not recs:
                 break
-            keep = []
+            keep = []; L_rid = []; L_oid = []
             for rec in recs:
                 if leaf_blob is not None and rec[7] and rec[7][0] == 'n':  # 葉: walk 済 → 即書き
                     _oid = int(rec[7][1:])
-                    lb = leaf_blob.get(_oid)
-                    if lb is not None:
-                        yield (rec[0], lb[0], lb[1])
+                    L_rid.append(rec[0]); L_oid.append(_oid)
                     _reps = rep_by_origid.get(_oid)
                     if _reps:                          # この葉を goto 代表とする遺伝子に実座標を記録
                         for _fid in _reps:             # 同一 origid が複数層なら最細層(max layer)
@@ -865,6 +1125,8 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
                 if rec[1] is None:
                     continue
                 keep.append(rec)                  # super(walk時) / 全ノード(非walk時)
+            if L_rid:
+                leaf_blob.feed(acc, np.array(L_rid, np.int64), np.array(L_oid, np.int64))
             if not keep:
                 continue
             m = len(keep)
@@ -885,10 +1147,50 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
         ei = np.append(si[1:], cs.size)
         for k in range(uq.size):
             g = o[si[k]:ei[k]]
-            yield from flush(int(uq[k]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
+            flush(int(uq[k]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
 
-    acc.feed_gene(blobs())               # DB へは書かず配列へ。書き出しは main の acc.write()
+    def blobs_cols():
+        """blobs と同じ行・同じ順・同じ値を、1 回の順読みで持った列から（11-20）。
+        葉（名前が n）: rowid の順に leaf_blob を出し、goto 代表の座標を記録。それ以外: contig ごとに flush"""
+        nm = cols.node_name; rid_all = cols.rid
+        isn = (nm >= 0) & ((nm >> 40) == 0)                 # node_name GLOB 'n*'（n＋整数）
+        if leaf_blob is not None:
+            li = np.flatnonzero(isn); oid = nm[li] & (_SH - 1)
+            if leaf_blob:
+                leaf_blob.feed(acc, rid_all[li], oid)
+            if rep_by_origid:
+                rk = np.fromiter(rep_by_origid.keys(), np.int64, len(rep_by_origid))
+                hit = np.isin(oid, rk)
+                for i, o in zip(li[hit].tolist(), oid[hit].tolist()):   # rowid の順。同じ origid が複数層なら最細層（同点は先）
+                    lay_i = int(cols.layer_index[i])
+                    for _fid in rep_by_origid[o]:
+                        _prev = gene_rep_pos.get(_fid)
+                        if _prev is None or lay_i > _prev[2]:
+                            gene_rep_pos[_fid] = (float(cols.xCoord[i]), float(cols.yCoord[i]), lay_i)
+            keep = ~isn & (cols.ref_bp != -1) & (cols.ref_contig_id != -1)
+        else:
+            keep = (cols.ref_bp != -1) & ((cols.ref_multi == -1) | (cols.ref_multi == 0)) & (cols.ref_contig_id != -1)
+        k = np.flatnonzero(keep)
+        if k.size == 0:
+            return
+        rid = rid_all[k]; cidv = cols.ref_contig_id[k]; bp = cols.ref_bp[k]; bpe0 = cols.ref_bp_end[k]
+        x = cols.xCoord[k]; x = np.where(np.isnan(x), 0.0, x)
+        y = cols.yCoord[k]; y = np.where(np.isnan(y), 0.0, y)
+        lay = cols.layer_index[k]; lay = np.where(lay == -1, 0, lay)
+        o = np.argsort(cidv, kind="stable")
+        cs = cidv[o]
+        si = np.flatnonzero(np.concatenate(([True], cs[1:] != cs[:-1])))   # 11-21: np.unique は並べ替えをもう 1 回する（全ゲノムで仮想メモリの上限に当たった）
+        ei = np.append(si[1:], cs.size)
+        del cs
+        for kk in range(si.size):
+            g = o[si[kk]:ei[kk]]
+            flush(int(cidv[g[0]]), rid[g], bp[g], bpe0[g], x[g], y[g], lay[g])
 
+    _lap("gene.3 葉の blob")
+    acc._need_gene()
+    blobs_cols() if cols is not None else blobs()   # DB へは書かず配列へ（acc.set_gene）。書き出しは main の acc.write()
+
+    _lap("gene.4 ノードへ")
     # feature_dict(+goto 代表位置) を書く
     frows = []
     for fid_, name, attrs in feat_rows:
@@ -930,8 +1232,9 @@ def annotate_gene(con, gtf_path, ref_key, source, acc, gene_types=None,
     # max(gene_cnt) を meta に保存(viewer の密度ランプ正規化用。WG では node_annot 全走査が重いため)
     cur.execute("CREATE TABLE IF NOT EXISTS annot_meta(key TEXT PRIMARY KEY, value INTEGER)")
     cur.execute("INSERT OR REPLACE INTO annot_meta VALUES ('max_gene_cnt', ?)", (stats["maxcnt"],))
-    con.commit()
+    dcon.commit()
 
+    _lap("gene.5 辞書")
     print(f"[annotate gene] track_id={track_id} genes={len(feat_rows)} exons={len(ge_rows)} "
           f"assoc(gene-node)={stats['assoc']} (exonic={stats['exonic']}) "
           f"blob-nodes={stats['nodes']} wide={stats['wide']} ref={ref_key}"
@@ -945,7 +1248,7 @@ def _load_distill(d):
     import os
     names = open(os.path.join(d, "p_names.txt")).read().splitlines()
     p_off = np.load(os.path.join(d, "p_off.npy"))
-    p_tok = np.load(os.path.join(d, "p_tok.npy"), mmap_mode="r")
+    p_tok = _NpySlices(os.path.join(d, "p_tok.npy"))
     s_id = np.load(os.path.join(d, "s_id.npy"))
     s_bp = np.load(os.path.join(d, "s_bp.npy"))
     id_map = np.load(os.path.join(d, "id_map.npy"))
@@ -1019,8 +1322,102 @@ def _rowid_is_layer_major(con):
     return cum == int(con.execute("SELECT MAX(rowid) FROM nodes").fetchone()[0] or 0)
 
 
-def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
-                    dry_run=False, min_frac=0.5):
+def _region_core():
+    try:
+        import region_core
+        return region_core
+    except Exception as e:                 # numba が無い環境では以前の numpy・Python の経路
+        print(f"  [region] region_core を使えない（{e}）→ numpy の経路", file=sys.stderr)
+        return None
+
+
+def _climb_slots(cols, init, ilo, ihi):
+    """_climb_cols と同じ結果を、名前の符号を直接の番地に写して numba で（11-21 seqio x8 C4）。使えないときは None。
+    戻り値: (範囲を持つ名前の符号（昇順）, lo, hi, (lb, L0, nb, S))。番地は葉が 番号 − lb、G・S が L0 ＋ 番号 − nb、全部で S"""
+    rc = _region_core()
+    if rc is None:
+        return None
+    nm = np.ascontiguousarray(cols.node_name, np.int64); par = np.ascontiguousarray(cols.parent_name, np.int64)
+    lay = cols.layer_index
+    if lay.size == 0 or not bool((lay[1:] >= lay[:-1]).all()):
+        return None                        # 層の順に並んでいない（以前の方法で並べ替える）
+    lb, ml, nb, mn, bad = (int(x) for x in rc.scan_codes(nm, par, init))
+    L0 = ml - lb + 1; S = L0 + mn - nb + 1
+    if bad or S > 4 * max(nm.size, 1) + 16:
+        return None                        # 形でない名前・番号が疎ら（以前の方法で）
+    kind = np.zeros(max(mn - nb + 1, 0), np.int8)
+    if not rc.kinds_of(nm, par, nb, kind):
+        return None                        # G と S の番号が重なる
+    lo = np.full(S, np.iinfo(np.int64).max, np.int64); hi = np.full(S, -1, np.int64); have = np.zeros(S, bool)
+    lo[init - lb] = ilo; hi[init - lb] = ihi; have[init - lb] = True     # 葉の番地は 番号 − lb
+    Ls = np.unique(lay)
+    b = np.searchsorted(lay, Ls, side="left"); e = np.searchsorted(lay, Ls, side="right")
+    rc.climb(nm, par, b[::-1].copy(), e[::-1].copy(), lb, L0, nb, lo, hi, have)   # 深い層から
+    leaf = np.flatnonzero(have[:L0])
+    v = np.flatnonzero(have[L0:]); kv = kind[v]
+    g = v[kv == 1]; s_ = v[kv == 2]
+    codes = np.concatenate([leaf + lb, g + nb + _SH, s_ + nb + 2 * _SH])   # 葉 < G < S で、それぞれ番号の昇順＝符号の昇順
+    sl = np.concatenate([leaf, L0 + g, L0 + s_])
+    print(f"  [region climb] 列から（層 {Ls.size}、直接の番地 {S:,}）")
+    return codes, lo[sl], hi[sl], (lb, L0, nb, S)
+
+
+def _climb_cols(cols, present, cmin, cmax, id_map):
+    """region の範囲を子から親へ伝える（以前の「深い層から浅い層へ、層の中は rowid の順に、名前の辞書で min/max」と同じ規則）を配列で。
+
+    名前を符号にし、層ごとに (子, 親) の対をまとめて伝える。層の中で「ある行の親が、同じ層の別の行の子でもある」ときだけ、
+    順に伝えるか同時に伝えるかで結果が変わりうるので、その層だけ以前と同じく 1 行ずつ伝える（chrY・chr202122v2 では 0 層）。
+    戻り値: (範囲を持つ名前の符号（昇順）, lo, hi)"""
+    nm = cols.node_name; par = cols.parent_name; lay = cols.layer_index
+    init = id_map[present - 1].astype(np.int64)          # dense は 1 始まり → 元の id（n<id> の符号は種類 0）
+    got = _climb_slots(cols, init, cmin[present], cmax[present])
+    if got is not None:
+        return got
+    valid = (par != -1) & (par != nm)                     # par is None or par == nm は飛ばす
+    U = np.unique(np.concatenate([init, nm[valid], par[valid]]))
+    BIG = np.iinfo(np.int64).max
+    lo = np.full(U.size, BIG, np.int64); hi = np.full(U.size, -1, np.int64); have = np.zeros(U.size, bool)
+    iu = np.searchsorted(U, init)
+    lo[iu] = cmin[present]; hi[iu] = cmax[present]; have[iu] = True
+    # 層の行の範囲（rowid は層の順のはず。違えば層で安定に並べ替える＝以前の ORDER BY layer_index DESC 相当）
+    if lay.size and (lay[1:] >= lay[:-1]).all():
+        order = None
+        Ls = np.unique(lay)
+        b = np.searchsorted(lay, Ls, side="left"); e = np.searchsorted(lay, Ls, side="right")
+        seg = {int(L): (int(b_), int(e_)) for L, b_, e_ in zip(Ls, b, e)}
+    else:
+        order = np.argsort(-lay, kind="stable"); ls = lay[order]
+        Ls = np.unique(lay)
+        seg = {int(L): (int(np.searchsorted(-ls, -L, side="left")), int(np.searchsorted(-ls, -L, side="right"))) for L in Ls}
+    nseq = 0
+    for L in sorted(seg, reverse=True):
+        b_, e_ = seg[L]
+        rows = np.arange(b_, e_) if order is None else order[b_:e_]
+        rows = rows[valid[rows]]
+        if rows.size == 0:
+            continue
+        ni = np.searchsorted(U, nm[rows]); pi = np.searchsorted(U, par[rows])
+        if np.intersect1d(ni, pi).size:                # 層の中の依存 → 以前と同じく 1 行ずつ
+            nseq += 1
+            for a_, p_ in zip(ni.tolist(), pi.tolist()):
+                if not have[a_]:
+                    continue
+                if not have[p_]:
+                    lo[p_] = lo[a_]; hi[p_] = hi[a_]; have[p_] = True
+                else:
+                    if lo[a_] < lo[p_]: lo[p_] = lo[a_]
+                    if hi[a_] > hi[p_]: hi[p_] = hi[a_]
+            continue
+        m = have[ni]
+        if not m.any():
+            continue
+        np.minimum.at(lo, pi[m], lo[ni[m]]); np.maximum.at(hi, pi[m], hi[ni[m]]); have[pi[m]] = True
+    print(f"  [region climb] 列から（層 {len(seg)}、1 行ずつ伝えた層 {nseq}）")
+    return U[have], lo[have], hi[have], None
+
+
+def annotate_region(con, dcon, bed_path, ref_key, distill_dir, source, acc,
+                    dry_run=False, min_frac=0.5, cols=None):
     names, p_off, p_tok, bp_by_dense, id_map = _load_distill(distill_dir)
     bed = _load_region_bed(bed_path)
     classes = sorted({c for rows in bed.values() for (_, _, c) in rows})
@@ -1028,7 +1425,7 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
 
     BASE = 1 << 40                    # 複数 CHM13 contig の座標衝突回避(1 contig なら base=0)
     contig_base = {}
-    node_class = {}
+    leaf_hit = np.zeros(bp_by_dense.size, bool)     # 区間に掛かった葉（dense）。数えるだけ（以前の node_class の大きさ）
     stats = {c: [0, 1 << 62, 0] for c in classes}
     cmin = np.full(bp_by_dense.size, 1 << 62, dtype=np.int64)
     cmax = np.full(bp_by_dense.size, -1, dtype=np.int64)
@@ -1050,16 +1447,19 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
         end = start + bp
         np.minimum.at(cmin, toks, start + base)
         np.maximum.at(cmax, toks, end + base)
+        # 区間に掛かる位置（start < be かつ end > bs）は連続した範囲: start・end はどちらも広義の昇順（end[i] = start[i+1]）。
+        # 11-21 C2: 以前は区間ごとにパス全長へ比較を作り、当たった葉ごとに名前の文字列を作って辞書へ入れていた（数えるためだけ）
         for (bs, be, cls) in bed[contig]:
-            cidx = class_id[cls]
-            for j in np.nonzero((start < be) & (end > bs))[0]:
-                node_name = "n" + str(int(id_map[int(toks[j]) - 1]))   # dense 1-based → id_map[d-1]
-                node_class.setdefault(node_name, cidx)
-                s = stats[cls]; s[0] += 1
-                s[1] = min(s[1], int(start[j])); s[2] = max(s[2], int(end[j]))
+            lo = int(np.searchsorted(end, bs, side="right")); hi = int(np.searchsorted(start, be, side="left"))
+            if hi <= lo:
+                continue
+            leaf_hit[toks[lo:hi]] = True
+            s = stats[cls]; s[0] += hi - lo
+            s[1] = min(s[1], int(start[lo:hi].min())); s[2] = max(s[2], int(end[lo:hi].max()))
 
+    _lap("region.1 walk")
     print(f"[annotate region] ref={ref_key} paths_walked={walked} "
-          f"leaf-hits(distinct node)={len(node_class)} classes={classes}")
+          f"leaf-hits(distinct node)={int(leaf_hit.sum())} classes={classes}")
     for c in classes:
         s = stats[c]
         print(f"  {c:12} leaf-marks={s[0]:8} CHM13 pos[{s[1] if s[0] else 0:,},{s[2]:,}]")
@@ -1072,47 +1472,52 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
     # 新: nodes を layer 深→浅で順次1回読み、rng[node_name]=[cmin,cmax] 辞書(=CHM13 被覆部分木のみ)で
     #     child→parent 伝播。DB ランダムアクセス無し。木サイズはグラフ上限(パス数非依存)でメモリ許容範囲。
     present = np.nonzero(cmax >= 0)[0]
-    cur = con.cursor()
-    rng = {}
-    for d in present.tolist():
-        rng["n" + str(int(id_map[d - 1]))] = [int(cmin[d]), int(cmax[d])]   # dense 1-based
-    # 深→浅の順で子から親へ伝播する。順序の作り方が性能を決める:
-    #   ・`ORDER BY layer_index DESC` … 199.8M 行の**外部ソート**（旧実装）
-    #   ・`ORDER BY rowid DESC` ……… ソートは消えるが **逆方向スキャン**になり、
-    #       Lustre の readahead は前向きしか検知しないので **全ページがランダム読み**に化ける。
-    #       2026-08-10 実測: OST が 1.4GB/s 出る状況で 0.35 MB/s / CPU 3%（4000 分の 1）。
-    #       7.4M ページ × 13.8ms ≒ 28 時間。私がこれを入れて大幅に遅くした。
-    #   ・**層ごとの前向きレンジスキャンを深い層から順に並べる**（採用）…
-    #       各スキャンが前向きなので readahead が効き、かつ層順は保てる。
-    #       rowid は層メジャーなので `WHERE rowid BETWEEN lo AND hi` で層を切り出せる。
-    _ranges = _layer_rowid_ranges(con)
-    print(f"  [region climb] 層別 rowid 範囲={'取得できた' if _ranges else '取れない'} "
-          f"→ {'層ごとの前向きスキャン(深→浅)' if _ranges else 'ORDER BY layer_index DESC(外部ソート)'}")
-    if _ranges:
-        scans = [con.execute("SELECT node_name, layer_index, parent_name FROM nodes NOT INDEXED "
-                             "WHERE rowid BETWEEN ? AND ?", _ranges[L])
-                 for L in sorted(_ranges, reverse=True)]
+    cur = dcon.cursor()                  # 辞書は dcon（本体には書かない）
+    if cols is not None:
+        cov_codes, cov_lo, cov_hi, slots = _climb_cols(cols, present, cmin, cmax, id_map)
     else:
-        scans = [con.execute("SELECT node_name, layer_index, parent_name FROM nodes NOT INDEXED "
-                             "ORDER BY layer_index DESC")]
-    for scur in scans:
-        while True:
-            recs = scur.fetchmany(_READ_CHUNK)
-            if not recs:
-                break
-            for nm, lay, par in recs:        # 深→浅: 子は先に確定済 → 親へ min/max 伝播
-                r = rng.get(nm)
-                if r is None or par is None or par == nm:
-                    continue
-                pr = rng.get(par)
-                if pr is None:
-                    rng[par] = [r[0], r[1]]
-                else:
-                    if r[0] < pr[0]:
-                        pr[0] = r[0]
-                    if r[1] > pr[1]:
-                        pr[1] = r[1]
+        cov_codes = None; slots = None
+        rng = {}
+        for d in present.tolist():
+            rng["n" + str(int(id_map[d - 1]))] = [int(cmin[d]), int(cmax[d])]   # dense 1-based
+        # 深→浅の順で子から親へ伝播する。順序の作り方が性能を決める:
+        #   ・`ORDER BY layer_index DESC` … 199.8M 行の**外部ソート**（旧実装）
+        #   ・`ORDER BY rowid DESC` ……… ソートは消えるが **逆方向スキャン**になり、
+        #       Lustre の readahead は前向きしか検知しないので **全ページがランダム読み**に化ける。
+        #       2026-08-10 実測: OST が 1.4GB/s 出る状況で 0.35 MB/s / CPU 3%（4000 分の 1）。
+        #       7.4M ページ × 13.8ms ≒ 28 時間。私がこれを入れて大幅に遅くした。
+        #   ・**層ごとの前向きレンジスキャンを深い層から順に並べる**（採用）…
+        #       各スキャンが前向きなので readahead が効き、かつ層順は保てる。
+        #       rowid は層メジャーなので `WHERE rowid BETWEEN lo AND hi` で層を切り出せる。
+        _ranges = _layer_rowid_ranges(con)
+        print(f"  [region climb] 層別 rowid 範囲={'取得できた' if _ranges else '取れない'} "
+              f"→ {'層ごとの前向きスキャン(深→浅)' if _ranges else 'ORDER BY layer_index DESC(外部ソート)'}")
+        if _ranges:
+            scans = [con.execute("SELECT node_name, layer_index, parent_name FROM nodes NOT INDEXED "
+                                 "WHERE rowid BETWEEN ? AND ?", _ranges[L])
+                     for L in sorted(_ranges, reverse=True)]
+        else:
+            scans = [con.execute("SELECT node_name, layer_index, parent_name FROM nodes NOT INDEXED "
+                                 "ORDER BY layer_index DESC")]
+        for scur in scans:
+            while True:
+                recs = scur.fetchmany(_READ_CHUNK)
+                if not recs:
+                    break
+                for nm, lay, par in recs:        # 深→浅: 子は先に確定済 → 親へ min/max 伝播
+                    r = rng.get(nm)
+                    if r is None or par is None or par == nm:
+                        continue
+                    pr = rng.get(par)
+                    if pr is None:
+                        rng[par] = [r[0], r[1]]
+                    else:
+                        if r[0] < pr[0]:
+                            pr[0] = r[0]
+                        if r[1] > pr[1]:
+                            pr[1] = r[1]
 
+    _lap("region.2 climb")
     # --- 重なり割合 >= min_frac のノードを region-class に(offset 込み interval, searchsorted) ---
     ivs = sorted((bs + base, be + base, class_id[cls])
                  for contig, base in contig_base.items() for (bs, be, cls) in bed[contig])
@@ -1122,13 +1527,20 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
     nlast = len(ivs) - 1
 
     # rng(covered names) をベクトル化マーキング → marks{name: class}(min_frac 以上で最大重なりクラス)
-    names_cov = list(rng.keys())
+    if cov_codes is None:
+        names_cov = list(rng.keys())
+    else:                                  # 11-20: 名前の符号（昇順）と範囲の配列
+        names_cov = cov_codes
     marks = {}
+    mk_i, mk_c = [], []                    # cols のとき: names_cov の添字とクラス
     for i0 in range(0, len(names_cov), _READ_CHUNK):
         chunk = names_cov[i0:i0 + _READ_CHUNK]
         m = len(chunk)
-        lo = np.fromiter((rng[n][0] for n in chunk), np.int64, m)
-        hi = np.fromiter((rng[n][1] for n in chunk), np.int64, m)
+        if cov_codes is None:
+            lo = np.fromiter((rng[n][0] for n in chunk), np.int64, m)
+            hi = np.fromiter((rng[n][1] for n in chunk), np.int64, m)
+        else:
+            lo = cov_lo[i0:i0 + m]; hi = cov_hi[i0:i0 + m]
         span = np.maximum(hi - lo, 1)
         il = np.clip(np.searchsorted(ib_s, lo, side="right") - 1, 0, nlast)
         ih = np.clip(np.searchsorted(ib_s, np.maximum(hi - 1, lo), side="right") - 1, 0, nlast)
@@ -1140,7 +1552,13 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
             ov = np.minimum(hi[idx], ib_e[b1]) - np.maximum(lo[idx], ib_s[b1])
             ok = (ov > 0) & (ov / span[idx] >= min_frac)
             best_c[idx[ok]] = ib_c[b1[ok]]
-        for i in np.nonzero(~single)[0]:
+        multi_i = np.nonzero(~single)[0]
+        rc = _region_core() if multi_i.size else None
+        if rc is not None:                 # 11-21 C4: 複数の区間に掛かるノードを numba で（以前と同じ比べ方・同点の扱い）
+            rc.best_multi(multi_i.astype(np.int64), lo.astype(np.int64), hi.astype(np.int64), span.astype(np.int64),
+                          il.astype(np.int64), ih.astype(np.int64), ib_s, ib_e, ib_c, float(min_frac), best_c)
+            multi_i = multi_i[:0]
+        for i in multi_i:
             lo_i, hi_i, sp_i = int(lo[i]), int(hi[i]), int(span[i])
             bestf, bestc = min_frac, -1
             for t in range(int(il[i]), int(ih[i]) + 1):
@@ -1149,10 +1567,19 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
                     bestf, bestc = ov / sp_i, int(ib_c[t])
             if bestc >= 0:
                 best_c[i] = bestc
-        for i in np.nonzero(best_c >= 0)[0]:
-            marks[chunk[i]] = int(best_c[i])
-    n_marks = len(marks)
+        if cov_codes is None:
+            for i in np.nonzero(best_c >= 0)[0]:
+                marks[chunk[i]] = int(best_c[i])
+        else:
+            nz = np.nonzero(best_c >= 0)[0]; mk_i.append(nz + i0); mk_c.append(best_c[nz])
+    if cov_codes is None:
+        n_marks = len(marks)
+    else:
+        mk_i = np.concatenate(mk_i) if mk_i else np.zeros(0, np.int64)
+        mcode = names_cov[mk_i]; mcls = np.concatenate(mk_c) if mk_c else np.zeros(0, np.int64)   # mcode は昇順
+        n_marks = int(mcode.size)
 
+    _lap("region.3 重なり")
     # --- marks(node_name) を rowid に解決して node_annot へ + goto 集計(1 順次スキャン, in-memory) ---
     cur.execute("DROP TABLE IF EXISTS region_dict")
     cur.execute("CREATE TABLE region_dict("
@@ -1175,8 +1602,42 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
                     g[3] = lay
                 yield (rid, cls)
 
-    n_rows = acc.feed_region(region_annot_rows())   # DB へは書かず配列へ
+    if cov_codes is None:
+        n_rows = acc.feed_region(region_annot_rows())   # DB へは書かず配列へ
+    else:   # 11-20: 1 回の順読みで持った列から。goto の和は以前と同じく rowid の順に 1 つずつ足す（cumsum は逐次の和）
+        nm = cols.node_name
+        if slots is not None:              # 11-21 C4: 名前 → クラスを直接の番地で（147M 行の searchsorted をしない）
+            lb, L0, nb, S = slots
+            cls_slot = np.full(S, -1, np.int16)
+            cls_slot[np.where((mcode >> 40) == 0, mcode - lb, L0 + (mcode & (_SH - 1)) - nb)] = mcls
+            cls_row = np.empty(nm.size, np.int16)
+            _region_core().classes_of_rows(np.ascontiguousarray(nm, np.int64), lb, L0, nb, cls_slot, cls_row)
+            del cls_slot
+            hi_ = np.flatnonzero(cls_row >= 0)
+            cls_h = cls_row[hi_].astype(np.int64)
+            del cls_row
+        else:
+            k = np.searchsorted(mcode, nm)
+            hit = np.zeros(nm.size, bool)
+            if mcode.size:
+                hit = (k < mcode.size) & (mcode[np.minimum(k, mcode.size - 1)] == nm) & (nm != -1)
+            hi_ = np.flatnonzero(hit)
+            cls_h = mcls[k[hi_]]
+        xh = cols.xCoord[hi_]; yh = cols.yCoord[hi_]; lh = cols.layer_index[hi_]
+        xh = np.where(np.isnan(xh) | (xh == 0), 0.0, xh); yh = np.where(np.isnan(yh) | (yh == 0), 0.0, yh)   # (x or 0.0)
+        for ci_ in range(len(classes)):
+            sel = cls_h == ci_
+            cnt = int(sel.sum())
+            if not cnt:
+                continue
+            g = goto[ci_]
+            g[0] = float(np.cumsum(xh[sel])[-1]); g[1] = float(np.cumsum(yh[sel])[-1]); g[2] = cnt
+            lm = lh[sel]; lm = lm[lm != -1]
+            if lm.size and int(lm.min()) < g[3]:
+                g[3] = int(lm.min())
+        n_rows = acc.feed_region_arrays(cols.rid[hi_], cls_h)
 
+    _lap("region.4 rowid へ")
     rdrows = []
     for c in classes:
         i = class_id[c]; g = goto[i]
@@ -1191,8 +1652,8 @@ def annotate_region(con, bed_path, ref_key, distill_dir, source, acc,
     cur.execute("INSERT INTO annot_track VALUES (?,?,?,?,?)",
                 ("region", "region", ref_key, source,
                  f"{n_rows} rows (climb frac>={min_frac}) / {len(classes)} classes"))
-    con.commit()
-    print(f"  in-mem climb: covered node_name={len(rng)} -> marked {n_marks} "
+    dcon.commit()
+    print(f"  in-mem climb: covered node_name={len(rng) if cov_codes is None else len(cov_codes)} -> marked {n_marks} "
           f"-> node_annot rows(region)={n_rows} (overlap frac >= {min_frac})")
 
 
@@ -1222,18 +1683,24 @@ def main():
     ap.add_argument("--region-source", default="T2T-CHM13 cytoBand/CenSat")
     ap.add_argument("--region-min-frac", type=float, default=0.5)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--ncol", default=None, metavar="PATH",
+                    help="ノードの列ファイル（既定は <db>.ncol があればそれ）。本体と合わなければ使わずに本体を順読みする")
+    ap.add_argument("--no-ncol", action="store_true", help="列ファイルを使わない（本体を順読みする）")
+    ap.add_argument("--sql-scan", action="store_true",
+                    help="nodes を以前どおり SQLite でトラックごとに走査する（比較用。既定は 1 回の順読み）")
     ap.add_argument("--annot-out", default=None,
                     help="サイドカーの出力先を明示する（既定 <db>.annot）。別ファイルへ書けば"
                          "既存のアノテを壊さずに作り直せ、複数バージョンを並べて置ける。"
                          "viewer に見せるものは <db>.annot に rename/symlink で切り替える")
     ap.add_argument("--into-db", action="store_true",
-                    help="旧挙動: 主 DB 内に node_annot を作る。既定は <db>.annot サイドカーへ直接書く"
-                         "（主 DB の freelist で物理配置が散るのを避ける。annotate.py の"
-                         "読み戻し段が不要になる）")
+                    help="廃止（11-20）。主 DB は読み取り専用で開く。node_annot と辞書は <db>.annot サイドカーにだけ書く")
     args = ap.parse_args()
+    _lap()
 
     if not (args.band or args.gene or args.region):
         ap.error("--band / --gene / --region のいずれかが必要")
+    if args.into_db:
+        ap.error("--into-db は廃止した（11-20）。主 DB は読み取り専用で開き、<db>.annot サイドカーにだけ書く")
     if args.region and not args.distill:
         ap.error("--region には --distill が必要")
     gene_types = [s.strip() for s in args.gene_type.split(",")] if args.gene_type else None
@@ -1246,17 +1713,15 @@ def main():
                  "distill を渡すか、旧・範囲射影(近似)を使うなら --gene-range-fallback を明示せよ")
 
     need_db = bool(args.band or args.gene or (args.region and not args.dry_run))
-    con = sqlite3.connect(args.db) if need_db else None
+    # 11-20: 主 DB は読み取り専用で開く（以前は辞書の表をここに書いていた。今は dcon に作ってサイドカーへ）
+    con = sqlite3.connect(f"file:{os.path.abspath(args.db)}?mode=ro", uri=True) if need_db else None
     # アノテの置き場: 既定は `<db>.annot` サイドカー（新規ファイル＝追記＝物理連続）。
-    # 主 DB は freelist が巨大で、そこに書くと rowid 昇順でも物理配置が散る（--into-db で旧挙動）。
     sc_path = args.annot_out or (args.db + ".annot")
     if con is not None:
-        con.execute("PRAGMA synchronous=NORMAL")
         con.execute("PRAGMA cache_size=-2000000")
-        con.execute("PRAGMA temp_store=FILE")
     acc = None
+    dcon = dcon_path = None
     if con is not None:
-        acc = AnnotAccum(con, con_path=args.db)
         # 今回書き換える列は既存値を読む必要が無い。特に gene_blob は WG で 10GB 級なので、
         # --gene を走らせる時にそれを読まないだけで大きく違う。
         skip = set()
@@ -1266,31 +1731,47 @@ def main():
             skip |= {"gene_cnt", "gene_blob"}
         if args.region and not args.dry_run:
             skip |= {"region_class"}
-        nprev = acc.load_existing(skip=skip, sidecar_path=sc_path)
+        src = inherit_source(con, args.db, sc_path, skip)
+        print(f"[annotate] 前回の結果の引き継ぎ元: {src or '無し（サイドカーが無く、本体にも引き継ぐ列が無い）'}", flush=True)
+        dcon, dcon_path = open_dict_db(args.db, sc_path, src)
+        acc = AnnotAccum(con, con_path=args.db, dcon=dcon, dcon_path=dcon_path)
+        nprev = acc.load_existing(skip=skip, sidecar_path=sc_path, src_path=src)
         if nprev:
             print(f"[annotate] 既存 node_annot から {nprev:,} 行を引き継ぎ"
                   f"（今回書く列 {sorted(skip)} は読み飛ばし）")
+    _lap("init")
+    cols = None
+    if acc is not None and not args.sql_scan:
+        need = set()
+        if args.band: need |= set(_COLS_BAND)
+        if args.gene: need |= set(_COLS_GENE)
+        if args.region and not args.dry_run: need |= set(_COLS_REGION)
+        if need:
+            cols = NodeCols(os.path.abspath(args.db), con, need,
+                            ncol_path=False if args.no_ncol else args.ncol)
+            _lap("nodes")
     if args.band:
-        annotate_band(con, args.band, args.band_ref, args.source, acc)
+        annotate_band(con, dcon, args.band, args.band_ref, args.source, acc, cols=cols)
+        _lap("band")
     if args.gene:
-        annotate_gene(con, args.gene, args.gene_ref, args.gene_source, acc, gene_types,
-                      distill_dir=gene_distill, ref_path_key=args.gene_ref_path)
+        annotate_gene(con, dcon, args.gene, args.gene_ref, args.gene_source, acc, gene_types,
+                      distill_dir=gene_distill, ref_path_key=args.gene_ref_path, cols=cols)
     if args.region:
-        annotate_region(con, args.region, args.region_ref, args.distill,
+        annotate_region(con, dcon, args.region, args.region_ref, args.distill,
                         args.region_source, acc, dry_run=args.dry_run,
-                        min_frac=args.region_min_frac)
+                        min_frac=args.region_min_frac, cols=cols)
+        _lap("region.5 辞書")
     if acc is not None:
         import time
         t0 = time.time()
-        if args.into_db:
-            n = acc.write()      # 旧挙動: 主 DB 内に node_annot を作り直す
-            where = f"主 DB 内 node_annot（★freelist で物理配置が散る）"
-        else:
-            n = acc.write(sidecar_path=sc_path)   # 既定: <db>.annot へ直接（物理連続）
-            where = f"{sc_path}（新規ファイル＝追記＝物理連続, 索引 idx_na_cov 込み）"
+        n = acc.write(sidecar_path=sc_path)   # <db>.annot へ直接（物理連続）
+        where = f"{sc_path}（新規ファイル＝追記＝物理連続, 索引 idx_na_cov 込み）"
         print(f"[annotate] node_annot を書き出し: {n:,} 行 / {time.time() - t0:.1f}s → {where}")
     if con is not None:
         con.close()
+    if dcon is not None:
+        dcon.close()
+        os.unlink(dcon_path)
 
 
 if __name__ == "__main__":

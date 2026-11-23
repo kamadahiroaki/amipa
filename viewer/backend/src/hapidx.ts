@@ -13,6 +13,7 @@
 
 import type { Database } from 'better-sqlite3'
 import { covFmt, hitsRangeFn } from './covBlob'
+import { covKind, hapcovFilterNodes, hapcovFilterEdges } from './covStore'
 
 export interface HapIdxInfo {
   words: number
@@ -205,9 +206,14 @@ export function blobHitsSelection(
 export function exactFilterRowids(
   d: Database, table: 'node_contig_cov' | 'edge_contig_cov', key: string,
   rowids: number[], sel: Selection,
+  ends?: Map<number, [number, number]>,
 ): Set<number> {
   const keep = new Set<number>()
   if (rowids.length === 0) return keep
+  // 11-22 hapcov1: サイドカーの hap 集合（＋部分選択の hap だけ区間表）で。辺は ecov か両端の積（ends は tiled の src_id/tgt_id）
+  if (covKind(d) === 'hapcov1') {
+    return table === 'node_contig_cov' ? hapcovFilterNodes(d, rowids, sel.ranges) : hapcovFilterEdges(d, rowids, sel.ranges, ends)
+  }
   const hits = hitsRangeFn(covFmt(d))       // 形式判定はループの外で 1 回
   const CH = 900
   for (let i = 0; i < rowids.length; i += CH) {

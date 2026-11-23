@@ -39,7 +39,7 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   cols: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => { const o: any = travCols(t, r[0], r[1], Number(q.ncol) || 1000, minanch(q)); if (o.nleaf == null) o.nleaf = travNLeaf(t, r[0], r[1]); return o }) },
   nleaf: q => withT(q, t => ({ nleaf: travNLeaf(t, Number(q.x0), Number(q.x1)) })),
   reads: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travReads(t, Math.floor(r[0]), Math.floor(r[1]), Number(q.ncol) || 600, Number(q.max) || 4000, q.samples ? String(q.samples).split(',').filter(Boolean) : null)) },
-  genes: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travGenes(t, r[0], r[1], minanch(q), q.nodes === '1')) },
+  genes: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travGenes(t, r[0], r[1], minanch(q), q.nodes === '1', q.gset || 'annot')) },
   nodeset: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travNodeSet(t, r[0], r[1], minanch(q), Math.max(100, Math.min(120000, Number(q.max) || 20000)))) },
   locate: q => withT(q, t => travLocate(t, Array.isArray(q.names) ? (q.names as unknown[]).filter(x => typeof x === 'string') as string[] : String(q.names || '').split(',').filter(x => x))),
   findgene: q => withT(q, t => travFindGene(t, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60)))),

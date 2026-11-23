@@ -1,11 +1,12 @@
 import { Router } from 'express'
-import { getDb, getWritableDb, dbBytes, HUGE_DB_BYTES, hasTiledXInv } from '../db'
+import { getDb, getWritableDb, dbBytes, HUGE_DB_BYTES, hasTiledXInv, tiledXInvWords } from '../db'
 import { edgeXYSelect, EDGE_NODE_JOIN } from '../edgeGeom'
 // contig_id→hap_id の採番は hap 絞り込みと同一定義を使う（重複実装で採番がズレるのを防ぐ）
 import { contigToHap, buildSelection, maskWhere, type Selection } from '../hapidx'
 import { spatialSource } from '../spatial'
 import { tiledInfo, tiledProblem, morton, zranges, rangesParams, buildTiledEdgesSql } from '../tiled'
 import { covFmt, rangeMaxFn, rangeSumFn, listAll } from '../covBlob'
+import { covKind, hasEdgeCov, covNHap, decodeHs, hapcovRibbonBest, hapcovFilterEdges, nodeContigs } from '../covStore'
 
 import { sendBg } from '../bgClient'
 import { openAnc, ancOf, ancCode, ancSlice } from '../anc'
@@ -103,6 +104,7 @@ function hasContigcovSchema(d: ReturnType<typeof getDb>): boolean {
   catch { return false }
 }
 function hasEdgeContigCov(d: ReturnType<typeof getDb>): boolean {
+  if (covKind(d) !== 'f0') return false            // 11-22 hapcov1 は下の hapcov の分岐で
   try { d.prepare('SELECT edge_rowid FROM edge_contig_cov LIMIT 1').get(); return true }
   catch { return false }
 }
@@ -127,6 +129,31 @@ function hasNodeHapMult(d: ReturnType<typeof getDb>): boolean {
 function hasLeafSeq(d: ReturnType<typeof getDb>): boolean {
   try { d.prepare('SELECT leaf_id FROM leaf_seq LIMIT 1').get(); return true }
   catch { return false }
+}
+// 11-21 seqio x9: node_hap_mult に格納した cn の下限（db_meta.hap_mult_min_cn）。2 = cn>1 の hap だけ格納し、
+// cn 1 の hap は node_contig_cov に載る contig の hap から導く（葉と flubble＝kind 0/2 のノードだけ）。db_meta に無ければ 1（以前の形＝通る全 hap）。
+const multMinCnCache = new WeakMap<object, number>()
+export function multMinCn(d: ReturnType<typeof getDb>): number {
+  let v = multMinCnCache.get(d)
+  if (v != null) return v
+  v = 1
+  try {
+    const r = d.prepare("SELECT value FROM db_meta WHERE key = 'hap_mult_min_cn'").get() as { value: string } | undefined
+    if (r) v = Number(r.value) || 1
+  } catch { /* db_meta 無し */ }
+  multMinCnCache.set(d, v)
+  return v
+}
+// 疎な形から、ノードを通る hap（昇順）とその cn を作る。ncc = node_contig_cov の blob、nhm = node_hap_mult の blob（無ければ null）
+function hapCnOf(fmt: ReturnType<typeof covFmt>, ncc: Buffer, nhm: Buffer | null, c2h: Int32Array): { haps: number[]; cns: number[] } {
+  const { ids } = listAll(fmt, ncc, true)
+  const haps: number[] = []
+  for (const c of ids) { const h = c < c2h.length ? c2h[c] : -1; if (h >= 0 && (haps.length === 0 || haps[haps.length - 1] !== h)) haps.push(h) }
+  haps.sort((a, b) => a - b)
+  const st = nhm ? listAll(fmt, nhm, true) : null
+  const m = new Map<number, number>()
+  if (st) st.ids.forEach((h, i) => m.set(h, st.vals[i]))
+  return { haps, cns: haps.map(h => m.get(h) ?? 1) }
 }
 // node_hap_mult blob の hap レンジ [hlo,hhi] の cn 合計(=そのユニット=サンプル/ハプロタイプ のコピー数)。
 // 該当 hap 無し=0(=非通過)。復号は covBlob.ts の rangeSumFn（形式 f0/f1/f2 を吸収）。
@@ -324,6 +351,8 @@ export function ribbonHandler(req: { query: any }, res: any): void {
         const fast = ribbonByContigs(d, db, L, rect, lo, hi); if (fast) { res.json(fast); return }
       }
       let covered: { id: number; name: string; x: number; y: number; a: number; r: number; frac: number }[] = []
+      const hsOfId = new Map<number, number[]>()   // 11-22 hapcov1: 読んだノードの hap 集合（辺を両端から作るとき再び引かない）
+      const xOfId = new Map<number, Buffer | null>() // 同じく 2 本目以降の contig（ncov.x）
       let invByMask = false; const invMask = new Set<number>()   // 11-12: tiledx の逆位マスクで決めた逆位のノード
       if (useMask && rsel) {
         // bbox 無し（層全体）はマスク付きの nodes_t / nodes_big を層だけで走査する
@@ -331,8 +360,10 @@ export function ribbonHandler(req: { query: any }, res: any): void {
           ? (() => { const sp = spOf(rsel)
             // 11-12: 部分問い合わせは中心・半径・角度・名前を持つ。本体の nodes を行ごとに引かない（WG cold で 3,838 ノード 6 秒の主因）
             // 逆位: tiledx の hap 単位の逆位マスク（im0, im1）があれば、選んだ hap のビットで判定（64 bit なので SQL の中で）
-            if (hasTiledXInv(d)) { invByMask = true; const mk = rsel.mask; return d.prepare(`SELECT rt.rowid AS id, rt.nm AS name, rt.cx AS x, rt.cy AS y, rt.ang AS a, rt.rad AS r,
-              CASE WHEN rt.im0 IS NULL THEN 0 WHEN (rt.im0 & ?) != 0 OR (rt.im1 & ?) != 0 THEN 1 ELSE 0 END AS iv FROM ${sp.from}`).all(mk[0] ?? 0n, mk[1] ?? 0n, ...sp.params) }
+            if (hasTiledXInv(d)) { invByMask = true; const mk = rsel.mask; const IW = tiledXInvWords(d)   // 11-20: 語数は DB による（464 hap なら 8 語）
+              const terms = Array.from({ length: IW }, (_, i) => `(rt.im${i} & ?) != 0`).join(' OR ')
+              return d.prepare(`SELECT rt.rowid AS id, rt.nm AS name, rt.cx AS x, rt.cy AS y, rt.ang AS a, rt.rad AS r,
+              CASE WHEN rt.im0 IS NULL THEN 0 WHEN ${terms} THEN 1 ELSE 0 END AS iv FROM ${sp.from}`).all(...Array.from({ length: IW }, (_, i) => mk[i] ?? 0n), ...sp.params) }
             return d.prepare(`SELECT rt.rowid AS id, rt.nm AS name, rt.cx AS x, rt.cy AS y, rt.ang AS a, rt.rad AS r FROM ${sp.from}`).all(...sp.params) })()
           : (() => {
             const mw = maskWhere('rt', rsel)
@@ -347,6 +378,29 @@ export function ribbonHandler(req: { query: any }, res: any): void {
         covered = rows.map(r => ({ id: r.id, name: r.name, x: r.x, y: r.y, a: r.a, r: r.r, frac: 1 }))
         if (invByMask) for (const r of rows as any[]) if (r.iv) invMask.add(r.id)
         lap('nodes')
+      } else if (covKind(d) === 'hapcov1') {
+        // 11-22 hapcov1: hap 集合＋hap ごとの q（最頻値＋例外）。選択の contig レンジを hap のレンジに直して最大の q を見る
+        //   （hap の一部の contig だけを選んだ θ>0 は hap の q で近似。以前は contig の q）
+        const H = covNHap(d)
+        type HRow = { id: number; name: string; x: number; y: number; a: number; r: number; hs: Buffer; q: Buffer | null; xb: Buffer | null }
+        const hrows = (hasBbox
+          ? (() => { const sp = spOf(); return d.prepare(
+            `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y,
+                    n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q, ncc.x AS xb
+             FROM ${sp.from}
+             CROSS JOIN nodes n ON n.rowid = rt.rowid
+             JOIN nc.ncov ncc ON ncc.node_rowid = rt.rowid`).all(...sp.params) })()
+          : d.prepare(
+            `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y,
+                    n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q, ncc.x AS xb
+             FROM nodes n JOIN nc.ncov ncc ON ncc.node_rowid = n.rowid
+             WHERE n.layer_index = ?`).all(L)) as HRow[]
+        const dec = hrows.map(row => ({ id: row.id, haps: decodeHs(row.hs, H), q: row.q, x: row.xb }))
+        const bestOf = hapcovRibbonBest(d, dec, lo, hi)
+        hrows.forEach((row, i) => {
+          const best = bestOf.get(row.id) ?? -1
+          if (best >= t) { covered.push({ id: row.id, name: row.name, x: row.x, y: row.y, a: row.a, r: row.r, frac: best / 255 }); hsOfId.set(row.id, dec[i].haps); xOfId.set(row.id, row.xb) }
+        })
       } else {
       const allRows = (hasBbox
         ? (() => { const sp = spOf(); return d.prepare(
@@ -404,6 +458,25 @@ export function ribbonHandler(req: { query: any }, res: any): void {
           if (seen.has(e.id)) continue; seen.add(e.id); const A = byId.get(e.src_id), B = byId.get(e.tgt_id); if (!A || !B) continue
           const [sx, sy] = end(A, e.src_sign, B), [ex, ey] = end(B, e.tgt_sign, A); edges.push({ su: A.id, tv: B.id, sx, sy, ex, ey })
         }
+      } else if (covKind(d) === 'hapcov1' && hasEdgeCov(d)) {
+        // 11-22 hapcov1: 被覆ノードの名前を種に辺を引き、辺の hap 集合（ecov にあればそれ、無ければ両端の積）が選択の hap レンジに掛かるもの
+        const covNames = [...idByName.keys()]
+        const CH = 800
+        const erows: any[] = []
+        for (let i = 0; i < covNames.length; i += CH) {
+          const chunk = covNames.slice(i, i + CH)
+          erows.push(...d.prepare(
+            `SELECT e.rowid AS eid, e.source, e.target, ${edgeXYSelect(false)}
+             FROM edges e ${EDGE_NODE_JOIN}
+             WHERE e.layer_index = ? AND e.source IN (${chunk.map(() => '?').join(',')})`).all(L, ...chunk) as any[])
+        }
+        const keepRows = erows.filter((e: any) => idByName.has(e.source) && idByName.has(e.target))
+        const ends = new Map<number, [number, number]>(keepRows.map((e: any) => [e.eid as number, [idByName.get(e.source)!, idByName.get(e.target)!] as [number, number]]))
+        const pass = hapcovFilterEdges(d, keepRows.map((e: any) => e.eid as number), [[lo, hi]], ends, hsOfId, xOfId)
+        edges = keepRows
+          .filter((e: any) => pass.has(e.eid))
+          .map((e: any) => ({ su: idByName.get(e.source)!, tv: idByName.get(e.target)!,
+                       sx: e.start_x, sy: e.start_y, ex: e.end_x, ey: e.end_y }))
       } else if (hasEdgeContigCov(d)) {
         const covNames = [...idByName.keys()]
         // 被覆ノード名を種に source 枝 probe→nodes JOIN で端点復元。
@@ -555,6 +628,57 @@ export function cnvHandler(req: { query: any }, res: any): void {
       const clamp = (c: number) => (c >= 0 && c < hapOf.length ? hapOf[c] : (c < 0 ? 0 : maxHapId))
       return [clamp(Math.min(lo, hi)), clamp(Math.max(lo, hi))] as [number, number]
     })
+    const nodes: { id: number; name: string; x: number; y: number; cns: number[] }[] = []
+    if (multMinCn(d) > 1 && covKind(d) === 'hapcov1') {
+      // 11-22 hapcov1: 通る hap は nc.ncov の hap 集合から（contig を経ない）、cn は node_hap_mult に無ければ 1
+      const rows = (sp
+        ? d.prepare(
+          `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, ncc.hs AS hs, nhm.blob AS mb
+           FROM ${sp.from} CROSS JOIN nodes n ON n.rowid = rt.rowid
+           JOIN nc.ncov ncc ON ncc.node_rowid = rt.rowid
+           LEFT JOIN node_hap_mult nhm ON nhm.node_rowid = rt.rowid
+           WHERE n.kind IN (0, 2)`).all(...sp.params)
+        : d.prepare(
+          `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, ncc.hs AS hs, nhm.blob AS mb
+           FROM nodes n JOIN nc.ncov ncc ON ncc.node_rowid = n.rowid
+           LEFT JOIN node_hap_mult nhm ON nhm.node_rowid = n.rowid
+           WHERE n.layer_index = ? AND n.kind IN (0, 2)`).all(L)) as any[]
+      const fmt = covFmt(d); const H = covNHap(d)
+      for (const r of rows) {
+        const haps = decodeHs(r.hs, H)
+        const st = r.mb == null ? null : listAll(fmt, Buffer.isBuffer(r.mb) ? r.mb : Buffer.from(r.mb), true)
+        const m = new Map<number, number>(); if (st) st.ids.forEach((h, i) => m.set(h, st.vals[i]))
+        const cns = uHap.map(([hlo, hhi]) => { let s = 0; for (const h of haps) if (h >= hlo && h <= hhi) s += m.get(h) ?? 1; return s })
+        if (cns.some(c => c > 0)) nodes.push({ id: r.id, name: r.name, x: r.x, y: r.y, cns })
+      }
+      res.json({ nodes, available: true })
+      return
+    }
+    if (multMinCn(d) > 1) {
+      // 疎な形（11-21 x9）: 通る hap は node_contig_cov から、cn は node_hap_mult に無ければ 1。葉と flubble（kind 0/2）だけ
+      const rows = (sp
+        ? d.prepare(
+          `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, ncc.blob AS cb, nhm.blob AS mb
+           FROM ${sp.from} CROSS JOIN nodes n ON n.rowid = rt.rowid
+           JOIN node_contig_cov ncc ON ncc.node_rowid = rt.rowid
+           LEFT JOIN node_hap_mult nhm ON nhm.node_rowid = rt.rowid
+           WHERE n.kind IN (0, 2)`).all(...sp.params)
+        : d.prepare(
+          `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, ncc.blob AS cb, nhm.blob AS mb
+           FROM nodes n JOIN node_contig_cov ncc ON ncc.node_rowid = n.rowid
+           LEFT JOIN node_hap_mult nhm ON nhm.node_rowid = n.rowid
+           WHERE n.layer_index = ? AND n.kind IN (0, 2)`).all(L)) as any[]
+      const fmt = covFmt(d)
+      for (const r of rows) {
+        const cb = Buffer.isBuffer(r.cb) ? r.cb : Buffer.from(r.cb)
+        const mb = r.mb == null ? null : (Buffer.isBuffer(r.mb) ? r.mb : Buffer.from(r.mb))
+        const { haps, cns: hc } = hapCnOf(fmt, cb, mb, hapOf)
+        const cns = uHap.map(([hlo, hhi]) => { let s = 0; for (let i = 0; i < haps.length; i++) if (haps[i] >= hlo && haps[i] <= hhi) s += hc[i]; return s })
+        if (cns.some(c => c > 0)) nodes.push({ id: r.id, name: r.name, x: r.x, y: r.y, cns })
+      }
+      res.json({ nodes, available: true })
+      return
+    }
     const rows = (sp
       ? d.prepare(
         `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, nhm.blob
@@ -564,7 +688,6 @@ export function cnvHandler(req: { query: any }, res: any): void {
         `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y, nhm.blob
          FROM node_hap_mult nhm JOIN nodes n ON n.rowid = nhm.node_rowid
          WHERE n.layer_index = ?`).all(L)) as any[]
-    const nodes: { id: number; name: string; x: number; y: number; cns: number[] }[] = []
     const rangeSumCn = rangeSumFn(covFmt(d))    // blob 形式の判定はループの外で 1 回
     for (const r of rows) {
       const b = Buffer.isBuffer(r.blob) ? r.blob : Buffer.from(r.blob)
@@ -890,10 +1013,18 @@ pathsRouter.get('/node_paths', (req, res) => {
   if (!db || !Number.isFinite(rid)) { res.status(400).json({ error: 'Missing db/id' }); return }
   try {
     const d = getDb(db)
-    if (!hasContigcovSchema(d)) { res.json({ haps: [], total: 0, available: false }); return }
-    const row = d.prepare('SELECT blob FROM node_contig_cov WHERE node_rowid = ?').get(rid) as { blob: Buffer } | undefined
-    if (!row) { res.json({ haps: [], total: 0, available: true }); return }
-    const fmt = covFmt(d); const { ids } = listAll(fmt, Buffer.isBuffer(row.blob) ? row.blob : Buffer.from(row.blob), true)
+    if (!hasContigcovSchema(d) || !covKind(d)) { res.json({ haps: [], total: 0, available: false }); return }
+    const fmt = covFmt(d)
+    let ids: number[]
+    if (covKind(d) === 'hapcov1') {
+      // 11-22 hapcov1: hap 集合と、通る hap ごとの区間表（主 contig）＋2 本目以降の contig
+      ids = nodeContigs(d, rid)
+      if (!ids.length && !d.prepare('SELECT 1 FROM nc.ncov WHERE node_rowid = ?').get(rid)) { res.json({ haps: [], total: 0, available: true }); return }
+    } else {
+      const row = d.prepare('SELECT blob FROM node_contig_cov WHERE node_rowid = ?').get(rid) as { blob: Buffer } | undefined
+      if (!row) { res.json({ haps: [], total: 0, available: true }); return }
+      ids = listAll(fmt, Buffer.isBuffer(row.blob) ? row.blob : Buffer.from(row.blob), true).ids
+    }
     const dict = new Map<number, { sample: string; haplotype: string; contig: string }>()
     if (ids.length) {
       const st = d.prepare('SELECT contig_id AS id, sample, haplotype, contig FROM contig_dict WHERE contig_id = ?')
@@ -905,12 +1036,19 @@ pathsRouter.get('/node_paths', (req, res) => {
       if (m) { const L = listAll(fmt, Buffer.isBuffer(m.blob) ? m.blob : Buffer.from(m.blob), true); mult = new Map(L.ids.map((h, i) => [h, L.vals[i]])) }
     } catch { /* node_hap_mult 無し */ }
     const c2h = contigToHap(d)
+    // 疎な形（11-21 x9）: 葉と flubble のノードでは、格納の無い通る hap の cn は 1
+    let multDefault = 0
+    if (multMinCn(d) > 1) {
+      const k = d.prepare('SELECT kind FROM nodes WHERE rowid = ?').get(rid) as { kind: number } | undefined
+      if (k && (k.kind === 0 || k.kind === 2)) { multDefault = 1; if (!mult) mult = new Map() }
+    }
     const by = new Map<string, { hap: string; sample: string; contigs: string[]; copies?: number }>()
     for (const cid of ids) {
       const r = dict.get(cid); if (!r) continue
       const key = r.haplotype || r.sample
       let e = by.get(key); if (!e) { e = { hap: key, sample: r.sample, contigs: [] }; by.set(key, e)
-        const h = cid < c2h.length ? c2h[cid] : -1; if (mult && h >= 0 && mult.has(h)) e.copies = mult.get(h) }
+        const h = cid < c2h.length ? c2h[cid] : -1; if (mult && h >= 0 && mult.has(h)) e.copies = mult.get(h)
+        else if (mult && h >= 0 && multDefault) e.copies = multDefault }
       e.contigs.push(r.contig)
     }
     const haps = [...by.values()].sort((a, b) => a.hap.localeCompare(b.hap))

@@ -5,6 +5,7 @@
 // これらは全て (Database, パラメータ) の純粋関数なのでそのまま共有できる。
 // 中身は graph.ts から**無改変で移動**しただけ（コメントも含む）。
 import type { SpatialSource } from './spatial'
+import { covKind } from './covStore'
 
 // テーブルの列名集合を接続単位でメモ化（mapq別 coverage_qN 列の有無判定に使う）。
 const colCache = new WeakMap<any, Map<string, Set<string>>>()
@@ -111,6 +112,7 @@ export function hbCoveringIdx(d: any, table: 'node_contig_cov' | 'edge_contig_co
 }
 
 export function nodeExtraSel(d: any, want: boolean): { sel: string; join: string } {
+  if (want && covKind(d) === 'hapcov1') return { sel: ', ncc.hb AS hb', join: ' LEFT JOIN nc.ncov ncc ON ncc.node_rowid = n.rowid' }   // 11-22: 行が細いので被覆索引は要らない
   if (!want || !tableCols(d, 'node_contig_cov').has('hb')) return { sel: '', join: '' }
   return { sel: ', ncc.hb AS hb',
            join: ` LEFT JOIN node_contig_cov ncc${hbCoveringIdx(d, 'node_contig_cov')}` +

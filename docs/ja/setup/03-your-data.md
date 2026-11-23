@@ -68,7 +68,7 @@ minigraph の rGFA が持つ `SN`/`SO` タグ（参照の座標）は今は使�
 
 | 選択肢 | 入れるもの | 画面での出方 |
 |---|---|---|
-| `--gff-dir <ディレクトリ>` | 株ごとの GFF3・GTF | Linear の各株の行の下に、その株の遺伝子。注釈の無い株には、注釈のある株から写したもの |
+| `--gff-dir <ディレクトリ>` | 株ごと、またはハプロタイプごとの GFF3・GTF | Linear の各ハプロタイプの行の下に、そのハプロタイプの遺伝子。注釈の無いハプロタイプには、参照から写したもの |
 | `--gene <ファイル>` | 参照 1 本の GTF・GFF3 | グラフの上の遺伝子の塗りと名前、遺伝子名での移動 |
 
 両方渡してよい。
@@ -86,19 +86,57 @@ amipa prep run --gfa graph.gfa --out graph.amipa --threads 16 --gff-dir gff/
 | `GRCh38#chr20` | `GRCh38.gff3.gz`、`GRCh38.gtf` など |
 | `GCF_000148365.1#1#NC_017631.1` | `GCF_000148365.1.gff` など |
 | `CASBIT01`（`#` 無し） | `CASBIT01.gff` など |
+| `HG00438#1#JAHBCB010000023.1` | `HG00438.1.gff3.gz`（このハプロタイプだけ）か `HG00438.gff3.gz`（このサンプルの全ハプロタイプ） |
+
+ファイルはハプロタイプごとでもよい。サンプルの後にハプロタイプの番号を付けて `<サンプル>.<hap>.gff3.gz` とする。拡張子の前に `.` 区切りの語がさらに付いていてもよいので、HPRC の `HG00438.1.hg38.gff3.gz`・`CHM13.hg38.gff3.gz` は名前を変えずに使える。ハプロタイプのファイルはそのハプロタイプだけに使い、サンプルのファイル（`<サンプル>.gff3.gz` か `<サンプル>.<語>.gff3.gz`）は、そのサンプルのうち自分のファイルが無いハプロタイプに使う。遺伝子はサンプル・ハプロタイプ・seqid の組で照合するので、両方のハプロタイプが同じコンティグ名（`HG002#1#chr1` と `HG002#2#chr1`）でもよい。
+
+同じハプロタイプに当てはまるファイルが 2 つ以上ある（例えば `HG00438.1.hg38.gff3.gz` と `HG00438.1.chm13.gff3.gz`）と、それらを並べて止まる。`--gff-index-ref hg38`（ファイル名に `hg38` の語を含むものを使う）か、索引ファイル（下）で選ぶ。
 
 GFF の seqid（第 1 列）は、パス名のコンティグと一致している必要がある（`GRCh38#chr20` なら `chr20`、`HG00438#2#MT#0` なら `MT`）。
 
 | 状況 | 何が起きるか |
 |---|---|
 | どのサンプルのファイルも見つからない | 期待したファイル名を表示して止まる。表示された名前に合わせる |
-| 一部のサンプルだけファイルが無い | ログに名前を出して続ける。その株には、注釈のある株の遺伝子をノードの共有を手掛かりに写す |
+| 一部のサンプル・ハプロタイプだけファイルが無い | ログに名前を出して続ける。そのハプロタイプには、参照の遺伝子をノードの共有を手掛かりに写す（参照に注釈が無ければ、注釈のある全パスから） |
 | seqid がパス名のコンティグと違う（例: GFF は `NC_001133.9`、パスは `S288C#0#chrI`） | その株の遺伝子が 0 件になる。ログに「グラフの seqid の行が 1 行も無い」と出る。seqid を書き換えるか、パス名に合わせた GFF を用意する |
 | GFF にグラフに無い seqid の行がある | 読まずに飛ばす。全ゲノムの注釈を染色体 1 本のグラフにそのまま渡してよい（メモリもグラフにある行の分だけで済む） |
 | GTF に gene 行が無い（UCSC の `ncbiRefSeq.gtf`・`refGene.gtf` など。transcript・exon・CDS だけ） | 同じ gene_id の転写産物の範囲から gene を補う |
 | パスの無いグラフ、または `--no-trav` | 遺伝子の段を飛ばす（ログに理由が出る） |
 
 入力の GFF は、グラフにある seqid の行と `#` の行を 1 行も落とさずに DB に残る（[DB の形式](../reference/db-format.md#遺伝子)）。
+
+### 索引ファイル（`--gff-index`）
+
+Human Pangenome Reference Consortium（HPRC）の遺伝子注釈のように、ハプロタイプごとのファイルの一覧（索引）が付いて配られるものは、その索引をそのまま渡せる。
+
+```bash
+amipa prep run --gfa graph.gfa --out graph.amipa --threads 16 \
+    --gff-dir gff/ --gff-index gff/Year1_assemblies_v2_genbank_CAT_genes.index --gff-index-ref hg38
+```
+
+索引はタブ区切りでもカンマ区切りでもよい。列は見出しの名前で探す。
+
+| 列 | 見出しの名前 | 値 |
+|---|---|---|
+| サンプル | `sample`、`sample_id` | パス名のサンプル |
+| ハプロタイプ | `haplotype`、`hap` | `1`・`2`・`paternal`・`maternal`・`pat`・`mat`。`-` か空はそのサンプルの全ハプロタイプ |
+| 参照（任意） | `reference`、`ref` | `--gff-index-ref` で 1 組のファイルに絞るのに使う |
+| ファイル | `file_location`、`location`、`path`、`file` | URL（`s3://…`、`https://…`）かパス |
+
+ファイルはファイル名で `--gff-dir` の中から探し、無ければ索引ファイルと同じディレクトリから探す。先にダウンロードし、名前は変えずに置く。見つからない行はログに並べ、そのハプロタイプには参照から写す。グラフに無いサンプルの行は使わない。索引に参照が 2 種類以上あって `--gff-index-ref` が無いと、それらを並べて止まる。索引の行は `--gff-dir` の中で名前から見つけたファイルより優先する。参照の注釈（例えば `GRCh38.gff3.gz`）は `--gff-dir` に置き、ハプロタイプのファイルは索引から読む、という使い方ができる。
+
+### すべてのハプロタイプに注釈があるとき
+
+ハプロタイプに自分の注釈があれば、Linear にはその注釈を出し、写したものは作らない。gene 行に `source_gene` 属性（HPRC の CAT 注釈が書く、移した元の GENCODE の遺伝子）があり、その遺伝子が参照の注釈にあれば、両者を結び付ける。版番号は無視する（`ENSG00000181404.17` は `ENSG00000181404.14` に当たる）。結び付いた遺伝子は、写した遺伝子と同じく Linear で参照の遺伝子とまとめて扱い、有無・コピー数・機能喪失の目安を参照の遺伝子と比べる。遺伝子の説明（マウスを重ねて出る表示）では、写したものには写したと書き、ハプロタイプ自身の注釈には何も付けない。
+
+写しを作るのは注釈ファイルの無いハプロタイプだけで、写す元は参照（参照に注釈ファイルが無ければ、注釈のある全パス）。
+
+多くのハプロタイプに移された注釈は、転写産物の属性をエキソン・CDS の行ごとに繰り返している。DB を小さく保つ選択肢が 2 つある。
+
+| 選択肢 | 効果 |
+|---|---|
+| `--gff-attrs compact` | 親のある行から、親と同じ属性を落とす（転写産物の選択に使う `tag`・`transcript_type` などは残す）。HPRC の CAT 注釈、chr20–22 で 1 ハプロタイプの属性が 190 MB から 45 MB になる。DB から書き出した GFF は、その行が入力と違う |
+| `--gff-skip-types intron,start_codon,stop_codon` | これらの型の行を読まない |
 
 ### 参照の遺伝子（`--gene`）
 
@@ -193,6 +231,7 @@ amipa prep add-annot --out graph.amipa --gene gencode.gtf.gz        # --band / -
 amipa prep add-reads --out graph.amipa --reads HG002=HG002.gaf.gz
 amipa prep add-read-labels --out graph.amipa --read-labels HG002=HG002.labels.tsv
 amipa prep run --out graph.amipa --only genes --gff-dir gff/        # 株ごとの遺伝子
+amipa prep run --out graph.amipa --only genes --gff-dir gff/ --gff-index gff/index.tsv --gff-index-ref hg38   # 索引からハプロタイプごとの遺伝子
 amipa prep run --out graph.amipa --only ann --ann-rmsk rmsk.txt.gz  # 参照の注釈
 amipa prep run --out graph.amipa --only trav                        # Linear の索引
 amipa prep run --out graph.amipa --only xdepth                      # リードの深さ

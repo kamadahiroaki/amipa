@@ -60,6 +60,141 @@ def log(*a):
     print(f"[{time.strftime('%H:%M:%S')}]", *a, file=sys.stderr, flush=True)
 
 
+_LAP = [None]
+# disk 経路の spill の 1 回の量（行数）。帯・辺・多重度（node・edge）・逆位の 5 つの溜めが同時に育つので、これがメモリの山を決める
+# （以前は 4 億・2 億行で、v2 chr20 の最大 RSS 45 GB の大半）。run の数が増えても k-way マージ（cascade）は流すだけなので 1 億行に。
+# AMIPA_EMIT_SPILL_ROWS で変えられる（試験では 5 万行で run を多数に割って確かめた）
+_SPILL_ROWS = int(os.environ.get("AMIPA_EMIT_SPILL_ROWS", "0") or 0) or 100_000_000
+
+
+def _write_run(p, cols, nk):
+    """disk 経路の run を書く。cascade を使うときは詰めた形（emit_core.write_run: 差分＋可変長。16〜24 → 2〜4 バイト/行）、
+    以前の関数（生の i64 しか読めない）を使うときは生の i64 の並び。cols は鍵の昇順に並んだ列（先頭 nk 本が鍵）"""
+    import emit_core as _ec
+    if _cascade_ok(_ec, "write_run"):
+        _ec.write_run(p, [np.ascontiguousarray(c, dtype=np.int64) for c in cols], int(nk))
+    else:
+        np.stack(cols, axis=1).astype(np.int64, copy=False).tofile(p)
+
+
+_BUILD_CACHE_KIB = 1 << 20       # 1 GiB
+
+
+def _build_pragmas(con):
+    """emit の Python 側の接続の設定（作るだけの DB なので耐障害性は要らない）。
+    11-21 seqio x9: cache_size を 1 GiB に。CREATE INDEX の整列（vdbesort）は 1 回に並べる量を cache_size から決めるので、
+    既定の 2 MB では全ゲノムの索引で数千の小さな run を一時ファイルに書いてマージし直していた。threads は整列の補助スレッド"""
+    con.execute("PRAGMA synchronous=OFF")
+    con.execute("PRAGMA journal_mode=OFF")
+    con.execute(f"PRAGMA cache_size=-{_BUILD_CACHE_KIB}")
+    con.execute(f"PRAGMA threads={max(1, min(4, int(os.environ.get('NSLOTS', '1') or 1)))}")
+
+
+def _malloc_keep():
+    """glibc に、大きな塊を mmap せずヒープから取り、解放したものも OS に返さず使い回させる（11-21 seqio x9）。
+    パスごとの numpy の一時配列（1 パスあたり数十個・数 MB）と spill の溜めが毎回新しい mmap になり、そのページフォールトが
+    sys 時間の大半だった（全ゲノムの帯の段で minflt 4.7 億・sys 790 s）。M_MMAP_THRESHOLD は glibc の上限 32 MiB、
+    M_TRIM_THRESHOLD は int の上限。AMIPA_EMIT_NO_MALLOPT=1 で無効"""
+    if os.environ.get("AMIPA_EMIT_NO_MALLOPT"):
+        return
+    try:
+        import ctypes
+        libc = ctypes.CDLL("libc.so.6")
+        M_TRIM_THRESHOLD, M_MMAP_THRESHOLD = -1, -3
+        ok1 = libc.mallopt(M_MMAP_THRESHOLD, 32 << 20)
+        ok2 = libc.mallopt(M_TRIM_THRESHOLD, (1 << 31) - 1)
+        log(f"mallopt: mmap_threshold 32 MiB ({ok1}), trim_threshold 2 GiB ({ok2})")
+    except Exception as e:
+        log(f"mallopt: 使えない（{type(e).__name__}: {e}）")
+
+
+# 既定は off（11-22 x9 §10: 本体を Lustre に直接作るときの遅さは消えず、仮想メモリが本体の大きさだけ増える＝全ゲノムで 193 GiB）。AMIPA_EMIT_INDEX_MMAP=1 で on
+_INDEX_MMAP = [os.environ.get("AMIPA_EMIT_INDEX_MMAP", "0") == "1"]
+
+
+def _create_indexes(con, db_path, sqls, what=""):
+    """CREATE INDEX を並べて実行する（11-21 seqio x9）。emit_core.build_indexes があれば、Rust の同梱の SQLite
+    （mmap の上限 1 TiB）で PRAGMA mmap_size を本体の大きさにして張る: 表の読み直しが 4 KB の pread でなく
+    カーネルの先読みになる。写すのは張る間だけで、仮想メモリ（s_vmem）がその間だけ本体の大きさ増える。
+    既定は off（AMIPA_EMIT_INDEX_MMAP=1 で on）。直書きの遅さは OST からの読み直しが原因で、mmap では消えなかった（§10）"""
+    if not sqls:
+        return
+    try:
+        import emit_core as _ec
+    except ImportError:
+        _ec = None
+    con.commit()
+    if _INDEX_MMAP[0] and _ec is not None and hasattr(_ec, "build_indexes"):
+        mm = os.path.getsize(db_path) + (1 << 30)
+        th = max(1, min(4, int(os.environ.get("NSLOTS", "1") or 1)))
+        secs_v, got = _ec.build_indexes(db_path, list(sqls), int(mm), _BUILD_CACHE_KIB, th)
+        _nm = lambda q: (re.search(r"INDEX (?:IF NOT EXISTS )?(\w+)", q) or [None, q[:20]])[1]
+        log(f"索引 {what}: mmap {got / 1e9:.0f} GB で " + "、".join(f"{_nm(q)} {t:.1f}s" for q, t in zip(sqls, secs_v)))
+        return
+    for q in sqls:
+        con.execute(q)
+    con.commit()
+
+
+# 被覆の表の形（11-22 seqio next、amipa-lab plans/sequential-io.md §11）。"hapcov1" = サイドカー <db>.ncov・<db>.ecov
+# （hap 集合＋q の最頻値と例外＋contig の区間表、辺は両端の積と違うものだけ）。"f0" = 本体の node_contig_cov・edge_contig_cov（以前の形）。
+# hapcov1 は disk の cascade 経路でだけ書ける（main が決めて、ここに入れる）
+_COV_FORMAT = ["f0"]
+_COV_MAX_HB = [None]       # hapcov1 のノードの hb の最大（cascade_nodes が返す。db_meta.max_hb）
+
+
+def _cov_side(out_db, which):
+    """hapcov1 のサイドカーの書き先（作業中の DB の隣）。f0 なら None"""
+    return (out_db + "." + which) if _COV_FORMAT[0] == "hapcov1" else None
+
+
+def _cascade_ok(ec, name):
+    """disk 経路の層の集約を 1 回の流しでやる emit_core.cascade_*（11-21 seqio x9）を使えるか。
+    空間順の採番（既定 off）と、古い emit_core では以前の関数（層ごとに merged を読み直す）を使う。
+    AMIPA_EMIT_NO_CASCADE=1 で以前の関数（比較用）"""
+    return (hasattr(ec, name) and _SPATIAL_ORDER is None and not os.environ.get("AMIPA_EMIT_NO_CASCADE"))
+
+
+def _io_now():
+    """/proc/self/io の rchar・wchar・syscr・syscw・read_bytes・write_bytes（無ければ空）"""
+    d = {}
+    try:
+        for ln in open("/proc/self/io"):
+            k, v = ln.split(":")
+            d[k] = int(v)
+    except OSError:
+        pass
+    return d
+
+
+def _lap(name=None):
+    """前の _lap からの壁時間・user・sys・最大 RSS・今の RSS・仮想（と最大）・I/O の量と回数を stderr に 1 行。
+    annotate の `[annotate 時間]` と同じ形（11-21 seqio x9）。name=None は起点を置くだけ"""
+    import resource
+    r = resource.getrusage(resource.RUSAGE_SELF)
+    now = (time.perf_counter(), r.ru_utime, r.ru_stime, _io_now(), r.ru_minflt, r.ru_majflt)
+    if name is not None and _LAP[0] is not None:
+        a = _LAP[0]
+        vm = {}
+        try:
+            for ln in open("/proc/self/status"):
+                if ln.startswith(("VmSize:", "VmPeak:", "VmRSS:")):
+                    vm[ln.split(":")[0]] = int(ln.split()[1]) / 1048576
+        except OSError:
+            pass
+        io0, io1 = a[3], now[3]
+        dio = {k: io1.get(k, 0) - io0.get(k, 0) for k in ("rchar", "wchar", "syscr", "syscw", "read_bytes", "write_bytes")}
+        G = 1 << 30
+        print(f"[emit 時間] {name:<18} 壁 {now[0] - a[0]:8.1f} s  user {now[1] - a[1]:8.1f}  sys {now[2] - a[2]:7.1f}  "
+              f"最大 RSS {r.ru_maxrss / 1048576:5.1f} GB"
+              + (f"  RSS {vm.get('VmRSS', 0):5.1f}・仮想 {vm.get('VmSize', 0):5.1f}（最大 {vm.get('VmPeak', 0):5.1f}）GB" if vm else "")
+              + (f"  読 {dio['rchar'] / G:7.2f} GB/{dio['syscr']:,} 回（disk {dio['read_bytes'] / G:.2f}）"
+                 f"  書 {dio['wchar'] / G:7.2f} GB/{dio['syscw']:,} 回（disk {dio['write_bytes'] / G:.2f}）" if io1 else "")
+              + f"  minflt {now[4] - a[4]:,} majflt {now[5] - a[5]:,}",
+              file=sys.stderr, flush=True)
+    _LAP[0] = now
+
+
 def leaf_angles(n, xy, ei, ej, esu, esv):
     """各 npz ノードの GFA 向き由来 angle(layout_emit_db_unified.py と同一規約)。"""
     cx = xy[:, 0]; cy = xy[:, 1]
@@ -701,6 +836,11 @@ DISTILL_MSA_FILES = ("p_tok.npy", "p_ori.npy", "p_off.npy", "p_names.txt", "id_m
 # ★全部の関数署名に足すより大域 1 個の方が安全: rowid 規約は 7 経路が共有していて、
 #   1 つでも渡し忘れると **ブロブが別のノードに付く**（静かな破壊）。大域なら渡し忘れが起きない。
 _SPATIAL_ORDER = None
+# node_hap_mult に格納した hap の cn の下限（11-21 seqio x9）。2 = cn>1 だけ格納（cn 1 は node_contig_cov に載る hap から導く）。
+# 疎に書ける経路（emit_core の cascade_nodes / emit_hap_mult_node_layers の min_cn）を通ったときだけ 2 になり、db_meta.hap_mult_min_cn に書く。
+# 読む側は db_meta に無ければ以前の形（通る全 hap の cn≧1）とみなす
+_MULT_MIN_CN = [1]
+_MULT_SPARSE_WANT = 2
 
 
 def hilbert_rank(x, y, order=16):
@@ -811,7 +951,7 @@ def spatial_order_of(cx, cy, parent, log_fn=None):
     return _np.ascontiguousarray(out)
 
 
-def _build_hb_covering_idx(cur, con, t0):
+def _build_hb_covering_idx(cur, con, t0, db_path=None):
     """hb（hap-breadth）用の被覆索引。
 
     エッジ太さ/breadth 表示は `node_contig_cov.hb` / `edge_contig_cov.hb` を rowid 点引きするが、
@@ -840,8 +980,13 @@ def _build_hb_covering_idx(cur, con, t0):
                 log(f"{_ix} skip: {_t} に hb 列が無い")
                 continue
             _t0 = time.time()
-            cur.execute(f"CREATE INDEX IF NOT EXISTS {_ix} ON {_t}({_k}, hb)")
-            con.commit()
+            if cur.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (_ix,)).fetchone():
+                continue                                       # 張り済み（表を書いた直後に張った）
+            if db_path:
+                _create_indexes(con, db_path, [f"CREATE INDEX IF NOT EXISTS {_ix} ON {_t}({_k}, hb)"], _ix)
+            else:
+                cur.execute(f"CREATE INDEX IF NOT EXISTS {_ix} ON {_t}({_k}, hb)")
+                con.commit()
             log(f"{_ix} built ({time.time()-_t0:.1f}s; hb を太い blob 行を読まずに取るための被覆索引)")
         except Exception as _e:
             log(f"{_ix} skipped: {type(_e).__name__}: {_e}")
@@ -878,6 +1023,71 @@ def _distill_matches_db(distill, cur, maxlayer, sample=512):
         return True, "照合不能(%s: %s)" % (type(e).__name__, e)
 
 
+def write_ncol(path, start, maxlayer, born_ord, b_ord, d_ord, atom_np, kind_np, id_map, CX, CY, ref_cols, rep_at, log):
+    """ノードの列ファイル <db>.ncol を書く（11-21 seqio x8 B。形式は ncol.py）。nodes に書いたのと同じ値を、同じ行の順で、メモリ上の配列から。
+    行の順は ref_strand・kind の UPDATE と同じ規約（層ごとに born_ord を在圏で絞った順＝emit_core.emit_nodes の挿入順）。
+    名前が n/G/S＋整数の形にならないノード（root・X）があれば書かない（False を返す）"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ncol
+    t0 = time.time(); SH = ncol.SH
+    Ps = []; layers = []; r = 0
+    for L in range(start, maxlayer + 1):
+        P = born_ord[(b_ord <= L) & (L < d_ord)]
+        if P.size:
+            Ps.append((L, P)); layers.append((L - start, r + 1, int(P.size))); r += int(P.size)
+    n = r
+
+    def code(v):
+        a = atom_np[v]; leaf = a >= 0; out = np.empty(v.size, np.int64)
+        la = a[leaf].astype(np.int64)
+        out[leaf] = id_map[la - 1] if id_map is not None else la
+        k = kind_np[v[~leaf]].astype(np.int64)
+        out[~leaf] = np.where(k == 1, SH, 2 * SH) + v[~leaf]
+        bad = bool((v == 0).any()) or bool(((k != 1) & (k != 2)).any())
+        return out, bad
+
+    def cat(f, dtype):
+        out = np.empty(n, dtype); o = 0
+        for L, P in Ps:
+            out[o:o + P.size] = f(L, P); o += P.size
+        return out
+    bad = []
+    def name_of(L, P):
+        c, b = code(P)
+        if b: bad.append(L)
+        return c
+    def parent_of(L, P):
+        if L == start: return -1
+        c, b = code(rep_at(P, L - 1))
+        if b: bad.append(L)
+        return c
+    names = cat(name_of, np.int64)
+    if bad:
+        log(f"ncol: 名前が n/G/S＋整数でないノードがある（層 {sorted(set(bad))[:5]}）→ 書かない"); return False
+    w = ncol.Writer(path, n, layers, {"by": "emit", "nodes_rows": int(n)}, log=log)
+    w.put("node_name", names); del names
+    pn = cat(parent_of, np.int64)
+    if bad:
+        w.f.close(); os.unlink(w.tmp)
+        log(f"ncol: 親の名前が n/G/S＋整数でないノードがある → 書かない"); return False
+    w.put("parent_name", pn); del pn
+    w.put("layer_index", cat(lambda L, P: L - start, np.int16))
+    w.put("xCoord", cat(lambda L, P: CX[P] + 0.0, np.float64))   # + 0.0: -0.0 を 0.0 に（SQLite は整数の値の REAL を整数で持つので -0.0 は 0.0 で読める）
+    w.put("yCoord", cat(lambda L, P: CY[P] + 0.0, np.float64))
+    if ref_cols is not None:
+        _rcid, _rbp, _rbpe, _ranc, _rmul = ref_cols
+        w.put("ref_contig_id", cat(lambda L, P: np.where(_rcid[P] < 0, -1, _rcid[P]), np.int32))   # 負は NULL（emit_core と同じ）
+        w.put("ref_bp", cat(lambda L, P: np.where(_rbp[P] < 0, -1, _rbp[P]), np.int64))
+        w.put("ref_bp_end", cat(lambda L, P: np.where(_rbpe[P] < 0, -1, _rbpe[P]), np.int64))
+        w.put("ref_multi", cat(lambda L, P: _rmul[P], np.int8))                               # そのまま書いている
+    else:
+        for c, dt in (("ref_contig_id", np.int32), ("ref_bp", np.int64), ("ref_bp_end", np.int64), ("ref_multi", np.int8)):
+            w.put(c, np.full(n, -1, dt))
+    w.close()
+    log(f"ncol: {path}（{n:,} 行・{len(ncol.COLS)} 列、{os.path.getsize(path) / 1e9:.2f} GB、{time.time() - t0:.1f}s）")
+    return True
+
+
 def _write_distill_sidecar(db_path, distill, log):
     """`<db_path>.distill` → distill(realpath)の symlink を張る。再ビルドで冪等に張り替える。
     ⚠ 実体(dir/file)が既にある場合は絶対に壊さない。data/db/ の DB が e2e/db への symlink 運用でも
@@ -902,6 +1112,71 @@ def _write_distill_sidecar(db_path, distill, log):
 # WG(~12.7B token)では ~1.6TB になり収まらない。全 T を常駐させず、バッチで流しながら
 # incidence を逐次マージ集約し、ピークを O(T) → O(I incidence + バッファ) に落とす。
 
+class _NpyRows:
+    """.npy の 1 次元配列から区間を読む（mmap しない）。11-21 seqio x9: np.load(mmap_mode="r") は
+    p_tok（全ゲノム 17.6 GB）・p_ori（4.4 GB）を丸ごと仮想メモリに写し、読んだページは RSS にも数えられる。
+    パスはファイルの順に流すので、1 つの開いたファイルから大きな塊（既定 64 MiB）で順に読み、区間はその塊から切り出す。
+    ★区間ごとに開き直す読み方（np.fromfile）は Lustre の先読みが毎回やり直しになり、冷えた全ゲノムの p_tok で 76〜246 MB/s だった
+    （同じファイルを開いたまま読むと 224〜1,206 MB/s、mmap は 861〜1,564 MB/s。x9 t/rabench.py）"""
+
+    BLOCK = 64 << 20
+
+    def __init__(self, path):
+        self.path = path
+        with open(path, "rb") as f:
+            ver = np.lib.format.read_magic(f)
+            shape, _fortran, dtype = (np.lib.format.read_array_header_1_0(f) if ver == (1, 0)
+                                      else np.lib.format.read_array_header_2_0(f))
+            self.off = f.tell()
+        if len(shape) != 1:
+            raise ValueError(f"{path} は 1 次元でない")
+        self.n = shape[0]; self.dtype = dtype; self.shape = shape
+        self._f = None
+        self._ba = 0; self._buf = np.empty(0, dtype)      # 今の塊の先頭（要素）と中身
+
+    def __len__(self):
+        return self.n
+
+    def _read(self, a, cnt):
+        if self._f is None:
+            self._f = open(self.path, "rb", buffering=0)
+        out = np.empty(cnt, self.dtype)
+        mv = memoryview(out).cast("B")
+        self._f.seek(self.off + a * self.dtype.itemsize)
+        got = 0
+        while got < mv.nbytes:
+            r = self._f.readinto(mv[got:])
+            if not r:
+                raise IOError(f"{self.path}: 途中で切れている")
+            got += r
+        # 次の塊を先に頼んでおく（計算の間にカーネルが読む。前へ流す前提）
+        try:
+            os.posix_fadvise(self._f.fileno(), self.off + (a + cnt) * self.dtype.itemsize, self.BLOCK, os.POSIX_FADV_WILLNEED)
+        except (AttributeError, OSError):
+            pass
+        return out
+
+    def __getitem__(self, sl):
+        if not isinstance(sl, slice):
+            raise TypeError("_NpyRows は区間（a:b）でだけ引く")
+        a, b, _ = sl.indices(self.n)
+        if b <= a:
+            return np.empty(0, self.dtype)
+        ba = self._ba; bb = ba + self._buf.size
+        if not (ba <= a and b <= bb):
+            per = max(1, self.BLOCK // self.dtype.itemsize)
+            cnt = min(max(b - a, per), self.n - a)        # 前へ流す読み方を前提に、a から大きな塊を読む
+            self._buf = self._read(a, cnt); self._ba = ba = a
+        return self._buf[a - ba:b - ba].copy()
+
+    def __del__(self):
+        try:
+            if self._f is not None:
+                self._f.close()
+        except Exception:
+            pass
+
+
 def _load_distill_paths(distill):
     """distill 中間(distill_gfa.py)の path 配列を返す(p_tok は memmap=全 token 常駐しない)。
     p_names/p_off/p_tok/p_iswalk はいずれも GFA file order。token は dense id(=③ npz ids と同一空間)。"""
@@ -909,7 +1184,7 @@ def _load_distill_paths(distill):
     if names and names[-1] == "":
         names = names[:-1]
     p_off = np.load(os.path.join(distill, "p_off.npy"))
-    p_tok = np.load(os.path.join(distill, "p_tok.npy"), mmap_mode="r")
+    p_tok = _NpyRows(os.path.join(distill, "p_tok.npy"))       # 区間を順に読む（mmap しない。11-21 seqio x9）
     p_iswalk = np.load(os.path.join(distill, "p_iswalk.npy"))
     return names, p_off, p_tok, p_iswalk
 
@@ -920,7 +1195,7 @@ def _load_distill_ori(distill):
     path = os.path.join(distill, "p_ori.npy")
     if not os.path.exists(path):
         return None
-    return np.load(path, mmap_mode="r")
+    return _NpyRows(path)
 
 
 def _iter_pw_names(gfa, distill=None):
@@ -970,7 +1245,7 @@ def _iter_pw_tokens(gfa, distill=None):
                        True)
 
 
-def _iter_pw_tokens_oriented(gfa, distill=None):
+def _iter_pw_tokens_oriented(gfa, distill=None, want=None):
     """inversion/ref_strand 用: P/W 行から (name, ids:int64, orient:uint8(1=+/>,0=-/<), is_walk) を列挙。
     通常の _iter_pw_tokens は向きを除去するが、これは各ステップの向き(GFA の ±/<>)も返す。
     distill 経路: distill_gfa が出力する p_ori.npy(p_tok と 1:1)があればそれを memmap 消費し、
@@ -982,6 +1257,8 @@ def _iter_pw_tokens_oriented(gfa, distill=None):
             raise NotImplementedError("distill に p_ori.npy が無い(旧 distill) — oriented 走査は --gfa が必要")
         names, p_off, p_tok, p_iw = _load_distill_paths(distill)
         for k in range(len(names)):
+            if want is not None and not want(names[k]):
+                continue                     # 11-21 seqio x9: 要らないパスはトークンを読まない（参照のパスだけ使う段など）
             a = int(p_off[k]); b = int(p_off[k + 1])
             yield (names[k], np.asarray(p_tok[a:b], dtype=np.int64),
                    np.asarray(p_ori[a:b], dtype=np.uint8), bool(p_iw[k]))
@@ -1161,6 +1438,7 @@ class _SumSpill:
        RAM=O(budget)=**パス本数/incidence 非依存**(WG の要)。finalize_runs() が run ファイル列を返し、
        Rust の merge_runs(k-way マージ, w 合算)→per-layer flush が消費する。"""
     def __init__(self, spill_dir, prefix, budget=400_000_000):
+        budget = _SPILL_ROWS or budget
         import emit_core
         self._ec = emit_core
         self.dir = spill_dir; self.prefix = prefix; self.budget = budget
@@ -1176,7 +1454,7 @@ class _SumSpill:
                                           np.concatenate(self._bk), np.concatenate(self._bw))
         self._bk = []; self._bw = []; self._bn = 0
         p = os.path.join(self.dir, f"{self.prefix}{len(self.runs):04d}.bin")
-        np.stack([uk, uw], axis=1).astype(np.int64, copy=False).tofile(p)  # 交互 (key,w) i64
+        _write_run(p, [uk, uw], 1)  # (key,w)
         self.runs.append(p)
 
     def add(self, k, w):
@@ -1196,6 +1474,7 @@ class _TripleSpill:
        RAM=O(budget)=**パス本数/incidence 非依存**。edge mult disk 用: c1=lo, c2=hi*H+hap。
        run は (c1,c2) 昇順(内 unique)。Rust merge_runs3_sum(k-way, count 合算)→emit_hap_mult_edge_disk が消費。"""
     def __init__(self, spill_dir, prefix, budget=200_000_000):
+        budget = _SPILL_ROWS or budget
         self.dir = spill_dir; self.prefix = prefix; self.budget = budget
         self._b1 = []; self._b2 = []; self._bn = 0
         self.runs = []
@@ -1214,7 +1493,7 @@ class _TripleSpill:
         uc1 = c1[first]; uc2 = c2[first]
         counts = np.diff(np.append(first, c1.size)).astype(np.int64)   # w=1 → 重複数=count
         p = os.path.join(self.dir, f"{self.prefix}{len(self.runs):04d}.bin")
-        np.stack([uc1, uc2, counts], axis=1).astype(np.int64, copy=False).tofile(p)  # (c1,c2,count) i64×3
+        _write_run(p, [uc1, uc2, counts], 2)  # (c1,c2,count)
         self.runs.append(p)
 
     def add(self, c1, c2):
@@ -1234,6 +1513,7 @@ class _Sum2wSpill:
        RAM=O(budget)=**パス本数/incidence 非依存**。逆位 disk 用: key=leaf*C+gid, w1=totbp, w2=sum(rel*bp)。
        run は key 昇順(内 unique)。Rust merge_runs_2w(k-way, w1,w2 合算)→emit_contig_inv_disk が消費。"""
     def __init__(self, spill_dir, prefix, budget=200_000_000):
+        budget = _SPILL_ROWS or budget
         self.dir = spill_dir; self.prefix = prefix; self.budget = budget
         self._bk = []; self._bw1 = []; self._bw2 = []; self._bn = 0
         self.runs = []
@@ -1250,7 +1530,7 @@ class _Sum2wSpill:
         sw1 = np.add.reduceat(w1, first).astype(np.int64)
         sw2 = np.add.reduceat(w2, first).astype(np.int64)
         p = os.path.join(self.dir, f"{self.prefix}{len(self.runs):04d}.bin")
-        np.stack([uk.astype(np.int64), sw1, sw2], axis=1).tofile(p)   # (key,w1,w2) i64×3
+        _write_run(p, [uk, sw1, sw2], 1)   # (key,w1,w2)
         self.runs.append(p)
 
     def add(self, k, w1, w2):
@@ -1293,6 +1573,30 @@ class _MultFeeder:
             else:
                 eid = lo * self.ntree + hi
                 self.edge_acc.add(eid, np.full(eid.size, hap, np.int64), np.ones(eid.size, np.int64))
+
+
+class _InvFeeder:
+    """逆位の disk 経路の材料（on-ref の (leaf*C+gid, bp, rel·bp) の run と contig ごとの baseline の和）を ribbon の全トークン走査に
+    相乗りして集める（11-21 seqio x9。以前は emit_contig_inv が p_tok・p_ori をもう 1 回全部読み、パスごとに同じ照合をやり直していた）。
+    ribbon が計算済みの葉（ok・leaf>=0 で残したもの、パスの順）と bp をそのまま使う → emit_contig_inv の単独走査と同じ値・同じ足し算の順"""
+    def __init__(self, spill_dir, C, ref_orient):
+        self.spill_dir = spill_dir; self.C = int(C)
+        self.ref_orient = np.ascontiguousarray(ref_orient, dtype=np.int64)
+        self.base_c = np.zeros(self.C, np.float64); self.base_s = np.zeros(self.C, np.float64)
+        self.spill = _Sum2wSpill(spill_dir, "irun")
+
+    def feed(self, gid, lf, bpf, ori_kept):
+        ro = self.ref_orient[lf]
+        on = ro >= 0
+        if not np.any(on):
+            return
+        lfo = lf[on]
+        orf = ori_kept[on].astype(np.int64)
+        b = bpf[on]
+        rel = (orf ^ ro[on]).astype(np.int64)
+        relbp = rel * b
+        self.base_c[gid] += float(b.sum()); self.base_s[gid] += float(relbp.sum())
+        self.spill.add(lfo * self.C + gid, b, relbp)
 
 
 def _triple_modes(base, H):
@@ -1492,6 +1796,7 @@ class _EdgeSpill:
        a<b と rep_at の leaf 昇順単調性から Rust emit_edge_contig_cov_disk が Sa-flush で O(node+edge) 集約できる。
        .add(a,b,gid) の呼び出しは _node_chunks の副作用(edge_acc.add)から。API は _TripleAccum.add と互換。"""
     def __init__(self, C, spill_dir, budget=400_000_000):
+        budget = _SPILL_ROWS or budget
         self.C = C; self.spill = spill_dir; self.budget = budget
         self.runs = []; self.ba = []; self.bl = []; self.bn = 0
         self._EMP = np.empty(0, np.int64)
@@ -1505,7 +1810,7 @@ class _EdgeSpill:
         self.ba = []; self.bl = []; self.bn = 0
         ua, ul = self.ec.dedup_merge_set2(self._EMP, self._EMP, a, l)   # (a, b*C+contig) 昇順 unique
         p = os.path.join(self.spill, f"erun{len(self.runs):04d}.bin")
-        np.stack([ua, ul], axis=1).astype(np.int64, copy=False).tofile(p)  # 交互 (a, b*C+contig) i64
+        _write_run(p, [ua, ul], 2)  # (a, b*C+contig)
         self.runs.append(p)
 
     def add(self, a, b, gid):
@@ -1933,7 +2238,8 @@ def _contigcov_tables(cur, n_contig, levels):
     #   hb(A-2) = このノードを通る distinct haplotype 数(太さ/クラスタ被覆用の事前計算スカラー)。
     #   contig 単位でなく hap 単位なので 1サンプル複数 contig の過剰計上を排除。NULL=未計算(rust 経路は
     #   当面 NULL、後で Rust climb 内に統合)。viewer は rowid で相乗り取得し粗ズームの毎フレーム集計を回避。
-    cur.execute("CREATE TABLE node_contig_cov(node_rowid INTEGER PRIMARY KEY, blob BLOB, hb INTEGER)")
+    if _COV_FORMAT[0] != "hapcov1":                   # hapcov1 はサイドカー <db>.ncov に書く（本体に表を作らない）
+        cur.execute("CREATE TABLE node_contig_cov(node_rowid INTEGER PRIMARY KEY, blob BLOB, hb INTEGER)")
     cur.execute("CREATE TABLE contigcov_meta(n_contig INTEGER, levels INTEGER)")
     cur.execute("INSERT INTO contigcov_meta(n_contig,levels) VALUES(?,?)", (n_contig, levels))
     cur.execute("CREATE INDEX IF NOT EXISTS idx_contig_dict_hap ON contig_dict(haplotype)")
@@ -1945,7 +2251,8 @@ def _edge_contigcov_table(cur):
        edge_contig_cov.edge_rowid は edges.rowid と一致(INTEGER PRIMARY KEY=rowid 別名, 二次索引ゼロ=最小)。
        hb(A-2) = このエッジを通る distinct haplotype 数(flubble flow/エッジ太さ用の事前計算スカラー)。"""
     cur.execute("DROP TABLE IF EXISTS edge_contig_cov")
-    cur.execute("CREATE TABLE edge_contig_cov(edge_rowid INTEGER PRIMARY KEY, blob BLOB, hb INTEGER)")
+    if _COV_FORMAT[0] != "hapcov1":                   # hapcov1 はサイドカー <db>.ecov
+        cur.execute("CREATE TABLE edge_contig_cov(edge_rowid INTEGER PRIMARY KEY, blob BLOB, hb INTEGER)")
 
 
 def _pack_contig_rows(rid_base, node_local, cids, covs, ins_chunk, contig2hap=None):
@@ -2007,7 +2314,7 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                        born, b_born, d_born, start, maxlayer, ntree, sbp, t0, stream=True,
                        distill=None, rust_layers=False, out_db=None,
                        birth=None, death=None, fp=None, ribbon_disk=False, ribbon_spill_dir=None,
-                       emit_mult=False, mult_out=None):
+                       emit_mult=False, mult_out=None, inv_out=None, inv_ref_orient=None):
     """contig 前向き索引を全層で書く(emit_ribbon_hapbytes の group=contig・疎ストレージ版)。
        畳み上げ・incidence 構造は hapbytes と同一(group が hap→contig、dense byte→疎 (id,cov) リスト)。
        返り値 (contig_gid dict, edge_precomp(融合 stream 時), contig_meta, total_cov)。"""
@@ -2045,6 +2352,14 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                        if ribbon_disk else None)
             mult_feeder = _MultFeeder(ribbon_disk, _mspill, _c2h_m, _Hm, ntree, rust_layers)
             mult_out.append(mult_feeder)
+        # 逆位の走査も相乗り（disk・distill に p_ori がある・ref_strand 計算済みのとき。11-21 seqio x9）
+        inv_feeder = None
+        if (ribbon_disk and inv_out is not None and inv_ref_orient is not None and distill is not None
+                and _load_distill_ori(distill) is not None and np.any(np.asarray(inv_ref_orient) >= 0)):
+            inv_feeder = _InvFeeder(os.path.join(ribbon_spill_dir or os.path.dirname(out_db) or ".", "inv_spill"),
+                                    C, inv_ref_orient)
+            inv_out.append(inv_feeder)
+            log("contig-inv: ribbon の走査に相乗り（p_ori も一緒に読む。逆位の単独走査を省く）")
         _EMPTY_I64 = np.empty(0, np.int64)
         if ribbon_disk:
             _spill_dir = os.path.join(ribbon_spill_dir or os.path.dirname(out_db) or ".", "ribbon_spill")
@@ -2053,8 +2368,15 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
         else:
             edge_acc = _TripleAccum(ntree, C, use_rust=rust_layers)
 
+        def _paths():
+            if inv_feeder is not None:
+                yield from _iter_pw_tokens_oriented(gfa, distill)
+            else:
+                for _n, _r, _w in _iter_pw_tokens(gfa, distill):
+                    yield _n, _r, None, _w
+
         def _node_chunks():
-            for name, raw, _iw in _iter_pw_tokens(gfa, distill):
+            for name, raw, ori, _iw in _paths():
                 gid = contig_gid.get(parse_group(name)[2])
                 if gid is None or len(raw) == 0:
                     continue
@@ -2085,6 +2407,8 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                 ntok[0] += int(leaf.size)
                 if mult_feeder is not None:
                     mult_feeder.feed(gid, leaf.astype(np.int64), _mla, _mlb)
+                if inv_feeder is not None:
+                    inv_feeder.feed(gid, leaf.astype(np.int64), bp, ori[ok][keep])
                 yield leaf.astype(np.int64) * C + np.int64(gid), bp
 
         if ribbon_disk:
@@ -2096,7 +2420,7 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
             _EMP = np.empty(0, np.int64)
             runs = []
             _bk, _bw, _bn = [], [], 0
-            _BUDGET = 400_000_000        # ~6.4GB/run(deduped)。RAM 上限の定数(I 非依存)。
+            _BUDGET = _SPILL_ROWS        # 1 run の行数（11-21 x9: 4 億 → 1 億。RAM 上限の定数(I 非依存)）
             def _spill():
                 nonlocal _bk, _bw, _bn
                 if _bn == 0:
@@ -2104,7 +2428,7 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                 uk, uw = emit_core.dedup_merge_sum(_EMP, _EMP, np.concatenate(_bk), np.concatenate(_bw))
                 _bk, _bw, _bn = [], [], 0
                 p = os.path.join(spill, f"run{len(runs):04d}.bin")
-                np.stack([uk, uw], axis=1).astype(np.int64, copy=False).tofile(p)  # 交互 (key,bp) i64
+                _write_run(p, [uk, uw], 1)  # (key,bp)
                 runs.append(p)
             for _k, _w in _node_chunks():                 # 副作用で edge_acc(_EdgeSpill)にも edge 三つ組が spill される
                 if _k.size == 0:
@@ -2122,9 +2446,18 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                 rows_written = 0
             else:
                 _c2h = np.ascontiguousarray(_build_contig2hap(contig_meta)[0], dtype=np.int64)  # A-2 hb
-                rows_written, _pl = emit_core.emit_ribbon_contig_disk(
-                    out_db, runs, merged, birth, death, fp, sbp, _c2h,
-                    int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+                if _cascade_ok(emit_core, "cascade_nodes"):
+                    _side = _cov_side(out_db, "ncov")
+                    rows_written, _mx, _pl = emit_core.cascade_nodes(
+                        out_db, "cov", runs, spill, int(C), birth, death, fp, int(start), int(maxlayer),
+                        sbp=np.ascontiguousarray(sbp, dtype=np.float64), contig2hap=_c2h,
+                        **({"cov_out": _side, "hs_dir": os.path.join(spill, "ncov_hs")} if _side else {}))
+                    if _side:
+                        _COV_MAX_HB[0] = int(_mx)
+                else:
+                    rows_written, _pl = emit_core.emit_ribbon_contig_disk(
+                        out_db, runs, merged, birth, death, fp, sbp, _c2h,
+                        int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             _con = sqlite3.connect(out_db); _cur = _con.cursor()
             _con.execute("PRAGMA synchronous=OFF"); _con.execute("PRAGMA journal_mode=OFF")
             _cur.executemany(
@@ -2290,15 +2623,36 @@ def emit_leaf_seq(cur, con, gfa, distill, ids, id_map, t0):
     if distill and seq_off_p and os.path.exists(seq_off_p) and os.path.exists(seq_bin_p):
         s_id = np.load(os.path.join(distill, "s_id.npy"))     # dense id(file order, s_seq_off と並列)
         off = np.load(seq_off_p)                              # CSR byte offset(file order), N+1
-        buf = np.memmap(seq_bin_p, dtype=np.uint8, mode="r")
+        oids = (id_map[s_id - 1] if id_map is not None else s_id).astype(np.int64)
         batch = []; n_seq = 0; tot = 0
-        for i in range(s_id.size):
-            dsi = int(s_id[i])
-            oid = int(id_map[dsi - 1]) if id_map is not None else dsi
-            a = int(off[i]); b = int(off[i + 1])
-            batch.append((oid, buf[a:b].tobytes().decode("ascii"))); tot += b - a
-            if len(batch) >= 20000:
-                cur.executemany(ins, batch); n_seq += len(batch); batch = []
+        # 11-21 seqio x9: 表は leaf_id（主キー）の昇順に挿入する（S 行のファイル順が id の順でないグラフでも表が物理的に連続するように）。
+        # s_seq.bin は memmap せず順に読む: id の順ならファイルの順に塊で、そうでなければ丸ごと読んでから id の順に引く
+        if oids.size == 0 or bool(np.all(oids[1:] > oids[:-1])):
+            order = None
+        else:
+            order = np.argsort(oids, kind="stable")          # 同じ id はファイルの先のもの（INSERT OR IGNORE と同じ）
+        if order is None:
+            CH = 64 << 20
+            i = 0
+            while i < s_id.size:
+                j = int(np.searchsorted(off, off[i] + CH, "right")) - 1
+                j = min(max(j, i + 1), s_id.size)
+                base = int(off[i])
+                chunk = np.fromfile(seq_bin_p, dtype=np.uint8, count=int(off[j]) - base, offset=base).tobytes()
+                for k in range(i, j):
+                    a = int(off[k]) - base; b = int(off[k + 1]) - base
+                    batch.append((int(oids[k]), chunk[a:b].decode("ascii"))); tot += b - a
+                    if len(batch) >= 20000:
+                        cur.executemany(ins, batch); n_seq += len(batch); batch = []
+                i = j
+        else:
+            whole = np.fromfile(seq_bin_p, dtype=np.uint8).tobytes()
+            for k in order.tolist():
+                a = int(off[k]); b = int(off[k + 1])
+                batch.append((int(oids[k]), whole[a:b].decode("ascii"))); tot += b - a
+                if len(batch) >= 20000:
+                    cur.executemany(ins, batch); n_seq += len(batch); batch = []
+            del whole
         if batch:
             cur.executemany(ins, batch); n_seq += len(batch)
         con.commit()
@@ -2358,7 +2712,7 @@ def _contig_inv_tables(cur):
 def emit_contig_inv(cur, con, gfa, distill, sids, ord_ids, bp_row, row2node, rep_at,
                     born, b_born, d_born, start, maxlayer, ntree, contig_gid, contig_meta,
                     ref_key, t0, rust_layers=False, out_db=None, birth=None, death=None, fp=None,
-                    ribbon_disk=False, ribbon_spill_dir=None, ref_orient_pre=None):
+                    ribbon_disk=False, ribbon_spill_dir=None, ref_orient_pre=None, prefed=None):
     """逆位索引 node_contig_inv を全層で書く。blob=[count][ids][invfrac](invfrac=round(255·逆位bp/被覆bp))。
        各共有(ref被覆)ステップで rel = contig 向き XOR ref 向き、contig ごと bp 多数派を baseline、baseline から
        外れる bp を逆位とする(ref 相対＋多数派補正=storage 逆格納でも偽陽性ゼロ・局所正順も拾う)。スーパーノードは
@@ -2402,7 +2756,8 @@ def emit_contig_inv(cur, con, gfa, distill, sids, ord_ids, bp_row, row2node, rep
             log("contig-inv: ref_strand を再利用(Pass A 省略=統合)")
         else:
             rc = np.zeros(ntree, np.float64); rs = np.zeros(ntree, np.float64)
-            for name, ids, ori, _iw in _iter_pw_tokens_oriented(gfa, _ori_distill):
+            for name, ids, ori, _iw in _iter_pw_tokens_oriented(
+                    gfa, _ori_distill, want=lambda _nm: parse_group(_nm)[0].lower() == ref_key_lc):   # 参照のパスだけ読む
                 sample, _hap, contig = parse_group(name)
                 if sample.lower() != ref_key_lc or contig_gid.get(contig) is None or ids.size == 0:
                     continue
@@ -2420,10 +2775,15 @@ def emit_contig_inv(cur, con, gfa, distill, sids, ord_ids, bp_row, row2node, rep
         if not np.any(ref_orient >= 0):
             log("contig-inv: 参照パス無し/参照共有葉無し → inv 表は空で作成のみ")
             _con.commit(); _con.close()
+            if prefed is not None:
+                shutil.rmtree(prefed.spill_dir, ignore_errors=True)
             return
-        base_c = np.zeros(C, np.float64); base_s = np.zeros(C, np.float64)
-        spill = _Sum2wSpill(_spill_dir, "irun")
-        for name, ids, ori, _iw in _iter_pw_tokens_oriented(gfa, _ori_distill):
+        if prefed is not None:                                     # ribbon の走査で集め済み（11-21 seqio x9）
+            base_c, base_s, spill, _spill_dir = prefed.base_c, prefed.base_s, prefed.spill, prefed.spill_dir
+        else:
+            base_c = np.zeros(C, np.float64); base_s = np.zeros(C, np.float64)
+            spill = _Sum2wSpill(_spill_dir, "irun")
+        for name, ids, ori, _iw in (_iter_pw_tokens_oriented(gfa, _ori_distill) if prefed is None else ()):
             _s, _h, contig = parse_group(name)
             gid = contig_gid.get(contig)
             if gid is None or ids.size == 0:
@@ -2452,10 +2812,15 @@ def emit_contig_inv(cur, con, gfa, distill, sids, ord_ids, bp_row, row2node, rep
         _con.commit(); _con.close()
         if runs:
             _merged = os.path.join(_spill_dir, "imerged.bin")
-            rows_written, _pl = emit_core.emit_contig_inv_disk(
-                out_db, runs, _merged,
-                np.ascontiguousarray(baseline, dtype=np.int64),
-                birth, death, fp, int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+            if _cascade_ok(emit_core, "cascade_nodes"):
+                rows_written, _mx, _pl = emit_core.cascade_nodes(
+                    out_db, "inv", runs, _spill_dir, int(C), birth, death, fp, int(start), int(maxlayer),
+                    baseline=np.ascontiguousarray(baseline, dtype=np.int64))
+            else:
+                rows_written, _pl = emit_core.emit_contig_inv_disk(
+                    out_db, runs, _merged,
+                    np.ascontiguousarray(baseline, dtype=np.int64),
+                    birth, death, fp, int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             log(f"contig-inv[done, disk] node_contig_inv-rows={rows_written:,} ({time.time()-t0:.1f}s)")
         else:
             log("contig-inv: 参照共有ステップ 0 → inv 表は空")
@@ -2694,20 +3059,37 @@ def emit_hap_mult(cur, con, gfa, distill, sids, ord_ids, row2node, rep_at,
         _con.commit(); _con.close()
         if node_runs:
             _nmerged = os.path.join(_mult_spill, "nmerged.bin")
-            rows_n, _max_cn, _pl = emit_core.emit_hap_mult_node_disk(
-                out_db, node_runs, _nmerged,
-                np.ascontiguousarray(kind, dtype=np.uint8),
-                birth, death, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+            if _cascade_ok(emit_core, "cascade_nodes"):
+                try:
+                    rows_n, _max_cn, _pl = emit_core.cascade_nodes(
+                        out_db, "mult", node_runs, _mult_spill, int(H), birth, death, fp, int(start), int(maxlayer),
+                        kind=np.ascontiguousarray(kind, dtype=np.uint8), min_cn=_MULT_SPARSE_WANT)
+                    _MULT_MIN_CN[0] = _MULT_SPARSE_WANT
+                except TypeError:          # min_cn を知らない emit_core（書く前に落ちる）
+                    rows_n, _max_cn, _pl = emit_core.cascade_nodes(
+                        out_db, "mult", node_runs, _mult_spill, int(H), birth, death, fp, int(start), int(maxlayer),
+                        kind=np.ascontiguousarray(kind, dtype=np.uint8))
+            else:
+                rows_n, _max_cn, _pl = emit_core.emit_hap_mult_node_disk(
+                    out_db, node_runs, _nmerged,
+                    np.ascontiguousarray(kind, dtype=np.uint8),
+                    birth, death, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             _mult_max = int(_max_cn)   # Rust が格納 cn の最大を返す(disk 経路は lg_cnt を materialize しない)
             log(f"hap-mult[node done, disk] node_hap_mult-rows={rows_n:,} (leaf+flubble, present全hap) ({time.time()-t0:.1f}s)")
         else:
             log("hap-mult: 通過 token 0 → node_hap_mult は空")
         if edge_runs:
             _emerged = os.path.join(_mult_spill, "emerged.bin")
-            rows_e, _ple = emit_core.emit_hap_mult_edge_disk(
-                out_db,
-                np.ascontiguousarray(en_i, dtype=np.int64), np.ascontiguousarray(en_j, dtype=np.int64),
-                edge_runs, _emerged, birth, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+            if _cascade_ok(emit_core, "cascade_edges"):
+                rows_e, _ple = emit_core.cascade_edges(
+                    out_db, "mult", edge_runs, _mult_spill, int(H),
+                    np.ascontiguousarray(en_i, dtype=np.int64), np.ascontiguousarray(en_j, dtype=np.int64),
+                    birth, fp, int(start), int(maxlayer), int(ntree))
+            else:
+                rows_e, _ple = emit_core.emit_hap_mult_edge_disk(
+                    out_db,
+                    np.ascontiguousarray(en_i, dtype=np.int64), np.ascontiguousarray(en_j, dtype=np.int64),
+                    edge_runs, _emerged, birth, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             log(f"hap-mult[edge done, disk] edge_hap_mult-rows={rows_e:,} ({time.time()-t0:.1f}s)")
         else:
             log("hap-mult: base-edge 通過 0 → edge_hap_mult は空")
@@ -2740,14 +3122,18 @@ def emit_hap_mult(cur, con, gfa, distill, sids, ord_ids, row2node, rep_at,
         # MC の per-layer np.unique OOM を回避)。node/edge とも自前接続、出力は Python 版と bit 一致。
         import emit_core
         _con.commit(); _con.close()
-        rows_n, _pl = emit_core.emit_hap_mult_node_layers(
-            out_db,
-            np.ascontiguousarray(uniq_leaf, dtype=np.int64),
-            np.ascontiguousarray(leaf_idx, dtype=np.int64),
-            np.ascontiguousarray(lg_hap, dtype=np.int64),
-            np.ascontiguousarray(lg_cnt, dtype=np.int64),
-            np.ascontiguousarray(kind, dtype=np.uint8),
-            birth, death, fp, int(H), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+        _margs = (out_db,
+                  np.ascontiguousarray(uniq_leaf, dtype=np.int64),
+                  np.ascontiguousarray(leaf_idx, dtype=np.int64),
+                  np.ascontiguousarray(lg_hap, dtype=np.int64),
+                  np.ascontiguousarray(lg_cnt, dtype=np.int64),
+                  np.ascontiguousarray(kind, dtype=np.uint8),
+                  birth, death, fp, int(H), int(start), int(maxlayer), int(ntree))
+        try:
+            rows_n, _pl = emit_core.emit_hap_mult_node_layers(*_margs, spatial_order=_SPATIAL_ORDER, min_cn=_MULT_SPARSE_WANT)
+            _MULT_MIN_CN[0] = _MULT_SPARSE_WANT
+        except TypeError:                  # min_cn を知らない emit_core
+            rows_n, _pl = emit_core.emit_hap_mult_node_layers(*_margs, spatial_order=_SPATIAL_ORDER)
         log(f"hap-mult[node done, rust] node_hap_mult-rows={rows_n:,} (leaf+flubble, present全hap) ({time.time()-t0:.1f}s)")
         if eg_edge.size:
             elo = eg_edge // ntree; ehi = eg_edge % ntree
@@ -2859,10 +3245,18 @@ def emit_edge_contig_cov(cur, con, gfa, sids, ord_ids, row2node, rep_at,
             merged_e = os.path.join(spill, "merged_edge.bin")
             _c2h = (np.ascontiguousarray(contig2hap, dtype=np.int64) if contig2hap is not None
                     else np.zeros(0, np.int64))   # A-2 hb(空=hb NULL)
-            rows_written, _pl = emit_core.emit_edge_contig_cov_disk(
-                out_db, np.ascontiguousarray(en_i, dtype=np.int64),
-                np.ascontiguousarray(en_j, dtype=np.int64),
-                edge_runs, merged_e, birth, fp, _c2h, int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
+            if _cascade_ok(emit_core, "cascade_edges"):
+                _side = _cov_side(out_db, "ecov")
+                rows_written, _pl = emit_core.cascade_edges(
+                    out_db, "cov", edge_runs, spill, int(C),
+                    np.ascontiguousarray(en_i, dtype=np.int64), np.ascontiguousarray(en_j, dtype=np.int64),
+                    birth, fp, int(start), int(maxlayer), int(ntree), contig2hap=_c2h,
+                    **({"cov_out": _side, "hs_dir": os.path.join(spill, "ncov_hs")} if _side else {}))
+            else:
+                rows_written, _pl = emit_core.emit_edge_contig_cov_disk(
+                    out_db, np.ascontiguousarray(en_i, dtype=np.int64),
+                    np.ascontiguousarray(en_j, dtype=np.int64),
+                    edge_runs, merged_e, birth, fp, _c2h, int(C), int(start), int(maxlayer), int(ntree), spatial_order=_SPATIAL_ORDER)
             for p in edge_runs + [merged_e]:
                 try:
                     os.remove(p)
@@ -3060,9 +3454,13 @@ def compute_ref_pos(gfa, distill, ref_key, sids, ord_ids, bp_row,
     length_bp = np.zeros(max(C, 1), np.int64)
     # ref 向き(strand)は向き付き走査(oriented)が要る。distill に p_ori.npy があれば memmap で高速に、
     # 無くても gfa があれば gfa 直読みで取得。どちらも無い(旧 distill のみ)場合だけ ori=None(strand 既定)。
+    def _is_ref(name):
+        return parse_group(name)[0].lower() == ref_key_lc
+
     def _ref_tokens():
         if distill is not None and _load_distill_ori(distill) is not None:
-            for name, raw, ori, iw in _iter_pw_tokens_oriented(gfa, distill):
+            # 参照のパスだけ読む（11-21 seqio x9: 以前は全パスのトークンを読んで捨てていた。全ゲノムで 21 GB）
+            for name, raw, ori, iw in _iter_pw_tokens_oriented(gfa, distill, want=_is_ref):
                 yield name, raw, ori, iw
         elif gfa is not None:
             for name, raw, ori, iw in _iter_pw_tokens_oriented(gfa):
@@ -3247,7 +3645,12 @@ def main():
                     help="DB をこのローカル一時ディレクトリ(例 /tmp や $TMPDIR)でビルドし、完了後に --out-db へ "
                          "1 回の逐次コピーで確定する。共有FS(NFS/Lustre 等)上の SQLite ランダム書込(特に "
                          "nodes_rtree の B-tree ページ更新・読み戻し)がネットワーク律速のとき WG で有効。"
-                         "内容は不変(bit-identical)。ローカルに DB サイズ分の空きが必要(WG: 60〜145GB)。")
+                         "内容は不変(bit-identical)。ローカルに DB サイズ分の空きが必要(WG: 60〜145GB)。"
+                         "11-21 seqio x9: --build-direct auto（既定）なら、空きが足りないとき本体は --out-db に直接作り、"
+                         "spill と SQLite の並べ替えの一時だけここに置く")
+    ap.add_argument("--build-direct", choices=("auto", "yes", "no"), default="auto",
+                    help="本体を --out-db（共有 FS）に直接作るか。auto=--build-tmp の空きが本体＋spill の見込み"
+                         "（distill のトークン × 40 B ＋ 16 B）に足りなければ直接、yes=常に直接、no=常に --build-tmp")
     # 層スケジュールは budget に一本化。kindaware は viewer LOD 破綻(最上位極小層で layer_zoom が
     # 1.0 に張り付き層スキップ、中層爆発で deep zoom 一段大量描画→固まる)のため廃止した
     # ([[viewer-lod-use-budget-not-kindaware]])。--schedule/--kG/--kS/--merge-tail-frac は
@@ -3305,13 +3708,22 @@ def main():
                          "サイズは (node,contig) インシデンス数 ≈ (node,hap)×1.4 で hap 索引と同オーダー; --gfa 必須")
     ap.add_argument("--no-ribbon-contig", dest="emit_ribbon_contig", action="store_false",
                     help="contig 索引を書かない")
-    ap.add_argument("--ribbon-disk", dest="ribbon_disk", action="store_true", default=False,
-                    help="contig node リボンの incidence を RAM に載せず sorted run を spill-dir へ吐き出し、"
-                         "Rust が k-way マージ+per-layer flush で発行(RAM=O(node), I 非依存)。WG 巨大 incidence"
-                         "(node×contig 被覆で 数十億)の OOM 回避用。chr22 では既定 in-RAM で十分。--rust-ribbon 前提。")
+    ap.add_argument("--ribbon-disk", dest="ribbon_disk", action="store_true", default=None,
+                    help="帯・逆位・多重度の incidence を RAM に載せず、整列した run を spill-dir へ吐き出し、"
+                         "Rust が k-way マージしながら層を深い方から 1 回の流しで発行する(RAM=O(node), I 非依存)。"
+                         "既定は自動: パスのトークンが --ribbon-disk-min-tokens 以上なら disk（11-21 seqio x9: chr20–22 で "
+                         "帯の段が in-RAM 640 s・RSS 43 GB に対し disk 128 s・31 GB。in-RAM の逐次マージが遅い）。--rust-ribbon 前提。")
+    ap.add_argument("--no-ribbon-disk", dest="ribbon_disk", action="store_false",
+                    help="帯の incidence を必ず RAM で畳む（小さいグラフの検証用）")
+    ap.add_argument("--cov-format", choices=("hapcov1", "f0"), default="hapcov1",
+                    help="被覆の表の形（11-22）。hapcov1（既定）= サイドカー <db>.ncov・<db>.ecov（hap 集合＋q の最頻値と例外＋contig の区間表、"
+                         "辺は両端の積と違うものだけ。v2 全ゲノムで約 1/80）。帯は disk の cascade 経路で発行する。"
+                         "f0 = 本体の node_contig_cov・edge_contig_cov（以前の形）")
+    ap.add_argument("--ribbon-disk-min-tokens", type=int, default=5_000_000,
+                    help="--ribbon-disk の自動選択の閾値（distill のトークン数。既定 500 万）")
     ap.add_argument("--ribbon-spill-dir", dest="ribbon_spill_dir", default=None,
-                    help="--ribbon-disk の run/merged 一時ファイル置き場(既定=out-db の隣)。WG は spill が "
-                         "~run合計140GB+merged70GB になるので、job-local /tmp でなく容量のある共有FSを指定推奨。")
+                    help="disk 経路の run・一時ファイルの置き場(既定=DB を作る場所＝--build-tmp か out-db の隣)。"
+                         "全ゲノム MC（トークン 44 億）で run の合計が約 320 GB。ノードローカルの速いディスクに")
     ap.add_argument("--rtree", dest="emit_rtree", action="store_true", default=False,
                     help="[既定OFF] 3D R-Tree nodes_rtree を本体に書く。現行 viewer は描画・件数・絞り込みを "
                          "サイドカー <db>.tiled（tile_index.py、prep の tiled 段）だけで賄うので不要。"
@@ -3329,6 +3741,8 @@ def main():
                     help="hap 絞り込み索引を書かない(nodes_rtree は補助列なしのまま)")
     ap.add_argument("--hapidx-wmax", dest="hapidx_wmax", type=int, default=8,
                     help="hap マスクの語数上限(既定 8=512bit)。R-Tree の %%_rowid が 8B/語 太る。")
+    ap.add_argument("--no-ncol", dest="emit_ncol", action="store_false", default=True,
+                    help="ノードの列ファイル <db>.ncol を書かない（annotate などが本体の nodes を走査せずに読む。既定は書く）")
     ap.add_argument("--spatial-order", dest="spatial_order", action="store_true", default=False,
                     help="[既定OFF — 実測で退行したため] 層内の rowid を空間順に採番する。rowid は "
                          "nodes / node_contig_cov / node_hap_mult / node_contig_inv / node_annot / "
@@ -3458,7 +3872,42 @@ def main():
     # --rust-all(既定ON)は個別フラグを一括点灯。--no-rust で全消灯、個別 --rust-* で選択点灯も可能。
     if args.rust_all:
         args.rust_geometry = args.rust_nodes = args.rust_edges = args.rust_ribbon = True
+    # 帯の disk 経路の自動選択（11-21 seqio x9）。トークン数は distill の meta（GFA だけならファイルの大きさから粗く）
+    if args.ribbon_disk is None:
+        _T = None
+        try:
+            if args.distill:
+                _T = int(json.load(open(os.path.join(args.distill, "meta.json"))).get("T"))
+        except Exception:
+            _T = None
+        if _T is None and args.gfa:
+            _T = os.path.getsize(args.gfa) // 8          # 粗い目安（P/W 行の 1 トークン ≈ 8 バイト）
+        args.ribbon_disk = bool(args.rust_ribbon and _T is not None and _T >= args.ribbon_disk_min_tokens)
+        log(f"ribbon-disk: {'disk' if args.ribbon_disk else 'in-RAM'}（自動。トークン {_T if _T is not None else '?'}"
+            f"・閾値 {args.ribbon_disk_min_tokens:,}）")
+    # 被覆の表の形。hapcov1 は disk の cascade 経路でだけ書ける → 必要なら disk にする。書けない構成なら f0 に戻す
+    if args.cov_format == "hapcov1":
+        try:
+            import emit_core as _ecx
+            _cas = _cascade_ok(_ecx, "cascade_nodes") and _cascade_ok(_ecx, "cascade_edges") and args.rust_ribbon
+            if _cas:
+                import inspect as _insp
+                _cas = "cov_out" in (_ecx.cascade_nodes.__text_signature__ or "")
+        except Exception:
+            _cas = False
+        if not _cas:
+            log("cov-format: hapcov1 を書ける emit_core（cascade・cov_out）が無い / --no-rust → f0 で書く")
+            args.cov_format = "f0"
+        elif args.ribbon_disk is False:
+            log("cov-format: hapcov1 は disk の cascade 経路が要るので --no-ribbon-disk を無視する")
+            args.ribbon_disk = True
+        elif not args.ribbon_disk:
+            log("cov-format: hapcov1 → 帯は disk の cascade 経路で発行する")
+            args.ribbon_disk = True
+    _COV_FORMAT[0] = args.cov_format
     t0 = time.time()
+    _malloc_keep()
+    _lap()
     # 参照の選び方は前処理の全段で 1 つ（pathnames.resolve_ref、11-17）。以前は既定 GRCh38 が無いと黙って参照座標を作らなかった
     if args.distill:
         args.ref_key, _why = resolve_ref_distill(args.distill, args.ref_key)
@@ -3513,6 +3962,7 @@ def main():
     elif args.orient_ref:
         log("orient: --gfa/--distill 未指定のため向き正規化スキップ")
 
+    _lap("npz")
     lang = leaf_angles(nnpz, xy, ei, ej, esu, esv)
 
     # npz の gfa_id -> row(searchsorted 用)
@@ -3543,20 +3993,35 @@ def main():
                     bp_row[k] = max(1, len(p[2].strip())); got += 1
         log(f"bp from GFA: {got:,}/{nnpz:,}")
 
+    _lap("bp")
     # ---- 2. typed 木を復元(単一情報源の build_typed) ----
-    parent, kind, atom = build_typed(args.typed)
-    n = len(parent)
-    deg, off, kids = csr_children(parent)
-    size = subtree_size(parent, deg)
-    nG = sum(1 for k in kind if k == 1); nS = sum(1 for k in kind if k == 2)
-    nL = sum(1 for k in kind if k == 0)
-    log(f"tree: nodes={n:,} N(root)={size[0]:,} (G={nG:,} S={nS:,} L={nL:,}) max_fanout={max(deg)}")
+    # 11-21 seqio x9: emit_core.parse_typed（build_typed と同じ規則・番号付け。全ゲノムで Python 485 s → 数十秒）。
+    # 古い emit_core か AMIPA_EMIT_PY_TYPED=1 なら以前の Python
+    _depth_pre = None
+    try:
+        import emit_core as _ect
+    except ImportError:
+        _ect = None
+    if _ect is not None and hasattr(_ect, "parse_typed") and not os.environ.get("AMIPA_EMIT_PY_TYPED"):
+        parent_np, kind_np, atom_np, size_np, _depth_pre, _maxfan = _ect.parse_typed(args.typed)
+        parent = parent_np; size = size_np
+        n = len(parent_np)
+    else:
+        parent, kind, atom = build_typed(args.typed)
+        n = len(parent)
+        deg, off, kids = csr_children(parent)
+        size = subtree_size(parent, deg)
+        _maxfan = max(deg)
+        # numpy ビュー(array モジュール → zero-copy)
+        parent_np = np.frombuffer(parent, np.int32)
+        size_np = np.frombuffer(size, np.int32)
+        atom_np = np.frombuffer(atom, np.int64)
+        kind_np = np.frombuffer(bytes(kind), np.uint8)
+    nG = int(np.count_nonzero(kind_np == 1)); nS = int(np.count_nonzero(kind_np == 2))
+    nL = int(np.count_nonzero(kind_np == 0))
+    log(f"tree: nodes={n:,} N(root)={int(size_np[0]):,} (G={nG:,} S={nS:,} L={nL:,}) max_fanout={_maxfan}")
 
-    # numpy ビュー(array モジュール → zero-copy)
-    parent_np = np.frombuffer(parent, np.int32)
-    size_np = np.frombuffer(size, np.int32)
-    atom_np = np.frombuffer(atom, np.int64)
-    kind_np = np.frombuffer(bytes(kind), np.uint8)
+    _lap("typed")
 
     # ---- 4. 幾何: 葉座標を全ノードへボトムアップ集計(depth 準 level scatter) ----
     # (層化 §3 はこの後。budget の span-aware 重みに各ノードの bbox スパンを使うため先に幾何を出す)
@@ -3574,10 +4039,13 @@ def main():
         log(f"WARN: {n_missing:,} tree leaves have no npz coord (seeded empty)")
 
     # 4b. depth(root=0)。array モジュールで高速に。
-    depth_a = array('i', [0]) * n
-    for v in range(1, n):
-        depth_a[v] = depth_a[parent[v]] + 1
-    depth = np.frombuffer(depth_a, np.int32)
+    if _depth_pre is not None:
+        depth = _depth_pre
+    else:
+        depth_a = array('i', [0]) * n
+        for v in range(1, n):
+            depth_a[v] = depth_a[parent[v]] + 1
+        depth = np.frombuffer(depth_a, np.int32)
     maxdepth = int(depth.max())
 
     # 4c. 葉シード情報(両経路が使う)。sn/sr/lx/ly は leaf override・ref_pos でも参照。
@@ -3652,6 +4120,7 @@ def main():
     log(f"cluster orientation sign resolved: flipped {int(_flip.sum()):,}/{n:,} nodes")
     del _dvx, _dvy, _flip
 
+    _lap("geometry")
     # ---- 4e. 空間スパン嵩上げ重み(budget span-aware): 葉が少なくても広範囲のノードを早く展開 ----
     #   raw_span[v] = 葉 bbox の max(幅,高)(単一葉=0, 親⊇子で単調)。span_root=全体の max(幅,高)。
     #   eq = λ·N·raw_span/span_root = 「その広がりなら本来これだけ葉があるはず」相当の等価葉数。
@@ -3693,15 +4162,40 @@ def main():
 
     # ---- 5. frontier-parent(層間の代表継承)。エッジの層別代表引きに使用 ----
     #   fp[v] = v の最近傍の「出現するノード」(birth>=0)。出現しない中間ノードは飛ばす。
-    fp_a = array('l', [-1]) * n
-    for v in range(1, n):
-        p = parent[v]
-        fp_a[v] = p if birth_a[p] >= 0 else fp_a[p]
-    fp = np.frombuffer(fp_a, np.int64)
+    if _ect is not None and hasattr(_ect, "frontier_parent"):
+        fp = _ect.frontier_parent(np.ascontiguousarray(parent_np, dtype=np.int32), np.ascontiguousarray(birth, dtype=np.int64))
+    else:
+        fp_a = array('l', [-1]) * n
+        for v in range(1, n):
+            p = parent[v]
+            fp_a[v] = p if birth_a[p] >= 0 else fp_a[p]
+        fp = np.frombuffer(fp_a, np.int64)
 
+    _lap("layers")
     # ---- 6. DB 準備(--build-tmp 指定時はローカル一時領域でビルドし最後に out-db へ 1 回コピー) ----
     final_out_db = args.out_db
     work_db = final_out_db
+    # 11-21 seqio x9: 本体を node-local で組むか、--out-db に直接作るか（R-Tree のランダム書きが無くなり、
+    #   表は rowid の順に追記・索引は並べ替えてから書くだけなので、直接でも中身・配置は同じ。速さは x9 の実測を plans/sequential-io.md §9）
+    _direct = args.build_direct == "yes"
+    if args.build_tmp and args.build_direct == "auto":
+        try:
+            _Tt = int(json.load(open(os.path.join(args.distill, "meta.json"))).get("T")) if args.distill else 0
+        except Exception:
+            _Tt = 0
+        _need = _Tt * (40 + 16) + (10 << 30)
+        os.makedirs(args.build_tmp, exist_ok=True)
+        _free = shutil.disk_usage(args.build_tmp).free
+        if _free < _need:
+            _direct = True
+            log(f"build-direct: {args.build_tmp} の空き {_free / 1e9:.0f} GB < 見込み {_need / 1e9:.0f} GB → 本体は {final_out_db} に直接作る")
+    if _direct and args.build_tmp:
+        os.makedirs(args.build_tmp, exist_ok=True)
+        if args.ribbon_spill_dir is None:
+            args.ribbon_spill_dir = args.build_tmp          # spill はノードローカルに
+        os.environ.setdefault("SQLITE_TMPDIR", args.build_tmp)   # CREATE INDEX の並べ替えの一時も
+        log(f"build DB directly at {final_out_db}（spill・並べ替えの一時は {args.build_tmp}）")
+        args.build_tmp = None
     if args.build_tmp:
         os.makedirs(args.build_tmp, exist_ok=True)
         work_db = os.path.join(args.build_tmp, os.path.basename(final_out_db))
@@ -3710,6 +4204,13 @@ def main():
         args.out_db = work_db     # 以降のビルド(copyfile/connect/Rust db_path/fsync)は全て work_db を使う
         log(f"build DB on local staging: {work_db}  (→ 完了後 {final_out_db} へコピー)")
     shutil.copyfile(args.template, args.out_db)
+    # 前の実行の被覆サイドカーを残さない（f0 で作り直したのに古い .ncov があると viewer が hapcov1 と取り違える）
+    for _p in {final_out_db, args.out_db}:
+        for _ext in (".ncov", ".ecov"):
+            try: os.remove(_p + _ext)
+            except OSError: pass
+    if os.path.exists(final_out_db + ".ncol"):          # 前の DB の列ファイルを残さない（11-21 seqio x8 B）
+        os.unlink(final_out_db + ".ncol")
     con = sqlite3.connect(args.out_db)
     con.execute("PRAGMA synchronous=OFF")       # 一括生成専用: 速度優先(耐障害性不要)
     # journal_mode=OFF: ロールバックジャーナルを一切作らない。MEMORY より速く、in-RAM ジャーナルの
@@ -3719,6 +4220,7 @@ def main():
     # (非WAL journal_mode は per-connection)、後で viewer が編集を書き戻す際は viewer 接続の既定(DELETE)が
     # 保護するので安全。完成 DB の確定は close 後の明示 fsync(main 末尾)で担保する。
     con.execute("PRAGMA journal_mode=OFF")
+    _build_pragmas(con)                         # cache_size・threads も（11-21 seqio x9）
     cur = con.cursor()
     for t in ("nodes", "edges", "nodes_rtree", "edges_rtree", "paths", "path_steps",
               "utg_ctg_links", "ctg_paths", "path_groups", "node_group_cov"):
@@ -3742,9 +4244,10 @@ def main():
         "    source      TEXT,\n"
         "    target      TEXT,\n"
         "    src_sign    INTEGER,\n"
-        "    tgt_sign    INTEGER,\n"
+        "    tgt_sign    INTEGER\n"
         # `haplotypes` 列は廃止(2026-08-16)。常に空文字を入れていただけで読む側も無かった。
-        "    PRIMARY KEY (layer_index, source, target)\n"
+        # ★主キーの制約は付けない（11-21 seqio x9）。PRIMARY KEY の暗黙の索引は挿入と同時に育ち、表と索引のページが
+        #   交互に並んで両方とも物理的に散る。同じ一意性は全行の挿入の後に idx_edges_pk で張る（§8 末尾）
         ")")
     # ★idx_edges_ts は **挿入後** に作る（§8 末尾）。
     #   ここで作ると 3.06 億行の挿入がその索引への随機 B-tree 挿入を伴う。
@@ -3762,6 +4265,32 @@ def main():
     #   PK 前置列を使うので、この索引が無くても計画は変わらない。
     cur.execute("DROP INDEX IF EXISTS idx_nodes_node_name")
     con.commit()
+
+    # ★nodes 表は主キーの制約なしで作り直し、後から足していた列（parent_name・comp_id・kind・ref_*）も最初から持たせる
+    #   （11-21 seqio x9。plans/sequential-io.md §3.1・P1）。以前は
+    #     (a) PRIMARY KEY(layer_index,node_name) の暗黙の索引が挿入と同時に育ち、表と索引のページが交互に並んだ
+    #     (b) 挿入の後で ref_strand・kind・comp_id を UPDATE し、行が伸びてページが割れ、空いたページ（freelist）を後の索引が拾った
+    #   ので、全ゲノムで nodes の全走査が 9 MB/s・29 分だった。今は全部の列を 1 回の INSERT で（emit_core.emit_nodes）、
+    #   一意性は挿入の後に idx_nodes_pk で張る。列の並び・型・中身は以前の ALTER と同じ。
+    _tcols = list(cur.execute("PRAGMA table_info(nodes)").fetchall())   # (cid, name, type, notnull, dflt, pk)
+    _node_pk = [r[1] for r in sorted(_tcols, key=lambda r: r[5]) if r[5] > 0]
+    _add = ["parent_name TEXT", "comp_id INTEGER", "kind INTEGER"]
+    if args.emit_ref_bp and (args.gfa or args.distill):
+        _add += [f"{_c} INTEGER" for _c in ("ref_contig_id", "ref_bp", "ref_bp_end", "is_anchor", "ref_multi", "ref_strand")]
+    _have = {r[1] for r in _tcols}
+    _defs = [f"    {r[1]} {r[2]}" + (" NOT NULL" if r[3] else "") + (f" DEFAULT {r[4]}" if r[4] is not None else "") for r in _tcols]
+    _defs += [f"    {d}" for d in _add if d.split()[0] not in _have]
+    for (_ix,) in cur.execute("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='nodes' AND sql IS NOT NULL").fetchall():
+        cur.execute(f"DROP INDEX IF EXISTS {_ix}")
+    cur.execute("DROP TABLE nodes")
+    cur.execute("CREATE TABLE nodes (\n" + ",\n".join(_defs) + "\n)")
+    # R-Tree を作らない（既定）なら、テンプレの空の nodes_rtree もここで外す（以前は最後に外していて、空いたページが残った）
+    _want_rtree = bool(args.emit_rtree or args.emit_hapidx)
+    if not _want_rtree:
+        cur.execute("DROP TABLE IF EXISTS nodes_rtree")
+    con.commit()
+    # テンプレから外した表の空きページをここで詰める（まだ数ページの DB なので一瞬）。以後の挿入は空きページを拾わずファイルの末尾へ順に伸びる
+    con.execute("VACUUM")
 
     def kchar(k):
         return "G" if k == 1 else ("S" if k == 2 else "X")
@@ -3798,6 +4327,7 @@ def main():
         cur.execute("ALTER TABLE nodes ADD COLUMN kind INTEGER")
     con.commit()
 
+    _lap("db.prep")
     # 参照座標(ref_bp)トラック: 参照パス(既定 GRCh38)上の累積 bp を各ノードのスカラ列に持たせる
     # (ANNOTATION_TRACKS_DESIGN.md §10-13 / EMITTER_REFPOS_SPEC.md)。node 行取得に相乗りする列なので追加取得ゼロ。
     # 値は層非依存に全木ノードへ 1 回集約し、§7 の書き出しループで rowid ごとに UPDATE(name_all[P] と同じ添字整合)。
@@ -3846,6 +4376,7 @@ def main():
     elif args.emit_ref_bp:
         log("ref-pos: --gfa/--distill 未指定のため ref_bp 列はスキップ")
 
+    _lap("refpos")
     # node_name は node id の純関数(層不変)。旧実装は層ごとに [gname(int(v)) for v in P] を
     # 再計算し、永続葉が birth..death の全層で再登場するため gname 呼び出しが Σ_L N_L 回に膨れていた。
     # ここで全 n ノード分を1回だけベクトル構築(gname と厳密に同値)し、各層は name_all[P] で引くだけにする。
@@ -3880,18 +4411,50 @@ def main():
     _rtree_pending = bool(args.emit_hapidx and args.emit_ribbon_contig and (args.gfa or args.distill))
     # ★既定は R-Tree を作らない。描画・件数・絞り込みはサイドカー <db>.tiled（tiled 段）が担う。
     #   hapidx を頼まれたときは R-Tree が要る（補助列の載せ先）ので含意する。
-    _want_rtree = bool(args.emit_rtree or args.emit_hapidx)
     if not _want_rtree:
         log("nodes_rtree: 作らない（--no-rtree 既定。空間索引は prep の tiled 段が <db>.tiled に作る）")
     elif _rtree_pending:
         log("nodes_rtree: §7 では入れず hapidx 段で補助列つきに一括構築する(二重構築の回避)")
     born = np.where(birth >= 0)[0]                       # 出現するノードのみ
     b_born = birth[born]; d_born = death[born]
+
+    # ---- 7a. エッジの端点の葉と comp_id を、ノードの挿入より前に（11-21 seqio x9: 以前は挿入の後に UPDATE していた） ----
+    # GFA 辺端点の tree 葉ノード
+    row2node = np.full(nnpz, -1, np.int64)
+    row2node[sr] = sn                                   # sr=npz row, sn=tree node
+    en_i = row2node[ei]; en_j = row2node[ej]
+    okE = (en_i >= 0) & (en_j >= 0) & (ei != ej)
+    en_i = en_i[okE]; en_j = en_j[okE]
+    # comp_id: 葉の連結成分(union-find via scipy)を木へ上方伝播。同一 comp_id ⟺ 同一連結成分
+    # (super-node は配下葉の成分を継ぐ=層をまたいで一貫)。viewer の融合(同一成分) vs 近接(別成分)判定用。
+    comp_arr = None
+    try:
+        import scipy.sparse as _spsp
+        from scipy.sparse.csgraph import connected_components as _cc
+        _cg = _spsp.coo_matrix((np.ones(en_i.size, np.int8), (en_i, en_j)), shape=(n, n))
+        _nc, _lab = _cc(_cg, directed=False)          # 葉グラフの CC(辺なし内部ノードは孤立ラベル)
+        del _cg
+        comp_arr = np.full(n, -1, np.int64)
+        comp_arr[sn] = _lab[sn]                        # 葉(sn=leaf tree nodes)を CC で seed
+        del _lab
+        for _dep in range(maxdepth, 0, -1):            # 深い順に親へ伝播(geometry と同じ depth 走査)
+            _lo = int(np.searchsorted(ds, _dep, "left")); _hi = int(np.searchsorted(ds, _dep, "right"))
+            if _hi <= _lo:
+                continue
+            _idx = order[_lo:_hi]; _p = parent_np[_idx]
+            _m = comp_arr[_idx] >= 0
+            comp_arr[_p[_m]] = comp_arr[_idx][_m]      # 親=子の成分(同一内部の子は全て同成分)
+        log(f"comp_id: {int(_nc):,} leaf components ({time.time()-t0:.1f}s)")
+    except Exception as _e:
+        comp_arr = None
+        log(f"comp_id skipped: {type(_e).__name__}: {_e}")
+    _lap("comp_id")
     # ★空間順の採番。ここで 1 回だけ決めて以降の全経路（nodes / ribbon / inv / mult）が共有する。
     global _SPATIAL_ORDER
     _SPATIAL_ORDER = spatial_order_of(CX, CY, parent, log) if args.spatial_order else None
     rid = 0
     n_written = 0
+    _cols_in_insert = True                     # kind・ref_strand・comp_id（と ref_*）を INSERT で書く（古い emit_core のときだけ False）
     if args.rust_nodes:
         # §7 を Rust core へ委譲。name_all を持たず Rust が名前生成、ref 列は INSERT に畳む。
         import emit_core
@@ -3900,14 +4463,23 @@ def main():
             _rc, _rb, _rbe, _ra, _rm = (np.ascontiguousarray(a, dtype=np.int64) for a in ref_cols)
         else:
             _rc = _rb = _rbe = _ra = _rm = None
-        rid, per_layer_n = emit_core.emit_nodes(
-            args.out_db, birth, death, fp, CX, CY, RAD, ANG, cnt, sbp,
-            np.ascontiguousarray(size_np, dtype=np.int64), atom_np, kind_np,
-            (id_map.astype(np.int64) if id_map is not None else None),
-            _rc, _rb, _rbe, _ra, _rm, int(start), int(maxlayer), int(n),
-            skip_rtree=_rtree_pending, spatial_order=_SPATIAL_ORDER)
+        _nargs = (args.out_db, birth, death, fp, CX, CY, RAD, ANG, cnt, sbp,
+                  np.ascontiguousarray(size_np, dtype=np.int64), atom_np, kind_np,
+                  (id_map.astype(np.int64) if id_map is not None else None),
+                  _rc, _rb, _rbe, _ra, _rm, int(start), int(maxlayer), int(n))
+        try:
+            rid, per_layer_n = emit_core.emit_nodes(
+                *_nargs, skip_rtree=(_rtree_pending or not _want_rtree), spatial_order=_SPATIAL_ORDER, kind_col=True,
+                ref_strand=(np.ascontiguousarray(ref_strand_arr, dtype=np.int64) if ref_strand_arr is not None else None),
+                comp_id=comp_arr)
+            _cols_in_insert = True
+        except TypeError as _e:                    # 古い emit_core（kind_col などを知らない）。挿入は何もしていない
+            log(f"WARN: emit_core.emit_nodes が新しい引数を受けない（{_e}）→ 以前どおり kind・ref_strand・comp_id を後で UPDATE する"
+                f"（nodes 表が物理的に散る。prep/core/emit_core を作り直すこと）")
+            rid, per_layer_n = emit_core.emit_nodes(*_nargs, skip_rtree=(_rtree_pending or not _want_rtree), spatial_order=_SPATIAL_ORDER)
+            _cols_in_insert = False
         con = sqlite3.connect(args.out_db)
-        con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
+        _build_pragmas(con)
         cur = con.cursor()
         n_written = rid
         for _Lw, _k in enumerate(per_layer_n):
@@ -3929,21 +4501,31 @@ def main():
         # parent_name: DB layer0 は根(NULL)。それ以外は直上層 L-1 の代表クラスタ名。
         pnames = None if Lw == 0 else name_all[rep_at(P, L - 1)]
         # executemany を CHUNK 行ずつに分割(全層マテリアライズの Python リスト常駐を O(N_layer)→O(CHUNK) に)。
+        # ★`haplotype` 列は書かない（2026-08-16 廃止）。中身は `size==1 ? "a" : "b"` ＝ **is_bubble の別表記**だった。
+        # 11-21 seqio x9: ref_*・kind・ref_strand・comp_id も同じ INSERT で（後から UPDATE しない。Rust 経路と同じ列）
+        _nul = lambda a: [None if x < 0 else x for x in a.tolist()]
+        _xc = ["kind"]; _xv = [kind_np[P].astype(np.int64)]
+        if ref_cols is not None:
+            _rcid, _rbp, _rbpe, _ranc, _rmul = ref_cols
+            _xc += ["ref_contig_id", "ref_bp", "ref_bp_end", "is_anchor", "ref_multi"]
+            _xv += [_rcid[P], _rbp[P], _rbpe[P], _ranc[P], _rmul[P]]
+        if ref_strand_arr is not None:
+            _xc.append("ref_strand"); _xv.append(ref_strand_arr[P])
+        if comp_arr is not None:
+            _xc.append("comp_id"); _xv.append(comp_arr[P])
+        _nullable = {"ref_contig_id", "ref_bp", "ref_bp_end", "ref_strand", "comp_id"}
+        _sql = ("INSERT INTO nodes(layer_index,node_name,is_bubble,size,xCoord,yCoord,angle,radius,color,coverage,parent_name,"
+                + ",".join(_xc) + ") VALUES(" + ",".join("?" * (11 + len(_xc))) + ")")
         rid0 = rid
         for s in range(0, k, CHUNK):
             e = min(s + CHUNK, k)
             pn = itertools.repeat(None, e - s) if Lw == 0 else pnames[s:e].tolist()
-            cur.executemany(
-                # ★`haplotype` 列は書かない（2026-08-16 廃止）。中身は
-                #   `size==1 ? "a" : "b"` ＝ **is_bubble の別表記**で、ハプロタイプの意味は無かった
-                #   （実測: haplotype='a' ⟺ is_bubble=0、不一致 0 件）。viewer がこれを
-                #   ハプロタイプ色として塗っていたため誤解を招いていた。
-                "INSERT INTO nodes(layer_index,node_name,is_bubble,size,xCoord,yCoord,"
-                "angle,radius,color,coverage,parent_name) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            _xl = [(_nul(a[s:e]) if c in _nullable else a[s:e].tolist()) for c, a in zip(_xc, _xv)]
+            cur.executemany(_sql,
                 zip(itertools.repeat(Lw, e - s), names[s:e].tolist(),
                     isbub[s:e].tolist(), sz[s:e].tolist(), cx[s:e].tolist(), cy[s:e].tolist(),
                     ang[s:e].tolist(), rad[s:e].tolist(), isbub[s:e].tolist(),
-                    cov[s:e].tolist(), pn))
+                    cov[s:e].tolist(), pn, *_xl))
         rids = np.arange(rid0 + 1, rid0 + 1 + k); rid += k
         if _want_rtree and not _rtree_pending:
             rminx = cx - rad; rmaxx = cx + rad; rminy = cy - rad; rmaxy = cy + rad
@@ -3954,24 +4536,11 @@ def main():
                     zip(rids[s:e].tolist(), rminx[s:e].tolist(), rmaxx[s:e].tolist(),
                         rminy[s:e].tolist(), rmaxy[s:e].tolist(),
                         itertools.repeat(Lw, e - s), itertools.repeat(Lw, e - s)))
-        # ref_bp 列: rowid は INSERT と同一順(rid0+1+index_in_P) → rids で UPDATE(name_all[P] と同じ添字整合)。
-        # 未被覆(-1)は NULL に落とす。is_anchor/ref_multi は 0/1。
-        if ref_cols is not None:
-            _rcid, _rbp, _rbpe, _ranc, _rmul = ref_cols
-            rc = _rcid[P]; rb = _rbp[P]; rbe = _rbpe[P]; ra = _ranc[P]; rm = _rmul[P]
-            for s in range(0, k, CHUNK):
-                e = min(s + CHUNK, k)
-                cur.executemany(
-                    "UPDATE nodes SET ref_contig_id=?,ref_bp=?,ref_bp_end=?,is_anchor=?,ref_multi=? "
-                    "WHERE rowid=?",
-                    zip((None if x < 0 else x for x in rc[s:e].tolist()),
-                        (None if x < 0 else x for x in rb[s:e].tolist()),
-                        (None if x < 0 else x for x in rbe[s:e].tolist()),
-                        ra[s:e].tolist(), rm[s:e].tolist(), rids[s:e].tolist()))
         n_written += k
         con.commit()
         n_int = int((size_np[P] > 1).sum())
         log(f"  L{Lw}(旧L{L}): nodes={k:,} (internal={n_int:,} terminal={k - n_int:,})")
+    _lap("nodes.insert")
     # ★この 2 つ(ref_strand / kind)は **rowid を自前で再計算**して UPDATE する。
     #   採番規約が「各層の born 順」から「各層の **空間順**」に変わったので、ここも合わせないと
     #   値が別のノードに付く。実際 chr22 で kind が S(=2) のノードに 0 が入る形で踏んだ
@@ -3984,7 +4553,7 @@ def main():
         _born_ord = born[np.argsort(_rank[born], kind="stable")]
     _b_ord = birth[_born_ord]; _d_ord = death[_born_ord]
 
-    if ref_strand_arr is not None:
+    if ref_strand_arr is not None and not _cols_in_insert:
         _rid0 = 0
         for L in range(start, maxlayer + 1):
             P = _born_ord[(_b_ord <= L) & (L < _d_ord)]
@@ -4000,10 +4569,10 @@ def main():
             _rid0 += kL
         con.commit()
         log(f"ref_strand written for {int((ref_strand_arr >= 0).sum()):,} nodes")
-    # kind(0=葉/1=クラスタ G/2=flubble S)を全ノードへ UPDATE(ref_strand と同 rowid 規約: 各層 born 順)。
-    # kind_np は build_typed 由来(0=L,1=G,2=S)。emit_core(nodes 5列+ref)に載せず後段で書く。
+    _lap("nodes.ref_strand")
+    # kind(0=葉/1=クラスタ G/2=flubble S)。今は INSERT で書く。古い emit_core のときだけ以前どおり UPDATE(各層 born 順)
     _rid0 = 0
-    for L in range(start, maxlayer + 1):
+    for L in (range(start, maxlayer + 1) if not _cols_in_insert else ()):
         P = _born_ord[(_b_ord <= L) & (L < _d_ord)]
         kL = len(P)
         if kL == 0:
@@ -4015,61 +4584,7 @@ def main():
             cur.executemany("UPDATE nodes SET kind=? WHERE rowid=?",
                 zip((int(x) for x in kk[s:e].tolist()), rids[s:e].tolist()))
         _rid0 += kL
-    con.commit()
-    log(f"kind written (0=leaf/1=cluster/2=flubble) for {n_written:,} nodes")
-    # parent_name 索引(viewer の子孫再帰降下 WITH RECURSIVE 用)は全挿入後に一括構築(bulk-load 高速化)。
-    # 挿入前に外した node_name 索引をここで張り直す（bulk-load 後の一括構築）。
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_node_name ON nodes(node_name)")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_name)")
-    con.commit()
-    # 参照座標索引(viewer の Find>Position = /goto 用)。これが無いと /goto は nodes 全走査になり、
-    # chr22(6.8M 行/590MB)で **cold 72 秒**、しかも better-sqlite3 は同期 API なので backend の
-    # イベントループがその間まるごと停止する(= 全ユーザの全リクエストが固まる)。WG では桁が上がる。
-    # 部分索引(WHERE ref_bp IS NOT NULL)にするのは、ref を持たないノード(内部層の大半)を索引から
-    # 落として小さく保つため。
-    #
-    # ★4 列にして **被覆索引**にするのが要点。含有判定 `COALESCE(ref_bp_end, ref_bp) >= T` と
-    #   `ORDER BY layer_index DESC` に要る列まで索引へ入れ、表アクセスを勝者 1 行だけにする。
-    #   (ref_contig_id, ref_bp) の 2 列だけだと候補ごとに ref_bp_end を**表から**引くので、
-    #   コンティグ後半を狙うほど遅い。chr22 で別ノード・コールド実測(bp=44-45Mb):
-    #       2 列索引 29.84s / 4 列被覆索引 **0.11s** / 3次元 rtree 0.01s
-    #   サイズは 18MB → 28MB(+10MB)。rtree はさらに 100 倍速いが +98MB と実装コストに見合わない。
-    if ref_cols is not None:
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_refpos "
-                    "ON nodes(ref_contig_id, ref_bp, ref_bp_end, layer_index) "
-                    "WHERE ref_bp IS NOT NULL")
-        con.commit()
-        log("idx_nodes_refpos built (被覆索引 4 列; Find>Position /goto 用)")
-    log(f"nodes written: {n_written:,} rows over layers 0..{out_maxlayer} ({time.time()-t0:.1f}s)")
-
-    # ---- 8. エッジ行(layer 毎: 端点の葉を層代表へ climb → 集約) ----
-    # GFA 辺端点の tree 葉ノード
-    posi = np.searchsorted(sids, ids[ei]); posi = np.clip(posi, 0, len(sids) - 1)
-    posj = np.searchsorted(sids, ids[ej]); posj = np.clip(posj, 0, len(sids) - 1)
-    # npz row -> tree leaf node（真の葉のみ)
-    row2node = np.full(nnpz, -1, np.int64)
-    row2node[sr] = sn                                   # sr=npz row, sn=tree node
-    en_i = row2node[ei]; en_j = row2node[ej]
-    okE = (en_i >= 0) & (en_j >= 0) & (ei != ej)
-    en_i = en_i[okE]; en_j = en_j[okE]
-
-    # --- comp_id: 葉の連結成分(union-find via scipy)を木へ上方伝播し、ref_strand と同じ rowid 規約で書く。
-    #     同一 comp_id ⟺ 同一連結成分(super-node は配下葉の成分を継ぐ=層をまたいで一貫)。viewer の
-    #     融合(同一成分) vs 近接(別成分)判定用。con は開いたまま(edge 発行の前に UPDATE→commit)。
-    try:
-        import scipy.sparse as _spsp
-        from scipy.sparse.csgraph import connected_components as _cc
-        _cg = _spsp.coo_matrix((np.ones(en_i.size, np.int8), (en_i, en_j)), shape=(n, n))
-        _nc, _lab = _cc(_cg, directed=False)          # 葉グラフの CC(辺なし内部ノードは孤立ラベル)
-        comp_arr = np.full(n, -1, np.int64)
-        comp_arr[sn] = _lab[sn]                        # 葉(sn=leaf tree nodes)を CC で seed
-        for _dep in range(maxdepth, 0, -1):            # 深い順に親へ伝播(geometry と同じ depth 走査)
-            _lo = int(np.searchsorted(ds, _dep, "left")); _hi = int(np.searchsorted(ds, _dep, "right"))
-            if _hi <= _lo:
-                continue
-            _idx = order[_lo:_hi]; _p = parent_np[_idx]
-            _m = comp_arr[_idx] >= 0
-            comp_arr[_p[_m]] = comp_arr[_idx][_m]      # 親=子の成分(同一内部の子は全て同成分)
+    if not _cols_in_insert and comp_arr is not None:     # 古い emit_core: comp_id も以前どおり UPDATE（rowid は born 順）
         _cid0 = 0
         for L in range(start, maxlayer + 1):
             P = born[(b_born <= L) & (L < d_born)]
@@ -4083,13 +4598,51 @@ def main():
                 cur.executemany("UPDATE nodes SET comp_id=? WHERE rowid=?",
                     zip((None if x < 0 else int(x) for x in cvals[s:e].tolist()), rids[s:e].tolist()))
             _cid0 += kL
-        con.commit()
-        cur.execute("CREATE INDEX IF NOT EXISTS idx_nodes_layer_comp ON nodes(layer_index, comp_id)")
-        con.commit()
-        log(f"comp_id written: {int(_nc):,} leaf components ({time.time()-t0:.1f}s)")
-    except Exception as _e:
-        log(f"comp_id skipped: {type(_e).__name__}: {_e}")
+    con.commit()
+    log(f"kind{'・ref_strand・comp_id' if _cols_in_insert else ''} written "
+        f"({'INSERT と同時' if _cols_in_insert else 'UPDATE'}; 0=leaf/1=cluster/2=flubble) for {n_written:,} nodes")
+    _lap("nodes.kind")
+    # ノードの列ファイル <db>.ncol（11-21 seqio x8 B）: annotate などが本体の nodes を走査せずに列を順に読む。値はここまでで全部確定している
+    if args.emit_ncol:
+        try:
+            write_ncol(final_out_db + ".ncol", start, maxlayer, _born_ord, _b_ord, _d_ord, atom_np, kind_np, id_map,
+                       CX, CY, ref_cols, rep_at, log)
+        except Exception as _e:
+            log(f"ncol: 書けなかった（{type(_e).__name__}: {_e}）。annotate は本体を順読みする")
+    _lap("ncol")
+    # parent_name 索引(viewer の子孫再帰降下 WITH RECURSIVE 用)は全挿入後に一括構築(bulk-load 高速化)。
+    # 挿入前に外した node_name 索引をここで張り直す（bulk-load 後の一括構築）。
+    # 以前の PRIMARY KEY(layer_index,node_name) の一意性（暗黙の索引の代わり。中身は同じ (layer_index,node_name,rowid)）
+    _ixs = []
+    if _node_pk:
+        _ixs.append(f"CREATE UNIQUE INDEX IF NOT EXISTS idx_nodes_pk ON nodes({','.join(_node_pk)})")
+    _ixs += ["CREATE INDEX IF NOT EXISTS idx_nodes_node_name ON nodes(node_name)",
+             "CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent_name)"]
+    if comp_arr is not None:      # 融合(同一成分) vs 近接(別成分)の判定用（以前は comp_id の UPDATE の後に張っていた）
+        _ixs.append("CREATE INDEX IF NOT EXISTS idx_nodes_layer_comp ON nodes(layer_index, comp_id)")
+    if ref_cols is not None:      # 参照座標索引（下の説明）
+        _ixs.append("CREATE INDEX IF NOT EXISTS idx_nodes_refpos ON nodes(ref_contig_id, ref_bp, ref_bp_end, layer_index) "
+                    "WHERE ref_bp IS NOT NULL")
+    _create_indexes(con, args.out_db, _ixs, "nodes")
+    comp_arr = None               # 木のノード数 × 8 B（全ゲノムで 0.9 GB）を後段に持ち越さない
+    # 参照座標索引(viewer の Find>Position = /goto 用)。これが無いと /goto は nodes 全走査になり、
+    # chr22(6.8M 行/590MB)で **cold 72 秒**、しかも better-sqlite3 は同期 API なので backend の
+    # イベントループがその間まるごと停止する(= 全ユーザの全リクエストが固まる)。WG では桁が上がる。
+    # 部分索引(WHERE ref_bp IS NOT NULL)にするのは、ref を持たないノード(内部層の大半)を索引から
+    # 落として小さく保つため。
+    #
+    # ★4 列にして **被覆索引**にするのが要点。含有判定 `COALESCE(ref_bp_end, ref_bp) >= T` と
+    #   `ORDER BY layer_index DESC` に要る列まで索引へ入れ、表アクセスを勝者 1 行だけにする。
+    #   (ref_contig_id, ref_bp) の 2 列だけだと候補ごとに ref_bp_end を**表から**引くので、
+    #   コンティグ後半を狙うほど遅い。chr22 で別ノード・コールド実測(bp=44-45Mb):
+    #       2 列索引 29.84s / 4 列被覆索引 **0.11s** / 3次元 rtree 0.01s
+    #   サイズは 18MB → 28MB(+10MB)。rtree はさらに 100 倍速いが +98MB と実装コストに見合わない。
+    if ref_cols is not None:      # 上の _create_indexes で張った
+        log("idx_nodes_refpos built (被覆索引 4 列; Find>Position /goto 用)")
+    _lap("nodes.index")
+    log(f"nodes written: {n_written:,} rows over layers 0..{out_maxlayer} ({time.time()-t0:.1f}s)")
 
+    # ---- 8. エッジ行(layer 毎: 端点の葉を層代表へ climb → 集約)。端点の葉 en_i/en_j と comp_id は §7a で計算済み ----
     # hb（hap-breadth）用の被覆索引。エッジ太さ/breadth 表示は
     # `node_contig_cov.hb` / `edge_contig_cov.hb` を rowid 点引きするが、これらの表は
     # **1 行 195B / 161B**（blob が大半）なので、hb 1 バイトのために太い行＝4KB ページを丸ごと読む。
@@ -4140,7 +4693,7 @@ def main():
             (id_map.astype(np.int64) if id_map is not None else None),
             int(start), int(maxlayer), int(n), spatial_order=_SPATIAL_ORDER)
         con = sqlite3.connect(args.out_db)
-        con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
+        _build_pragmas(con)
         cur = con.cursor()
         for _Lw, _ke in enumerate(per_layer):
             if _ke:
@@ -4195,12 +4748,15 @@ def main():
         con.commit()
         log(f"  L{Lw}(旧L{L}): edges={ke:,}")
 
+    _lap("edges.insert")
     # ★edges の target 側索引はここで一括構築する（挿入前に作ると 3.5x 遅い。§6 のコメント参照）。
     _t_ix = time.time()
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_edges_ts ON edges(layer_index, target, source)")
-    con.commit()
-    log(f"idx_edges_ts built ({time.time()-_t_ix:.1f}s)")
+    # 以前の PRIMARY KEY(layer_index,source,target) の一意性（11-21 seqio x9。暗黙の索引の代わりに挿入の後で張る）
+    _create_indexes(con, args.out_db, ["CREATE UNIQUE INDEX IF NOT EXISTS idx_edges_pk ON edges(layer_index, source, target)",
+                                       "CREATE INDEX IF NOT EXISTS idx_edges_ts ON edges(layer_index, target, source)"], "edges")
+    log(f"idx_edges_pk・idx_edges_ts built ({time.time()-_t_ix:.1f}s)")
 
+    _lap("edges.index")
     # ---- 8.5 パスリボン(群 × 層代表 super-node の被覆塩基): 旧 layout_group_cov.py の移植 ----
     if args.emit_ribbon and (args.gfa or args.distill):
         emit_ribbon(cur, con, args.gfa, sids, ord_ids, bp_row, row2node, rep_at,
@@ -4218,13 +4774,16 @@ def main():
             con.commit(); con.close()
         # §7.2 走査統合: 多重度を ribbon の全トークン走査へ相乗り集約(mult 専用走査を削減)。stream 経路のみ。
         _mult_out = []
+        _inv_out = [] if (args.emit_inversion and (args.gfa or args.distill)) else None
         contig_gid, edge_precomp, _cmeta, _tcov = emit_ribbon_contig(
             cur, con, args.gfa, sids, ord_ids, bp_row, row2node, rep_at,
             born, b_born, d_born, start, maxlayer, n, sbp, t0,
             stream=args.ribbon_stream, distill=args.distill,
             rust_layers=args.rust_ribbon, out_db=args.out_db, birth=birth, death=death, fp=fp,
             ribbon_disk=args.ribbon_disk, ribbon_spill_dir=args.ribbon_spill_dir,
-            emit_mult=(args.emit_multiplicity and (args.gfa or args.distill)), mult_out=_mult_out)
+            emit_mult=(args.emit_multiplicity and (args.gfa or args.distill)), mult_out=_mult_out,
+            inv_out=_inv_out, inv_ref_orient=ref_strand_arr)
+        _lap("ribbon.node")
         _mult_feeder = _mult_out[0] if _mult_out else None
         # A-2: edge hap-breadth 用に contig_id→hap_id を渡す(非rust 経路で edge_contig_cov.hb を書く)。
         _c2h_edge = _build_contig2hap(_cmeta)[0] if _cmeta else None
@@ -4233,6 +4792,12 @@ def main():
                              stream=args.ribbon_stream, precomp=edge_precomp, distill=args.distill,
                              rust_layers=args.rust_ribbon, out_db=args.out_db, birth=birth, fp=fp,
                              contig2hap=_c2h_edge)
+        _lap("ribbon.edge")
+        # hb の被覆索引は表を書いた直後に張る（11-21 seqio x9: 表のページがまだページキャッシュにあるうちに。最後に張ると、
+        #   本体を Lustre に直接作るとき 50 GB 超の表を 4 KB ずつ読み直して全ゲノムで 926 s・sys 834 s かかった。
+        #   ノードローカルで組むときも読み直しが減る）。最後の呼び出しは IF NOT EXISTS で何もしない
+        _hc = sqlite3.connect(args.out_db); _build_pragmas(_hc)
+        _build_hb_covering_idx(_hc.cursor(), _hc, t0, args.out_db); _hc.close()
         # 逆位も rust_ribbon 時は自前接続 → main con を閉じたまま呼ぶ(ribbon/edge と同窓)。再オープンは後。
         if args.emit_inversion and (args.gfa or args.distill):
             emit_contig_inv(cur, con, args.gfa, args.distill, sids, ord_ids, bp_row, row2node, rep_at,
@@ -4241,9 +4806,11 @@ def main():
                             rust_layers=args.rust_ribbon, out_db=args.out_db,
                             birth=birth, death=death, fp=fp,
                             ribbon_disk=args.ribbon_disk, ribbon_spill_dir=args.ribbon_spill_dir,
-                            ref_orient_pre=ref_strand_arr)   # §7.2 統合: ref_bp の ref_strand を再利用(Pass A 省略)
+                            ref_orient_pre=ref_strand_arr,   # §7.2 統合: ref_bp の ref_strand を再利用(Pass A 省略)
+                            prefed=(_inv_out[0] if _inv_out else None))   # 11-21 x9: 走査も ribbon に相乗り
         elif args.emit_inversion:
             log("emit-inversion: --gfa/--distill 未指定のためスキップ")
+        _lap("inv")
         # 通過多重度(node/edge)。逆位と同じく rust_ribbon 時は自前接続で main con を閉じたまま。
         if args.emit_multiplicity and (args.gfa or args.distill):
             _max_mult_build = emit_hap_mult(cur, con, args.gfa, args.distill, sids, ord_ids, row2node, rep_at,
@@ -4255,9 +4822,10 @@ def main():
                           prefed=_mult_feeder)
         elif args.emit_multiplicity:
             log("emit-multiplicity: --gfa/--distill 未指定のためスキップ")
+        _lap("mult")
         if args.rust_ribbon:
             con = sqlite3.connect(args.out_db); cur = con.cursor()
-            con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
+            _build_pragmas(con)
     elif args.emit_ribbon_contig:
         log("ribbon-contig: --gfa/--distill 未指定のためスキップ")
 
@@ -4321,8 +4889,9 @@ def main():
                     log(f"hapidx[done] ({time.time()-t0:.1f}s)")
             finally:
                 con = sqlite3.connect(args.out_db); cur = con.cursor()
-                con.execute("PRAGMA synchronous=OFF"); con.execute("PRAGMA journal_mode=OFF")
+                _build_pragmas(con)
 
+    _lap("hapidx")
     # ---- 8.7 ノード名 trigram 索引: viewer の Find>Node の部分一致を索引で引けるようにする ----
     #   無いと `node_name LIKE '%q%'` が nodes 全走査(chr22 590MB, ネットワーク FS で cold 48.7 秒)。
     #   先頭ワイルドカードがあるので idx_nodes_node_name は原理的に使えない。詳細は name_index.py。
@@ -4382,18 +4951,20 @@ def main():
             except Exception:
                 pass
         finally:
-            # 後続段（leaf_seq 等）に大きなキャッシュ上限を残さない（既定へ戻す）。
+            # 後続段（leaf_seq 等）に nametri の大きなキャッシュ上限を残さない（emit の既定へ戻す）。
             try:
-                con.execute("PRAGMA cache_size = -2000")
+                con.execute(f"PRAGMA cache_size = -{_BUILD_CACHE_KIB}")
             except Exception:
                 pass
 
+    _lap("nametri")
     # ---- 葉(base 節点)の塩基配列 leaf_seq(leaf_id, seq)。層非依存の 1葉1行。 ----
     #   ここで con は open(rust_ribbon 経路も上で再オープン済)。distill に s_seq があれば GFA 不要、
     #   無ければ --gfa 直読み(関数内でフォールバック判定)。ribbon 機構に依存しない独立走査。
     if args.emit_seq:
         emit_leaf_seq(cur, con, args.gfa, args.distill, ids, id_map, t0)
 
+    _lap("leaf_seq")
     # ---- 8.6 ハプロタイプ・リボン(全層 dense 1バイト/hap・256段階; 既定OFF, contig 索引に置換済) ----
     #   node_hap_cov(ノード被覆) + edge_hap_cov(エッジ通過ビットセット)。後者で両端被覆ヒューリスティックの
     #   偽エッジ(indel 弦/巡回/集約)を排除。edge_hap_cov は本体エッジ集合(en_i/en_j)の rowid を再現して一致。
@@ -4470,6 +5041,7 @@ def main():
         # どのくらい上位層 fallback するか」を推測でなく観測できるようにする。
         _sd["layer_zoom_diag"] = _zoom_diag
     stats_data = json.dumps(_sd)
+    _lap("zoom")
     # stats は UPDATE でなく行の存在に依らない UPDATE→無ければ INSERT で確定する。
     # (template に stats 行が無い/複数ある場合でも layer_zoom を必ず書く。旧 UPDATE のみだと
     #  stats 行の無い template で 0 行更新となり layer_zoom 欠落=viewer 旧仕様判定を招いていた)
@@ -4490,14 +5062,13 @@ def main():
                                   capture_output=True, text=True, timeout=10).stdout.strip() or "unknown"
         except Exception:
             _rev = "unknown"
-    if not _want_rtree:
-        # テンプレ由来の空の nodes_rtree を残すと viewer/check が「R-Tree あり（中身は空）」と誤認して
-        # 空の表示になる。無いなら無いと分かる形にする（viewer は <db>.tiled を使う）。
-        cur.execute("DROP TABLE IF EXISTS nodes_rtree"); con.commit()
-        log("nodes_rtree: テンプレの空表を除去した（空間索引は <db>.tiled）")
-    _build_hb_covering_idx(cur, con, t0)
+    # テンプレ由来の空の nodes_rtree は §6 で外した（残すと viewer/check が「R-Tree あり（中身は空）」と誤認する。
+    # 以前はここで外していて、空いたページが freelist に残った）
+    _build_hb_covering_idx(cur, con, t0, args.out_db)
     _feat = [t for t in ("leaf_seq", "node_hap_mult", "node_contig_inv", "node_contig_cov")
              if cur.execute("SELECT name FROM sqlite_master WHERE type='table' AND name=?", (t,)).fetchone()]
+    if _COV_FORMAT[0] == "hapcov1" and os.path.exists(args.out_db + ".ncov"):
+        _feat.append("hapcov")      # 被覆はサイドカー <db>.ncov・<db>.ecov（cov_format=hapcov1）
     if all(cur.execute("SELECT name FROM sqlite_master WHERE type='index' AND name=?",
                        (_ix,)).fetchone() for _ix in ("idx_ncc_hb", "idx_ecc_hb")):
         _feat.append("hb_idx")      # hb の被覆索引あり(viewer が INDEXED BY で強制する)
@@ -4542,6 +5113,8 @@ def main():
     cur.execute("CREATE TABLE IF NOT EXISTS db_meta(key TEXT PRIMARY KEY, value TEXT)")
     for _k, _v in (("built_at", time.strftime("%Y-%m-%d %H:%M:%S")),
                    ("emitter_rev", _rev),
+                   *((("hap_mult_min_cn", str(_MULT_MIN_CN[0])),) if _MULT_MIN_CN[0] > 1 else ()),
+                   *((("cov_format", "hapcov1"),) if _COV_FORMAT[0] == "hapcov1" else ()),
                    ("features", ",".join(_feat)),
                    ("inputs", json.dumps(_inp, ensure_ascii=False)),
                    ("argv", " ".join(sys.argv[1:]))):
@@ -4555,12 +5128,19 @@ def main():
         except Exception:
             return False
     _maxima = {}
+    # 11-21 seqio x9: 表を全部読まない。coverage は書いた値そのもの（cnt）がメモリにある。hb は細い被覆索引 idx_ncc_hb を舐める
+    #   （以前は nodes と node_contig_cov を全部読んでいた。v2 chr20 で 23 GB）
     if _has_col("nodes", "coverage"):
-        _maxima["max_coverage"] = cur.execute("SELECT MAX(coverage) FROM nodes WHERE coverage>0").fetchone()[0] or 0
+        _mcv = float(np.max(cnt[born])) if born.size else 0.0
+        _maxima["max_coverage"] = _mcv if _mcv > 0 else 0
     if _has_col("node_contig_cov", "hb"):
-        _maxima["max_hb"] = cur.execute("SELECT MAX(hb) FROM node_contig_cov WHERE hb>0").fetchone()[0] or 0
+        _hbix = " INDEXED BY idx_ncc_hb" if cur.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_ncc_hb'").fetchone() else ""
+        _maxima["max_hb"] = cur.execute(f"SELECT MAX(hb) FROM node_contig_cov{_hbix} WHERE hb>0").fetchone()[0] or 0
     # max_mult(通過多重度スケール上限=格納 cn(u8)の最大)は emit_hap_mult が build 時に in-memory/Rust から
     # 返した値を使う。node_hap_mult 全走査(WG 172M 行≈7分)を build/起動の双方で回避。
+    if _COV_FORMAT[0] == "hapcov1" and _COV_MAX_HB[0] is not None:
+        _maxima["max_hb"] = int(_COV_MAX_HB[0])
     if _max_mult_build is not None:
         _maxima["max_mult"] = int(_max_mult_build)
     for _k, _v in _maxima.items():
@@ -4576,6 +5156,7 @@ def main():
             f"中央値較正(50)がグラフ間/層間で唯一安定という実測(functions/hapfilter/LOD_REDESIGN.md)"
             f"があるので、意図が無ければ外して既定(50)にしてください。")
 
+    _lap("hb_idx+meta")
     # rowid 整合の最終検証(VACUUM しないので挿入順=rowid のはず)。R-Tree を作らない既定では
     # 比較相手が無いので 0（tiled 段の tile_index.py が nodes を rowid 順に読んで層ごとに束ねる際に整合を見る）
     if _want_rtree:
@@ -4594,6 +5175,7 @@ def main():
         os.close(_fd)
     except OSError:
         pass
+    _lap("fsync")
     # --build-tmp: ローカルでビルドした DB を最終 out-db へ 1 回の逐次コピーで確定(共有FSのランダム書込を回避)。
     if work_db != final_out_db:
         _sz = os.path.getsize(work_db)
@@ -4607,10 +5189,20 @@ def main():
         except OSError:
             pass
         os.remove(work_db)
+        # hapcov1 のサイドカーも同じ所へ（作業中の DB の隣に書いた）
+        for _ext in (".ncov", ".ecov"):
+            if os.path.exists(work_db + _ext):
+                shutil.copyfile(work_db + _ext, final_out_db + _ext)
+                try:
+                    _fd = os.open(final_out_db + _ext, os.O_RDWR); os.fsync(_fd); os.close(_fd)
+                except OSError:
+                    pass
+                os.remove(work_db + _ext)
         try: os.rmdir(args.build_tmp)                      # 実行ごとに一意なディレクトリなので空になったら消す（ノードの /tmp に残さない）
         except OSError: pass
         log(f"staged copy done ({time.time()-_tcp:.1f}s); local work DB removed")
         args.out_db = final_out_db     # 以降のログ表示用に最終パスへ
+    _lap("copy")
     # distill サイドカー: 最終パス(--build-tmp のコピー先)に対して張る。適格判定は §db_meta で済み。
     if _distill_sc_ok:
         _write_distill_sidecar(final_out_db, _distill_sc_dir, log)

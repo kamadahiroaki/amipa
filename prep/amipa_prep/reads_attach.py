@@ -14,8 +14,8 @@ maxlayer を読むだけ（読取専用）。
   node_reads(gfa_id, chunk_no, postings BLOB)                  -- 転置索引: ノード→通過リード
                                                                --   aln_id(チャンク内相対 delta+varint)
   read_aln(aln_id PK, sample_no, voff[, read_name])            -- read→位置(voff=非圧縮バイトオフセット)
-  read_cov(node_name PK, depth, cov_bases)                     -- 概観ヒートマップ用(葉平均深度＋分子)
-  edge_read_support(source, target, support)                   -- エッジ太さ(base の edges は触らない)
+  leaf_cov(gfa_id PK, depth, cov_bases)                        -- 概観ヒートマップ用(葉平均深度＋分子)。形式 1 は read_cov(node_name PK)
+  edge_reads(a, b, support) WITHOUT ROWID, PK(a,b), a<b        -- エッジ太さ(base の edges は触らない)。形式 1 は edge_read_support(名前・両向き)
   read_meta(key, value)                                        -- scheme/容器の設定/base_db 等
 実体 = 各サンプルの `<out-dir>/<sample>.gaf.zst`。取得は voff→フレーム→そのフレームだけ展開。
 
@@ -44,7 +44,7 @@ maxlayer を読むだけ（読取専用）。
                           [--sidecar <path>] [--level 6] [--frame-bytes 1048576]
                           [--append] [--chunk-visits N] [--no-name-index]
 """
-import sys, os, re, time, sqlite3, argparse, gzip, array
+import sys, os, re, time, sqlite3, argparse, gzip, array, json
 import numpy as np
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -118,6 +118,61 @@ def load_leaves(con):
     o = np.argsort(ids, kind="stable")
     ids, szs = ids[o], szs[o]
     keep = np.r_[True, ids[1:] != ids[:-1]]      # 層をまたぐ重複行を除去
+    return np.ascontiguousarray(ids[keep]), np.ascontiguousarray(szs[keep])
+
+
+def load_leaves_distill(distill, con):
+    """葉の (ids 昇順, sizes) を distill から作る（本体の nodes を読まない。11-20 seqio 項目 3）。
+
+    本体の葉の行は emit が distill のセグメント 1 つにつき 1 つ作り（名前 n<GFA の id>、size＝そのセグメントの bp、
+    葉は 1 個のクラスタなので is_bubble=0）、最深層は葉だけからなる（葉は消えない）。そこで
+    stats の最深層のノード数がセグメントの数と等しいときだけ、id_map と s_bp をそのまま使う。
+    等しくなければ（emit が小さな成分を落とした等）None を返し、呼び側は本体を読む。
+    確認（11-20）: chr202122v2・ecoli50・ecoli50np・全ゲノムで、本体から作った .leafsizes.npz と ids・sizes が一致"""
+    try:
+        st = json.loads(con.execute("SELECT data FROM stats ORDER BY id LIMIT 1").fetchone()[0])
+        nleaf = int(st["layer_nodes"][int(st["maxlayer"])])
+        id_map = np.load(os.path.join(distill, "id_map.npy")).astype(np.int64)
+        s_id = np.load(os.path.join(distill, "s_id.npy")).astype(np.int64)
+        s_bp = np.load(os.path.join(distill, "s_bp.npy")).astype(np.int64)
+    except Exception as e:
+        print(f"  葉サイズ: distill から作れない（{e}）", file=sys.stderr)
+        return None
+    if id_map.size != nleaf or s_id.size != id_map.size:
+        print(f"  葉サイズ: 最深層のノード数 {nleaf:,} とセグメント数 {id_map.size:,} が違う → 本体を読む", file=sys.stderr)
+        return None
+    bp = np.zeros(id_map.size + 1, np.int64); bp[s_id] = s_bp       # dense は 1 始まり
+    o = np.argsort(id_map, kind="stable"); ids = id_map[o]
+    if ids.size > 1 and not (ids[1:] > ids[:-1]).all():
+        print("  葉サイズ: distill の id が一意でない → 本体を読む", file=sys.stderr)
+        return None
+    return np.ascontiguousarray(ids), np.ascontiguousarray(bp[o + 1])
+
+
+def load_leaves_seqscan(db_path):
+    """load_leaves と同じ行（is_bubble=0 かつ n<整数>）を、SQLite を通さずファイルの順読みで（sqlite_seqscan）。
+    WG の SQL 走査は 1,680 s（nodes の葉のページが物理的に散っているため）"""
+    import sqlite_seqscan
+    rid, A = sqlite_seqscan.scan(db_path, "nodes", [("is_bubble", "int"), ("node_name", "name"), ("size", "real")],
+                                 log=lambda *x: print(*x, file=sys.stderr, flush=True))
+    sz = A[:, 2].view(np.float64)
+    leaf0 = A[:, 0] == 0
+    isn = leaf0 & ((A[:, 1] >> 40) == 0) & (A[:, 1] >= 0)
+    bad = int((leaf0 & ~isn).sum())
+    ids = A[isn, 1] & ((1 << 40) - 1)
+    f = sz[isn]; szs = np.where(np.isnan(f) | (f == 0), 0, f).astype(np.int64)   # int(size) if size else 0
+    del A, rid
+    if ids.size == 0:
+        raise SystemExit("FATAL: 葉 n{id} が無い（対象 DB が多層 DB か確認）")
+    if bad:
+        if bad > ids.size:
+            raise SystemExit(f"FATAL: is_bubble=0 の行の大半（{bad:,}/{bad + ids.size:,}）が n<整数> でない。"
+                             "この DB の葉の名前空間には未対応（reads-node-id-space 計画を参照）")
+        print(f"  葉走査: n<整数> でない is_bubble=0 行 {bad:,} 個（S/G クラスタ）を照合対象から除外",
+              file=sys.stderr)
+    o = np.argsort(ids, kind="stable")
+    ids, szs = ids[o], szs[o]
+    keep = np.r_[True, ids[1:] != ids[:-1]]
     return np.ascontiguousarray(ids[keep]), np.ascontiguousarray(szs[keep])
 
 
@@ -211,6 +266,8 @@ def main():
                     help="葉サイズ走査（全ゲノムで 30-40 分）の結果を置く npz。"
                          "既定は <db>.leafsizes.npz。base を読み取り専用で mount しているときは"
                          "書ける場所をここに渡す。base より新しいものだけ使う")
+    ap.add_argument("--distill", metavar="DIR",
+                    help="葉の id と大きさを読む distill（既定 <db>.distill）。本体の nodes を読まずに済む")
     ap.add_argument("--no-cov", action="store_true", help="read_cov(深度サマリ) を作らない")
     ap.add_argument("--no-rust", action="store_true",
                     help="reads_core(Rust)を使わず純 Python 経路で構築(検証・フォールバック用)")
@@ -280,9 +337,22 @@ def main():
         print(f"  葉サイズキャッシュを読めない({e}) → 走査し直す", file=sys.stderr)
         leaf_ids = None
     if leaf_ids is None:
-        print(f"葉サイズ走査中(base 読取専用: {args.db}) ...", file=sys.stderr)
         base = sqlite3.connect(f"file:{os.path.abspath(args.db)}?mode=ro", uri=True)
-        leaf_ids, leaf_sizes = load_leaves(base)
+        # 11-20 seqio: まず distill から（本体を読まない）。合わなければ本体を順読みで 1 回、それも駄目なら SQL の走査
+        distill = args.distill or (os.path.abspath(args.db) + ".distill")
+        got = load_leaves_distill(distill, base) if os.path.isdir(distill) else None
+        if got is not None:
+            leaf_ids, leaf_sizes = got
+            print(f"  葉サイズ: distill から {distill}", file=sys.stderr)
+        else:
+            print(f"葉サイズ走査中(base 読取専用: {args.db}) ...", file=sys.stderr)
+            try:
+                leaf_ids, leaf_sizes = load_leaves_seqscan(os.path.abspath(args.db))
+            except SystemExit:
+                raise
+            except Exception as e:
+                print(f"  順読みに失敗したので SQLite で走査する: {e}", file=sys.stderr)
+                leaf_ids, leaf_sizes = load_leaves(base)
         ml = base.execute("SELECT maxlayer FROM stats LIMIT 1").fetchone()[0]
         base.close()
         try:
@@ -334,7 +404,7 @@ def main():
     else:
         # 旧スキーマ(read_node / bgzf_path 時代の read_src)も含めて作り直す（冪等）
         for t in ("read_node", "node_reads", "read_aln", "read_src", "read_cov",
-                  "edge_read_support", "read_chunk"):
+                  "edge_read_support", "leaf_cov", "edge_reads", "read_chunk"):
             cur.execute(f"DROP TABLE IF EXISTS {t}")
         cur.execute("CREATE TABLE read_src(sample_no INTEGER PRIMARY KEY, sample_id TEXT, "
                     "path TEXT, container TEXT, n_reads INTEGER)")
@@ -366,7 +436,10 @@ def main():
                 "max_depth": repr(max_depth), "depth_p99": repr(depth_p99),
                 "skip_rate": f"{skip:.4f}",
                 "maxlayer": str(ml), "base_db": os.path.abspath(args.db),
-                "out_dir": os.path.abspath(args.out_dir)}
+                "out_dir": os.path.abspath(args.out_dir),
+                # 集計の表の形（scale, 11-21）: 2 = edge_reads(a<b の葉 id、1 辺 1 行、WITHOUT ROWID)・leaf_cov(gfa_id PK)。
+                # 1（このキーが無い）= edge_read_support(名前・両向き 2 行)・read_cov(node_name PK)
+                "aux_format": "2"}
         for k, v in meta.items():
             con.execute("INSERT OR REPLACE INTO read_meta VALUES(?,?)", (k, v))
 
@@ -430,14 +503,23 @@ def main():
     cov_bases = np.zeros(lmap.n, dtype=np.int64)     # 葉序数添字
     edge_sup = {}   # 葉↔葉リード横断数(無向 sorted pair, 元 id)
     if args.append:
-        for nm, cb in cur.execute("SELECT node_name, cov_bases FROM read_cov"):
-            o = lmap.ord_of(int(nm[1:]))
-            if o >= 0:
-                cov_bases[o] = int(cb or 0)
-        for s, t, sup in cur.execute("SELECT source, target, support FROM edge_read_support"):
-            a, b = int(s[1:]), int(t[1:])
-            if a < b:                                 # 両向き 2 行のうち片側だけ拾う
-                edge_sup[(a, b)] = int(sup)
+        have_t = {r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        # 集計の表は形式 2（leaf_cov・edge_reads）か形式 1（read_cov・edge_read_support）。あるほうから読み戻す
+        covq = ("SELECT gfa_id, cov_bases FROM leaf_cov" if "leaf_cov" in have_t else
+                "SELECT CAST(substr(node_name, 2) AS INTEGER), cov_bases FROM read_cov" if "read_cov" in have_t else None)
+        if covq:
+            for gid, cb in cur.execute(covq):
+                o = lmap.ord_of(int(gid))
+                if o >= 0:
+                    cov_bases[o] = int(cb or 0)
+        if "edge_reads" in have_t:
+            for a, b, sup in cur.execute("SELECT a, b, support FROM edge_reads"):
+                edge_sup[(int(a), int(b))] = int(sup)
+        elif "edge_read_support" in have_t:
+            for s, t, sup in cur.execute("SELECT source, target, support FROM edge_read_support"):
+                a, b = int(s[1:]), int(t[1:])
+                if a < b:                                 # 両向き 2 行のうち片側だけ拾う
+                    edge_sup[(a, b)] = int(sup)
 
     aln_id = base_aln_id
     tot = miss = 0
@@ -542,32 +624,31 @@ def main():
     cur.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)")
     con.commit()
 
-    # edge_read_support(サイドカー表; base の edges は触らない)。両向き。追記時は丸ごと作り直す
-    # （集計値の表なのでスキーマは v1 と同じ = viewer / tile_index は無改修で読める）。
+    # 辺のリード支持（形式 2、scale 11-21。Rust と同じ）: edge_reads(a<b の葉 id、1 辺 1 行、WITHOUT ROWID)をキーの順に。
+    # 追記時は丸ごと作り直す。形式 1 の edge_read_support（名前・両向き 2 行＋索引）は消す
     cur.execute("DROP TABLE IF EXISTS edge_read_support")
-    cur.execute("CREATE TABLE edge_read_support(source TEXT, target TEXT, support INTEGER)")
-    esrows = []
-    for (a, b), cnt in edge_sup.items():
-        esrows.append((f"n{a}", f"n{b}", cnt)); esrows.append((f"n{b}", f"n{a}", cnt))
+    cur.execute("DROP TABLE IF EXISTS edge_reads")
+    cur.execute("CREATE TABLE edge_reads(a INTEGER, b INTEGER, support INTEGER, PRIMARY KEY(a, b)) WITHOUT ROWID")
+    esrows = sorted((a, b, cnt) for (a, b), cnt in edge_sup.items())
     for i in range(0, len(esrows), 200000):
-        cur.executemany("INSERT INTO edge_read_support VALUES(?,?,?)", esrows[i:i+200000])
-    cur.execute("CREATE INDEX idx_ers ON edge_read_support(source,target)")
+        cur.executemany("INSERT INTO edge_reads VALUES(?,?,?)", esrows[i:i+200000])
     con.commit()
-    print(f"edge_read_support: {len(edge_sup):,} 葉↔葉エッジ(maxlayer={ml} は backend で適用)", file=sys.stderr)
+    print(f"edge_reads: {len(edge_sup):,} 葉↔葉エッジ(maxlayer={ml} は backend で適用)", file=sys.stderr)
 
     max_depth = depth_p99 = 0.0
     if not args.no_cov:
-        print("read_cov(深度サマリ) 書込中 ...", file=sys.stderr)
+        print("leaf_cov(深度サマリ) 書込中 ...", file=sys.stderr)
         cur.execute("DROP TABLE IF EXISTS read_cov")
-        cur.execute("CREATE TABLE read_cov(node_name TEXT PRIMARY KEY, depth REAL, cov_bases INTEGER)")
+        cur.execute("DROP TABLE IF EXISTS leaf_cov")
+        cur.execute("CREATE TABLE leaf_cov(gfa_id INTEGER PRIMARY KEY, depth REAL, cov_bases INTEGER)")
         with np.errstate(divide='ignore', invalid='ignore'):
             depth = np.where(lmap.sizes > 0, cov_bases / np.maximum(lmap.sizes, 1), 0.0)
         rows = []
         for o in np.nonzero(depth > 0)[0]:
-            rows.append((f"n{int(lmap.ids[o])}", float(depth[o]), int(cov_bases[o])))
+            rows.append((int(lmap.ids[o]), float(depth[o]), int(cov_bases[o])))
             if len(rows) >= 200000:
-                cur.executemany("INSERT INTO read_cov VALUES(?,?,?)", rows); rows.clear()
-        cur.executemany("INSERT INTO read_cov VALUES(?,?,?)", rows)
+                cur.executemany("INSERT INTO leaf_cov VALUES(?,?,?)", rows); rows.clear()
+        cur.executemany("INSERT INTO leaf_cov VALUES(?,?,?)", rows)
         con.commit()
         pos = depth[depth > 0]
         if pos.size:
