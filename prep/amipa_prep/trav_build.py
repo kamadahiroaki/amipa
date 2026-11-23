@@ -17,7 +17,7 @@ import numpy as np
 from numba import njit
 
 ap = argparse.ArgumentParser()
-ap.add_argument("--distill", required=True); ap.add_argument("--seed-synteny", default="", help="向きと同順の種に古い木（.synteny）の dcol を使う。無ければ --seed-ref の参照パスから作る（11-02）"); ap.add_argument("--gap-fill", type=int, default=1, help="強い錨の片で覆われない区間を補間の錨で切り直して片を足す（11-02）"); ap.add_argument("--reorder-blocks", type=int, default=1, help="大きな塊を種の順に並べ直す（11-02）"); ap.add_argument("--seed-ref", default="", help="種にする参照パスの名前の頭（例 GRCh38）。空なら先頭のパス"); ap.add_argument("--out", required=True)
+ap.add_argument("--distill", required=True); ap.add_argument("--seed-synteny", default="", help="向きと同順の種に古い木（.synteny）の dcol を使う。無ければ --seed-ref の参照パスから作る（11-02）"); ap.add_argument("--gap-fill", type=int, default=1, help="強い錨の片で覆われない区間を補間の錨で切り直して片を足す（11-02）"); ap.add_argument("--reorder-blocks", type=int, default=1, help="大きな塊を種の順に並べ直す（11-02）"); ap.add_argument("--fix-misplaced", type=int, default=1, help="参照の位置が周りと大きく違う小さな連なり（大きな塊未満）を、株の大半がつなぐ参照の順の位置へ戻す（11-23）"); ap.add_argument("--seed-ref", default="", help="種にする参照パスの名前の頭（例 GRCh38）。空なら先頭のパス"); ap.add_argument("--out", required=True)
 ap.add_argument("--support-strong", type=float, default=0.5); ap.add_argument("--max-multi", type=float, default=0.1); ap.add_argument("--tol", type=float, default=3.0, help="補間座標のばらつき（強い錨の順位の単位）")
 ap.add_argument("--eps", type=int, default=10); ap.add_argument("--J", type=int, default=2000); ap.add_argument("--min-anchors", type=int, default=10); ap.add_argument("--floor-bp", type=int, default=500)
 ap.add_argument("--contained", type=float, default=0.9, help="他コンティグとこの割合以上を共有するコンティグは冗長として一意性の計算から除く")
@@ -89,6 +89,7 @@ def seed_from_ref(prefix):
     global seed_bounds; seed_bounds = np.searchsorted(np.sort(seed), np.array(bnd_ + [r0 + 1]), side="left")   # 参照パスごとの種の順位の区切り（大きな塊の並べ直しに使う）
     return rank
 seed_bounds = None
+KAHN_STALL = (np.zeros(0, np.int64), np.zeros(0, np.int64))
 if a.seed_synteny:
     con0 = sqlite3.connect("file:%s?mode=ro" % a.seed_synteny, uri=True); dt, n_, b_ = con0.execute("select dtype,n,blob from arrays where name='dcol'").fetchone(); dcol = np.frombuffer(b_, np.dtype(dt)).astype(np.int64); con0.close()
 else:
@@ -171,6 +172,7 @@ def _kahn(snodes, indeg, start, eb, crank, dcol, by_dcol, pos_of, N):
         if indeg[n] == 0: heap.append((crank[n], dcol[n], n))
     heapq.heapify(heap)
     r = 0; stalls = 0; far = 0; last = -1; local = [np.int64(0)]; local.pop(); M = np.int64(N + 2)
+    snode = [np.int64(0)]; snode.pop(); fnode = [np.int64(0)]; fnode.pop()   # 11-23: 詰まりで置いたノード（最前線・種の順）の記録（置き違いの診断）
     while r < snodes.size:
         n = -1
         while len(local) > 0:
@@ -186,11 +188,12 @@ def _kahn(snodes, indeg, start, eb, crank, dcol, by_dcol, pos_of, N):
                 it = heapq.heappop(frontier); c = it[2]
                 if not done[c] and indeg[c] == it[0] % M and crank[c] == it[0] // M:
                     n = c; break
-            if n >= 0: stalls += 1
+            if n >= 0:
+                stalls += 1; snode.append(n)
             else:
                 p = _find_alive(pos_of[last] + 1 if last >= 0 else 0, by_dcol, done, nxt_alive)
                 if p >= by_dcol.size: p = _find_alive(0, by_dcol, done, nxt_alive)
-                n = by_dcol[p]; stalls += 1; far += 1
+                n = by_dcol[p]; stalls += 1; far += 1; fnode.append(n)
         done[n] = True; rank[n] = r; r += 1; last = n
         local = [np.int64(0)]; local.pop()
         for j in range(start[n], start[n + 1]):
@@ -206,7 +209,11 @@ def _kahn(snodes, indeg, start, eb, crank, dcol, by_dcol, pos_of, N):
             for k in range(len(local)): la[k] = local[k]
             o = np.argsort(-dcol[la], kind="mergesort"); local = [np.int64(0)]; local.pop()
             for k in range(o.size): local.append(la[o[k]])
-    return rank, stalls, far
+    sa = np.empty(len(snode), np.int64)
+    for k in range(len(snode)): sa[k] = snode[k]
+    fa = np.empty(len(fnode), np.int64)
+    for k in range(len(fnode)): fa[k] = fnode[k]
+    return rank, stalls, far, sa, fa
 # 隣接する強い錨の組 (a, b) を数える（11-03）。錨ごとに後続の欄を 2 つ持ち、最初に現れた 2 種類の後続はその欄で数える。3 種類目以降だけを
 # 溢れの配列に入れ、溢れが一杯になったら並べて足し込む。以前は 500 万組ごとに累計（全ゲノムで 7,000 万組）と連結して並べ直し、全ゲノムの 1 回の
 # 走査が 13〜26 分（4 回で 81 分）かかった。数は元と同じ（組ごとの整数の和）
@@ -265,7 +272,7 @@ def build_order(strong):
     # 以前は dcol 最小の残りを置いていて、ヒトでは 8,000 回も遠くへ飛んだ
     by_dcol = snodes[np.argsort(dcol[snodes], kind="stable")]; pos_of = np.full(N + 1, -1, np.int64); pos_of[by_dcol] = np.arange(by_dcol.size)
     # 11-02: Kahn 法の本体を numba に（_kahn）。Python のヒープで 1 ノードずつだと、ヒト chr20–22 の 244 万錨で 1 回 40 秒、全ゲノムでは 1 回 10 分超
-    rank, stalls, far = _kahn(snodes.astype(np.int64), indeg.astype(np.int64), start.astype(np.int64), eb.astype(np.int64), comp_rank[comp].astype(np.int64), dcol.astype(np.int64), by_dcol.astype(np.int64), pos_of, N)
+    global KAHN_STALL; rank, stalls, far, _sa, _fa = _kahn(snodes.astype(np.int64), indeg.astype(np.int64), start.astype(np.int64), eb.astype(np.int64), comp_rank[comp].astype(np.int64), dcol.astype(np.int64), by_dcol.astype(np.int64), pos_of, N); KAHN_STALL = (_sa, _fa)
     # 成分の順の修正: 小さな成分（参照に無い島など）は種の dcol が当てにならず末尾に置かれて、全株の途中に「遠い色の片」として現れた。
     # 各成分の挿入位置＝それを持つ株で、成分の最初のノードの直前にある別成分のノードの順位（中央値）。大きい方の成分を骨格にして並べ直す
     comps = sorted(set(comp[snodes].tolist()))
@@ -467,6 +474,93 @@ if a.reorder_blocks and seed_bounds is not None and len(seed_bounds) > 2:
     key_ = [(r_[2], float(np.median(sv[r_[0]:r_[1]]))) for r_ in runs]; ob = sorted(range(len(runs)), key=lambda i: key_[i])
     order = np.concatenate([order[runs[i][0]:runs[i][1]] for i in ob]); X[order] = np.arange(order.size)
     log(f"大きな塊の並べ直し（参照パスの単位）: 塊 {len(runs)}、並び " + " ".join(f"{runs[i][2]}:{runs[i][1] - runs[i][0]:,}" for i in ob))
+# ---- 3d. 置き違いの小さな連なりを戻す（11-23） ----
+#   大きな塊（MINB＝錨の 0.5%）未満の連なりは 3c で直前の塊に含まれるので、トポロジカル順が置いた場所に残る。全ゲノム MC で 8p23.1 の逆位を含む
+#   chr8:8.4–12.3 Mb（錨 13 万）が chr8 の q 端の後ろに、17q21.31（MAPT、3 万）が chr17 の q 端の後ろに置かれ、各行の並びで転座に見えた。
+#   両側の隣と種（参照の順位）が JUMP 以上離れた連なりのうち、参照で前後に来る錨（種の直前・直後）が合意座標で隣り合っている（穴がある）ものを候補にし、
+#   株の通過で「いまの隣」と「穴」のどちらにつながるかを数え、穴の方が多く、かつ持つ株の半分以上なら穴へ移す（向きは種の昇順）。
+#   挿入片の置き直し（3b）で株の大半がいる所へ動かした片は、いまの隣を株が支持するので動かない
+    if a.fix_misplaced:
+        # 連なりの見つけ方: 錨を BIN 個ずつの区画に分け、区画の種の中央値が JUMP を超えて跳ぶ所（か参照の番号が替わる所）で切る（錨ごとの種は
+        #   参照に無いノードの前埋めで細かく跳ぶので区画で均す）。端は錨の単位で詰め直す
+        sv = dcol[order]; JUMP = max(1000, int(0.002 * (N + 1))); MINSEG = 1000; BIN = 500; W5 = 5 * a.J
+        lab3 = np.searchsorted(seed_bounds, sv, side="right") - 1
+        nbn = (order.size + BIN - 1) // BIN; bmed = np.array([np.median(sv[k * BIN:(k + 1) * BIN]) for k in range(nbn)])
+        blb = np.array([int(np.bincount(lab3[k * BIN:(k + 1) * BIN] + 1).argmax()) - 1 for k in range(nbn)])
+        cutb = np.flatnonzero((np.abs(np.diff(bmed)) > JUMP) | (np.diff(blb) != 0)) + 1; sb_ = np.concatenate(([0], cutb)); eb_ = np.concatenate((cutb, [nbn]))
+        cands3 = []
+        for k_ in range(1, len(sb_) - 1):
+            b0, b1 = int(sb_[k_]), int(eb_[k_]); s0_, e0_ = b0 * BIN, min(order.size, b1 * BIN); n_ = e0_ - s0_
+            if n_ < MINSEG or n_ >= MINB: continue
+            seg = sv[s0_:e0_]; lo_s, hi_s = float(np.percentile(seg, 5)), float(np.percentile(seg, 95))
+            near = lambda v: lo_s - JUMP <= v <= hi_s + JUMP
+            if near(bmed[b0 - 1]) or near(bmed[b1]): continue
+            # 端を錨の単位で: 前後 BIN の中で、種が片の範囲に入る最初・最後の錨（50 個の中央値でも入る所）
+            inr = (sv >= lo_s - JUMP) & (sv <= hi_s + JUMP)
+            i = max(0, s0_ - BIN)
+            while i < s0_ + BIN and not (inr[i] and lo_s - JUMP <= np.median(sv[i:i + 50]) <= hi_s + JUMP): i += 1
+            j = min(order.size, e0_ + BIN)
+            while j > e0_ - BIN and not (inr[j - 1] and lo_s - JUMP <= np.median(sv[max(0, j - 50):j]) <= hi_s + JUMP): j -= 1
+            if cands3 and i < cands3[-1][1]: i = cands3[-1][1]   # 前の候補と重ねない
+            if j - i < MINSEG: continue
+            lb_ = int(np.bincount(lab3[i:j] + 1).argmax()) - 1
+            # 染色体の端に置かれた連なりだけ（直前か直後が別の参照の番号、または座標の端）。染色体の中の置き違いは 3b（挿入片の置き直し、株の大多数の挿入点）に任せる
+            #   （1 回目の試しで、3b が株の大多数に合わせて動かした chr1 の 15 万錨まで種の順へ戻そうとした）
+            if not (j >= order.size or lab3[j] != lb_ or i == 0 or lab3[i - 1] != lb_): continue
+            cands3.append([i, j, lo_s, hi_s, lb_])
+        log(f"置き違いの候補（{BIN} 錨の区画の種の中央値が両隣から {JUMP:,} 以上離れた {MINSEG:,}〜{MINB:,} 錨の連なりで、染色体の端に置かれたもの）{len(cands3)}")
+        if cands3:
+            inC = np.zeros(order.size, bool)
+            for c_ in cands3: inC[c_[0]:c_[1]] = True
+            restI = np.flatnonzero(~inC); rsv = sv[restI]; ro = np.argsort(rsv, kind="stable"); rsv_s = rsv[ro]; rx_s = restI[ro]
+            cid = np.full(N + 1, -1, np.int64)
+            for i_, c_ in enumerate(cands3):
+                # 戻す先: 同じ参照の番号で、種が片の 5 パーセンタイル未満の最大の錨の直後。いまの場所のすぐ隣なら動かさない
+                j0 = int(np.searchsorted(rsv_s, c_[2], side="left")) - 1
+                while j0 >= 0 and lab3[rx_s[j0]] != c_[4]: j0 -= 1
+                px = int(rx_s[j0]) if j0 >= 0 else -1
+                ok = px >= 0 and not (c_[0] - W5 <= px <= c_[1] + W5)
+                c_ += [px, ok]; cid[order[c_[0]:c_[1]]] = i_
+            # 株の通過での隣（片の外の直前・直後の強い錨）: いまの場所の両端の近く（5J）なら「いまの隣」、そうでなく種が片の範囲から JUMP 以内なら「参照の順の隣」
+            curS = [set() for _ in cands3]; refS = [set() for _ in cands3]; carS = [set() for _ in cands3]
+            for pi in range(NP):
+                if excl[pi]: continue
+                t = tok(pi); h = int(phap[pi]); m = strong[t] & once(t, h); s_ = t[m]
+                if s_.size < 2: continue
+                cc = cid[s_]
+                if not (cc >= 0).any(): continue
+                xs_ = X[s_]; ch = np.flatnonzero(np.diff(cc) != 0) + 1; bs = np.concatenate(([0], ch)); be = np.concatenate((ch, [cc.size]))
+                for b0, b1 in zip(bs, be):
+                    c = int(cc[b0])
+                    if c < 0 or b1 - b0 < 10: continue
+                    c_ = cands3[c]; carS[c].add(h)
+                    for nb in ([b0 - 1] if b0 > 0 else []) + ([b1] if b1 < cc.size else []):
+                        xn = int(xs_[nb]); dn = int(dcol[s_[nb]])
+                        if abs(xn - (c_[0] - 1)) <= W5 or abs(xn - c_[1]) <= W5: curS[c].add(h)
+                        elif c_[2] - JUMP <= dn <= c_[3] + JUMP: refS[c].add(h)
+            moves = []
+            for i_, c_ in enumerate(cands3):
+                segn = order[c_[0]:c_[1]]; nst = int(np.isin(segn, KAHN_STALL[0]).sum()); nfar = int(np.isin(segn, KAHN_STALL[1]).sum())
+                nh, nc, ncar = len(refS[i_]), len(curS[i_]), len(carS[i_])
+                take = bool(c_[6]) and nh > nc and nh >= max(3, 0.5 * ncar)
+                if take or nh > 0 or c_[1] - c_[0] >= 10000:
+                    log(f"  置き違いの候補 x {c_[0]:,}–{c_[1] - 1:,}（錨 {c_[1] - c_[0]:,}、参照の番号 {c_[4]}、種 {int(c_[2]):,}–{int(c_[3]):,}、順序の詰まりで置いた錨 {nst}・種の順で置いた錨 {nfar}）: "
+                        f"戻す先 x {c_[5]:,}{'' if c_[6] else '（いまの隣）'}、参照の順の隣につながる株 {nh}・いまの隣につながる株 {nc}・持つ株 {ncar} → {'戻す' if take else '動かさない'}")
+                if take: moves.append(c_)
+            if moves:
+                ins_after = {}
+                for c_ in moves:
+                    blk = order[c_[0]:c_[1]]; bsv = sv[c_[0]:c_[1]]
+                    if np.corrcoef(np.arange(bsv.size), bsv)[0, 1] < 0: blk = blk[::-1]
+                    ins_after.setdefault(int(c_[5]), []).append(blk)
+                mv = np.zeros(order.size, bool)
+                for c_ in moves: mv[c_[0]:c_[1]] = True
+                pieces = []; last = 0
+                for anc in sorted(ins_after):
+                    keep_ = np.flatnonzero(~mv[last:anc + 1]) + last; pieces.append(order[keep_]); pieces.extend(ins_after[anc]); last = anc + 1
+                keep_ = np.flatnonzero(~mv[last:]) + last; pieces.append(order[keep_])
+                order = np.concatenate(pieces); assert order.size == R; X[order] = np.arange(order.size)
+                log(f"置き違いの連なりを戻した: {len(moves)}（錨 {sum(c_[1] - c_[0] for c_ in moves):,}）")
 xbp = np.zeros(R + 1, np.int64); xbp[1:] = np.cumsum(bp[order])
 # 1 パス目: 単調性の違反の着地点を数え、その座標を通る株の半分以上が同じ所で跳ぶなら座標軸の「折り目」とする（2 パス目では切らない）
 fold_cnt = np.zeros(R // FOLDBIN + 2, np.int32); cov1 = np.zeros(R + 2, np.int32); seen_fold = {}

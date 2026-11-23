@@ -559,12 +559,13 @@ function forEachWindowToken(r: TravRow, toks: Float64Array, s0: number, x0: numb
 function markRepeats(t: Trav, rows: TravRow[]): void {
   const ok = ensureCols(t); const byPid = new Map<number, TravRow[]>(); let budget = 400
   for (const r of rows) { (r as any).rep = undefined; if (!byPid.has(r.pid)) byPid.set(r.pid, []); byPid.get(r.pid)!.push(r) }
-  const anchorsIn = (r: TravRow, a: number, b: number): number => {
-    if (!ok || budget <= 0) return Infinity
-    const pi = (t.dist!.names[r.pid] === t.paths[r.pid].path) ? r.pid : t.dist!.pidx.get(t.paths[r.pid].path); if (pi == null) return Infinity
-    budget--; const wt = windowTokens(t, r, pi, a, b); let n = 0
-    forEachWindowToken(r, wt.toks, wt.s0, a, b, t.xOfDense!, t.kindOfDense!, (_d, isA) => { if (isA) n++ })
-    return n }
+  // 11-23: 重なりの中の錨のノードの集合（null＝読めない・上限超え＝従来どおり重なりだけで判定）。反復は同じ錨のノードを両方が通るときだけ（prep の trav_xindex と同じ規則）
+  const anchorsIn = (r: TravRow, a: number, b: number): Set<number> | null => {
+    if (!ok || budget <= 0) return null
+    const pi = (t.dist!.names[r.pid] === t.paths[r.pid].path) ? r.pid : t.dist!.pidx.get(t.paths[r.pid].path); if (pi == null) return null
+    budget--; const wt = windowTokens(t, r, pi, a, b); const st = new Set<number>()
+    forEachWindowToken(r, wt.toks, wt.s0, a, b, t.xOfDense!, t.kindOfDense!, (d, isA) => { if (isA) st.add(d) })
+    return st }
   for (const trs of byPid.values()) {
     if (trs.length < 2) continue
     trs.sort((p, q) => p.i0 - q.i0)
@@ -573,8 +574,9 @@ function markRepeats(t: Trav, rows: TravRow[]): void {
       const ov = Math.min(gx1, r.x1) - Math.max(gx0, r.x0) + 1
       if (ov >= 0.5 * Math.min(gx1 - gx0 + 1, r.x1 - r.x0 + 1)) {
         const a = Math.max(gx0, r.x0), b = Math.min(gx1, r.x1); const need = 10
-        const nr = anchorsIn(r, a, b); let ng = 0; if (nr >= need) for (const m of members) { ng += anchorsIn(m, a, b); if (ng >= need) break }
-        const rep = nr >= need && ng >= need; (r as any).rep = rep
+        const rs = anchorsIn(r, a, b); const nr = rs ? rs.size : Infinity; let ng = 0, nsh = 0
+        if (nr >= need) for (const m of members) { const ms = anchorsIn(m, a, b); if (!rs || !ms) { ng = nsh = Infinity; break } ng += ms.size; for (const d of rs) if (ms.has(d)) nsh++; if (nsh >= need) break }
+        const rep = nr >= need && nsh >= need; (r as any).rep = rep
         if (rep) { gx0 = Math.min(gx0, r.x0); gx1 = Math.max(gx1, r.x1); members.push(r); continue }
         // 反復でない重なり（逆位の片・接合部の乱れ）: 重なりの中に錨を持たない側の x 範囲からその区間を除く（trim）。通過の x0/x1 は錨の最小・最大なので、
         // ε で吸われた 1〜2 個の錨のせいで両側の通過が反転ブロックの座標まで食い込み、各行の並びで同じブロックが 2 度描かれて連結線が乱れた（DDTL）

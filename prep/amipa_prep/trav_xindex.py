@@ -94,19 +94,21 @@ for pid, trs in by_pid.items():
         tk = np.asarray(p_tok[off + i0: off + i1 + 1], dtype=np.int64)
         m = is_anchor[tk]; xs = X[tk][m]
         nchk += 1
-        return int(((xs >= a) & (xs <= b)).sum())
+        return tk[m][(xs >= a) & (xs <= b)]   # 重なりの中の錨のノード
+    # 11-23: 反復（同じ場所をもう一度通る）は、重なりの中で同じ錨のノードを両方が通るときだけ。以前は「両方が重なりの中に錨を持つ」で判定していて、
+    #   合意座標が隣り合う 2 つの区間の列を交互に並べた所（MAPT chr17:46.24 Mb など）で、続きの区間を「同じ場所を 2 回」にしていた（sv-validate の L_MULTI 0/9）
     gx0, gx1 = trs[0][ci["x0"]], trs[0][ci["x1"]]; members = [trs[0]]
     for r in trs[1:]:
         rx0, rx1 = r[ci["x0"]], r[ci["x1"]]
         ov = min(gx1, rx1) - max(gx0, rx0) + 1
         if ov >= 0.5 * min(gx1 - gx0 + 1, rx1 - rx0 + 1):
             a, b = max(gx0, rx0), min(gx1, rx1)
-            nr = anchors_in(r, a, b); ng = 0
+            rn = anchors_in(r, a, b); nr = int(rn.size); ng = 0; nsh = 0
             if nr >= NEED:
                 for m in members:
-                    ng += anchors_in(m, a, b)
-                    if ng >= NEED: break
-            isrep = nr >= NEED and ng >= NEED; rep[r[ci["id"]]] = 1 if isrep else 0
+                    gn = anchors_in(m, a, b); ng += int(gn.size); nsh += int(np.isin(rn, gn).sum())
+                    if nsh >= NEED: break
+            isrep = nr >= NEED and nsh >= NEED; rep[r[ci["id"]]] = 1 if isrep else 0
             if isrep: gx0, gx1 = min(gx0, rx0), max(gx1, rx1); members.append(r); continue
             if nr < NEED: trim[r[ci["id"]]] = (a, b)
             elif ng < NEED: trim[members[-1][ci["id"]]] = (a, b)
