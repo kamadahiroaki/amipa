@@ -56,6 +56,17 @@ if [ "$AMIPA_WITH_INSANN" = 1 ]; then
   chmod 0755 "$RMDIR/RepeatMasker" "$RMDIR/ProcessRepeats"
   ln -sf "$RMDIR/RepeatMasker" /opt/insann/bin/RepeatMasker
   rm -f "$RMDIR"/Libraries/famdb/*.h5 "$RMDIR"/Libraries/Dfam.h5 "$RMDIR"/Libraries/RepeatMaskerLib.h5
+  # configure が書く値（LIBDIR・RMBLAST_DIR・TRF_PRGM・既定のエンジン）を RepeatMaskerConfig.pm に直接書く
+  #   （ProcessRepeats は LIBDIR を compile 時に `use lib` で読むので、環境変数の上書きでは届かない）
+  python3 - "$RMDIR/RepeatMaskerConfig.pm" "$RMDIR/Libraries" <<'PY'
+import re, sys
+p, lib = sys.argv[1], sys.argv[2]; s = open(p).read()
+for k, v in (("LIBDIR", lib), ("RMBLAST_DIR", "/opt/insann/bin"), ("TRF_PRGM", "/opt/insann/bin/trf"), ("DEFAULT_SEARCH_ENGINE", "rmblast")):
+    m = re.search(r"'" + k + r"' => \{.*?'value' => ''", s, re.S)
+    if not m: sys.exit(f"RepeatMaskerConfig.pm に {k} の 'value' => '' が無い")
+    s = s[:m.end() - 2] + "'" + v + "'" + s[m.end():]
+open(p, "w").write(s)
+PY
   mkdir -p "$RMDIR/Libraries/famdb" "$RMDIR/Libraries/general"   # 空でよい（famdb は Taxonomy が場所の実在だけを見る。general があれば -lib のとき famdb から is.lib を作りに行かない。-no_is なので is.lib は使わない）
   export RMBLAST_DIR=/opt/insann/bin TRF_PRGM=/opt/insann/bin/trf LIBDIR=$RMDIR/Libraries
   mkdir -p /opt/dfam
