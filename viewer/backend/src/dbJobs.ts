@@ -213,7 +213,8 @@ function nodesViewport(d: Database, job: Extract<QueryJob, { kind: 'nodes' }>, c
   const post = (rows: any[]) => {
     if (!sel || !sel.exact || rows.length === 0) return rows
     const keep = exactFilterRowids(d, 'node_contig_cov', 'node_rowid',
-      rows.map(r => r.id as number), sel)
+      rows.map(r => r.id as number), sel, undefined,
+      { layer: L, names: new Map(rows.filter(r => r.node_name != null).map(r => [r.id as number, String(r.node_name)])) })
     return rows.filter(r => keep.has(r.id))
   }
   const done = (g: ReturnType<GuardFn>, rows: any[]): JobResult => ({
@@ -337,8 +338,10 @@ function edgesViewport(d: Database, job: Extract<QueryJob, { kind: 'edges' }>, c
       if (job.maxRows > 0 && rows.length > job.maxRows) { rows = rows.slice(0, job.maxRows); trunc = 'rows' }
       if (trunc === 'cancel') return { payload: [], rows: 0, ms: g.ms, truncated: 'cancel', layer: L }
       if (sel && rows.length > 0 && sel.exact) {
+        const nm = new Map<number, string>()
+        if (hasNames) for (const r of rows) { if (r.source != null) nm.set(r.src_id, String(r.source)); if (r.target != null) nm.set(r.tgt_id, String(r.target)) }
         const keep = exactFilterRowids(d, 'edge_contig_cov', 'edge_rowid', rows.map(r => r.id as number), sel,
-          new Map(rows.map(r => [r.id as number, [r.src_id as number, r.tgt_id as number] as [number, number]])))
+          new Map(rows.map(r => [r.id as number, [r.src_id as number, r.tgt_id as number] as [number, number]])), { layer: L, names: nm })
         rows = rows.filter(r => keep.has(r.id))
       }
       return { payload: rows, rows: rows.length, ms: g.ms, truncated: trunc, layer: L }
