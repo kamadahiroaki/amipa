@@ -4180,10 +4180,18 @@ def main():
     _direct = args.build_direct == "yes"
     if args.build_tmp and args.build_direct == "auto":
         try:
-            _Tt = int(json.load(open(os.path.join(args.distill, "meta.json"))).get("T")) if args.distill else 0
+            _dm = json.load(open(os.path.join(args.distill, "meta.json"))) if args.distill else {}
+            _Tt = int(_dm.get("T") or 0); _Nl = int(_dm.get("N") or 0)
         except Exception:
-            _Tt = 0
-        _need = _Tt * (40 + 16) + (10 << 30)
+            _Tt = _Nl = 0
+        if args.cov_format == "hapcov1":
+            # release-2612: hapcov1 の本体＋.ncov・.ecov は葉の数でほぼ決まる（実測 v2 chr20 2.42 GB・葉 312 万・トークン 8.6 億、
+            #   全ゲノム v1 60.2 GB・葉 8,140 万・トークン 44 億 → 約 730 B/葉 ＋ 0.17 B/トークン）。spill は 12.4 B/トークン（§8.7）。
+            #   本体に 1.3 倍の余裕。v2 全ゲノム（葉 1.5 億・トークン 410 億）で約 0.67 TB → ノードローカル（Thin の /tmp 約 1.5〜1.8 TB）で組める。
+            #   以前は f0 の式（56 B/トークン）のままで v2 全ゲノムに 2.3 TB と出て、Lustre に直接作る側に落ちていた
+            _need = int(1.3 * (730 * _Nl + 0.2 * _Tt)) + int(12.4 * _Tt) + (10 << 30)
+        else:
+            _need = _Tt * (40 + 16) + (10 << 30)
         os.makedirs(args.build_tmp, exist_ok=True)
         _free = shutil.disk_usage(args.build_tmp).free
         if _free < _need:
