@@ -43,6 +43,7 @@ Output for chrY (79 MB GFA):
 - For schedulers that take memory per slot (such as AGE `s_vmem`), use the per-slot column.
 - Pass the same options you will give `run` to include their stages: `--reads` adds the read stage (driven by the amount of GAF), `--gff-dir` adds the gene stage (driven by the GFF size: only lines for the graph's seqids are read, about 9 GB per 1 GB of decompressed lines).
 - For a GFA without paths, the Linear, gene and annotation stages do not appear.
+- The first estimate uses the GFA size (a compressed GFA is taken as 4.5 times larger when decompressed). GFA size follows bases and paths, not node count, so graphs with many short nodes (crop minigraph-cactus graphs, for example) can need more (soybean, 17 genomes, 33.86 M nodes: lod and emit used 2 to 4 times the estimate). Run `run --only distill` first and then `plan` again; it then also estimates from the node count and reports the larger value.
 
 ## Temporary space and memory
 
@@ -126,6 +127,6 @@ amipa prep run --out graph.amipa --force        # redo everything
 
 Running the same `run` again skips finished stages and continues. For each stage a key is built from the command line and the signatures (size and modification time) of its input files and recorded in `state.json`; a stage is skipped when the key matches and its outputs exist. Later stages include the signatures of their own inputs, so they rerun only when an earlier stage actually rewrote its output.
 
-Values that do not change the output, such as the temporary directory, thread count and memory budget, are not part of the key. Resuming on another node (with a different `$TMPDIR`) does not redo finished stages. A failing stage removes its partial files before stopping.
+Values that do not change the output, such as the temporary directory, thread count and memory budget, are not part of the key. The layout stage is the exception: its result depends on the thread count, so `--threads` is part of its key. When you resubmit with different resources after a failure (out of memory, for example), keep `--threads` the same, or a finished layout is redone. Resuming on another node (with a different `$TMPDIR`) does not redo finished stages. A failing stage removes its partial files before stopping.
 
 `status` shows the state, seconds and finish time of each stage, and the peak memory (RSS and virtual) of the stages that ran.

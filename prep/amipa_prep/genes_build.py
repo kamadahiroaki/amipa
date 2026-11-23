@@ -178,14 +178,45 @@ def _compact(recs, id2):
         r.attrs = ";".join(kv for kv in r.attrs.split(";") if (lambda k, v: k in KEEP_ATTR or q.a.get(k) != v)(*kv.partition("=")[::2]))
         n1 += len(r.attrs)
     return n0, n1
+def _norm_seqid(t):
+    """染色体名の表記ゆれをそろえる（11-18）: 頭の chr/Chr を外し、数字だけなら先頭の 0 を落とす（chr01・Chr1・1 → 1）"""
+    u = t[3:] if t[:3].lower() == "chr" else t
+    return str(int(u)) if u.isdigit() else u.lower()
+def load_alias(acc, want):   # acc = サンプル名（ハプロタイプ別の注釈でも表はサンプルに 1 つ）
+    """<gff-dir>/<sample>.chromAlias.txt（11-18）: 1 行 = 同じ配列の別名をタブ区切りで並べた表（UCSC の chromAlias.txt。
+    NCBI の assembly_report.txt もそのまま使える）。行の中にグラフのコンティグ名があれば、その行の他の名前をそれに読み替える。
+    GFF の seqid（RefSeq の NC_016088.4 など）とパス名のコンティグ（chr1 など）が違う参照の注釈を、GFF を書き換えずに写すため"""
+    f = None
+    if not G: return {}
+    for e in ("", ".gz", ".zst"):
+        if os.path.exists(f"{G}/{acc}.chromAlias.txt{e}"): f = f"{G}/{acc}.chromAlias.txt{e}"; break
+    if not f: return {}
+    m = {}
+    wn = collections.defaultdict(set)
+    for w in want: wn[_norm_seqid(w)].add(w)
+    with open_text(f) as fh:
+        rows = [[t.strip() for t in line.rstrip("\n").split("\t") if t.strip()] for line in fh if line.strip() and not line.startswith("#")]
+    nrow = collections.Counter(x for toks in rows for x in {_norm_seqid(t) for t in toks})   # 正規化した名前が何行に出るか
+    for toks in rows:
+        hit = [t for t in toks if t in want]
+        if not hit:   # 表の名前とパス名が表記ゆれだけ違う（NCBI の assembly_report の「1」とパスの「chr01」）。
+            # そろえた名前がこの表の 1 行にしか出ず（assembly_report の Assigned-Molecule のように複数行に出る「1」は使わない）、
+            # パス名の 1 つに決まるときだけ
+            cand = {w for t in toks if nrow[_norm_seqid(t)] == 1 for w in wn.get(_norm_seqid(t), ()) if len(wn[_norm_seqid(t)]) == 1}
+            hit = sorted(cand)
+        if len(hit) == 1:
+            for t in toks:
+                if t != hit[0]: m.setdefault(t, hit[0])
+    print(f"別名の表 {f}: グラフのコンティグに読み替える名前 {len(m):,}", file=sys.stderr)
+    return m
 def load_gff(key):
     """注釈ファイル 1 つ（鍵 key = (sample, hap)）を流し読みし、グラフにある seqid の行だけ Rec にする。'#' の行は gff_header へ"""
     global fid_next
     f = files[key]; acc = source_label(key); recs = []; feats = collections.defaultdict(list); hdr = []
-    want = want_seqids.get(key, set()); n_skip = 0; n_type = 0
+    want = want_seqids.get(key, set()); n_skip = 0; n_type = 0; alias = load_alias(key[0], want); n_alias = 0
     with open_text(f) as fh:
         for ln, line in enumerate(fh, 1):
-            if line[:1] != "#" and line.split("\t", 1)[0] not in want:   # グラフのパスに無い seqid（11-17）。行全体を割る前に捨てる
+            if line[:1] != "#" and (sq0 := line.split("\t", 1)[0]) not in want and sq0 not in alias:   # グラフのパスに無い seqid（11-17）。行全体を割る前に捨てる
                 if line.strip(): n_skip += 1
                 continue
             line = line.rstrip("\n")
@@ -195,6 +226,7 @@ def load_gff(key):
             p = line.split("\t")
             if len(p) < 9: hdr.append((acc, ln, line)); continue   # 9 列に満たない行も捨てずに header 側へ（再現のため）
             if p[2] in SKIP_TYPES: n_type += 1; continue
+            if p[0] not in want: p[0] = alias[p[0]]; n_alias += 1   # 別名の表で読み替える（11-18。feature.seqid も読み替えた名前）
             r = Rec(); fid_next += 1; r.fid = fid_next; r.lineno = ln
             r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs = p[0], p[1], p[2], int(p[3]), int(p[4]), p[5], p[6], p[7], "\t".join(p[8:])
             r.a, gtf = _attrs(r.attrs); r.parent = None; r.gid = None
@@ -213,12 +245,13 @@ def load_gff(key):
         pa = r.a.get("Parent"); q = id2.get(pa.split(",")[0]) if pa else None
         r.parent = q.fid if q else None
     cmp_ = _compact(recs, id2) if A.gff_attrs == "compact" else None
-    print(f"GFF {f}（{acc}）: 行 {len(recs):,}（グラフのパスに無い seqid の行 {n_skip:,}"
+    print(f"GFF {f}（{acc}）: 行 {len(recs):,}{f'（うち別名の表で seqid を読み替えた行 {n_alias:,}）' if n_alias else ''}（グラフのパスに無い seqid の行 {n_skip:,}"
           + (f"、--gff-skip-types の行 {n_type:,}" if n_type else "") + " は読み飛ばした"
           + (f"。属性 {cmp_[0]/1e6:.1f} → {cmp_[1]/1e6:.1f} MB" if cmp_ and cmp_[0] else "")
           + f"。使う seqid {sorted(want)[:6]}{' …' if len(want) > 6 else ''}）", file=sys.stderr)
     if not recs:
-        print(f"  ★{f} にグラフの seqid（{sorted(want)[:6]}）の行が 1 行も無い。GFF の seqid（第 1 列）とパス名のコンティグが一致しているか確認する", file=sys.stderr)
+        print(f"  ★{f} にグラフの seqid（{sorted(want)[:6]}）の行が 1 行も無い。GFF の seqid（第 1 列）とパス名のコンティグが一致しているか確認する"
+              f"（名前の体系が違うだけなら {G}/{key[0]}.chromAlias.txt に別名の表を置くと読み替える）", file=sys.stderr)
     cur.executemany("INSERT INTO gff_header VALUES (?,?,?)", hdr)
     return recs, feats
 KEEP = {"gene", "pseudogene", "rRNA", "tRNA", "ncRNA", "tmRNA", "SRP_RNA", "RNase_P_RNA", "antisense_RNA", "riboswitch", "mobile_element", "repeat_region", "regulatory_region"}
@@ -301,9 +334,13 @@ for key in order:
         fr = frags[(key, seqid)]; a0 = pstart[pid]; a1 = next(e_ for s_, e_, p_ in fr if p_ == pid)
         # この断片に丸ごと入る行（GFF は 1 始まり両端含む → 0 始まり [start-1, end)）。断片をまたぐ行は捨てる（数える）
         allf = feats_all.get(seqid, [])
-        # 断片が 1 本だけなら従来どおり全部（環状ゲノムの原点をまたぐ遺伝子は end がコンティグ長を超える。ecoli50 で 14 遺伝子）
-        feats = allf if len(fr) == 1 else [r for r in allf if a0 <= r.start - 1 and r.end <= a1]
-        if len(fr) > 1 and pid == fr[0][2]:
+        # 断片が 1 本だけなら、開始がその断片の中にある行を全部（環状ゲノムの原点をまたぐ遺伝子は end がコンティグ長を超える。ecoli50 で 14 遺伝子）。
+        # ★11-18: 開始が断片の外の行は捨てる。minigraph-cactus の clip 版はコンティグの端を切り落とし、W 行が 1 本でもコンティグの一部
+        #   （イネ 15Os の GP680_032 は 0–12.23 Mb）しか無いことがある。以前は外の遺伝子を最後のトークンに押し込み、偽の nostart・trunc になった
+        feats = [r for r in allf if a0 <= r.start - 1 < a1] if len(fr) == 1 else [r for r in allf if a0 <= r.start - 1 and r.end <= a1]
+        if len(fr) == 1:
+            n_cross += sum(1 for r in allf if not (a0 <= r.start - 1 < a1))
+        elif pid == fr[0][2]:
             n_cross += sum(1 for r in allf if not any(s_ <= r.start - 1 and r.end <= e_ for s_, e_, _ in fr))
         for r in feats: fid2pid[r.fid] = pid
         cds = collections.defaultdict(list); rows = []
@@ -385,7 +422,7 @@ for key in order:
     rows_tok = []; rows_atom = []; rows_ftok = []
 print(f"gene: {gid:,} 行（cds {n_cds:,}）、feature: {n_feat:,} 行（{len(order)} ファイル）, {time.time()-t0:.1f}s", file=sys.stderr)
 if n_orth or n_orth_miss: print(f"参照 {REF} の遺伝子に対応づけた（source_gene）遺伝子 {n_orth:,}、参照に無い {n_orth_miss:,}", file=sys.stderr)
-if n_cross: print(f"断片をまたぐので捨てた GFF の行 {n_cross:,}", file=sys.stderr)
+if n_cross: print(f"断片をまたぐ・パスの覆う範囲の外にあるので捨てた GFF の行 {n_cross:,}（clip 版のグラフはコンティグの端を持たない）", file=sys.stderr)
 print(f"長さの検算 NG {n_badlen} パス, {time.time()-t0:.1f}s", file=sys.stderr)
 # ---- 接合 × 遺伝子 ----
 rows_jg = []; cnt = collections.Counter()

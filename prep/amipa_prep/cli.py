@@ -1014,10 +1014,16 @@ def execute(b: Bundle, a, want: list[str]) -> None:
 
 # ─────────────────────── 資源の見積り（plan） ───────────────────────
 
+GFA_GZ_RATIO = 4.5   # 圧縮 GFA の伸長率の目安（ダイズ MC 4.5 倍）
+
+
 def gfa_has_paths(gfa, limit_bytes: float = 4e9) -> bool:
     """plan 用（11-17）: GFA に P・W 行があるか。大きい GFA は走査せず「ある」とみなす（P・W は末尾に来ることが多く全文を読むことになる）"""
     try:
-        if gfa is None or Path(gfa).stat().st_size > limit_bytes:
+        sz = Path(gfa).stat().st_size if gfa is not None else 0
+        if str(gfa).endswith((".gz", ".bgz", ".zst")):
+            sz *= GFA_GZ_RATIO
+        if gfa is None or sz > limit_bytes:
             return True
         from textio import open_text
         with open_text(gfa) as fh:
@@ -1060,8 +1066,16 @@ def gff_plain_bytes(gff_dir, gff_index=None, gff_index_ref=None) -> int:
     return tot
 
 
+# ノード数あたりの目安（11-18。distill が済んでいればこちらも使い、GFA の大きさからの値と大きい方を採る）。
+#   GFA の大きさは塩基とパスの量で決まり、ノード数とは比例しない。作物の MC グラフ（ノードが多く配列が短い）で
+#   バイト基準の見積りが 2〜4 倍足りなかった（ダイズ MC 17 本 3,386 万ノード: lod 45 GB・emit 93 GB に対し 21 GB・24 GB と出た）。
+#   実測（GB / 100 万ノード）: lod ダイズ 1.32・マウス 1.27・HPRC 1.35、emit ダイズ 2.73・HPRC 1.42、layout 0.44〜0.58、trav 0.53〜0.57、tiled 0.57
+PER_MNODE = {"decompose": (0.5, 0.004), "lod": (1.8, 0.04), "layout": (0.75, 0.025), "emit": (3.0, 0.05),
+             "trav": (0.8, 0.03), "tiled": (0.8, 0.02)}   # 段 → (GB, 時間) / 100 万ノード（実測に 1.3〜1.5 倍の余裕）
+
+
 def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "bubblefinder", gff_bytes: int = 0,
-           annot_ncol: bool = True) -> dict:
+           annot_ncol: bool = True, n_nodes: int = 0) -> dict:
     """段ごとの資源の目安。**HPRC MC-GRCh38 v1.0（GFA 48.3GB）の実測に合わせて較正**してある。
 
     実測 maxvmem / 実時間（= スケジューラのメモリ上限が縛る量。RSS ではない。2026-08-18 の通し）:
@@ -1082,6 +1096,16 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
     g = gfa_bytes / 1e9
     q = gaf_bytes / 1e9          # リード整列(GAF.gz)の合計。reads 段だけはこちらに比例する
     t = max(1, threads)
+    out = _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol)
+    if n_nodes:
+        m = n_nodes / 1e6
+        for k, (gb, h) in PER_MNODE.items():
+            if k in out:
+                out[k] = dict(out[k], total=max(out[k]["total"], clamp(gb * m, 4, 2000)), hours=max(out[k]["hours"], 0.1 + h * m))
+    return out
+
+
+def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True):
     return {
         "distill":   dict(slots=1, total=clamp(1.0 * g, 8, 320), hours=0.2 + g / 140),
         # collapse は distill 中間をメモリに載せて全パスを 1 周する。
@@ -1132,6 +1156,12 @@ def show_plan(b: Bundle, a) -> None:
     スケジューラの構文には踏み込まない（サイトごとに違うため）。雛形は examples/hpc/ にある。
     """
     gfa_bytes = a.gfa.stat().st_size if a.gfa else 0
+    # 11-18: 見積りの較正は伸長した GFA の大きさ。圧縮のまま渡されたら伸長率で直す
+    #   （実測: ダイズ MC 17 本 1.51 GB → 6.83 GB = 4.5 倍。直さないと各段を 1/4.5 に見積った）
+    gz_note = ""
+    if a.gfa and str(a.gfa).endswith((".gz", ".bgz", ".zst")):
+        gz_note = f"（圧縮 {human(gfa_bytes)} を伸長 {GFA_GZ_RATIO} 倍とみなす）"
+        gfa_bytes = int(gfa_bytes * GFA_GZ_RATIO)
     gaf_bytes = 0
     for spec in (a.reads or []):
         pth = Path(spec.split("=", 1)[1]) if "=" in spec else None
@@ -1140,7 +1170,12 @@ def show_plan(b: Bundle, a) -> None:
     gff_bytes = gff_plain_bytes(getattr(a, "gff_dir", None), getattr(a, "gff_index", None), getattr(a, "gff_index_ref", None))
     # annot の見積りは <db>.ncol の有無で変わる（emit がこれから走るなら書かれる。既にある DB に無ければ本体を順読みする）
     annot_ncol = not (b.db.exists() and not Path(str(b.db) + ".ncol").exists())
-    size = sizing(gfa_bytes, a.threads, gaf_bytes, getattr(a, "decomposer", DEFAULT_DECOMPOSER), gff_bytes, annot_ncol)
+    n_nodes = 0
+    try:
+        n_nodes = int(json.loads((b.distill / "meta.json").read_text()).get("N", 0))
+    except (OSError, ValueError):
+        pass
+    size = sizing(gfa_bytes, a.threads, gaf_bytes, getattr(a, "decomposer", DEFAULT_DECOMPOSER), gff_bytes, annot_ncol, n_nodes)
     if not (b.distill / "p_names.txt").exists():
         a._assume_paths = gfa_has_paths(a.gfa)   # パスの無い GFA では trav・genes・annot を見積らない（11-17）
     stages = [n for n in STAGES if n in build_stages(b, a)]
@@ -1150,7 +1185,7 @@ def show_plan(b: Bundle, a) -> None:
                           "threads": a.threads, "stages": out},
                          indent=2, ensure_ascii=False))
         return
-    log(f"入力 GFA {human(gfa_bytes)}"
+    log(f"入力 GFA {human(gfa_bytes)}{gz_note}"
         + (f" / GAF {human(gaf_bytes)}" if gaf_bytes else "")
         + f" / --threads {a.threads} での目安")
     print(f"  {'段':<10} {'スロット':>7} {'メモリ合計':>10} {'/スロット':>9} {'見込み時間':>10}")
@@ -1162,6 +1197,11 @@ def show_plan(b: Bundle, a) -> None:
     print("  ・HPRC MC-GRCh38 v1.0(GFA 48.3GB / GAF 60.1GB)の実測に 1.3-1.5 倍の余裕を掛けた値。"
           "グラフの密度で変わるので出発点として使い、1 度流したら実測で詰めること")
     print("  ・スロットあたりで指定する環境（例: AGE の s_vmem）では「/スロット」の列を使う")
+    if n_nodes:
+        print(f"  ・distill 済み（ノード {n_nodes:,}）なので、ノード数からの目安と大きい方を出している")
+    else:
+        print("  ・GFA の大きさだけからの目安。ノードが多く配列の短いグラフ（作物の MC など）では足りないことがある。"
+              "先に `run --only distill` を流してからもう一度 plan すると、ノード数からも見積る")
     if "genes" in stages:
         print("  ・genes は --gff-dir の GFF が全部グラフにあるときの上限（グラフに無い seqid の行は読み飛ばすので、通常はずっと小さい）")
     print("  ・ジョブスクリプトの雛形は examples/hpc/ を参照（中で `amipa prep run --only <段>` を呼ぶ）")

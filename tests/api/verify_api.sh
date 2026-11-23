@@ -21,6 +21,8 @@ DB="${1:?db ファイル名を指定}"
 HP="${2:?host:port を指定（例 localhost:3001）}"
 API="http://$HP/api"
 PY="${PY:-python3}"
+# 11-18: DB 名を URL に入れる前に符号化する（GFA 名から付いた `15-wheat10+.db` の + が空白と解釈されて開けなかった）
+DB=$("$PY" -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$DB")
 PASS=0; FAIL=0; declare -a FAILED
 
 get() { curl -sS --max-time 300 "$API/$1" 2>/dev/null; }

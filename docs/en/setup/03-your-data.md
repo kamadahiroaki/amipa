@@ -98,7 +98,8 @@ The GFF seqid (column 1) must equal the contig of the path name (`chr20` for `GR
 |---|---|
 | No file found for any sample | Stops and prints the expected file names. Rename to match |
 | Files missing for some samples or haplotypes | Logs their names and continues. Those haplotypes get genes projected through shared nodes from the reference (from all annotated paths if the reference has no annotation) |
-| Seqids differ from the path contigs (e.g. GFF `NC_001133.9`, path `S288C#0#chrI`) | That strain gets no genes; the log says "グラフの seqid の行が 1 行も無い" (no lines for the graph's seqids). Rename the seqids or prepare a GFF that matches the path names |
+| Seqids differ from the path contigs (e.g. GFF `NC_001133.9`, path `S288C#0#chrI`) | Put `<sample>.chromAlias.txt` next to the GFF (one line per sequence, its names separated by tabs; a UCSC `*.chromAlias.txt` or an NCBI `*_assembly_report.txt` can be used as is). When a line contains a path contig, the other names on that line are read as that contig; the GFF is not rewritten. Names that differ from a path contig only by a `chr` prefix or leading zeros (`1` in the table, `chr01` in the path) also match if they occur on a single line of the table. Without a table that strain gets no genes and the log says "グラフの seqid の行が 1 行も無い" (no lines for the graph's seqids) |
+| A path covers only part of a contig (clipped minigraph-cactus graphs drop contig ends) | Lines starting outside the covered range are dropped (the log gives the count) |
 | GFF has seqids not in the graph | Those lines are skipped. You can pass a whole-genome annotation to a one-chromosome graph; memory follows only the lines that are used |
 | GTF without gene lines (UCSC `ncbiRefSeq.gtf`, `refGene.gtf`: only transcript, exon, CDS) | Genes are reconstructed from the transcripts sharing a gene_id |
 | Graph without paths, or `--no-trav` | The gene stage is skipped (the log says why) |
