@@ -71,6 +71,44 @@ def _open_text(path):
     return gzip.open(path, "rt") if path.endswith(".gz") else open(path)
 
 
+class _Chain:
+    """1 サンプルの複数の GAF（12-xx: 8 月の整列＋取りこぼしの回収など）を 1 本の流れとして読む。
+    各ファイルの最後の行に改行が無くても次のファイルの行とつながらないようにする"""
+    def __init__(self, paths): self.paths = list(paths); self.f = None
+    def __enter__(self): return self
+    def __exit__(self, *a):
+        if self.f: self.f.close()
+    def __iter__(self):
+        for p in self.paths:
+            with _open_text(p) as f:
+                self.f = f
+                for line in f:
+                    yield line if line.endswith("\n") else line + "\n"
+            self.f = None
+
+
+def _open_gafs(gafs):
+    return _open_text(gafs[0]) if len(gafs) == 1 else _Chain(gafs)
+
+
+def parse_read_specs(specs):
+    """--reads の並び → [(sample, [GAF …])]（最初に出た順）。同じサンプルは `S=a,b` でも --reads の繰り返しでもよく、
+    どれも 1 つの <sample>.gaf.zst・同じ sample_no に入る（12-xx。以前は同名の 2 本目が実体を上書きした）"""
+    out = {}
+    for spec in specs:
+        if "=" not in spec:
+            raise SystemExit(f"--reads は SAMPLE=GAF[,GAF…] の形で指定する: {spec}")
+        s, g = spec.split("=", 1)
+        for x in g.split(","):
+            if not x:
+                continue
+            lst = out.setdefault(s, [])
+            if x in lst:
+                raise SystemExit(f"--reads: {s} に同じ GAF が 2 回ある: {x}")
+            lst.append(x)
+    return list(out.items())
+
+
 def _write_varint(buf, v):
     """LEB128 unsigned varint を bytearray buf に追記(Rust write_varint と同一)。"""
     while True:
@@ -202,7 +240,7 @@ def precheck_match(gaf, lmap, sample_id, max_lines=10_000, min_match=0.5, force=
     「リードが少ない」ようにしか見えなかった（沈黙する失敗）。
     """
     tot = hit = lines = 0
-    with _open_text(gaf) as f:
+    with _open_text(gaf) as f:   # 1 ファイルずつ呼ぶ（呼び側がサンプルの各 GAF について）
         for line in f:
             if line.startswith("@"):
                 continue
@@ -235,7 +273,8 @@ def precheck_match(gaf, lmap, sample_id, max_lines=10_000, min_match=0.5, force=
 def main():
     ap = argparse.ArgumentParser(description="オンデマンド版リード索引の構築（サイドカー＋転置索引）。")
     ap.add_argument("db", help="base 多層 DB（読取専用: 葉サイズ・maxlayer を読むだけ。改変しない）")
-    ap.add_argument("--reads", action="append", required=True, metavar="SAMPLE=GAF")
+    ap.add_argument("--reads", action="append", required=True, metavar="SAMPLE=GAF[,GAF…]",
+                    help="同じサンプルの GAF が複数あれば カンマでつなぐか --reads を繰り返す（1 つの実体・sample_no にまとまる）")
     ap.add_argument("--out-dir", required=True, help="リード実体(<sample>.gaf.zst)の保存先")
     ap.add_argument("--sidecar", help="read 索引を書くサイドカー DB（既定 <db>.reads）")
     ap.add_argument("--append", action="store_true",
@@ -278,12 +317,11 @@ def main():
         if len(t) != 2:
             raise SystemExit(f"--drop-tags は 2 文字のタグ名で指定する: {t!r}")
 
-    samples = []
-    for spec in args.reads:
-        s, g = spec.split("=", 1)
-        if not os.path.exists(g):
-            raise SystemExit(f"GAF が無い: {g}")
-        samples.append((s, g))
+    samples = parse_read_specs(args.reads)   # [(sample, [GAF …])]
+    for s, gs in samples:
+        for g in gs:
+            if not os.path.exists(g):
+                raise SystemExit(f"GAF が無い: {g}")
     os.makedirs(args.out_dir, exist_ok=True)
     sidecar = args.sidecar or (args.db + ".reads")
 
@@ -297,7 +335,7 @@ def main():
         conv = []
         for s_, g in samples:
             out = os.path.join(args.out_dir, f".{s_}.internal.gaf"); miss = 0; nl = 0
-            with _open_text(g) as fi, open(out, "w") as fo:
+            with _open_gafs(g) as fi, open(out, "w") as fo:
                 for ln in fi:
                     if not ln.strip() or ln.startswith("#"): continue
                     p = ln.split("\t", 6)
@@ -310,9 +348,9 @@ def main():
                         p[5] = tok_re.sub(sub, p[5])
                     fo.write("\t".join(p)); nl += 1
             print(f"  名前モード: {s_} の GAF {nl:,} 行の経路を内部 id に（表に無い名前 {miss:,}）→ {out}", file=sys.stderr)
-            conv.append((s_, out))
+            conv.append((s_, [out]))
         samples = conv
-        import atexit; atexit.register(lambda: [os.remove(x) for _, x in conv if os.path.exists(x)])   # 書き換えた GAF は取り込んだら要らない（実体は reads/<sample>.gaf.zst に入る）
+        import atexit; atexit.register(lambda: [os.remove(x[0]) for _, x in conv if os.path.exists(x[0])])   # 書き換えた GAF は取り込んだら要らない（実体は reads/<sample>.gaf.zst に入る）
 
     # --- base DB(読取専用)から葉 id/size + maxlayer ---
     # ★この走査は全ゲノム(230GB, 共有FS)で **30-40 分の固定費**。base は静的なので npz に
@@ -366,8 +404,10 @@ def main():
           file=sys.stderr)
 
     # --- 構築前検査（沈黙する取りこぼしの排除）---
-    for sample_id, gaf in samples:
-        precheck_match(gaf, lmap, sample_id, min_match=args.min_match, force=args.force_mismatch)
+    for sample_id, gafs in samples:
+        for gaf in gafs:
+            precheck_match(gaf, lmap, sample_id + (f"（{os.path.basename(gaf)}）" if len(gafs) > 1 else ""),
+                           min_match=args.min_match, force=args.force_mismatch)
 
     # --- サイドカー DB のスキーマ(base は触らない) ---
     con = sqlite3.connect(sidecar)
@@ -445,10 +485,10 @@ def main():
 
     def report_sizes():
         ti = tz = 0
-        for sid, gaf in samples:
+        for sid, gafs in samples:
             o = out_path(sid)
             if os.path.exists(o):
-                i = os.path.getsize(gaf); z = os.path.getsize(o)
+                i = sum(os.path.getsize(g) for g in gafs); z = os.path.getsize(o)
                 ti += i; tz += z
                 print(f"  {sid}: 入力 {i/2**30:.1f}GiB → 保存 {z/2**30:.2f}GiB "
                       f"（入力比 {z/i*100:.0f}%）", file=sys.stderr)
@@ -464,7 +504,7 @@ def main():
         for i, (sample_id, gaf) in enumerate(samples):
             sn = sample_no_base + i
             cur.execute(INS_SRC, (sn, sample_id, out_path(sample_id)))
-            sample_nos.append(sn); sample_ids.append(sample_id); gaf_paths.append(gaf)
+            sample_nos.append(sn); sample_ids.append(sample_id); gaf_paths.append("\t".join(gaf))   # 複数の GAF はタブでつなぐ（reads_core が順に読む）
         con.commit(); con.close()             # Rust が同じサイドカーを開くので閉じる
         import reads_core
         t1 = time.time()
@@ -560,10 +600,12 @@ def main():
         cur.execute(INS_SRC, (sample_no, sample_id, out))
         chunk_sample = sample_no
         n_reads = 0
-        print(f"[{sample_id}] zstd 化＋索引: {gaf} → {out}", file=sys.stderr)
+        print(f"[{sample_id}] zstd 化＋索引: {', '.join(gaf)} → {out}", file=sys.stderr)
         w = SeekableZstdWriter(out, frame_bytes=args.frame_bytes, level=args.level)
-        with _open_text(gaf) as f:
+        with _open_gafs(gaf) as f:
             for line in f:
+                if line == "\n":
+                    continue   # 空行は容器にも書かない（Rust の経路と同じ）
                 if line.startswith("@"):
                     w.write_line(line.encode()); continue
                 cols = line.rstrip("\n").split("\t")

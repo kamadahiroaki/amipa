@@ -367,13 +367,18 @@ fn build_reads(
                 let gpath = &gaf_paths[si];
                 let out_path = format!("{}/{}.gaf.zst", out_dir, sample_ids[si]);
 
-                // 入力 GAF(gzip or plain)を読む
-                let inf = File::open(gpath)?;
-                let reader: Box<dyn std::io::Read> = if gpath.ends_with(".gz") {
-                    Box::new(MultiGzDecoder::new(inf))
-                } else {
-                    Box::new(inf)
-                };
+                // 入力 GAF(gzip or plain)を読む。1 サンプルに複数の GAF があればタブでつないで渡される（12-xx）。
+                //   順に読み、ファイルの境目には改行を挟む（最後の行に改行が無いファイルでも次の行とつながらない。空行は下で飛ばす）
+                let mut reader: Box<dyn std::io::Read> = Box::new(std::io::empty());
+                for (k, gp) in gpath.split('\t').enumerate() {
+                    let inf = File::open(gp)?;
+                    let one: Box<dyn std::io::Read> = if gp.ends_with(".gz") {
+                        Box::new(MultiGzDecoder::new(inf))
+                    } else {
+                        Box::new(inf)
+                    };
+                    reader = if k == 0 { one } else { Box::new(reader.chain(&b"\n"[..]).chain(one)) };
+                }
                 let mut br = BufReader::with_capacity(1 << 20, reader);
 
                 // 出力 seekable zstd
@@ -394,6 +399,9 @@ fn build_reads(
                     let n = br.read_until(b'\n', &mut line)?;
                     if n == 0 {
                         break;
+                    }
+                    if line[0] == b'\n' {
+                        continue; // 空行（複数の GAF の境目に挟んだ改行など）は容器にも書かない
                     }
                     if line[0] == b'@' {
                         bw.write_bytes(&line)?; // ヘッダは容器に書くが voff/parse しない

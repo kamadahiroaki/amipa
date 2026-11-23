@@ -736,13 +736,13 @@ def build_stages(b: Bundle, a) -> dict:
         ins = [b.db]
         for spec in a.reads:
             if "=" not in spec:
-                die(f"--reads は SAMPLE=GAF の形で指定する: {spec}")
-            sample, gaf = spec.split("=", 1)
-            rcmd += ["--reads", f"{sample}={gaf}"]
-            ins.append(Path(gaf))
+                die(f"--reads は SAMPLE=GAF[,GAF…] の形で指定する: {spec}")
+            sample, gafs = spec.split("=", 1)
+            rcmd += ["--reads", f"{sample}={gafs}"]   # 同じサンプルの複数の GAF は reads_attach が 1 つにまとめる
+            ins += [Path(g) for g in gafs.split(",") if g]
         st["reads"] = Stage(
             "reads", [rcmd], inputs=ins, outputs=[b.reads_dir], env=thread_env(1),
-            note=f"リード整列（{len(a.reads)} サンプル, オンデマンド索引"
+            note=f"リード整列（{len({s.split('=', 1)[0] for s in a.reads})} サンプル, オンデマンド索引"
                  + ("・追記" if getattr(a, "reads_append", False) else "") + "）",
         )
 
@@ -1181,9 +1181,9 @@ def show_plan(b: Bundle, a) -> None:
         gfa_bytes = int(gfa_bytes * GFA_GZ_RATIO)
     gaf_bytes = 0
     for spec in (a.reads or []):
-        pth = Path(spec.split("=", 1)[1]) if "=" in spec else None
-        if pth and pth.exists():
-            gaf_bytes += pth.stat().st_size
+        for pth in ([Path(g) for g in spec.split("=", 1)[1].split(",") if g] if "=" in spec else []):
+            if pth.exists():
+                gaf_bytes += pth.stat().st_size
     gff_bytes = gff_plain_bytes(getattr(a, "gff_dir", None), getattr(a, "gff_index", None), getattr(a, "gff_index_ref", None))
     # annot の見積りは <db>.ncol の有無で変わる（emit がこれから走るなら書かれる。既にある DB に無ければ本体を順読みする）
     annot_ncol = not (b.db.exists() and not Path(str(b.db) + ".ncol").exists())
@@ -1319,7 +1319,7 @@ def add_common(p, need_gfa=False):
     p.add_argument("--gene-ref-path", default=None, help="--gene を写すときに辿るパスの sample（既定は参照＝--ref-key の規則で選んだもの）")
     p.add_argument("--region", type=Path, help="領域の BED（セントロメアなど）。座標は --region-ref のサンプル")
     p.add_argument("--region-ref", default="chm13", help="--region の座標のサンプル（既定 chm13）")
-    p.add_argument("--reads", action="append", metavar="SAMPLE=GAF", help="リードの整列（サンプル名=GAF）。GAF のノード名は DB の元の GFA と同じであること。複数指定可")
+    p.add_argument("--reads", action="append", metavar="SAMPLE=GAF[,GAF…]", help="リードの整列（サンプル名=GAF）。GAF のノード名は DB の元の GFA と同じであること。複数指定可。同じサンプルの GAF が複数あればカンマでつなぐか繰り返す（1 つのサンプルにまとまる）")
     p.add_argument("--reads-level", type=int, default=9,
                    help="リード実体の zstd 圧縮レベル（既定 9）。上げると容量は減るが構築が遅くなる"
                         "（閲覧側は遅くならない）")
@@ -1409,7 +1409,7 @@ def main():
         if v and "/" in str(v):
             setattr(a, attr, str(Path(v).resolve()))
     if a.reads:
-        a.reads = [f"{s.split('=', 1)[0]}={Path(s.split('=', 1)[1]).resolve()}" if "=" in s else s
+        a.reads = [f"{s.split('=', 1)[0]}=" + ",".join(str(Path(g).resolve()) for g in s.split("=", 1)[1].split(",") if g) if "=" in s else s
                    for s in a.reads]
     if a.tmp:                       # 未指定なら後段の resolve_tmp が決める
         a.tmp = str(Path(a.tmp).resolve())

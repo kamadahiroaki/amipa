@@ -71,7 +71,7 @@ All subcommands except `status` accept the same set of options; options unrelate
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--reads SAMPLE=GAF` | — | Read alignments. Repeatable |
+| `--reads SAMPLE=GAF[,GAF…]` | — | Read alignments. Repeatable. Several GAFs of one sample can be joined with commas or given by repeating the sample name; they become one sample |
 | `--reads-append` | off | With `add-reads`, append samples to the existing index (list only the new samples in `--reads`). Without it `add-reads` rebuilds from the listed samples. Not allowed with `run` |
 | `--reads-level N` | 9 | zstd level for read records. Higher is smaller and slower to build (viewing speed unchanged) |
 | `--reads-keep-tags` | off | Keep all GAF tags (by default `bq:Z`, unused for display, is dropped) |
