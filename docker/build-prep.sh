@@ -45,15 +45,18 @@ if [ "$AMIPA_WITH_INSANN" = 1 ]; then
     -c conda-forge -c bioconda perl python h5py "rmblast=${RMBLAST_VERSION}" trf "minimap2=${MINIMAP2_VERSION}"
   rm -rf /opt/insann/pkgs
   mkdir -p /opt/insann/share
-  curl -sSfL "https://www.repeatmasker.org/RepeatMasker/RepeatMasker-${REPEATMASKER_VERSION}.tar.gz" | tar -xz -C /opt/insann/share
+  curl -sSfL "https://www.repeatmasker.org/RepeatMasker/RepeatMasker-${REPEATMASKER_VERSION}.tar.gz" | tar -xz --no-same-owner -C /opt/insann/share
   RMDIR=/opt/insann/share/RepeatMasker
-  ( cd "$RMDIR" && PATH=/opt/insann/bin:$PATH perl ./configure -perlbin /opt/insann/bin/perl \
-      -trf_prgm /opt/insann/bin/trf -rmblast_dir /opt/insann/bin -default_search_engine rmblast ) > /tmp/rmconfig.log 2>&1 \
-    || { tail -40 /tmp/rmconfig.log; exit 1; }
-  tail -5 /tmp/rmconfig.log
+  # ★configure は走らせない: 4.1.6 の configure は famdb の root 区画（Dfam 3.8 で 71 GB）が無いと止まる（取りに行くか尋ねる）。
+  #   insann は -lib の FASTA だけを使うので famdb は要らない。configure がしていたことのうち要るのは
+  #   (1) perl のスクリプトの #! を書き換える (2) 検索エンジンと TRF の場所 だけで、(2) は RepeatMaskerConfig.pm の
+  #   環境変数の上書き（RMBLAST_DIR・TRF_PRGM）で渡す（%environment）。エンジンは insann_build が -e rmblast で選ぶ
+  grep -rlI '^#!.*perl' "$RMDIR" | while read -r f; do
+    head -1 "$f" | grep -q '^#!.*perl' && sed -i '1s|^#!.*perl.*$|#!/opt/insann/bin/perl|' "$f"; done
+  chmod 0755 "$RMDIR/RepeatMasker" "$RMDIR/ProcessRepeats"
   ln -sf "$RMDIR/RepeatMasker" /opt/insann/bin/RepeatMasker
-  echo "[build-prep]   famdb の区画（入れない）: $(ls "$RMDIR/Libraries/famdb" 2>/dev/null | tr '\n' ' ') $(du -sh "$RMDIR/Libraries/famdb" 2>/dev/null | cut -f1)"
   rm -f "$RMDIR"/Libraries/famdb/*.h5 "$RMDIR"/Libraries/Dfam.h5 "$RMDIR"/Libraries/RepeatMaskerLib.h5
+  export RMBLAST_DIR=/opt/insann/bin TRF_PRGM=/opt/insann/bin/trf
   mkdir -p /opt/dfam
   curl -sSfL -o /opt/dfam/Dfam_curatedonly.embl.gz "https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz"
   curl -sSfL -o /opt/dfam/Dfam_3.8_relnotes.txt "https://www.dfam.org/releases/Dfam_3.8/relnotes.txt"
