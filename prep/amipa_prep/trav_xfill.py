@@ -6,7 +6,8 @@ import numpy as np
 ap = argparse.ArgumentParser(); ap.add_argument('trav'); ap.add_argument('distill'); ap.add_argument('--bin', type=int, default=1000)
 a = ap.parse_args(); t0 = time.time(); B = a.bin
 T = sqlite3.connect(a.trav)
-X = np.frombuffer(T.execute("select blob from arrays where name='x_of_dense'").fetchone()[0], np.int32).astype(np.int64)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); from trav_arrays import get_array, put_array
+X = get_array(T, 'x_of_dense').astype(np.int64)   # 11-23: 大きな配列は name#k の行に分かれる（以前は先頭の行だけ読んで全ゲノムで落ちた）
 N1 = len(X)
 D = a.distill; tok = np.load(D + '/p_tok.npy', mmap_mode='r'); off = np.load(D + '/p_off.npy'); NP = len(off) - 1 if len(off) > 1 else 0
 sid = np.load(D + '/s_id.npy'); sbp = np.load(D + '/s_bp.npy'); bp = np.zeros(N1, np.int64); bp[sid] = sbp
