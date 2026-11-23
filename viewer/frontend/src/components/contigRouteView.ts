@@ -197,7 +197,7 @@ export function renderHapRoute(el: HTMLElement, d: any, ctx: CRCtx) {
 
 // ---- 2 本の直接の対応（11-23）: /api/trav/pair。横＝対象（コンティグ、または株の窓の中のコンティグを並べたもの）、縦＝相手。共有するノードで連ねた対角線 ----
 export interface PSeg { pid: number; name: string; short: string; hap: string; c0: number; c1: number; off: number; len: number; whole: boolean; trimmed?: boolean; excl?: boolean; flip?: boolean }
-export interface PRun { k: number; ts: number; ps: number; s: number; x0: number; x1: number; y0: number; y1: number; tc0: number; tc1: number; pc0: number; pc1: number; mbp: number; xa: number | null; xb: number | null; flags: string[]; dupWith: number[] }
+export interface PRun { k: number; ts: number; ps: number; s: number; x0: number; x1: number; y0: number; y1: number; tc0: number; tc1: number; pc0: number; pc1: number; mbp: number; xa: number | null; xb: number | null; flags: string[]; primary: boolean; parent: number | null; copies: number[] }
 export interface PGap { ts: number; x0: number; x1: number; tc0: number; tc1: number; xa: number | null; xb: number | null }
 export interface PResp { error?: string; target: { kind: string; label: string; hid: number }; partner: { kind: string; label: string; hid: number }; whole: boolean; refWin?: { name: string; c0: number; c1: number } | null; xsegs: PSeg[]; ysegs: PSeg[]; X: number; Y: number; runs: PRun[]; gaps: PGap[]
   stats: { ntokT: number; ntokP: number; nmatch: number; dropped: number; droppedBp: number; repBp: number; matchedX: number; gapParam: number; minrun: number; maxocc: number }; notes: string[]; truncated: string | null; ms: number }
@@ -229,17 +229,18 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
   const head = `<div class="cr-head"><b>${esc(title)}</b>${d.error ? '' : `<span class="cr-muted">${kb(d.X)}</span>`}<button class="cr-x" title="閉じる">×</button></div>`
   if (d.error) { el.innerHTML = head + pairCtl(ctx, null, ownHap) + `<div class="cr-note">${esc(d.error)}</div>`; el.querySelector('.cr-x')!.addEventListener('click', () => ctx.close()); wirePairCtl(el, ctx); return }
   const runs = d.runs, xs = d.xsegs, ys = d.ysegs
-  const nInv = runs.filter(r => r.flags.includes('逆位')).length, nRevAll = runs.filter(r => r.flags.includes('向き逆')).length, nDup = runs.filter(r => r.flags.some(f => f.includes('2 か所'))).length
+  const prims = runs.filter(r => r.primary), cps = runs.filter(r => !r.primary); const byK = new Map(runs.map(r => [r.k, r]))
+  const nInv = prims.filter(r => r.flags.includes('逆位')).length, nRevAll = prims.filter(r => r.flags.includes('向き逆')).length
   const gapBp = d.gaps.reduce((a, g) => a + g.x1 - g.x0, 0)
   const multiX = xs.length > 1 && new Set(xs.map(s => s.name)).size > 1, multiY = new Set(ys.map(s => s.name)).size > 1
   // 短い名前: 同じ軸のコンティグ名に共通の頭を …で省く（JAHEPD010000033.1・JAHEPD010000283.1 → …033.1・…283.1）
   const abbr = (segs: PSeg[]) => { const u = [...new Set(segs.map(s => s.short))]; if (u.length < 2) return; let k = 0; while (u.every(n => n.length > k + 3 && n[k] === u[0][k])) k++; if (k >= 4) for (const s of segs) s.short = '…' + s.short.slice(k) }
   abbr(xs); abbr(ys)
   let html = head + pairCtl(ctx, d, ownHap)
-  html += `<div class="cr-note">相手 <b>${esc(d.partner.label)}</b>。共有するノードで直接つないだ対応（bp の精度）。対応 ${(100 * d.stats.matchedX / Math.max(1, d.X)).toFixed(1)}%・区間 ${runs.length}・逆位 ${nInv}${nRevAll ? `・向き逆（コンティグ全体） ${nRevAll}` : ''}・重複 ${nDup}・対応なし ${d.gaps.length}（${kb(gapBp)}）</div>`
+  html += `<div class="cr-note">相手 <b>${esc(d.partner.label)}</b>。共有するノードで直接つないだ対応（bp の精度）。対応 ${(100 * d.stats.matchedX / Math.max(1, d.X)).toFixed(1)}%・主な区間 ${prims.length}・逆位 ${nInv}${nRevAll ? `・向き逆（コンティグ全体） ${nRevAll}` : ''}・重複の写し ${cps.length}（${kb(cps.reduce((a, r) => a + r.mbp, 0))}）・対応なし ${d.gaps.length}（${kb(gapBp)}）</div>`
   for (const n of d.notes) html += `<div class="cr-note">${esc(n)}</div>`
   if (d.truncated) html += `<div class="cr-note" style="color:#9a6700">${esc(d.truncated)}</div>`
-  html += `<div class="cr-key"><span title="両軸とも、コンティグの向きを合意座標の向きに揃えてある（逆なら逆相補で表示）"><i style="background:${FWD}"></i>同じ向き</span><span title="揃えた後で向きが逆の区間。同じコンティグに同じ向きの区間もあれば「逆位」、全部逆なら「向き逆（コンティグ全体）」"><i style="background:${REV}"></i>逆向き</span><span><i style="background:#d0d7de"></i>コンティグの端</span><span title="同じコンティグが 2 つの範囲に分かれる所（クリップされた断片など）"><i style="border-top:2px dashed ${JUMP};height:0"></i>同じコンティグの跳び</span><span><i style="background:#8c959f;height:6px"></i>対応なし</span></div>`
+  html += `<div class="cr-key"><span title="両軸とも、コンティグの向きを合意座標の向きに揃えてある（逆なら逆相補で表示）"><i style="background:${FWD}"></i>同じ向き</span><span title="揃えた後で向きが逆の区間。同じコンティグに同じ向きの区間もあれば「逆位」、全部逆なら「向き逆（コンティグ全体）」"><i style="background:${REV}"></i>逆向き</span><span><i style="background:#d0d7de"></i>コンティグの端</span><span title="同じコンティグが 2 つの範囲に分かれる所（クリップされた断片など）"><i style="border-top:2px dashed ${JUMP};height:0"></i>同じコンティグの跳び</span><span title="主な対応（横の順につながる鎖）と横か縦で重なる別の対応。分節重複の写しなど。逆位の印は付けない"><i style="background:${FWD};opacity:.4"></i>重複の写し（薄い）</span><span><i style="background:#8c959f;height:6px"></i>対応なし</span></div><label class="cr-muted" title="重複の写しを図に描く"><input type="checkbox" class="cr-showcp" checked> Show copies</label>`
   { const fl = [...new Set([...xs, ...ys].filter(s => s.flip).map(s => s.short))]; if (fl.length) html += `<div class="cr-muted">逆相補で表示（合意座標と向きを揃えた）: ${fl.map(esc).join('・')}</div>` }
   if (d.refWin) html += `<div class="cr-muted">参照の窓 ${esc(String(d.refWin.name).replace(/^.*#/, ''))}:${fmt(d.refWin.c0)}–${fmt(d.refWin.c1)}（この区間のノードを通る部分を並べる）</div>`
   html += `<svg class="cr-dot" viewBox="0 0 420 380" width="100%"></svg>`
@@ -270,16 +271,18 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
     if (h >= txt.length * 5.2) mk('title', {}, tipOf(s), mk('text', { x: L - 4, y: cy, 'font-size': 9, fill: '#57606a', 'text-anchor': 'middle', transform: `rotate(-90 ${L - 4} ${cy})` }, txt)) })
   for (const g of d.gaps) mk('rect', { x: X(g.x0), y: T + H - 4, width: Math.max(1, X(g.x1) - X(g.x0)), height: 4, fill: '#8c959f' })
   const lines = new Map<number, Element>()
-  for (const r of runs) { const ln = mk('line', { x1: X(r.x0), x2: X(r.x1), y1: Y(r.y0), y2: Y(r.y1), stroke: r.s > 0 ? FWD : REV, 'stroke-width': 2, 'stroke-linecap': 'round' })
-    mk('title', {}, `#${r.k} ${r.s > 0 ? '同じ向き' : r.flags.includes('向き逆') ? '逆向き（コンティグ全体・逆位かは決まらない）' : '逆向き'}  対象 ${fmt(r.tc0)}–${fmt(r.tc1)}  相手 ${ys[r.ps].short}:${fmt(r.pc0)}→${fmt(r.pc1)}${r.flags.length ? '  ' + r.flags.join('・') : ''}`, ln); lines.set(r.k, ln) }
+  // 写しを先に（薄く細く）、主な区間を上に描く
+  for (const r of [...cps, ...prims]) { const ln = mk('line', { x1: X(r.x0), x2: X(r.x1), y1: Y(r.y0), y2: Y(r.y1), stroke: r.s > 0 ? FWD : REV, 'stroke-width': r.primary ? 2 : 1.2, 'stroke-linecap': 'round', ...(r.primary ? {} : { 'stroke-opacity': 0.4, class: 'cr-cpl' }) })
+    mk('title', {}, `#${r.k} ${r.primary ? '' : '重複の写し・'}${r.s > 0 ? '同じ向き' : r.flags.includes('向き逆') ? '逆向き（コンティグ全体・逆位かは決まらない）' : '逆向き'}  対象 ${fmt(r.tc0)}–${fmt(r.tc1)}  相手 ${ys[r.ps].short}:${fmt(r.pc0)}→${fmt(r.pc1)}${r.flags.length ? '  ' + r.flags.join('・') : ''}${r.parent ? `（#${r.parent} の写し）` : ''}`, ln); lines.set(r.k, ln) }
+  el.querySelector('.cr-showcp')?.addEventListener('change', e => { const on = (e.target as HTMLInputElement).checked; svg.querySelectorAll('.cr-cpl').forEach(x => (x as SVGElement).style.display = on ? '' : 'none') })
   mk('text', { x: L + W / 2, y: T + H + 26, 'text-anchor': 'middle', 'font-size': 10, fill: '#24292f' }, `${d.target.label}（${kb(d.X)}）`)
   mk('text', { x: 14, y: T + H / 2, 'text-anchor': 'middle', 'font-size': 10, fill: '#24292f', transform: `rotate(-90 14 ${T + H / 2})` }, `${d.partner.label}（${kb(d.Y)}）`)
   // 表: 区間と対応なしを横の順に
   const tb = el.querySelector('.cr-tbl tbody')!
-  const items: ({ r: PRun } | { g: PGap })[] = [...runs.map(r => ({ r })), ...d.gaps.map(g => ({ g }))].sort((a, b) => ('r' in a ? a.r.x0 : a.g.x0) - ('r' in b ? b.r.x0 : b.g.x0))
+  const items: ({ r: PRun } | { g: PGap })[] = [...prims.map(r => ({ r })), ...cps.filter(r => !r.parent || !byK.has(r.parent)).map(r => ({ r })), ...d.gaps.map(g => ({ g }))].sort((a, b) => ('r' in a ? a.r.x0 : a.g.x0) - ('r' in b ? b.r.x0 : b.g.x0))
   const tName = (ts: number) => multiX ? esc(xs[ts].short) + ':' : ''
-  const chip = (f: string) => { const tip: Record<string, string> = { '逆位': '向きを揃えた後で逆向き。同じコンティグに同じ向きの区間もある（切れ目が見えている）', '向き逆': 'このコンティグの対応はすべて逆向き（コンティグ全体）。切れ目が見えないので、逆位かどうかはここからは決まらない', '入れ子の逆位': '別の区間と同じ所に重なる、向きの逆な短い区間', '相手に 2 か所': 'この範囲が相手の 2 か所以上に対応する', 'こちらに 2 か所': '相手のこの範囲に対象の 2 か所以上が対応する' }
-    const col = f.includes('逆位') ? REV : f === '向き逆' ? '#57606a' : DUP; return `<span class="cr-chip" style="border-color:${col};color:${col};background:transparent" title="${esc(tip[f] || f)}">${esc(f === '向き逆' ? '向き逆（コンティグ全体）' : f)}</span>` }
+  const chip = (f: string) => { const tip: Record<string, string> = { '逆位': '向きを揃えた後で逆向き。同じコンティグに同じ向きの区間もある（切れ目が見えている）', '向き逆': 'このコンティグの対応はすべて逆向き（コンティグ全体）。切れ目が見えないので、逆位かどうかはここからは決まらない', '入れ子の逆位': '主な区間の中の同じ所にある、向きの逆な短い区間', '重複の写し（順）': '主な対応と横か縦で重なる別の対応（分節重複の写しなど）。同じ向き', '重複の写し（逆）': '主な対応と横か縦で重なる別の対応（分節重複の写しなど）。逆向き。逆位ではない' }
+    const col = f.startsWith('重複の写し') ? '#8c959f' : f.includes('逆位') ? REV : f === '向き逆' ? '#57606a' : DUP; return `<span class="cr-chip" style="border-color:${col};color:${col};background:transparent" title="${esc(tip[f] || f)}">${esc(f === '向き逆' ? '向き逆（コンティグ全体）' : f)}</span>` }
   const MAXROW = 600; let nrow = 0
   for (const it of items) {
     if (nrow++ >= MAXROW) { const tr = document.createElement('tr'); tr.innerHTML = `<td colspan="6" class="cr-muted">ほか ${items.length - MAXROW} 行（まとめる差を大きくすると減る）</td>`; tb.appendChild(tr); break }
@@ -288,15 +291,23 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
       tr.innerHTML = `<td></td><td></td><td class="num">${tName(g.ts)}${fmt(g.tc0)}–${fmt(g.tc1)}</td><td class="cr-muted">対応なし</td><td class="num">${kb(g.x1 - g.x0)}</td><td>${g.xa != null ? '<button class="cr-go" data-act="go" title="Linear でこの範囲へ">移動</button>' : ''}</td>`
       tr.addEventListener('click', e => { if ((e.target as HTMLElement).dataset?.act === 'go' && g.xa != null && g.xb != null) ctx.goX(g.xa, g.xb) })
       tb.appendChild(tr); continue }
-    const r = it.r; const len = r.x1 - r.x0
+    addRun(it.r, tr, false)
+  }
+  function addRun(r: PRun, tr: HTMLTableRowElement, sub: boolean) {
+    const len = r.x1 - r.x0
     const canDiff = r.xa != null && r.xb != null && len <= DIFF_MAX_BP && d.partner.kind !== 'cons'
-    tr.innerHTML = `<td>#${r.k}</td><td style="color:${r.s > 0 ? FWD : REV};font-weight:700" title="${r.s > 0 ? '同じ向き' : '逆向き'}">${r.s > 0 ? '→' : '←'}</td><td class="num">${tName(r.ts)}${fmt(r.tc0)}–${fmt(r.tc1)}</td><td class="num">${multiY ? esc(ys[r.ps].short) + ':' : ''}${fmt(r.pc0)}→${fmt(r.pc1)}</td><td class="num">${kb(len)}</td>` +
-      `<td>${r.flags.map(chip).join('')}${r.xa != null ? '<button class="cr-go" data-act="go" title="Linear でこの範囲へ">移動</button>' : ''}<button class="cr-go" data-act="diff" ${canDiff ? '' : `disabled title="${kb(DIFF_MAX_BP)} 以下の区間だけ"`}>差分</button></td>`
+    const cpBtn = r.copies.length ? `<button class="cr-go" data-act="cp" title="この区間と重なる重複の写しを下に開く">写し ${r.copies.length} ▸</button>` : ''
+    if (sub) { tr.style.display = 'none'; tr.style.opacity = '0.75' }
+    tr.innerHTML = `<td>${sub ? '└' : ''}#${r.k}</td><td style="color:${r.s > 0 ? FWD : REV};font-weight:700;${r.primary ? '' : 'opacity:.5'}" title="${r.s > 0 ? '同じ向き' : '逆向き'}">${r.s > 0 ? '→' : '←'}</td><td class="num">${tName(r.ts)}${fmt(r.tc0)}–${fmt(r.tc1)}</td><td class="num">${multiY ? esc(ys[r.ps].short) + ':' : ''}${fmt(r.pc0)}→${fmt(r.pc1)}</td><td class="num">${kb(len)}</td>` +
+      `<td>${r.flags.map(chip).join('')}${cpBtn}${r.xa != null ? '<button class="cr-go" data-act="go" title="Linear でこの範囲へ">移動</button>' : ''}<button class="cr-go" data-act="diff" ${canDiff ? '' : `disabled title="${kb(DIFF_MAX_BP)} 以下の区間だけ"`}>差分</button></td>`
     tb.appendChild(tr)
     const tr2 = document.createElement('tr'); tr2.className = 'cr-sub2'; const td = document.createElement('td'); td.colSpan = 6; td.innerHTML = '<div class="cr-diffbox"></div>'; tr2.appendChild(td); tb.appendChild(tr2)
-    tr.addEventListener('mouseenter', () => lines.get(r.k)?.setAttribute('stroke-width', '5')); tr.addEventListener('mouseleave', () => lines.get(r.k)?.setAttribute('stroke-width', '2'))
-    tr.addEventListener('click', e => { const act = (e.target as HTMLElement).dataset?.act; if (act === 'go' && r.xa != null && r.xb != null) ctx.goX(r.xa, r.xb)
-      else if (act === 'diff' && r.xa != null && r.xb != null) diffPair(td.querySelector('.cr-diffbox') as HTMLElement, ctx, d, r) })
+    const subRows: HTMLTableRowElement[] = []
+    if (!sub) for (const c of r.copies) { const cr = byK.get(c); if (!cr) continue; const t2 = document.createElement('tr'); addRun(cr, t2, true); subRows.push(t2) }
+    tr.addEventListener('mouseenter', () => lines.get(r.k)?.setAttribute('stroke-width', '5')); tr.addEventListener('mouseleave', () => lines.get(r.k)?.setAttribute('stroke-width', r.primary ? '2' : '1.2'))
+    tr.addEventListener('click', e => { const tg = e.target as HTMLElement; const act = tg.dataset?.act; if (act === 'go' && r.xa != null && r.xb != null) ctx.goX(r.xa, r.xb)
+      else if (act === 'diff' && r.xa != null && r.xb != null) diffPair(td.querySelector('.cr-diffbox') as HTMLElement, ctx, d, r)
+      else if (act === 'cp') { const open = subRows[0]?.style.display === 'none'; for (const x of subRows) x.style.display = open ? '' : 'none'; tg.textContent = `写し ${r.copies.length} ${open ? '▾' : '▸'}` } })
   }
 }
 function diffPair(box: HTMLElement, ctx: PCtx, d: PResp, r: PRun) {

@@ -262,20 +262,39 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
   // ---- 5. 印 ----
   const tn = (r: Run) => t.paths[A.slices[r.ts].pid].path, pn = (r: Run) => t.paths[B.slices[r.ps].pid].path
   const flags = kept.map(() => new Set<string>())
-  // 向き（11-23 改）: 両軸のコンティグは合意座標の向きに揃えてある。逆向きの区間は、その対象コンティグか相手コンティグに同じ向きの区間（5 kb 以上）もあるとき「逆位」
-  //   （切れ目が見えている）、どちらも逆向きの区間しか無いときは「向き逆」（コンティグ全体が逆。逆位かどうかはここからは決まらない）。窓の中の多数決は使わない
-  const tBlue = new Set<string>(), pBlue = new Set<string>(); for (const r of kept) if (r.s > 0 && r.mbp >= 5000) { tBlue.add(tn(r)); pBlue.add(pn(r)) }
-  kept.forEach((r, k) => { if (r.s > 0) return; flags[k].add(tBlue.has(tn(r)) || pBlue.has(pn(r)) ? '逆位' : '向き逆') })
-  const dupWith: number[][] = kept.map(() => [])
-  // 横も縦も重なる 2 区間（同じ所の中の向きの違う短い区間）は重複でなく、短い方が入れ子の逆位
+  // ---- 主な対応（11-23）: 横の順に区間をつなぐ鎖の得点（一致 bp − 0.1×(横の隙間＋縦の跳び)）が最大になる鎖を選ぶ（向きの切り替えは跳びとして数えるだけ）。
+  //   鎖に入らず、横も縦も主な区間と重ならない区間は主な区間に足す。残り（主な区間と横か縦で 1 kb 以上重なる）は「重複の写し」で、重なりの最も大きい主な区間に付ける。
+  //   自分自身との比較では主な区間は対角線 1 本になり、分節重複の写し（同じノードに合わさった逆向きの写しなど）はすべて写しになる
+  const n = kept.length; const ALPHA = 0.1, XPEN = 50_000
+  const yS = (r: Run) => r.yA, yE = (r: Run) => r.yB
+  const ordX = kept.map((_, k) => k).sort((p, q) => kept[p].x0 - kept[q].x0 || kept[q].mbp - kept[p].mbp)
+  const sc = new Float64Array(n), prev = new Int32Array(n).fill(-1)
+  for (let ii = 0; ii < n; ii++) { const j = ordX[ii]; const rj = kept[j]; let best = 0, bi = -1
+    for (let hh = ii - 1; hh >= 0 && hh >= ii - 400; hh--) { const i = ordX[hh]; const ri = kept[i]; if (ri.x1 > rj.x0 + Math.max(DUPMIN, 0.1 * Math.min(ri.x1 - ri.x0, rj.x1 - rj.x0))) continue
+      let pen = 0; if (ri.ts === rj.ts) { pen = ALPHA * (Math.max(0, rj.x0 - ri.x1) + (ri.ps === rj.ps ? Math.abs(yS(rj) - yE(ri)) : XPEN / ALPHA)) }
+      const v = sc[i] - pen; if (v > best) { best = v; bi = i } }
+    sc[j] = rj.mbp + best; prev[j] = bi }
+  const xOv = (p: Run, r: Run) => Math.min(p.x1, r.x1) - Math.max(p.x0, r.x0)
   const yOv = (p: Run, r: Run) => p.ps === r.ps ? Math.min(Math.max(p.yA, p.yB), Math.max(r.yA, r.yB)) - Math.max(Math.min(p.yA, p.yB), Math.min(r.yA, r.yB)) : -1
-  const nest = (a: number, b: number) => { const p = kept[a], r = kept[b]; if (yOv(p, r) < DUPMIN) return false; if (p.s !== r.s) flags[p.mbp < r.mbp ? a : b].add('入れ子の逆位'); return true }
-  for (let a = 0; a < kept.length; a++) for (let b = a + 1; b < kept.length && kept[b].x0 < kept[a].x1 - DUPMIN; b++) { const ov = Math.min(kept[a].x1, kept[b].x1) - kept[b].x0; if (ov >= DUPMIN && !nest(a, b)) { flags[a].add('相手に 2 か所'); flags[b].add('相手に 2 か所'); dupWith[a].push(b); dupWith[b].push(a) } }
-  { const byY = kept.map((r, k) => ({ k, lo: Math.min(r.yA, r.yB), hi: Math.max(r.yA, r.yB) })).sort((a, b) => a.lo - b.lo)
-    for (let a = 0; a < byY.length; a++) for (let b = a + 1; b < byY.length && byY[b].lo < byY[a].hi - DUPMIN; b++) { const p = kept[byY[a].k], r = kept[byY[b].k]; if (yOv(p, r) < DUPMIN) continue
-      const xo = Math.min(p.x1, r.x1) - Math.max(p.x0, r.x0); if (xo >= DUPMIN) continue   // 横も重なる＝上で扱った
-      flags[byY[a].k].add('こちらに 2 か所'); flags[byY[b].k].add('こちらに 2 か所') } }
-  flags.forEach(f => { if (f.has('入れ子の逆位')) f.delete('逆位') })
+  // 重なりを「写し」と見る閾値: 1 kb 以上かつ短い方の 1 割以上（切れ目の両側の区間は数 kb 重なることがある。fly の 3R の逆位の端で 7 kb）
+  const big = (p: Run, r: Run, ov: number) => ov >= Math.max(DUPMIN, 0.1 * Math.min(p.x1 - p.x0, r.x1 - r.x0))
+  const prim = new Uint8Array(n); { let e = -1; for (let k = 0; k < n; k++) if (e < 0 || sc[k] > sc[e]) e = k; while (e >= 0) { prim[e] = 1; e = prev[e] } }
+  // 鎖の中でも縦が重なる区間（相手の同じ所に対象の 2 か所が来る）は、大きい方だけ主な区間に残す
+  { const acc: number[] = []; for (const k of kept.map((_, k) => k).filter(k => prim[k]).sort((p, q) => kept[q].mbp - kept[p].mbp)) { if (acc.some(m => big(kept[m], kept[k], yOv(kept[m], kept[k])) || big(kept[m], kept[k], xOv(kept[m], kept[k])))) prim[k] = 0; else acc.push(k) } }
+  // 鎖の外: 大きい順に、主な区間と重ならなければ主な区間へ
+  for (const k of kept.map((_, k) => k).filter(k => !prim[k]).sort((p, q) => kept[q].mbp - kept[p].mbp)) {
+    let free = true; for (let m = 0; m < n && free; m++) if (prim[m] && (big(kept[m], kept[k], xOv(kept[m], kept[k])) || big(kept[m], kept[k], yOv(kept[m], kept[k])))) free = false
+    if (free) prim[k] = 1 }
+  const parent = new Int32Array(n).fill(-1), copies: number[][] = kept.map(() => [])
+  for (let k = 0; k < n; k++) { if (prim[k]) continue; const r = kept[k]; let bx = -1, bv = -1, by = -1, bw = -1
+    for (let m = 0; m < n; m++) { if (!prim[m]) continue; const xo = xOv(kept[m], r), yo = yOv(kept[m], r); if (xo > bv) { bv = xo; bx = m } if (yo > bw) { bw = yo; by = m } }
+    const pm = bv >= DUPMIN ? bx : by
+    // 横も縦も同じ主な区間に重なり向きが逆＝その場所の中の短い逆位（自分自身との比較では回文の写しなので写しのまま）
+    if (pm >= 0 && xOv(kept[pm], r) >= DUPMIN && yOv(kept[pm], r) >= DUPMIN && kept[pm].s !== r.s && tn(r) !== pn(r)) { prim[k] = 1; flags[k].add('入れ子の逆位'); continue }
+    parent[k] = pm; if (pm >= 0) copies[pm].push(k); flags[k].add(r.s > 0 ? '重複の写し（順）' : '重複の写し（逆）') }
+  // 向き（主な区間だけ）: 逆向きの主な区間は、その対象コンティグか相手コンティグに同じ向きの主な区間（5 kb 以上）もあれば「逆位」（切れ目が見えている）、無ければ「向き逆」
+  const tBlue = new Set<string>(), pBlue = new Set<string>(); for (let k = 0; k < n; k++) { const r = kept[k]; if (prim[k] && r.s > 0 && r.mbp >= 5000) { tBlue.add(tn(r)); pBlue.add(pn(r)) } }
+  kept.forEach((r, k) => { if (!prim[k] || r.s > 0 || flags[k].has('入れ子の逆位')) return; flags[k].add(tBlue.has(tn(r)) || pBlue.has(pn(r)) ? '逆位' : '向き逆') })
   // 対応なし: 各対象の範囲の中で、どの区間にも入らない横の範囲
   const gaps: any[] = []
   A.slices.forEach((sl, si) => { const iv = kept.filter(r => r.ts === si).map(r => [r.x0, r.x1]).sort((a, b) => a[0] - b[0]); let cur = sl.off; const end = sl.off + (sl.c1 - sl.c0)
@@ -293,7 +312,7 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
     xsegs: out(A), ysegs: out(B), X: A.total, Y: B.total,
     runs: kept.map((r, k) => { const xs = A.slices[r.ts], ys = B.slices[r.ps]
       return { k: k + 1, ts: r.ts, ps: r.ps, s: r.s, x0: r.x0, x1: r.x1, y0: r.yA, y1: r.yB, tc0: cAt(xs, r.x0), tc1: cAt(xs, r.x1), pc0: cAt(ys, r.yA), pc1: cAt(ys, r.yB), mbp: r.mbp, n: r.n,
-        xa: Number.isFinite(r.xmin) ? r.xmin : null, xb: Number.isFinite(r.xmax) ? r.xmax : null, flags: [...flags[k]], dupWith: dupWith[k].map(v => v + 1) } }),
+        xa: Number.isFinite(r.xmin) ? r.xmin : null, xb: Number.isFinite(r.xmax) ? r.xmax : null, flags: [...flags[k]], primary: !!prim[k], parent: parent[k] >= 0 ? parent[k] + 1 : null, copies: copies[k].map(v => v + 1) } }),
     gaps, stats: { ntokT: nA, ntokP: nB, nmatch: nm, nrunAll: runs.length, dropped, droppedBp, repBp, matchedX, gapParam: SPLIT, minrun: MINRUN, maxocc: MAXOCC },
     notes, truncated, ms: Date.now() - T0, lap,
   }
