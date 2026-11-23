@@ -94,9 +94,10 @@ if [ -n "$GID" ]; then
   hit "/pick_layer 絞り込み" "pick_layer?db=$DB&layer=$L&$R&sel=$GID"
   hit "/cnv (多重度)"        "cnv?db=$DB&layer=$L&$R&units=${GID/-/:}"
   # 11-22: 被覆の表を読む経路（hapcov1 / f0 のどちらでも）。コンティグ 1 本の選択＝厳密判定、θ>0 の帯＝q を読む
-  C1=${GID%%-*}
-  hit "/nodes コンティグ選択"  "nodes?db=$DB&layer=$L&$R&nx=fast&sel=$C1"
-  hit "/edges コンティグ選択"  "edges?db=$DB&layer=$L&$R&sel=$C1"
+  # 矩形は全域（release-2612: 中央 1/4 だと、短いコンティグの多い株（fly16 の dm6 は 1,697 本）の先頭のコンティグが外れて空になった）
+  C1=${GID%%-*}; RW="x1=$X1&x2=$X2&y1=$Y1&y2=$Y2"
+  hit "/nodes コンティグ選択"  "nodes?db=$DB&layer=$L&$RW&nx=fast&sel=$C1"
+  hit "/edges コンティグ選択"  "edges?db=$DB&layer=$L&$RW&sel=$C1"
   [ -n "$GCSV" ] && hit "/ribbon θ=0.3"   "ribbon?db=$DB&layer=$L&$R&groups=$GCSV&theta=0.3"
   NID=$(get "nodes?db=$DB&layer=$L&$R&nx=fast&sel=$GID" | "$PY" -c 'import sys,json; d=json.load(sys.stdin); d=d.get("nodes", d) if isinstance(d, dict) else d; print(d[0]["id"] if d else "")' 2>/dev/null)
   [ -n "$NID" ] && hit "/node_paths"   "node_paths?db=$DB&id=$NID"
