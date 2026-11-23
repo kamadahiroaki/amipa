@@ -377,7 +377,7 @@ fn build_reads(
                     } else {
                         Box::new(inf)
                     };
-                    reader = if k == 0 { one } else { Box::new(reader.chain(&b"\n"[..]).chain(one)) };
+                    reader = if k == 0 { one } else { Box::new(std::io::Read::chain(std::io::Read::chain(reader, &b"\n"[..]), one)) };
                 }
                 let mut br = BufReader::with_capacity(1 << 20, reader);
 
