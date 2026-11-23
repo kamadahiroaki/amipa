@@ -123,7 +123,8 @@ export async function vepRegion(lines: string[], signal?: AbortSignal): Promise<
   const out: any[] = []
   for (let i = 0; i < lines.length; i += LIMITS.vepVars) {
     await throttle('ensembl', 1100)
-    const r = await fetch('https://rest.ensembl.org/vep/homo_sapiens/region', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ variants: lines.slice(i, i + LIMITS.vepVars) }), signal })
+    const req = () => fetch('https://rest.ensembl.org/vep/homo_sapiens/region', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify({ variants: lines.slice(i, i + LIMITS.vepVars) }), signal })
+    let r: Response; try { r = await req() } catch (e) { if (signal?.aborted) throw e; await new Promise(res => setTimeout(res, 3000)); await throttle('ensembl', 1100); r = await req() }   // 11-24: 1 回目が Failed to fetch で落ちたことがある。1 度だけやり直す
     const j = await r.json(); if (!r.ok) throw new Error(j.error || `VEP: ${r.status}`)
     out.push(...j)
   }
