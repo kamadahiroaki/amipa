@@ -199,7 +199,7 @@ NETWORK_FS = ("lustre", "nfs", "gpfs", "cifs", "fuseblk", "beegfs", "smb2")
 
 
 def resolve_tmp(explicit, out_dir: Path, gfa: Path | None,
-                purpose: str = "build", need_factor: float = 6.0) -> Path:
+                purpose: str = "build", need_factor: float = 3.0) -> Path:   # release-2612: 6 → 3（hapcov1 の本体＋spill は全ゲノム v1 で GFA の 3 倍、v2 で 1.8 倍）
     """一時領域を決める。**用途ごとに別々に呼ぶ**（purpose="build" / "spill"）。
 
     ★明示（--tmp / --spill）されていれば**それをそのまま使う**（候補探索はしない）。
@@ -1427,7 +1427,7 @@ def main():
     a.tmp = str(resolve_tmp(a.tmp, Path(a.out).resolve(), a.gfa, purpose="build"))
     # spill は明示が無ければ build と同じ場所（小さいグラフではこれで足りる）
     a.spill = str(resolve_tmp(a.spill or a.tmp, Path(a.out).resolve(), a.gfa,
-                              purpose="spill", need_factor=6.0))
+                              purpose="spill", need_factor=3.0))
     if not Path(a.template).exists():
         die(f"--template が無い: {a.template}（emitter はスキーマ供給用の DB を要る）")
 
