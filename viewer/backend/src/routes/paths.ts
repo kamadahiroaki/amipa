@@ -351,7 +351,7 @@ export function ribbonHandler(req: { query: any }, res: any): void {
         const fast = ribbonByContigs(d, db, L, rect, lo, hi); if (fast) { res.json(fast); return }
       }
       let covered: { id: number; name: string; x: number; y: number; a: number; r: number; frac: number }[] = []
-      const hsOfId = new Map<number, number[]>()   // 11-22 hapcov1: 読んだノードの hap 集合（辺を両端から作るとき再び引かない）
+      const hsOfId = new Map<number, Buffer>()     // 11-22 hapcov1: 読んだノードの hs（辺を両端から見るとき再び引かない）
       const xOfId = new Map<number, Buffer | null>() // 同じく 2 本目以降の contig（ncov.x）
       let invByMask = false; const invMask = new Set<number>()   // 11-12: tiledx の逆位マスクで決めた逆位のノード
       if (useMask && rsel) {
@@ -395,11 +395,11 @@ export function ribbonHandler(req: { query: any }, res: any): void {
                     n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q, ncc.x AS xb
              FROM nodes n JOIN nc.ncov ncc ON ncc.node_rowid = n.rowid
              WHERE n.layer_index = ?`).all(L)) as HRow[]
-        const dec = hrows.map(row => ({ id: row.id, haps: decodeHs(row.hs, H), q: row.q, x: row.xb }))
-        const bestOf = hapcovRibbonBest(d, dec, lo, hi)
+        const dec = hrows.map(row => ({ id: row.id, hs: row.hs, q: row.q, x: row.xb }))   // 11-24: hs は復号しない（選んだ hap だけ hsHas で探す）
+        const bestOf = hapcovRibbonBest(d, dec, lo, hi, { layer: L, names: new Map(hrows.map(r => [r.id, r.name])) })
         hrows.forEach((row, i) => {
           const best = bestOf.get(row.id) ?? -1
-          if (best >= t) { covered.push({ id: row.id, name: row.name, x: row.x, y: row.y, a: row.a, r: row.r, frac: best / 255 }); hsOfId.set(row.id, dec[i].haps); xOfId.set(row.id, row.xb) }
+          if (best >= t) { covered.push({ id: row.id, name: row.name, x: row.x, y: row.y, a: row.a, r: row.r, frac: best / 255 }); hsOfId.set(row.id, row.hs); xOfId.set(row.id, row.xb) }
         })
       } else {
       const allRows = (hasBbox
@@ -472,7 +472,8 @@ export function ribbonHandler(req: { query: any }, res: any): void {
         }
         const keepRows = erows.filter((e: any) => idByName.has(e.source) && idByName.has(e.target))
         const ends = new Map<number, [number, number]>(keepRows.map((e: any) => [e.eid as number, [idByName.get(e.source)!, idByName.get(e.target)!] as [number, number]]))
-        const pass = hapcovFilterEdges(d, keepRows.map((e: any) => e.eid as number), [[lo, hi]], ends, hsOfId, xOfId)
+        const pass = hapcovFilterEdges(d, keepRows.map((e: any) => e.eid as number), [[lo, hi]], ends, hsOfId, xOfId,
+          { layer: L, names: new Map([...idByName].map(([nm, id]) => [id, nm])) })
         edges = keepRows
           .filter((e: any) => pass.has(e.eid))
           .map((e: any) => ({ su: idByName.get(e.source)!, tv: idByName.get(e.target)!,

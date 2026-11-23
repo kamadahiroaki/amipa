@@ -48,6 +48,17 @@ export class Distill {
     } catch { return null }
   }
   idMap(): Float64Array | null { if (this.idm === undefined) this.idm = this.readAll('id_map.npy'); return this.idm }
+  // dense [a, b] → 元の id を 1 回の連続した読みで（id_map[d − 1]。全体を載せない。添字は d − a）。11-24
+  private idmNpy: Npy | null | undefined
+  idMapRange(a: number, b: number): Float64Array | null {
+    if (this.idmNpy === undefined) { try { this.idmNpy = openNpy(path.join(this.dir, 'id_map.npy')) } catch { this.idmNpy = null } }
+    const m = this.idmNpy; if (!m || a < 1 || b < a || b > m.n) return null
+    const n = b - a + 1; const buf = Buffer.alloc(n * m.itemsize); fs.readSync(m.fd, buf, 0, buf.length, m.dataOffset + (a - 1) * m.itemsize)
+    const out = new Float64Array(n)
+    if (m.itemsize === 8) { const v = new BigInt64Array(buf.buffer, buf.byteOffset, n); for (let i = 0; i < n; i++) out[i] = Number(v[i]) }
+    else if (m.dtype === 'uint32') out.set(new Uint32Array(buf.buffer, buf.byteOffset, n)); else out.set(new Int32Array(buf.buffer, buf.byteOffset, n))
+    return out
+  }
   bpOfDense(): Float64Array | null {
     if (this.bpd !== undefined) return this.bpd
     const sid = this.readAll('s_id.npy'), sbp = this.readAll('s_bp.npy'); if (!sid || !sbp) { this.bpd = null; return null }
