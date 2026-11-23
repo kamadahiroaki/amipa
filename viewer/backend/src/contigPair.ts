@@ -160,10 +160,12 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
   // 合意座標を相手に（11-23）: 対象の錨の合意座標 x の塊ごとに、その範囲の列の錨ノード（.travx の dense_of_x、列ごとに 1 つ＝厳密）を順に並べた 1 本の配列とみなす。
   //   縦の位置は錨の bp を足したもの（座標の名前は合意座標の累積 bp）。.travx が無い DB は対象が通る錨だけを x の順に並べる（近似）
   let consApprox = false
-  const loadCons = (A: Side): Side => {
-    const xs: [number, number][] = []; for (let i = 0; i < A.id.length; i++) { const xd = XD[A.id[i]]; if (xd >= 0) xs.push([xd, A.len[i]]) } xs.sort((a, b) => a[0] - b[0])
-    const cl: { a: number; b: number; w: number }[] = []; for (const [x, w] of xs) { const o = cl[cl.length - 1]; if (o && x - o.b <= 20_000) { o.b = x; o.w += w } else cl.push({ a: x, b: x, w }) }
-    const minW = Math.max(5000, 0.002 * A.total); let keep = cl.filter(c => c.w >= minW); if (!keep.length) keep = cl
+  //   11-23: 縦は Linear の窓の列（force）＋窓の外で対象が通る塊（2,000 列の間隔で塊にし、5 kb 以上の塊だけ。まばらな錨が 2,000 万列に広がって縦軸を占めた）
+  const loadCons = (A: Side | null, force?: [number, number] | null): Side => {
+    const xs: [number, number][] = []; if (A) for (let i = 0; i < A.id.length; i++) { const xd = XD[A.id[i]]; if (xd >= 0) xs.push([xd, A.len[i]]) } xs.sort((a, b) => a[0] - b[0])
+    const fine: { a: number; b: number; w: number }[] = []; for (const [x, w] of xs) { const o = fine[fine.length - 1]; if (o && x - o.b <= 2000) { o.b = x; o.w += w } else fine.push({ a: x, b: x, w }) }
+    const minW = A ? Math.max(5000, 0.002 * A.total) : Infinity; let kept = fine.filter(c => c.w >= minW); if (force) kept.push({ a: force[0], b: force[1], w: Infinity }); if (!kept.length) kept = fine
+    kept.sort((a, b) => a.a - b.a); const keep: { a: number; b: number; w: number }[] = []; for (const c of kept) { const o = keep[keep.length - 1]; if (o && c.a - o.b <= 20_000) { o.b = Math.max(o.b, c.b); o.w += c.w } else keep.push({ ...c }) }
     const tx = t.tx; const n0 = keep.reduce((a, c) => a + c.b - c.a + 1, 0)
     if (!tx || n0 > CAP_P) consApprox = true
     const parts: { a: number; ids: Int32Array }[] = []
@@ -171,7 +173,7 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
       if (ids) parts.push({ a: c.a, ids }); else { consApprox = true; const u = [...new Set(xs.filter(([x]) => x >= c.a && x <= c.b).map(([x]) => x))]; parts.push({ a: c.a, ids: Int32Array.from(u.map(x => -x - 2)) }) } }
     const n = parts.reduce((a, p) => a + p.ids.length, 0); const S: Side = { id: new Int32Array(n), ori: new Uint8Array(n).fill(1), pos: new Float64Array(n), len: new Int32Array(n), sl: new Int32Array(n), slices: [], total: 0 }
     // 近似のとき（-x-2 で x を持たせた）: x → 錨のノードは対象のトークンから引く
-    const anchorAt = new Map<number, number>(); if (consApprox) for (let i = 0; i < A.id.length; i++) { const xd = XD[A.id[i]]; if (xd >= 0) anchorAt.set(xd, A.id[i]) }
+    const anchorAt = new Map<number, number>(); if (consApprox && A) for (let i = 0; i < A.id.length; i++) { const xd = XD[A.id[i]]; if (xd >= 0) anchorAt.set(xd, A.id[i]) }
     let k = 0, off = 0
     parts.forEach((p, si) => { let c = 0
       for (let i = 0; i < p.ids.length; i++) { let d = p.ids[i]; if (d <= -2) d = anchorAt.get(-d - 2) ?? -1; const L = d >= 0 ? BP[d] || 0 : 0; S.id[k] = d >= 0 ? d : 0; S.pos[k] = off + c; S.len[k] = L; S.sl[k] = si; c += L; k++ }
@@ -190,34 +192,32 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
   const refHid = refHidOf(t)
   let A: Side, B: Side, refWin: any = null
   if (!whole) {
-    // 参照の窓 W
-    let wIv: Iv | null = null
+    // 参照の窓 W（11-23 改）: Linear の窓 [wx0, wx1] に錨の x が入る参照のトークンの区間（パスごとに、2 万ノード以内の間はつなぐ。錨 50 個未満の区間は捨てる）。
+    //   go の参照の区間（rchrom/rs/re）があればそれも足す。W は複数の区間（Y では端から並べる）になりうる。合意座標は「どの参照の区間が窓に見えているか」を決めるのにだけ使う
+    const wIvs: Iv[] = []
+    if (win) for (const pid of t.hapPaths[refHid] || []) { if (t.paths[pid].excluded) continue; const ivs: Iv[] = []
+      for (const k of R.byPid.get(pid) || []) { if (R.x1[k] < win[0] || R.x0[k] > win[1]) continue; const tk = D.read(piOf(pid), R.i0[k], R.i1[k] + 1); let a = -1, b = -1, n = 0
+        for (let i = 0; i < tk.length; i++) { const xd = XD[tk[i]]; if (xd >= win[0] && xd <= win[1]) { if (a < 0) a = i; b = i; n++ } }
+        if (a >= 0) ivs.push({ pid, s0: R.i0[k] + a, e0: R.i0[k] + b + 1, xs: 0, xe: 0, w: n }) }
+      for (const v of mergeIv(ivs, MERGE_TOK)) if (v.w >= 50) wIvs.push(v) }
     if (q.rchrom && q.rs != null && q.re != null) {
       const rx = travRefX(t, { chrom: q.rchrom, start: q.rs, end: q.re }); if (!rx.ok || rx.pid == null) return { error: `参照の窓 ${q.rchrom}:${q.rs}-${q.re} が見つからない（${rx.reason || ''}）` }
-      const tr = tokOfBp(rx.pid, q.rs, q.re); if (!tr) return { error: '参照の窓のノードが取れない' }
-      wIv = { pid: rx.pid, s0: tr[0], e0: tr[1], xs: 0, xe: 0, w: 0 }
-    } else {
-      if (!win) return { error: '窓（x0, x1）か参照の区間が要る' }
-      // 見積もり: 参照のパスのうち窓に錨の多い区間 1 つ（窓に掛かる行を錨の x で詰め、近いものはつなぎ、錨の最も多い塊）
-      let best: Iv | null = null
-      for (const pid of t.hapPaths[refHid] || []) { if (t.paths[pid].excluded) continue; const ivs: Iv[] = []
-        for (const k of R.byPid.get(pid) || []) { if (R.x1[k] < win[0] || R.x0[k] > win[1]) continue; const tk = D.read(piOf(pid), R.i0[k], R.i1[k] + 1); let a = -1, b = -1, n = 0
-          for (let i = 0; i < tk.length; i++) { const xd = XD[tk[i]]; if (xd >= win[0] && xd <= win[1]) { if (a < 0) a = i; b = i; n++ } }
-          if (a >= 0) ivs.push({ pid, s0: R.i0[k] + a, e0: R.i0[k] + b + 1, xs: 0, xe: 0, w: n }) }
-        for (const v of mergeIv(ivs, MERGE_TOK)) if (!best || v.w > best.w) best = v }
-      if (!best) return { error: '窓に参照が通っていないので窓を決められない（相手を合意座標にするか、参照の通る所で開く）' }
-      wIv = best; notes.push('参照の区間は Linear の窓から見積もった（go で参照の座標を指定すると正確）')
+      const tr = tokOfBp(rx.pid, q.rs, q.re); if (tr) wIvs.push({ pid: rx.pid, s0: tr[0], e0: tr[1], xs: 0, xe: 0, w: 1 })
     }
-    const W = load([wIv]); const WS = setOf(W), wPos = posFn(W), wxm = xmOf(W.id); const wbp = W.total
-    refWin = { name: t.paths[wIv.pid].path, c0: W.slices[0].c0, c1: W.slices[0].c1 }
+    if (!wIvs.length) return { error: win ? '窓に参照が通っていないので窓を決められない（Y を合意座標にするか、参照の通る所で開く）' : '窓（x0, x1）か参照の区間が要る' }
+    let wm = mergeIv(wIvs, 0).sort((a, b) => a.pid - b.pid || a.s0 - b.s0)
+    { const tot = wm.reduce((a, v) => a + v.e0 - v.s0, 0); if (tot > CAP_P) { wm = [...wm].sort((a, b) => b.w - a.w); const keep: Iv[] = []; let n = 0; for (const v of wm) { if (n + v.e0 - v.s0 > CAP_P) continue; n += v.e0 - v.s0; keep.push(v) } wm = keep.sort((a, b) => a.pid - b.pid || a.s0 - b.s0); truncated = '参照の窓が広いので一部だけ' } }
+    const W = load(wm); const WS = setOf(W), wPos = posFn(W), wxm = xmOf(W.id); const wbp = W.total
+    refWin = W.slices.map(sl => ({ name: sl.name, c0: sl.c0, c1: sl.c1 }))
     const gapTol = Math.min(5e6, Math.max(2e5, 0.3 * wbp)), minHit = Math.max(5000, 0.002 * wbp)
     mark('refwin')
     // 対象
-    if (tg.kind === 'ref' && tPids.length === (t.hapPaths[refHid] || []).length) A = W
+    if (tg.kind === 'cons') A = loadCons(null, win)
+    else if (tg.kind === 'ref' && tPids.length === (t.hapPaths[refHid] || []).length) A = W
     else { const r = portions(tPids, tg.hid, WS, wxm, gapTol, tg.kind === 'path' ? 1000 : minHit, CAP_T, wPos); if (!r.ivs.length) return { error: '参照の窓のノードを通らない' }; if (r.capped) truncated = `対象が多い（上限 ${CAP_T.toLocaleString()} ノード）ので一部だけ`; A = load(q.win || tg.kind !== 'hap' ? r.ivs : wholeOf(r.ivs)) }
     mark('readT')
     // 相手
-    if (pa.kind === 'cons') B = loadCons(A)
+    if (pa.kind === 'cons') B = tg.kind === 'cons' ? A : loadCons(A, win)
     else if (pa.kind === 'ref') B = W
     else if (pa.kind === 'path' && pa.pids.reduce((a, p) => a + t.paths[p].ntok, 0) <= CAP_P) B = load(pa.pids.map(pid => ({ pid, s0: 0, e0: t.paths[pid].ntok, xs: startOf(pid), xe: 0, w: 1, excl: !!t.paths[pid].excluded })).sort((a, b) => a.xs - b.xs))
     else { const r = portions(pa.pids, pa.hid, WS, wxm, gapTol, minHit, CAP_P, wPos); if (!r.ivs.length) return { error: `${pa.label} は参照の窓のノードを通らない` }; if (r.capped) truncated = (truncated ? truncated + '。' : '') + `相手が多い（上限 ${CAP_P.toLocaleString()} ノード）ので一部だけ`; B = load(r.ivs) }
@@ -334,15 +334,20 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
       gaps.push({ ts: si, x0: a, x1: b, tc0: cAt(sl, a), tc1: cAt(sl, b), xa: Number.isFinite(xa) ? xa : null, xb: Number.isFinite(xb) ? xb : null }) }
     for (const [a, b] of iv) { if (a > cur) add(cur, a); cur = Math.max(cur, b) } if (end > cur) add(cur, end) })
   mark('flags')
+  // 縦だけにある範囲（11-23）: 相手の各範囲で、どの主な区間・写しにも入らない縦の範囲（1 kb 以上、最大 500 個）。参照にだけある配列（GRCh38 chr8:12.28–12.35 Mb など）がここに出る
+  const ygaps: any[] = []
+  B.slices.forEach((sl, si) => { const iv = kept.filter(r => r.ps === si).map(r => [Math.min(r.yA, r.yB), Math.max(r.yA, r.yB)]).sort((a, b) => a[0] - b[0]); let cur = sl.off; const end = sl.off + (sl.c1 - sl.c0)
+    const add = (a: number, b: number) => { if (b - a >= MINGAP && ygaps.length < 500) ygaps.push({ ps: si, y0: a, y1: b, pc0: cAt(sl, a), pc1: cAt(sl, b) }) }
+    for (const [a, b] of iv) { if (a > cur) add(cur, a); cur = Math.max(cur, b) } if (end > cur) add(cur, end) })
   const matchedX = (() => { let s = 0; A.slices.forEach((sl, si) => { const iv = kept.filter(r => r.ts === si).map(r => [r.x0, r.x1]).sort((a, b) => a[0] - b[0]); let cur = -Infinity; for (const [a, b] of iv) { const lo = Math.max(a, cur); if (b > lo) s += b - lo; cur = Math.max(cur, b) } }); return s })()
   const out = (S: Side) => S.slices.map(s => s.pid < 0 ? { pid: -1, name: s.name, short: 'cons', hap: '', c0: s.c0, c1: s.c1, off: s.off, len: s.c1 - s.c0, s0: s.s0, e0: s.e0, ntokPath: 0, whole: false, trimmed: !!s.trimmed, flip: false, excl: false, cons: true, cx0: s.xs, cx1: s.xe } : ({ pid: s.pid, name: s.name, short: tail(s.name), hap: t.haps[t.paths[s.pid].hid] || '', c0: s.c0, c1: s.c1, off: s.off, len: s.c1 - s.c0, s0: s.s0, e0: s.e0, ntokPath: t.paths[s.pid].ntok, whole: s.s0 === 0 && s.e0 === t.paths[s.pid].ntok && !s.trimmed, trimmed: !!s.trimmed, flip: !!s.flip, excl: !!s.excl }))
   return {
-    target: { kind: tg.kind, label: tg.label, hid: tg.hid }, partner: { kind: pa.kind, label: pa.label, hid: pa.hid }, whole, refWin,
+    target: { kind: tg.kind, label: tg.label, hid: tg.hid }, partner: { kind: pa.kind, label: pa.label, hid: pa.hid }, whole, refWin, win,
     xsegs: out(A), ysegs: out(B), X: A.total, Y: B.total,
     runs: kept.map((r, k) => { const xs = A.slices[r.ts], ys = B.slices[r.ps]
       return { k: k + 1, ts: r.ts, ps: r.ps, s: r.s, x0: r.x0, x1: r.x1, y0: r.yA, y1: r.yB, tc0: cAt(xs, r.x0), tc1: cAt(xs, r.x1), pc0: cAt(ys, r.yA), pc1: cAt(ys, r.yB), mbp: r.mbp, n: r.n,
         xa: Number.isFinite(r.xmin) ? r.xmin : null, xb: Number.isFinite(r.xmax) ? r.xmax : null, flags: [...flags[k]], primary: !!prim[k], parent: parent[k] >= 0 ? parent[k] + 1 : null, copies: copies[k].map(v => v + 1) } }),
-    gaps, stats: { ntokT: nA, ntokP: nB, nmatch: nm, nrunAll: runs.length, dropped, droppedBp, repBp, matchedX, gapParam: SPLIT, minrun: MINRUN, maxocc: MAXOCC },
+    gaps, ygaps, stats: { ntokT: nA, ntokP: nB, nmatch: nm, nrunAll: runs.length, dropped, droppedBp, repBp, matchedX, gapParam: SPLIT, minrun: MINRUN, maxocc: MAXOCC },
     consApprox, notes, truncated, ms: Date.now() - T0, lap,
   }
 }

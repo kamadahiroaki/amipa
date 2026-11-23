@@ -468,7 +468,7 @@ async function loadRange() {
   if ((PARAMS.get('go') || PARAMS.get('list')) && !goAuto) { goAuto = true; const gq = PARAMS.get('go'), lq = PARAMS.get('list'); setTimeout(() => { if (lq) wlLoad(lq.split(';').join('\n'), 'URL'); else if (gq) void goTarget(gq) }, 0) }   // URL で地点へ（11-16）
   // 11-23: URL で道筋のパネルまで開く（?route=<コンティグ名>&rax=ref|cons|hap:<株>、株単位は ?rhap=<株>）。go があれば移った後の窓で
   //   11-23: route=<コンティグ> はその株を X にしてコンティグを強調。rax=ref|cons|hap:<株>（Y）、rwin=0＝コンティグ全体、rgap=<bp>＝まとめる差
-  if (!routeAuto && (PARAMS.get('route') || PARAMS.get('rhap')) && root && (!PARAMS.get('go') || view[0] > 0 || view[1] < root.R - 1)) { routeAuto = true; const rp = PARAMS.get('route'), rh = PARAMS.get('rhap'), ra = PARAMS.get('rax') || undefined; routeWin = PARAMS.get('rwin') !== '0'; if (Number(PARAMS.get('rgap')) > 0) routeGap = Number(PARAMS.get('rgap')); setTimeout(() => { if (rh) void openHapRoute(rh, ra); else if (rp) void openRoute(rp, ra) }, 0) }
+  if (!routeAuto && (PARAMS.get('route') || PARAMS.get('rhap')) && root && (!PARAMS.get('go') || view[0] > 0 || view[1] < root.R - 1)) { routeAuto = true; const rp = PARAMS.get('route'), rh = PARAMS.get('rhap'), ra = PARAMS.get('rax') || undefined; routeWin = PARAMS.get('rwin') !== '0'; if (Number(PARAMS.get('rgap')) > 0) routeGap = Number(PARAMS.get('rgap')); setTimeout(() => { if (rh) void openHapRoute(rh === 'cons' ? CONS_X : rh, ra); else if (rp) void openRoute(rp, ra) }, 0) }
   if (PARAMS.get('base') === '1' && !baseAuto && !($('base') as HTMLButtonElement).disabled) { baseAuto = true; setTimeout(() => $('base').click(), 0) }   // URL で塩基 MSA まで開く（撮影・再現用）
   // 11-17: 葉が軽ければノード段へ自動で降りるのはやめた（錨の列の段で見ていても範囲を読むたびに勝手に切り替わった）。段は操作したときだけ変わる
   // 11-22: 戻した。ただし「狭めて閾値を越えた時」だけ降りる（閾値の内側で動かしても、浅くした段のままにする）。閾値は計測から（notes: 葉 600・25 kb で
@@ -634,9 +634,12 @@ async function routeDiff(x0: number, x1: number, pids: number[], axis: { kind: s
   return { ...diffEvents(pr.seq, ar.seq, pos), cols: n }
 }
 // 道筋の X・Y で選べる株（11-23）: 今の窓の行に出ている株（参照を先頭に）。X の株は必ず入れる
+const CONS_X = '__cons'   // X axis の Consensus
 function routeHaps(extra?: string | null): string[] {
   if (!root) return []; const rh = (root as any).refHap as string | null; const seen = new Set<number>(); for (const r of rows) seen.add(r.hid)
-  const out = root.haps.filter(h => seen.has(h.hid)).map(h => h.hap); if (extra && !out.includes(extra)) out.push(extra)
+  // 11-23: Linear の行の順（系統樹の順）。参照は呼び手が先頭に置く
+  const ord = hapOrder.length ? hapOrder : root.haps.map(h => h.hid)
+  const out = ord.filter(h => seen.has(h)).map(h => root!.haps[h].hap); if (extra && extra !== CONS_X && !out.includes(extra)) out.push(extra)
   if (rh) { const i = out.indexOf(rh); if (i > 0) { out.splice(i, 1); out.unshift(rh) } }
   return out
 }
@@ -668,11 +671,11 @@ async function openRoute(pn: string, axis?: string) {
 /** X＝株（窓の中のコンティグ）、Y＝参照・合意座標・株。どれも同じ 2 本の対応（/api/trav/pair） */
 async function openHapRoute(hap: string, axis?: string) {
   if (axis) routeAxis = axis.startsWith('path:') ? axis : axis
-  const el = $('route'); const my = ++routeReq; routeHap = hap; routePn = null; el.style.display = 'block'; el.innerHTML = `<div class="cr-head"><b>${hap.replace(/[<>&]/g, '')}</b><span class="cr-muted">読み込み中…</span></div>`
-  let d: PResp; try { const r = await getJson(pairUrl('hap:' + hap)); d = await r.json() } catch (e) { d = { error: String(e) } as any }
+  const el = $('route'); const my = ++routeReq; routeHap = hap; routePn = null; el.style.display = 'block'; el.innerHTML = `<div class="cr-head"><b>${(hap === CONS_X ? 'Consensus' : hap).replace(/[<>&]/g, '')}</b><span class="cr-muted">読み込み中…</span></div>`
+  let d: PResp; try { const r = await getJson(pairUrl(hap === CONS_X ? 'cons' : 'hap:' + hap)); d = await r.json() } catch (e) { d = { error: String(e) } as any }
   if (my !== routeReq) return
   ;(window as any).__amipaRouteMs = d.ms
-  renderPair(el, d, routeCtx() as any, hap, hap)
+  renderPair(el, d, routeCtx() as any, hap === CONS_X ? 'Consensus' : hap, hap)
 }
 // ---- 段の行き来（10-30）: ブロック › 錨の列 › ノード › 塩基。↑ 浅く／深く ↓ と段の名前のクリック。ノード段は葉が NODE_AUTO 以下で自動で降りる。
 // 浅くした範囲（navKey）では自動で降りない。表示範囲が変わったら段の選択（tv_rung）を自動に戻す
