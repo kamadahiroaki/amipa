@@ -34,7 +34,7 @@ From: python:3.9-slim-bookworm
     export PATH=/root/.cargo/bin:$PATH
     # ★`chmod +x` では other の読みが付かない（ホストの 0640 が入ると Permission denied）
     chmod 0755 /usr/local/bin/build-prep.sh /usr/local/bin/amipa
-    AMIPA_WITH_BILLI=1 /usr/local/bin/build-prep.sh /src /opt/amipa
+    AMIPA_WITH_BILLI=1 AMIPA_WITH_INSANN=1 /usr/local/bin/build-prep.sh /src /opt/amipa
     apt-get $APTOPT purge -y build-essential git pkg-config curl
     apt-get $APTOPT autoremove -y
     rm -rf /src /root/.cargo /root/.rustup /root/.cache
@@ -44,6 +44,10 @@ From: python:3.9-slim-bookworm
     export AMIPA_BILLI=/usr/local/bin/billi
     export AMIPA_BUBBLEFINDER=/opt/bubblefinder/bin/BubbleFinder
     export AMIPA_DECOMPOSER=bubblefinder
+    # insann 段の道具（/opt/insann は PATH に足さない）と同梱の Dfam 3.8 curated（/opt/dfam）
+    export AMIPA_REPEATMASKER=/opt/insann/bin/RepeatMasker
+    export AMIPA_MINIMAP2=/opt/insann/bin/minimap2
+    export AMIPA_DFAM_EMBL=/opt/dfam/Dfam_curatedonly.embl.gz
     export AMIPA_EMITTER_REV=${AMIPA_EMITTER_REV:-container}
     export PYTHONDONTWRITEBYTECODE=1
     # ★ホストの ~/.local/site-packages を読ませない（apptainer は $HOME を bind するので
@@ -62,6 +66,7 @@ From: python:3.9-slim-bookworm
     python3 /opt/amipa/prep/amipa_prep/cli.py --help >/dev/null && echo "amipa prep OK"
     amipa licenses > /dev/null && echo "NOTICE OK"
     amipa version && echo "version OK"
+    /opt/insann/bin/RepeatMasker -v && /opt/insann/bin/minimap2 --version && echo "insann tools OK"
 
 %labels
     Name amipa-prep

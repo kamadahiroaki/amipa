@@ -16,6 +16,10 @@ APP=${2:-/opt/amipa}
 BUBBLEFINDER_VERSION=${BUBBLEFINDER_VERSION:-1.1.0}   # bioconda。検証に使っている版に固定（GPL-3.0）。11-17: 1.0.5 → 1.1.0（chrY・ecoli50 で分解の出力がバイト一致）
 MICROMAMBA_VERSION=${MICROMAMBA_VERSION:-2.0.5-0}
 AMIPA_WITH_BILLI=${AMIPA_WITH_BILLI:-0}
+AMIPA_WITH_INSANN=${AMIPA_WITH_INSANN:-0}            # 1 なら insann 段の道具（RepeatMasker・minimap2）と Dfam の curated 版を入れる
+REPEATMASKER_VERSION=${REPEATMASKER_VERSION:-4.1.6}
+MINIMAP2_VERSION=${MINIMAP2_VERSION:-2.28}
+DFAM_CURATED_MD5=${DFAM_CURATED_MD5:-6733238e45c8e77c6bd49359b1d87637}   # Dfam 3.8 Dfam_curatedonly.embl.gz
 BILLI_REPO=${BILLI_REPO:-https://github.com/at-cg/billi.git}
 BILLI_COMMIT=${BILLI_COMMIT:-75e203f}      # 検証に使っている版に固定
 
@@ -29,6 +33,34 @@ MAMBA_ROOT_PREFIX=/tmp/mamba /tmp/micromamba create -y -q -p /opt/bubblefinder \
   -c conda-forge -c bioconda "bubblefinder=${BUBBLEFINDER_VERSION}"
 # ★引数なしの BubbleFinder は使い方を出して終了コード 1 になる（pipefail の下で `| grep` すると止まる）。--help は 0
 /opt/bubblefinder/bin/BubbleFinder --help >/dev/null
+if [ "$AMIPA_WITH_INSANN" = 1 ]; then
+  # insann 段（株の側の挿入配列の分類）の道具: RepeatMasker（rmblast・TRF・famdb の依存の h5py を含む）と minimap2。
+  #   別の場所（/opt/insann）に入れ、PATH には足さない（conda の python が前に出ないように）。cli は AMIPA_REPEATMASKER・AMIPA_MINIMAP2 で呼ぶ。
+  #   ★famdb の区画（Libraries/famdb/*.h5）は入れない（大きい。Dfam の版も利用者が選ぶ）。反復ライブラリは --insann-lib の FASTA だけを使う。
+  #   同梱するのは Dfam 3.8 の curated 版（EMBL、CC0 1.0、23 MB）だけで、insann_lib.py で系統を絞った FASTA を作る元にする
+  echo "[build-prep]   insann: RepeatMasker ${REPEATMASKER_VERSION}・minimap2 ${MINIMAP2_VERSION}"
+  MAMBA_ROOT_PREFIX=/tmp/mamba /tmp/micromamba create -y -q -p /opt/insann \
+    -c conda-forge -c bioconda "repeatmasker=${REPEATMASKER_VERSION}" "minimap2=${MINIMAP2_VERSION}"
+  rm -rf /opt/insann/pkgs
+  RMDIR=$(dirname "$(readlink -f /opt/insann/bin/RepeatMasker)")
+  echo "[build-prep]   famdb の区画（入れない）: $(du -sh "$RMDIR/Libraries/famdb" 2>/dev/null | cut -f1)"
+  rm -f "$RMDIR"/Libraries/famdb/*.h5 "$RMDIR"/Libraries/Dfam.h5 "$RMDIR"/Libraries/RepeatMaskerLib.h5
+  mkdir -p /opt/dfam
+  curl -sSfL -o /opt/dfam/Dfam_curatedonly.embl.gz "https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz"
+  curl -sSfL -o /opt/dfam/Dfam_3.8_relnotes.txt "https://www.dfam.org/releases/Dfam_3.8/relnotes.txt"
+  echo "${DFAM_CURATED_MD5}  /opt/dfam/Dfam_curatedonly.embl.gz" | md5sum -c -
+  # 試し: 小さな配列を同梱の Dfam から作ったライブラリで RepeatMasker にかける（famdb の区画が無くても -lib で動くこと）
+  python3 "$SRC/prep/amipa_prep/insann_lib.py" --embl /opt/dfam/Dfam_curatedonly.embl.gz \
+    --lineage "root;cellular organisms;Eukaryota;Opisthokonta;Metazoa;Eumetazoa;Bilateria;Deuterostomia;Chordata;Craniata;Vertebrata;Gnathostomata;Teleostomi;Euteleostomi;Sarcopterygii;Dipnotetrapodomorpha;Tetrapoda;Amniota;Mammalia;Theria;Eutheria;Boreoeutheria;Euarchontoglires;Primates;Haplorrhini;Simiiformes;Catarrhini;Hominoidea;Hominidae;Homininae;Homo;Homo sapiens" \
+    --out /tmp/rmtest.lib.fa
+  awk '/^>/{n++} n==1' /tmp/rmtest.lib.fa | sed '1s/.*/>q/' > /tmp/rmtest.fa
+  ( cd /tmp && /opt/insann/bin/RepeatMasker -e rmblast -lib /tmp/rmtest.lib.fa -no_is -norna -xsmall -pa 1 /tmp/rmtest.fa >/tmp/rmtest.log 2>&1 ) \
+    || { cat /tmp/rmtest.log; exit 1; }
+  grep -q " q " /tmp/rmtest.fa.out || { echo "RepeatMasker の試しで当たりが無い"; cat /tmp/rmtest.log /tmp/rmtest.fa.out; exit 1; }
+  /opt/insann/bin/minimap2 --version
+  rm -rf /tmp/rmtest*
+  chmod -R a+rX /opt/insann /opt/dfam
+fi
 rm -rf /tmp/micromamba /tmp/mamba /opt/bubblefinder/pkgs
 chmod -R a+rX /opt/bubblefinder
 echo "[build-prep]   -> /opt/bubblefinder/bin/BubbleFinder ($BUBBLEFINDER_VERSION)"
