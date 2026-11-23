@@ -1334,6 +1334,7 @@ function openInsPanel(it: InsItem, cx: number, cy: number) {
   const name = `${hap.replace(/#/g, '_')}_${ctg}_${it.cs}-${it.ce}`
   const seqOf = async (refOrient: boolean) => { const r = await fetch(`/api/trav/insann/seq?db=${encodeURIComponent(db)}&id=${it.id}${refOrient ? '&ref=1' : ''}`); const j = await r.json(); if (j.error) throw new Error(j.error); return j.seq as string }
   const info = insTooltip(it, hap, ctg, insSources, extResults.get('ins:' + it.id)).slice(0, -1)
+  { const used = new Set(it.src.split(',').filter(Boolean).map(Number)); for (const s0 of insSources) if (used.has(s0.sid) && s0.citation) info.push(`  引用（${s0.name}）: ${s0.citation}${s0.license ? `　ライセンス: ${s0.license}` : ''}`) }
   const single = !it.rc.includes('|')
   const vcf = /^grch38$/i.test(ref) && single ? async () => {
     const chr = it.rc.replace(/^chr/, '')
@@ -1729,6 +1730,7 @@ function drawCore() {
     }
     if (($('showcopies') as HTMLInputElement).checked && mode === 'coord') for (const c of (cpByHap.get(hid) || [])) { const px0 = Math.max(LAB, X(c.x0)), px1 = Math.min(W, X(c.x1 + 1)); g.strokeStyle = '#c0392b'; g.lineWidth = 2; g.beginPath(); g.moveTo(px0, y + BLK + 3); g.lineTo(px1, y + BLK + 3); g.stroke() }
   })
+  try { const w = window as any; w.__amipaIns = () => insHits.map(h => ({ id: h.it.id, a: Math.round(h.a), b: Math.round(h.b), y: h.y, hap: root!.haps[h.it.hid]?.hap, label: insLabel(h.it, extResults.get('ins:' + h.it.id)), bp: h.it.bp, kind: h.it.kind })); w.__amipaInsOpen = (id: number) => { const it = insItems.find(q => q.id === id); if (it) openInsPanel(it, 300, 200) }; w.__amipaInsTip = (id: number) => { const it = insItems.find(q => q.id === id); return it ? insTooltip(it, root!.haps[it.hid]?.hap ?? '', contigOf(rows.find(r => r.pid === it.pid)?.pn ?? ''), insSources, extResults.get('ins:' + it.id)).join('\n') : '' } } catch { /* 試験用 */ }   // 11-24: 撮影・検証用
   drawTReads(W)
   drawTree(new Map(hapOrder.map((h, k) => [h, k + nPinRows])))
   if (located.length) { g.strokeStyle = 'rgba(255,20,147,.85)'; g.lineWidth = 1.5; for (const x of located) { if (x < v0 || x > v1) continue; const px = X(x); g.beginPath(); g.moveTo(px, TOP - 12); g.lineTo(px, rowsBottom()); g.stroke() } g.lineWidth = 1 }   // グラフから来たノードの座標

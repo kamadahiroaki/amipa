@@ -50,7 +50,8 @@ export function insannRange(db: string, x0: number, x1: number, max = 4000): any
 export function insannAllele(db: string, aid: number): any {
   const I = insannOf(db); if (!I) return { status: 404, json: { error: 'no .insann sidecar' } }
   const al = I.db.prepare('SELECT * FROM allele WHERE aid = ?').get(aid); if (!al) return { status: 404, json: { error: 'no such allele' } }
-  const hits = I.db.prepare('SELECT qs, qe, strand, name, cls, div, score FROM rmhit WHERE aid = ? ORDER BY qs LIMIT 500').all(aid)
+  const rep = (al as any).rep ?? aid   // 同じ座位の代表のアレルから札を受け継いだもの（当たりは代表の行にだけある）
+  const hits = I.db.prepare('SELECT qs, qe, strand, name, cls, div, score FROM rmhit WHERE aid = ? ORDER BY qs LIMIT 500').all(rep)
   const carriers = I.db.prepare('SELECT id, hid, pid, cs, ce, strand, side, ref_contig AS rc, ref_s AS rs, ref_e AS re FROM ins WHERE aid = ? LIMIT 500').all(aid)
   return { status: 200, json: { allele: al, hits, carriers } }
 }

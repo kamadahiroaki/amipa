@@ -25,7 +25,8 @@ Linear の行（通過）で、参照に無い配列を持つ区間（挿入。�
   meta(key, value)        format, ref_key, min_bp, trav_size（作った時の .trav の大きさ。閲覧側は合わなければ使わない）, built ほか
   sources(sid, kind, name, version, detail, date, license, url, citation)   使った道具・ライブラリ・参照（表示の出典欄）
   allele(aid, len, nnode, gc, n_carrier, kind, label, rm_name, rm_cls, rm_div, rm_cov, rm_n,
-         map_chrom, map_s, map_e, map_strand, map_ident, map_cov, map_mapq, map_n, src)   アレルごとの分類（src は sources の sid をカンマで）
+         map_chrom, map_s, map_e, map_strand, map_ident, map_cov, map_mapq, map_n, src, rep)   アレルごとの分類（src は sources の sid をカンマで、
+         rep = 札を受け継いだ代表のアレル。同じ座位で長さが 1 割以内のアレルは代表 1 つだけを分類する）
   rmhit(aid, qs, qe, strand, name, cls, div, score)   RepeatMasker の当たり（アレルの 0 始まり半開区間）
   ins(id, x0, x1, hid, pid, i0, i1, cs, ce, aid, strand, side, ref_contig, ref_s, ref_e, bp, rdir)
         x0..x1 = 前後の端のノードの合意座標、i0..i1 = 挿入のトークン範囲（半開）、cs..ce = コンティグ上の位置（p_start 込み）、
@@ -46,7 +47,8 @@ ap.add_argument("--lib", help="RepeatMasker に渡す反復ライブラリ（FAS
 ap.add_argument("--ref-key", default="", help="参照の sample（既定 .trav の seed_ref）")
 ap.add_argument("--ref-fasta", default="", help="minimap2 の参照（既定はグラフの参照パスを綴る）。染色体名はパス名のコンティグと同じであること")
 ap.add_argument("--min-bp", type=int, default=50); ap.add_argument("--ref-minor", type=float, default=0.1)
-ap.add_argument("--max-classify-bp", type=int, default=2_000_000, help="これより長いアレルは RepeatMasker・minimap2 にかけない（長さだけ記録）")
+ap.add_argument("--max-classify-bp", type=int, default=2_000_000, help="これより長いアレルは minimap2 にもかけない（長さだけ記録）")
+ap.add_argument("--max-rm-bp", type=int, default=200_000, help="これより長いアレルは RepeatMasker にかけない（minimap2 の写しだけで札を付ける）")
 ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "4")))
 ap.add_argument("--work", default="", help="中間物の置き場（既定 <out>.work）")
 ap.add_argument("--step", default="all", choices=["detect", "classify", "rm", "map", "finish", "all"])
@@ -176,18 +178,36 @@ def detect():
     con.executescript("""DROP TABLE IF EXISTS ins; DROP TABLE IF EXISTS allele0; DROP TABLE IF EXISTS seq; DROP TABLE IF EXISTS m;
       CREATE TABLE m(key TEXT PRIMARY KEY, value TEXT);
       CREATE TABLE ins(id INTEGER PRIMARY KEY, x0 INTEGER, x1 INTEGER, hid INTEGER, pid INTEGER, i0 INTEGER, i1 INTEGER, cs INTEGER, ce INTEGER, aid INTEGER, strand INTEGER, side TEXT, ref_contig TEXT, ref_s INTEGER, ref_e INTEGER, bp INTEGER, rdir INTEGER);
-      CREATE TABLE allele0(aid INTEGER PRIMARY KEY, len INTEGER, nnode INTEGER, gc REAL, n_carrier INTEGER);
+      CREATE TABLE allele0(aid INTEGER PRIMARY KEY, len INTEGER, nnode INTEGER, gc REAL, n_carrier INTEGER, rep INTEGER);
       CREATE TABLE seq(aid INTEGER PRIMARY KEY, z BLOB);""")
     con.executemany("INSERT INTO ins VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ins)
-    big = 0
-    with open(f"{W}/alleles.fa", "w") as fa:
+    # 代表のアレル: 同じ座位（参照の区間を 100 bp で丸めたもの）で長さが 1 割以内のアレルは、持つ通過の最も多いもの 1 つだけを分類し、ほかはその札を受け継ぐ。
+    #   全ゲノム v1 で、塩基 1 つ違いの長い挿入が株ごとに別のアレルになり、のべ 1.33 Gbp を綴っていた（代表だけなら 0.40 Gbp、20 万 bp 以下は 0.23 Gbp）
+    import math
+    locus = {}
+    for i in ins:
+        if i[8] not in locus: locus[i[8]] = (i[11], i[12] // 100, i[13] // 100)
+    grp = {}
+    for aid, (tt, oo, l_, nc) in enumerate(arows):
+        k = locus.get(aid, ("", aid, aid)) + (int(math.log(max(l_, 1)) / math.log(1.1)),)
+        g = grp.get(k)
+        if g is None or nc > arows[g][3]: grp[k] = aid
+    repof = np.arange(len(arows))
+    for aid, (tt, oo, l_, nc) in enumerate(arows):
+        repof[aid] = grp[locus.get(aid, ("", aid, aid)) + (int(math.log(max(l_, 1)) / math.log(1.1)),)]
+    isrep = repof == np.arange(len(arows))
+    big = 0; nrm = 0; bprm = 0
+    with open(f"{W}/alleles.fa", "w") as fa, open(f"{W}/rm.fa", "w") as fr:
         for aid, (tt, oo, l_, nc) in enumerate(arows):
             sq = spell(tt, oo, inv, so, seq); gc = (sq.count(b"G") + sq.count(b"C") + sq.count(b"g") + sq.count(b"c")) / max(1, len(sq))
-            con.execute("INSERT INTO allele0 VALUES (?,?,?,?,?)", (aid, len(sq), len(tt), gc, nc)); con.execute("INSERT INTO seq VALUES (?,?)", (aid, zlib.compress(sq, 6)))
+            con.execute("INSERT INTO allele0 VALUES (?,?,?,?,?,?)", (aid, len(sq), len(tt), gc, nc, int(repof[aid]))); con.execute("INSERT INTO seq VALUES (?,?)", (aid, zlib.compress(sq, 6)))
+            if not isrep[aid]: continue
             if len(sq) <= a.max_classify_bp: fa.write(f">a{aid}\n{sq.decode()}\n")
             else: big += 1
+            if len(sq) <= a.max_rm_bp: fr.write(f">a{aid}\n{sq.decode()}\n"); nrm += 1; bprm += len(sq)
+    log(f"代表のアレル {int(isrep.sum()):,}（RepeatMasker へ {nrm:,} 本・{bprm/1e6:.1f} Mbp）")
     con.executemany("INSERT INTO m VALUES (?,?)", [("ref_key", ref), ("refhid", str(refhid)), ("H", str(H)), ("ref_minor_thr", str(thr)), ("trav_size", str(os.path.getsize(a.trav))),
-                                                   ("n_ins", str(len(ins))), ("n_allele", str(len(arows))), ("n_big", str(big)), ("min_bp", str(a.min_bp)), ("max_classify_bp", str(a.max_classify_bp))])
+                                                   ("n_ins", str(len(ins))), ("n_allele", str(len(arows))), ("n_big", str(big)), ("min_bp", str(a.min_bp)), ("max_classify_bp", str(a.max_classify_bp)), ("max_rm_bp", str(a.max_rm_bp))])
     con.commit(); con.close(); os.replace(f"{W}/detect.db.tmp", f"{W}/detect.db")
     log(f"アレルの配列 → {W}/alleles.fa（{big} 本は長すぎて分類しない）")
     # 参照の FASTA（--ref-fasta が無ければ参照パスを綴る。同じコンティグが複数のパス（断片）に分かれるときは p_start の位置に N で詰める）
@@ -213,14 +233,21 @@ def tool_version(cmd):
 # ───────────────────────── 2. 分類 ─────────────────────────
 def run_rm():
     if not a.lib: sys.exit("--lib が要る（insann_lib.py で Dfam のライブラリを作る）")
-    fa = f"{W}/alleles.fa"; d = f"{W}/rm"; os.makedirs(d, exist_ok=True)
+    fa = f"{W}/rm.fa" if os.path.exists(f"{W}/rm.fa") else f"{W}/alleles.fa"; d = f"{W}/rm"; os.makedirs(d, exist_ok=True)
     if os.path.exists(f"{d}/done"): log("RepeatMasker は済"); return
     if os.path.getsize(fa) == 0: open(f"{d}/done", "w").close(); return
     pa = max(1, a.threads // 4)
-    cmd = [RM, "-e", "rmblast", "-lib", os.path.abspath(a.lib), "-pa", str(pa), "-dir", d, "-no_is", "-norna", "-xsmall", "-gff", fa]
+    # RepeatMasker は塊ごとの小さな一時ファイルを大量に作るので、ノードローカルの $TMPDIR で走らせて結果（.out・.gff）だけ写す（共有ファイルシステムの負荷を避ける）
+    tmpd = os.environ.get("TMPDIR"); run_d = os.path.join(tmpd, "insann_rm") if tmpd and os.path.isdir(tmpd) else d
+    os.makedirs(run_d, exist_ok=True)
+    cmd = [RM, "-e", "rmblast", "-lib", os.path.abspath(a.lib), "-pa", str(pa), "-dir", run_d, "-no_is", "-norna", "-xsmall", "-gff", fa]
     log("$ " + " ".join(cmd)); t = time.time()
-    r = subprocess.run(cmd, stdout=open(f"{d}/rm.log", "w"), stderr=subprocess.STDOUT)
+    r = subprocess.run(cmd, stdout=open(f"{d}/rm.log", "w"), stderr=subprocess.STDOUT, cwd=run_d)
     if r.returncode != 0: sys.exit(f"RepeatMasker が失敗（{r.returncode}）: {d}/rm.log")
+    if run_d != d:
+        for fn in os.listdir(run_d):
+            if fn.endswith((".out", ".out.gff", ".tbl")): shutil.copy(os.path.join(run_d, fn), os.path.join(d, fn))
+        shutil.rmtree(run_d, ignore_errors=True)
     with open(f"{d}/done", "w") as f: f.write(f"{time.time()-t:.1f}\n")
     log(f"RepeatMasker 済 {time.time()-t:.0f} s")
 
@@ -312,15 +339,22 @@ def finish():
       CREATE TABLE sources(sid INTEGER PRIMARY KEY, kind TEXT, name TEXT, version TEXT, detail TEXT, date TEXT, license TEXT, url TEXT, citation TEXT);
       CREATE TABLE allele(aid INTEGER PRIMARY KEY, len INTEGER, nnode INTEGER, gc REAL, n_carrier INTEGER, kind TEXT, label TEXT,
         rm_name TEXT, rm_cls TEXT, rm_div REAL, rm_cov REAL, rm_n INTEGER,
-        map_chrom TEXT, map_s INTEGER, map_e INTEGER, map_strand TEXT, map_ident REAL, map_cov REAL, map_mapq INTEGER, map_n INTEGER, src TEXT);
+        map_chrom TEXT, map_s INTEGER, map_e INTEGER, map_strand TEXT, map_ident REAL, map_cov REAL, map_mapq INTEGER, map_n INTEGER, src TEXT, rep INTEGER);
       CREATE TABLE rmhit(aid INTEGER, qs INTEGER, qe INTEGER, strand TEXT, name TEXT, cls TEXT, div REAL, score INTEGER);
       CREATE TABLE ins(id INTEGER PRIMARY KEY, x0 INTEGER, x1 INTEGER, hid INTEGER, pid INTEGER, i0 INTEGER, i1 INTEGER, cs INTEGER, ce INTEGER, aid INTEGER, strand INTEGER, side TEXT, ref_contig TEXT, ref_s INTEGER, ref_e INTEGER, bp INTEGER, rdir INTEGER);
       CREATE TABLE seq(aid INTEGER PRIMARY KEY, z BLOB);
     """)
     con.executemany("INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?)", sources)
     maxcls = a.max_classify_bp if "max_classify_bp" not in m else int(m["max_classify_bp"])
-    kinds = {}
-    for aid, ln_, nn, gc, nc in det.execute("SELECT aid, len, nnode, gc, n_carrier FROM allele0 ORDER BY aid"):
+    maxrm = int(m.get("max_rm_bp", maxcls))
+    hasrep = "rep" in [r[1] for r in det.execute("PRAGMA table_info(allele0)")]
+    kinds = {}; done = {}
+    rows0 = det.execute(f"SELECT aid, len, nnode, gc, n_carrier, {'rep' if hasrep else 'aid'} FROM allele0 ORDER BY aid").fetchall()
+    rows0.sort(key=lambda r: (r[5] != r[0], r[0]))   # 代表を先に
+    for aid, ln_, nn, gc, nc, rp in rows0:
+        if rp != aid and rp in done:   # 代表の札を受け継ぐ（RepeatMasker の当たりは代表の行だけ。閲覧側は rep を引く）
+            v = list(done[rp]); v[0] = aid; v[1] = ln_; v[2] = nn; v[3] = gc; v[4] = nc; v[-1] = rp
+            con.execute("INSERT INTO allele VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", v); kinds[v[5]] = kinds.get(v[5], 0) + 1; continue
         hs = hits.get(aid, [])
         for h in hs: con.execute("INSERT INTO rmhit VALUES (?,?,?,?,?,?,?,?)", (aid,) + h)
         cov = union_len([(h[0], h[1]) for h in hs]) / max(1, ln_)
@@ -342,7 +376,7 @@ def finish():
         best = cand[0] if cand else None
         good = [h for h in cand if h["q"] >= 0.8 and h["id"] >= 0.9]
         kind, label = "unclassified", ""
-        if ln_ > maxcls:
+        if ln_ > maxcls or (ln_ > maxrm and not (best and best["q"] >= 0.8 and best["id"] >= 0.9)):
             kind, label = "large", "分類せず（長い）"
         elif rm_cls and topcov >= 0.5:
             simple = rm_cls in ("Simple_repeat", "Low_complexity", "Satellite") or rm_cls.startswith("Satellite")
@@ -360,10 +394,11 @@ def finish():
         elif ln_ >= 200:   # 200 bp 未満は minimap2（asm20）が当たりを出しにくいので「写しなし」とは言わない
             kind, label = "novel", "参照に写しなし"
         kinds[kind] = kinds.get(kind, 0) + 1
-        src = ",".join(str(s) for s, ok in ((1, ln_ <= maxcls), (2, ln_ <= maxcls), (3, ln_ <= maxcls), (4, ln_ <= maxcls)) if ok)
-        con.execute("INSERT INTO allele VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (aid, ln_, nn, gc, nc, kind, label, rm_name, rm_cls, rm_div, cov if hs else 0.0, len(hs),
+        src = ",".join(str(s) for s, ok in ((1, ln_ <= maxrm), (2, ln_ <= maxrm), (3, ln_ <= maxcls), (4, ln_ <= maxcls)) if ok)
+        v = (aid, ln_, nn, gc, nc, kind, label, rm_name, rm_cls, rm_div, cov if hs else 0.0, len(hs),
             best["c"] if best else None, best["s"] if best else None, best["e"] if best else None, best["st"] if best else None, best["id"] if best else None, best["q"] if best else None,
-            best["mq"] if best else None, len(good), src))
+            best["mq"] if best else None, len(good), src, aid)
+        con.execute("INSERT INTO allele VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", v); done[aid] = v
     con.commit()
     con.execute("ATTACH ? AS d", (f"{W}/detect.db",))
     con.execute("INSERT INTO ins SELECT * FROM d.ins ORDER BY x0, hid")
@@ -373,7 +408,7 @@ def finish():
     con.executescript("CREATE INDEX ins_x ON ins(x0, x1); CREATE INDEX ins_pid ON ins(pid, i0); CREATE INDEX ins_aid ON ins(aid); CREATE INDEX rmhit_aid ON rmhit(aid);")
     maxspan = con.execute("SELECT MAX(x1 - x0) FROM ins").fetchone()[0] or 0
     rmdone = f"{W}/rm/done"; mpdone = f"{W}/map.paf.done"
-    mt = dict(format="1", ref_key=m["ref_key"], refhid=m["refhid"], min_bp=m["min_bp"], max_classify_bp=str(maxcls), ref_minor=str(a.ref_minor), ref_minor_thr=m["ref_minor_thr"],
+    mt = dict(format="1", ref_key=m["ref_key"], refhid=m["refhid"], min_bp=m["min_bp"], max_classify_bp=str(maxcls), max_rm_bp=str(maxrm), ref_minor=str(a.ref_minor), ref_minor_thr=m["ref_minor_thr"],
               trav_size=m["trav_size"], n_ins=m["n_ins"], n_allele=m["n_allele"], maxspan=str(maxspan), kinds=json.dumps(kinds, ensure_ascii=False), built=time.strftime("%Y-%m-%d %H:%M:%S"),
               rm_sec=open(rmdone).read().strip() if os.path.exists(rmdone) else "", map_sec=open(mpdone).read().strip() if os.path.exists(mpdone) else "")
     con.executemany("INSERT INTO meta VALUES (?,?)", list(mt.items()))
