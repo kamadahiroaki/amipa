@@ -6,7 +6,6 @@ import fs from 'fs'
 import { getDbDir } from './db'
 import { TravCancelled } from './travCancel'
 import { dataAvail } from './availability'
-import { travContigRoute, travContigFine, travHapRoute } from './contigRoute'
 import { travContigPair } from './contigPair'
 import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travPathBp, type Trav } from './trav'
 
@@ -47,9 +46,6 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   findgene: q => withT(q, t => travFindGene(t, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60)))),
   msa: q => withT(q, t => { const t0 = Date.now(); const o: any = travMsa(t, q.req || {}, { label: q.label, flank: q.flank != null ? Number(q.flank) : 0, cap: q.cap != null ? Number(q.cap) : null, maxLeaves: q.maxLeaves != null ? Number(q.maxLeaves) : null, maxTokens: q.maxTokens ? Number(q.maxTokens) : undefined }); if (o && !o.error) o.ms = Date.now() - t0; return o }),
   readname: q => withT(q, t => travReadName(t, Number(q.a))),
-  contig: q => withT(q, t => { if (!q.path) return { error: 'path が要る' }; return travContigRoute(t, String(q.path), { axis: q.axis ? String(q.axis) : undefined }) }),   // 11-22: コンティグの道筋（contigRoute.ts）
-  contigfine: q => withT(q, t => { if (!q.path) return { error: 'path が要る' }; return travContigFine(t, String(q.path), Number(q.k), q.axis ? String(q.axis) : undefined) }),
-  haproute: q => { const r = range(q); if (!r || !q.hap) return bad('hap と x0/x1 が要る'); return withT(q, t => travHapRoute(t, String(q.hap), Math.floor(r[0]), Math.floor(r[1]), q.axis ? String(q.axis) : undefined)) },   // 株単位の道筋   // 区間の細かい内訳（.xtiles）
   // 11-23: 2 本の直接の対応（共有ノードの対角線。contigPair.ts）。tgt=path:<コンティグ>|hap:<株>、par=ref|hap:<株>|path:<コンティグ>、x0/x1＝窓、win=1＝コンティグも窓の中だけ
   pair: q => withT(q, t => { if (!q.tgt) return { error: 'tgt が要る' }; const n = (v: any) => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined
     return travContigPair(t, { tgt: String(q.tgt), par: q.par ? String(q.par) : undefined, wx0: n(q.x0), wx1: n(q.x1), win: q.win === '1', gap: n(q.gap), minrun: n(q.minrun), rchrom: q.rchrom ? String(q.rchrom) : undefined, rs: n(q.rs), re: n(q.re) }) }),
