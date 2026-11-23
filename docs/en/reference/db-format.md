@@ -27,6 +27,7 @@ graph.amipa/
   graph.db.genes       optional: per-strain genes; keeps the input GFF complete (below)
   graph.db.genex       optional, built with .genes: gene lane index and loss-of-function indications
   graph.db.gsearch     optional, built with .genes: gene search index
+  graph.db.insann      optional: classification of strain-side insertions (RepeatMasker + Dfam, minimap2, with sources)
   graph.db.ann         optional: annotations in reference coordinates (RepeatMasker repeats, sample variants and benchmark regions)
   graph.db.segnames    optional: internal node names ↔ original segment names (only for non-integer ids)
   graph.db.rlabel      optional: read labels (e.g. paternal / maternal)
@@ -138,6 +139,19 @@ A projection is compared with the same transcript of the source gene. Transcript
 | `arrays` | Node → consensus coordinate (`x_of_dense`; `x_fill` for non-anchors), consensus coordinate → node (`dense_of_x`), cumulative bp per coordinate (`xbp`), ... |
 
 The orientation and order of the consensus coordinate follow the reference path ([How the reference is chosen](../setup/03-your-data.md#how-the-reference-is-chosen)); multiple chromosomes are ordered as in the reference.
+
+## Insertion classification
+
+`graph.db.insann`. SQLite, built by the prep `insann` stage (`insann_build.py`). `meta.trav_size` is the size of `graph.db.trav` when it was built; the viewer ignores the file if it does not match.
+
+| Table | Contents |
+|---|---|
+| `ins` | One insertion = one stretch of one pass: consensus coordinates of the flanking nodes (`x0`–`x1`), haplotype, path, token range, position on the contig (`cs`–`ce`), allele, strand, `side` (`alt` = absent from the reference, `ref` = reference-only), 0-based half-open reference interval (`ref_contig`, `ref_s`–`ref_e`), length, orientation relative to the reference (`rdir`) |
+| `allele` | Identical node runs merged: length, GC, number of passes carrying it, label (`kind`, `label`), RepeatMasker summary (family covering most, divergence, covered fraction), best minimap2 hit (chromosome, position, identity, coverage, number of similar hits), sources used (`src`), representative allele whose labels it inherits (`rep`; alleles at the same locus within 10% in length are classified once) |
+| `rmhit` | RepeatMasker hits (0-based half-open on the allele, family, divergence, score) |
+| `seq` | Allele sequence (zlib), used by the viewer's FASTA export |
+| `refseq` | Sequence of the replaced reference interval (up to 10 kb, reference orientation), sent by the viewer to VEP as REF/ALT |
+| `sources` | Tools, library and reference used: name, version, details (options, library md5 and lineage), date, licence, URL, citation |
 
 ## Segment names
 

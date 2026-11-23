@@ -173,6 +173,45 @@ amipa prep run --gfa graph.gfa --out graph.amipa --threads 16 \
 
 `--band`・`--gene`・`--region` が付かないと思ったら、パスのあるグラフか、seqid と参照のコンティグ名が一致しているかを確かめる。
 
+## 株の側の挿入配列の分類（任意）
+
+Linear の行で、参照に無い配列を持つ区間（挿入。参照の一部を置き換えるものも含む）と、参照だけにある配列に、反復の種類と「参照のどこの写しか」の札を付ける。分類は前処理の中で手元の計算機で行い、外部のサービスには何も送らない。既定では作らない。
+
+使う道具と資源:
+
+- RepeatMasker（rmblast）と、Dfam の curated 版（`Dfam_curatedonly.embl.gz`、CC0 1.0）から作った反復ライブラリ。RepBase は使わない（使用許諾が要るため）。
+- minimap2（`-x asm20`）。参照はグラフの参照のパスを綴ったもの（`--insann-ref-fasta` で別の FASTA も使える）。
+
+どちらも PATH に要る（コンテナには入っていない）。ライブラリは種の系統で絞って作る:
+
+```bash
+curl -O https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz
+python3 prep/amipa_prep/insann_lib.py --embl Dfam_curatedonly.embl.gz \
+    --lineage "root;cellular organisms;Eukaryota;...;Homo;Homo sapiens" --out dfam_human.fa
+amipa prep run --out graph.amipa --only insann --insann-lib dfam_human.fa --threads 32
+```
+
+`--lineage` は対象の種の祖先の名前を `;` で並べたもの（RepeatMasker に同梱の `famdb.py lineage -a -f semicolon '<種>'` の出力をそのまま渡せる。`--lineage-famdb '<種>'` でも引ける）。その祖先に付いた Dfam の家族だけを残す。ライブラリの出典（版・md5・家族の数・系統）は `dfam_human.fa.json` に残り、DB の出典の表に写る。
+
+| 選択肢 | 既定 | 意味 |
+|---|---|---|
+| `--insann-lib FASTA` | — | 反復ライブラリ。指定したときだけ `<db>.insann` を作る |
+| `--insann-min-bp N` | 50 | 分類する挿入の最小の長さ |
+| `--insann-ref-fasta FASTA` | グラフの参照パス | minimap2 の参照。染色体名はパス名のコンティグと同じにする |
+
+挿入の決め方: 参照以外のパス（冗長として除いたコンティグを除く）で、参照のパスが通らないノードの連なりのうち、前後が参照の通るノードで、長さが `--insann-min-bp` 以上のもの。参照のパスでは、参照以外のパスが通る回数が参照以外の株の数の 1 割以下のノードの連なり（参照だけの配列）。同じノードの並びは 1 つのアレルとして 1 回だけ分類する。
+
+札の付け方（アレルごと）:
+
+| 札 | 条件 |
+|---|---|
+| 反復の名前と一致率（例 `L1HS 98%`） | RepeatMasker の 1 つの家族がアレルの半分以上を覆う。一致率は 100 − 分岐度（RepeatMasker の perc div） |
+| `chr9:40.30M の写し` | minimap2 で参照の自分以外の場所に、長さの 8 割以上・一致 9 割以上で当たる |
+| `隣の直列重複` | 上の当たりが挿入の位置のすぐ隣 |
+| `参照に N か所の写し` | 上の条件の当たりが 4 か所以上 |
+| `参照に写しなし` | 200 bp 以上で、上のどれにも当たらない |
+| 札なし | 200 bp 未満で当たりが無い（minimap2 が短い配列に当たりを出しにくいため、写しが無いとは言わない） |
+
 ## リード（GAF）とラベル
 
 ### リード

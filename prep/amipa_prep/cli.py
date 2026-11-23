@@ -68,8 +68,9 @@ if DEFAULT_DECOMPOSER not in DECOMPOSERS:
 # 実行順。annot / reads は入力が指定された時だけ走る。trav（Traversals の錨・通過）はパスがあれば既定で走る（--no-trav で省く）。
 # xdepth（座標ごとのリードの深さ）は reads と trav の両方があるときだけ。genes（株ごとの GFF をパスに写す）は --gff-dir のときだけ。
 # ann（参照座標の反復・変異の注釈、Traversals の塩基の段）は --ann-rmsk / --ann-vcf / --ann-bed のときだけ。
+# insann（株の側の挿入配列を RepeatMasker＋Dfam と minimap2 で手元で分類、Linear の札）は --insann-lib のときだけ（既定は作らない）。
 # tiled は reads の後: 葉層のリード支持(rs)を edges_t に焼き込むため。reads を後から足したら tiled も作り直す
-STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "genes", "ann", "annot", "reads", "rlabel", "xdepth", "rcompact", "tiled", "bundle"]
+STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "tiled", "bundle"]
 
 STATE_VERSION = 1
 
@@ -289,6 +290,7 @@ class Bundle:
         self.genes = Path(str(self.db) + ".genes")     # 株ごとの遺伝子（genes_build.py → genes_project.py）
         self.gsearch = Path(str(self.db) + ".gsearch") # 遺伝子検索の索引（gsearch_build.py、11-12）
         self.genex = Path(str(self.db) + ".genex")     # 遺伝子レーンの索引（genex_build.py、11-12）
+        self.insann = Path(str(self.db) + ".insann")   # 株の側の挿入配列の分類（insann_build.py、11-24）
         self.ann = Path(str(self.db) + ".ann")         # 参照座標の反復・変異の注釈（ann_build.py）。.annot（band/gene/region）とは別
         self.reads_dir = self.root / "reads"
         self.state_path = self.root / "state.json"
@@ -673,6 +675,16 @@ def build_stages(b: Bundle, a) -> dict:
                 acmd2 += [flag, spec]; ins2.append(Path(spec.split("=", 1)[1]))
         st["ann"] = Stage("ann", [acmd2, ["mv", "-f", str(b.ann) + ".new", str(b.ann)]], inputs=ins2, outputs=[b.ann], env=thread_env(1),
                           note="参照座標の反復・変異の注釈（Traversals の塩基の段）")
+
+    # 株の側の挿入配列の分類（--insann-lib のとき。11-24）: .trav の通過で参照に無い配列（と参照だけの配列）を distill から綴り、
+    #   RepeatMasker（Dfam の公開ライブラリだけ。insann_lib.py で作る）と minimap2（参照パスを綴ったものへの写し）にかける。外部へは何も送らない。
+    #   RepeatMasker・minimap2 は PATH 上のもの（コンテナには入っていない。AMIPA_REPEATMASKER / AMIPA_MINIMAP2 で変えられる）
+    if getattr(a, "insann_lib", None) and has_paths and ("trav" in st or b.trav.exists()):
+        icmd = [py, str(PKG / "insann_build.py"), "--trav", str(b.trav), "--distill", str(b.distill), "--out", str(b.insann),
+                "--lib", str(a.insann_lib), "--ref-key", ref, "--min-bp", str(a.insann_min_bp), "--threads", str(a.threads), "--work", str(b.work / "insann")]
+        if getattr(a, "insann_ref_fasta", None): icmd += ["--ref-fasta", str(a.insann_ref_fasta)]
+        st["insann"] = Stage("insann", [icmd], inputs=[b.distill, Path(a.insann_lib)] + ([b.trav] if "trav" in st else []), outputs=[b.insann],
+                             env=thread_env(a.threads), key_exclude=["--threads", "--work"], note="株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、手元で）")
 
     # アノテ（任意）: <db>.annot サイドカーへ書き、被覆索引を張る。DB 本体は不変。
     #   11-17: 参照のパスに写すので、パスの無いグラフ（minigraph の rGFA・de Bruijn）では作らない（rGFA の SN/SO の参照座標は未対応）
@@ -1143,6 +1155,9 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True):
         #   染色体 1 本のグラフに全ゲノムの注釈を渡すなら、実際はその染色体の分だけになる
         "genes":     dict(slots=1, total=clamp(0.3 * g + 8 + 9 * gff_bytes / 1e9, 8, 400), hours=0.1 + g / 100 + gff_bytes / 1e9 / 30),
         "ann":       dict(slots=1, total=8, hours=0.1),
+        # insann（11-24 実測）: 全ゲノム MC v1（GFA 48GB）48 slots で 55 分、最大 RSS 47GB（検出 27GB、minimap2 の参照 3.1 Gbp の索引 45GB）。
+        #   時間の大半は RepeatMasker（代表のアレル 232 Mbp で 44 分）
+        "insann":    dict(slots=max(8, t), total=clamp(1.0 * g + 8, 8, 96), hours=0.2 + g / 50),
         "xdepth":    dict(slots=1, total=clamp(0.3 * g + 8, 8, 48), hours=0.1 + g / 50),
         "rlabel":    dict(slots=1, total=8, hours=0.1),
         # rcompact（11-21）: SQLite の頁キャッシュ 2 GB＋Python。時間は .reads の大きさに比例（実測は sequential-io.md §7.7）
@@ -1236,6 +1251,10 @@ def add_common(p, need_gfa=False):
     p.add_argument("--ann-rmsk", default=None, help="RepeatMasker の表（UCSC rmsk.txt[.gz]、--ref-key の参照の座標）。<name>.db.ann に入れる")
     p.add_argument("--ann-vcf", action="append", default=None, metavar="SAMPLE=VCF", help="サンプルの変異（参照の座標。GIAB ベンチマークなど）。複数可")
     p.add_argument("--ann-bed", action="append", default=None, metavar="SAMPLE=BED", help="サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可")
+    p.add_argument("--insann-lib", default=None, help="株の側の挿入配列を分類する反復ライブラリ（FASTA。Dfam の curated 版から insann_lib.py で作る。RepBase は使わない）。"
+                   "指定したときだけ <name>.db.insann を作る（RepeatMasker と minimap2 が PATH に要る）")
+    p.add_argument("--insann-min-bp", type=int, default=50, help="分類する挿入の最小の長さ（bp、既定 50）")
+    p.add_argument("--insann-ref-fasta", default=None, help="minimap2 の参照（既定はグラフの参照パスを綴ったもの）")
     p.add_argument("--no-trav", action="store_true",
                    help="Linear の索引 <name>.db.trav を作らない（既定は作る。パスの無いグラフでは作らない）。遺伝子の段も作らない")
     p.add_argument("--no-tiled", action="store_true",

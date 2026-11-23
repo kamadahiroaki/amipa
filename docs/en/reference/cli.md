@@ -63,6 +63,9 @@ All subcommands except `status` accept the same set of options; options unrelate
 | `--ann-rmsk FILE` | — | RepeatMasker table (UCSC `rmsk.txt`, reference coordinates); goes to `<db>.ann` |
 | `--ann-vcf SAMPLE=VCF` | — | A sample's variants (reference coordinates). Repeatable |
 | `--ann-bed SAMPLE=BED` | — | A sample's benchmark regions (variants outside were not assessed). Repeatable |
+| `--insann-lib FASTA` | — | Repeat library for classifying strain-side insertions (built from curated Dfam with `insann_lib.py`). `<db>.insann` is built only when given. Needs RepeatMasker and minimap2 on PATH |
+| `--insann-min-bp N` | 50 | Minimum insertion length to classify |
+| `--insann-ref-fasta FASTA` | graph reference path | Reference for minimap2 |
 
 ### Reads
 

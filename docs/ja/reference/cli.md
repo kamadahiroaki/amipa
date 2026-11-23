@@ -63,6 +63,9 @@
 | `--ann-rmsk FILE` | — | RepeatMasker の表（UCSC の `rmsk.txt`、参照の座標）。`<db>.ann` に入る |
 | `--ann-vcf SAMPLE=VCF` | — | サンプルの変異（参照の座標）。複数可 |
 | `--ann-bed SAMPLE=BED` | — | サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可 |
+| `--insann-lib FASTA` | — | 株の側の挿入配列を分類する反復ライブラリ（Dfam の curated 版から `insann_lib.py` で作る）。指定したときだけ `<db>.insann` を作る。RepeatMasker と minimap2 が PATH に要る |
+| `--insann-min-bp N` | 50 | 分類する挿入の最小の長さ |
+| `--insann-ref-fasta FASTA` | グラフの参照パス | minimap2 の参照 |
 
 ### リード
 

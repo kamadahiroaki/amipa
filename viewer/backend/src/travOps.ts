@@ -6,6 +6,7 @@ import fs from 'fs'
 import { getDbDir } from './db'
 import { TravCancelled } from './travCancel'
 import { dataAvail } from './availability'
+import { insannPathOf } from './insann'
 import { travContigPair } from './contigPair'
 import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travPathBp, type Trav } from './trav'
 
@@ -26,7 +27,7 @@ const minanch = (q: Q) => (q.minanch != null ? Number(q.minanch) : 50)
 export const OPS: Record<string, (q: Q) => OpResult> = {
   root: q => withT(q, t => {
     const r: any = travRoot(t)
-    try { const base = path.join(getDbDir(), path.basename(String(q.db))); r.hasReads = fs.existsSync(base + '.reads') || (() => { try { return fs.existsSync(fs.realpathSync(base) + '.reads') } catch { return false } })(); r.hasAnn = !!annPathOf(String(q.db)); if (r.hasReads) r.readSamples = travReadSamples(t) } catch { /* */ }
+    try { const base = path.join(getDbDir(), path.basename(String(q.db))); r.hasReads = fs.existsSync(base + '.reads') || (() => { try { return fs.existsSync(fs.realpathSync(base) + '.reads') } catch { return false } })(); r.hasAnn = !!annPathOf(String(q.db)); r.hasInsann = !!insannPathOf(String(q.db)); if (r.hasReads) r.readSamples = travReadSamples(t) } catch { /* */ }
     try { r.avail = dataAvail(String(q.db)); if (r.hasReads && !r.avail.reads.ok) r.hasReads = false } catch { /* 無くても従来どおり */ }
     return r
   }),

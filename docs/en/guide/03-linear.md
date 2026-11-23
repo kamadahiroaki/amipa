@@ -30,6 +30,24 @@ Clicking a piece in Linear shows that contig's ribbon on the graph and its route
 - URL parameters `route=<contig>`, `rax=ref|cons|hap:<haplotype>` and `rhap=<haplotype>` open the panel directly
 - Table: intervals merged across reference jumps under 50 kb. "Details" splits it at reference jumps of 3 kb or more; "Go" moves Linear and the graph there; "Diff" lists SNPs, insertions and deletions against the reference (ranges up to 50 kb)
 
+## Insertion labels and looking things up elsewhere
+
+If the DB has `<db>.insann` ([classifying strain-side insertions](../setup/03-your-data.md#classifying-strain-side-insertions-optional)), Tracks › Insertions draws a box and a label (e.g. `L1HS 98%`, `chr9:40.30M の写し` = copy of chr9:40.30M) under each row's pieces. Colours follow the repeat class (LINE, SINE, LTR, DNA, simple repeats) or copy of the reference, adjacent tandem duplication, and no copy in the reference. A dotted black outline marks reference-only sequence. Hovering shows the RepeatMasker and minimap2 details and the sources (tool and library versions). These labels were made locally during preprocessing; viewing sends nothing to outside services.
+
+Clicking a box opens a panel that saves or copies the sequence as FASTA. In the bases stage, External… opens the same panel for the visible part of one row (the row of the haplotype selected in the main view, or else the row hovered last).
+
+The panel can also query outside services. Requests go straight from your browser; the AMIPA server does not relay them. Each button first shows "N bp を <service> へ送る" (sending N bp to the service) and waits for confirmation. Results stay in that browser's memory only and are appended to the label (blue text).
+
+| Button | Destination | What is sent | Limit |
+|---|---|---|---|
+| Dfam | dfam.org sequence search (API) | the sequence | 50,000 bp |
+| VEP (GRCh38) | rest.ensembl.org (Ensembl VEP) | variant lines: for an insertion, its reference position and sequence; in the bases stage, the differences from the reference as VCF lines | 200 per request, 5,000 bp per allele |
+| BLAST | blast.ncbi.nlm.nih.gov in a new tab | the sequence (filled into the form; you run it there) | 100,000 bp |
+| BLAT | genome.ucsc.edu in a new tab (hg38, dm6) | the sequence | 25,000 bp |
+| Load BLAST result | — | reads a local file only (tabular `-outfmt 6/7` or NCBI JSON) | — |
+
+Export › External resources + citations writes the list of outside resources used and how to cite them. SVG figures carry the same text in `desc`.
+
 ## Row order and the tree
 
 The tree on the left is built from differences in the visible range. Click a branch to select its haplotypes.
