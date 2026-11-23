@@ -128,9 +128,10 @@ The orientation and order of the consensus coordinate follow the reference path 
 | Table | Contents |
 |---|---|
 | `ins` | One insertion = one stretch of one pass: consensus coordinates of the flanking nodes (`x0`–`x1`), haplotype, path, token range, position on the contig (`cs`–`ce`), allele, strand, `side` (`alt` = absent from the reference, `ref` = reference-only), 0-based half-open reference interval (`ref_contig`, `ref_s`–`ref_e`), length, orientation relative to the reference (`rdir`) |
-| `allele` | Identical node runs merged: length, GC, number of passes carrying it, label (`kind`, `label`), RepeatMasker summary (family covering most, divergence, covered fraction), best minimap2 hit (chromosome, position, identity, coverage, number of similar hits), sources used (`src`) |
+| `allele` | Identical node runs merged: length, GC, number of passes carrying it, label (`kind`, `label`), RepeatMasker summary (family covering most, divergence, covered fraction), best minimap2 hit (chromosome, position, identity, coverage, number of similar hits), sources used (`src`), representative allele whose labels it inherits (`rep`; alleles at the same locus within 10% in length are classified once) |
 | `rmhit` | RepeatMasker hits (0-based half-open on the allele, family, divergence, score) |
 | `seq` | Allele sequence (zlib), used by the viewer's FASTA export |
+| `refseq` | Sequence of the replaced reference interval (up to 10 kb, reference orientation), sent by the viewer to VEP as REF/ALT |
 | `sources` | Tools, library and reference used: name, version, details (options, library md5 and lineage), date, licence, URL, citation |
 
 ## Segment names
