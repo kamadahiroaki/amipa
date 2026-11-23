@@ -134,6 +134,45 @@ All may stay `.gz` or `.zst`. If the reference is not GRCh38, `--band` is read i
 
 If `--band`, `--gene` or `--region` seems to have no effect, check that the graph has paths and that the seqids match the reference contig names.
 
+## Classifying strain-side insertions (optional)
+
+Labels each stretch of sequence that a Linear row has and the reference lacks (an insertion, including ones that replace part of the reference), and each stretch only the reference has, with its repeat family and where it maps on the reference. The classification runs on your own machine during preprocessing; nothing is sent to outside services. It is off by default.
+
+Tools and resources:
+
+- RepeatMasker (rmblast) with a library built from the curated Dfam release (`Dfam_curatedonly.embl.gz`, CC0 1.0). RepBase is not used, because it requires a licence.
+- minimap2 (`-x asm20`). The reference is the graph's reference path spelled out (`--insann-ref-fasta` takes another FASTA).
+
+Both must be on PATH (they are not in the container). Build the library for your species' lineage:
+
+```bash
+curl -O https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz
+python3 prep/amipa_prep/insann_lib.py --embl Dfam_curatedonly.embl.gz \
+    --lineage "root;cellular organisms;Eukaryota;...;Homo;Homo sapiens" --out dfam_human.fa
+amipa prep run --out graph.amipa --only insann --insann-lib dfam_human.fa --threads 32
+```
+
+`--lineage` lists the species' ancestors separated by `;` (the output of `famdb.py lineage -a -f semicolon '<species>'`, shipped with RepeatMasker, can be pasted as is; `--lineage-famdb '<species>'` looks it up). Only Dfam families assigned to one of those clades are kept. The library's provenance (release, md5, family count, lineage) is written to `dfam_human.fa.json` and copied into the DB's sources table.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--insann-lib FASTA` | — | Repeat library. `<db>.insann` is built only when this is given |
+| `--insann-min-bp N` | 50 | Minimum insertion length to classify |
+| `--insann-ref-fasta FASTA` | graph reference path | Reference for minimap2. Chromosome names must match the path names' contigs |
+
+What counts as an insertion: on a non-reference path (contigs dropped as redundant are skipped), a run of nodes the reference path does not visit, flanked on both sides by nodes the reference visits, at least `--insann-min-bp` long. On the reference path, a run of nodes that non-reference paths visit at most as many times as one tenth of the non-reference haplotypes (reference-only sequence). Identical node runs are merged into one allele and classified once.
+
+Labels (per allele):
+
+| Label | Condition |
+|---|---|
+| Family name and identity (e.g. `L1HS 98%`) | One RepeatMasker family covers at least half of the allele. Identity is 100 minus RepeatMasker's percent divergence |
+| `copy of chr9:40.30M` (`chr9:40.30M の写し`) | minimap2 hits the reference elsewhere over at least 80% of the length at 90% identity or more |
+| tandem duplication (`隣の直列重複`) | That hit lies right next to the insertion site |
+| `N copies in the reference` | Four or more such hits |
+| no copy in the reference (`参照に写しなし`) | 200 bp or longer and none of the above |
+| no label | Shorter than 200 bp with no hit (minimap2 rarely reports hits for short sequences, so this is not called "no copy") |
+
 ## Reads (GAF) and labels
 
 ### Reads

@@ -25,6 +25,7 @@ graph.amipa/
   graph.db.genes       任意: 株ごとの遺伝子。入力の GFF を欠けなく持つ（下記）
   graph.db.genex       任意: .genes と一緒に作る。遺伝子の帯の索引と機能喪失の目安
   graph.db.gsearch     任意: .genes と一緒に作る。遺伝子の検索の索引
+  graph.db.insann      任意: 株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、出典つき）
   graph.db.ann         任意: 参照の座標の注釈（RepeatMasker の反復、サンプルの変異とベンチマーク領域）
   graph.db.segnames    任意: 内部のノード名と元のセグメント名の対応（整数でない id のグラフだけ）
   graph.db.rlabel      任意: リードのラベル（例: 父由来・母由来）
@@ -119,6 +120,18 @@ graph.amipa/
 | `arrays` | ノード → 合意座標（`x_of_dense`、錨でないノードは `x_fill`）、合意座標 → ノード（`dense_of_x`）、合意座標ごとの累積 bp（`xbp`）など |
 
 合意座標の向きと順は参照のパス（[参照の決まり方](../setup/03-your-data.md#参照の決まり方)）を手掛かりに決め、複数の染色体は参照の順に並べる。
+
+## 挿入配列の分類
+
+`graph.db.insann`。SQLite。prep の `insann` 段（`insann_build.py`）が作る。`meta` の `trav_size` は作ったときの `graph.db.trav` の大きさで、閲覧側は合わなければこのファイルを使わない。
+
+| 表 | 内容 |
+|---|---|
+| `ins` | 挿入 1 件 = 1 通過の 1 区間: 前後の端のノードの合意座標（`x0`〜`x1`）・株・パス・トークン範囲・コンティグ上の位置（`cs`〜`ce`）・アレル・向き・`side`（`alt` = 参照に無い配列、`ref` = 参照だけの配列）・参照の 0 始まり半開区間（`ref_contig`・`ref_s`〜`ref_e`）・長さ・参照に対する向き（`rdir`） |
+| `allele` | 同じノードの並びをまとめたアレル: 長さ・GC・持つ通過の数・札（`kind`・`label`）・RepeatMasker の要約（最も多く覆う家族・分岐度・覆う割合）・minimap2 の最良の当たり（染色体・位置・一致・覆う割合・同程度の当たりの数）・使った出典（`src`） |
+| `rmhit` | RepeatMasker の当たり（アレルの 0 始まり半開区間、家族、分岐度、スコア） |
+| `seq` | アレルの配列（zlib）。閲覧側の FASTA の書き出しに使う |
+| `sources` | 使った道具・ライブラリ・参照: 名前・版・詳細（選択肢、ライブラリの md5 と系統）・日付・ライセンス・URL・引用の文 |
 
 ## セグメント名
 

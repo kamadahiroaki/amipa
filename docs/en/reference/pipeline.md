@@ -116,6 +116,10 @@ Stage: `ann`
 
 Keeps the RepeatMasker table and the samples' VCF and BED files in reference coordinates (`<db>.ann`). The viewer matches them against the reference position of each column in the base row of Linear. Lines on contigs not on the reference path are not read.
 
+## Classifying strain-side insertions
+
+Only with `--insann-lib`. Spells out the sequence that Linear passes have and the reference lacks (and reference-only sequence) from `.distill`, runs RepeatMasker (curated Dfam library) and minimap2 (against the spelled reference path) locally, and writes labels, hits, sequences and sources to `<db>.insann`. Nothing is sent to outside services. On a whole genome, RepeatMasker takes most of the time.
+
 ## Mapping reference annotations onto nodes
 
 Stage: `annot`

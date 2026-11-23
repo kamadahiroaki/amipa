@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""株の側にある挿入配列を手元で分類する（<db>.insann、2026-11-24）。
+
+Linear の行（通過）で、参照に無い配列を持つ区間（挿入。参照の一部を置き換える区間も含む）と、
+参照だけが持ち他の株のほとんどが持たない区間を、distill の配列で綴り、計算機の中で次の 2 つにかける。
+外部のサービスには何も送らない。
+
+  1. RepeatMasker（Dfam の公開ライブラリだけを使う。RepBase は使わない）で反復の種類を付ける
+  2. minimap2 で参照（グラフの参照パスを綴ったもの、または --ref-fasta）に写し、「参照のどこの写しか」を付ける
+
+使い方（段ごと。--step all で続けて全部）:
+  insann_build.py --trav <db>.trav --distill <db>.distill --out <db>.insann --lib dfam.fa --lib-meta dfam.fa.json \
+      [--ref-key GRCh38] [--min-bp 50] [--threads 8] [--work DIR] [--step detect|classify|finish|all]
+
+  --lib は insann_lib.py で Dfam の curated 版（Dfam_curatedonly.embl.gz）から作った FASTA。--lib-meta はその出典（版・md5・系統の絞り込み）。
+  RepeatMasker と minimap2 は PATH 上のもの（AMIPA_REPEATMASKER / AMIPA_MINIMAP2 で変えられる）。
+
+挿入の決め方:
+  - 参照以外のパス（除外コンティグは除く）: 参照パスが通らないノードの連なりのうち、両端が参照の通るノード（=前後が参照に揃う）で、
+    長さ（bp）が --min-bp 以上のもの（side=alt）。参照側の区間（左右の端の間の参照の bp）も記録する（0 なら純粋な挿入、正なら置き換え）
+  - 参照のパス: 参照以外のパスが通る回数が（参照以外の株の数 × --ref-minor）以下のノードの連なり（side=ref。参照だけの挿入）
+  - 同じトークン列（向きを揃えたもの）は 1 つのアレルにまとめて 1 回だけ分類する
+
+ファイル（SQLite）:
+  meta(key, value)        format, ref_key, min_bp, trav_size（作った時の .trav の大きさ。閲覧側は合わなければ使わない）, built ほか
+  sources(sid, kind, name, version, detail, date, license, url, citation)   使った道具・ライブラリ・参照（表示の出典欄）
+  allele(aid, len, nnode, gc, n_carrier, kind, label, rm_name, rm_cls, rm_div, rm_cov, rm_n,
+         map_chrom, map_s, map_e, map_strand, map_ident, map_cov, map_mapq, map_n, src)   アレルごとの分類（src は sources の sid をカンマで）
+  rmhit(aid, qs, qe, strand, name, cls, div, score)   RepeatMasker の当たり（アレルの 0 始まり半開区間）
+  ins(id, x0, x1, hid, pid, i0, i1, cs, ce, aid, strand, side, ref_contig, ref_s, ref_e, bp, rdir)
+        x0..x1 = 前後の端のノードの合意座標、i0..i1 = 挿入のトークン範囲（半開）、cs..ce = コンティグ上の位置（p_start 込み）、
+        ref_* = 参照の 0 始まり半開区間（alt は端の間＝置き換えられた参照、ref はその区間そのもの）、strand = アレルの代表の向きに対する向き、
+        rdir = この通過が参照を順向き（1）・逆向き（-1）にたどるか（配列を参照の向きにするときは strand × rdir）
+  seq(aid, z)             アレルの配列（zlib）。閲覧側の FASTA の書き出しに使う
+"""
+import argparse, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, time, zlib
+import numpy as np
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from trav_arrays import get_array
+from pathnames import split_path
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--trav", required=True); ap.add_argument("--distill", required=True); ap.add_argument("--out", required=True)
+ap.add_argument("--lib", help="RepeatMasker に渡す反復ライブラリ（FASTA、insann_lib.py で作る）"); ap.add_argument("--lib-meta", help="ライブラリの出典 JSON（既定 <lib>.json）")
+ap.add_argument("--ref-key", default="", help="参照の sample（既定 .trav の seed_ref）")
+ap.add_argument("--ref-fasta", default="", help="minimap2 の参照（既定はグラフの参照パスを綴る）。染色体名はパス名のコンティグと同じであること")
+ap.add_argument("--min-bp", type=int, default=50); ap.add_argument("--ref-minor", type=float, default=0.1)
+ap.add_argument("--max-classify-bp", type=int, default=2_000_000, help="これより長いアレルは RepeatMasker・minimap2 にかけない（長さだけ記録）")
+ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "4")))
+ap.add_argument("--work", default="", help="中間物の置き場（既定 <out>.work）")
+ap.add_argument("--step", default="all", choices=["detect", "classify", "rm", "map", "finish", "all"])
+ap.add_argument("--chunks", type=int, default=0, help="RepeatMasker の入力をこの数に分ける（0 = スレッド数から決める）")
+a = ap.parse_args()
+T0 = time.time()
+def log(m): print(f"[insann {time.time()-T0:7.1f}s] {m}", flush=True)
+W = a.work or (a.out + ".work"); os.makedirs(W, exist_ok=True)
+RM = os.environ.get("AMIPA_REPEATMASKER", "RepeatMasker"); MM2 = os.environ.get("AMIPA_MINIMAP2", "minimap2")
+
+COMP = bytes.maketrans(b"ACGTNacgtnRYKMSWBDHVrykmswbdhv", b"TGCANtgcanYRMKSWVHDByrmkswvhdb")
+
+
+def open_distill(D):
+    sid = np.load(f"{D}/s_id.npy").astype(np.int64); so = np.load(f"{D}/s_seq_off.npy", mmap_mode="r")
+    inv = np.zeros(int(sid.max()) + 2, np.int64); inv[sid] = np.arange(len(sid))
+    seq = np.memmap(f"{D}/s_seq.bin", dtype=np.uint8, mode="r")
+    return inv, so, seq
+
+
+def spell(tk, ori, inv, so, seq):
+    """トークン列（dense id・向き）の塩基列（bytes）。向き 0 のノードは逆相補"""
+    tk = np.asarray(tk, np.int64); ori = np.asarray(ori, np.uint8)
+    if not len(tk): return b""
+    out = []
+    for c0 in range(0, len(tk), 500_000):
+        t = tk[c0:c0 + 500_000]; o = ori[c0:c0 + 500_000]; fi = inv[t]
+        st = np.asarray(so[fi], np.int64); ln = np.asarray(so[fi + 1], np.int64) - st
+        tot = int(ln.sum())
+        if not tot: continue
+        base = np.repeat(np.cumsum(ln) - ln, ln); within = np.arange(tot, dtype=np.int64) - base
+        rs = np.repeat(st, ln); rl = np.repeat(ln, ln); ro = np.repeat(o, ln).astype(bool)
+        idx = np.where(ro, rs + within, rs + rl - 1 - within)
+        b = np.asarray(seq[idx]).copy()
+        if (~ro).any():
+            rv = ~ro; b[rv] = np.frombuffer(b[rv].tobytes().translate(COMP), np.uint8)
+        out.append(b.tobytes())
+    return b"".join(out)
+
+
+# ───────────────────────── 1. 検出 ─────────────────────────
+def detect():
+    tr = sqlite3.connect(f"file:{a.trav}?mode=ro", uri=True)
+    meta = {k: v for k, v in tr.execute("SELECT key, value FROM meta")}
+    params = json.loads(meta.get("params", "{}") or "{}")
+    ref = a.ref_key or params.get("seed_ref") or "GRCh38"
+    X = get_array(tr, "x_of_dense").astype(np.int64); XF = get_array(tr, "x_fill")
+    xof = X.copy()
+    if XF is not None: XF = XF.astype(np.int64); m = xof < 0; xof[m] = XF[m]
+    BP = get_array(tr, "bp")
+    D = a.distill
+    if BP is None:
+        sid = np.load(f"{D}/s_id.npy").astype(np.int64); sbp = np.load(f"{D}/s_bp.npy"); BP = np.zeros(len(X), np.int64); BP[sid] = sbp
+    BP = BP.astype(np.int64); N1 = len(BP)
+    paths = tr.execute("SELECT pid, path, hid, excluded FROM paths ORDER BY pid").fetchall()
+    H = int(tr.execute("SELECT COUNT(*) FROM haps").fetchone()[0])
+    p_off = np.load(f"{D}/p_off.npy"); p_tok = np.load(f"{D}/p_tok.npy", mmap_mode="r"); p_ori = np.load(f"{D}/p_ori.npy", mmap_mode="r")
+    try: p_start = np.load(f"{D}/p_start.npy")
+    except Exception: p_start = np.zeros(len(p_off), np.int64)
+    isref = [split_path(p)[0].lower() == ref.lower() for _, p, _, _ in paths]
+    refpids = [pid for (pid, _, _, _), r in zip(paths, isref) if r]
+    if not refpids: sys.exit(f"参照 {ref} のパスが無い")
+    refhid = paths[refpids[0]][2]
+    log(f"参照 {ref}（パス {len(refpids)} 本、hid {refhid}）、パス {len(paths):,}、株 {H}、ノード {N1-1:,}")
+    tokof = lambda pid: (int(p_off[pid]), int(p_off[pid + 1]))
+    # 参照のノードと、その参照上の位置（最初の出現）
+    on_ref = np.zeros(N1, bool); refpos = np.full(N1, -1, np.int64); refpid = np.full(N1, -1, np.int32)
+    for pid in refpids:
+        s, e = tokof(pid); tk = np.asarray(p_tok[s:e], np.int64)
+        cum = np.zeros(len(tk) + 1, np.int64); np.cumsum(BP[tk], out=cum[1:]); pos = cum[:-1] + int(p_start[pid])
+        new = ~on_ref[tk]; t2 = tk[new][::-1]; refpos[t2] = pos[new][::-1]; refpid[t2] = pid; on_ref[tk] = True
+    log(f"参照のノード {int(on_ref.sum()):,}")
+    # 参照以外（除外コンティグを除く）が通る回数
+    cnt = np.zeros(N1, np.int64); buf = []; nb = 0; others = set()
+    for (pid, p, hid, exc), r in zip(paths, isref):
+        if r or exc: continue
+        others.add(hid); s, e = tokof(pid); buf.append(np.asarray(p_tok[s:e], np.int64)); nb += e - s
+        if nb > 200_000_000: cnt += np.bincount(np.concatenate(buf), minlength=N1)[:N1]; buf = []; nb = 0
+    if buf: cnt += np.bincount(np.concatenate(buf), minlength=N1)[:N1]
+    thr = int(np.floor(a.ref_minor * len(others)))
+    log(f"参照以外の株 {len(others)}、参照だけの区間とみなす通過回数 ≤ {thr}")
+    alle = {}; arows = []; ins = []; ntok_all = 0
+    for (pid, p, hid, exc), r in zip(paths, isref):
+        if exc: continue
+        s, e = tokof(pid)
+        if e - s < 3: continue
+        tk = np.asarray(p_tok[s:e], np.int64); ori = np.asarray(p_ori[s:e], np.uint8); ntok_all += e - s
+        m = (cnt[tk] <= thr) if r else ~on_ref[tk]
+        if not m.any(): continue
+        d = np.diff(np.r_[0, m.view(np.int8), 0]); st = np.flatnonzero(d == 1); en = np.flatnonzero(d == -1)
+        ok = (st > 0) & (en < len(tk)); st = st[ok]; en = en[ok]
+        if not len(st): continue
+        cum = np.zeros(len(tk) + 1, np.int64); np.cumsum(BP[tk], out=cum[1:])
+        L = cum[en] - cum[st]; k = L >= a.min_bp; st = st[k]; en = en[k]; L = L[k]
+        ctg = split_path(p)[2]; ps = int(p_start[pid])
+        for s_, e_, l_ in zip(st.tolist(), en.tolist(), L.tolist()):
+            lft, rgt = int(tk[s_ - 1]), int(tk[e_])
+            xa, xb = int(xof[lft]), int(xof[rgt])
+            if xa < 0: xa = xb
+            if xb < 0: xb = xa
+            if r:
+                rc, rs, re_ = ctg, ps + int(cum[s_]), ps + int(cum[e_]); rdir = 1
+            else:
+                pa, pb = int(refpid[lft]), int(refpid[rgt])
+                if pa < 0 or pb < 0: continue
+                rc = split_path(paths[pa][1])[2]
+                rdir = 1
+                if pa != pb: rs = re_ = int(refpos[lft] + BP[lft]); rc = rc + "|" + split_path(paths[pb][1])[2]
+                else:
+                    A = int(refpos[lft] + BP[lft]); B = int(refpos[rgt])
+                    if A > B: A, B = int(refpos[rgt] + BP[rgt]), int(refpos[lft]); rdir = -1
+                    rs, re_ = (A, B) if B >= A else (A, A)
+            tt = tk[s_:e_]; oo = ori[s_:e_]
+            f = tt.astype(np.int64).tobytes() + oo.tobytes(); rv = tt[::-1].astype(np.int64).tobytes() + (1 - oo[::-1]).astype(np.uint8).tobytes()
+            strand = 1 if f <= rv else -1
+            key = hashlib.blake2b(min(f, rv), digest_size=16).digest()
+            aid = alle.get(key)
+            if aid is None:
+                aid = len(arows); alle[key] = aid
+                arows.append([tt.copy() if strand > 0 else tt[::-1].copy(), oo.copy() if strand > 0 else (1 - oo[::-1]).astype(np.uint8), int(l_), 0])
+            arows[aid][3] += 1
+            ins.append((xa if xa <= xb else xb, xb if xa <= xb else xa, hid, pid, s_, e_, ps + int(cum[s_]), ps + int(cum[e_]), aid, strand, "ref" if r else "alt", rc, rs, re_, int(l_), rdir))
+    log(f"挿入 {len(ins):,}（アレル {len(arows):,}、のべ {sum(i[-2] for i in ins)/1e6:.1f} Mbp、アレル {sum(r[2] for r in arows)/1e6:.1f} Mbp）、読んだトークン {ntok_all:,}")
+    # 配列を綴って FASTA と一時 DB へ
+    inv, so, seq = open_distill(D)
+    con = sqlite3.connect(f"{W}/detect.db.tmp"); con.execute("PRAGMA journal_mode=OFF")
+    con.executescript("""DROP TABLE IF EXISTS ins; DROP TABLE IF EXISTS allele0; DROP TABLE IF EXISTS seq; DROP TABLE IF EXISTS m;
+      CREATE TABLE m(key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE ins(id INTEGER PRIMARY KEY, x0 INTEGER, x1 INTEGER, hid INTEGER, pid INTEGER, i0 INTEGER, i1 INTEGER, cs INTEGER, ce INTEGER, aid INTEGER, strand INTEGER, side TEXT, ref_contig TEXT, ref_s INTEGER, ref_e INTEGER, bp INTEGER, rdir INTEGER);
+      CREATE TABLE allele0(aid INTEGER PRIMARY KEY, len INTEGER, nnode INTEGER, gc REAL, n_carrier INTEGER);
+      CREATE TABLE seq(aid INTEGER PRIMARY KEY, z BLOB);""")
+    con.executemany("INSERT INTO ins VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ins)
+    big = 0
+    with open(f"{W}/alleles.fa", "w") as fa:
+        for aid, (tt, oo, l_, nc) in enumerate(arows):
+            sq = spell(tt, oo, inv, so, seq); gc = (sq.count(b"G") + sq.count(b"C") + sq.count(b"g") + sq.count(b"c")) / max(1, len(sq))
+            con.execute("INSERT INTO allele0 VALUES (?,?,?,?,?)", (aid, len(sq), len(tt), gc, nc)); con.execute("INSERT INTO seq VALUES (?,?)", (aid, zlib.compress(sq, 6)))
+            if len(sq) <= a.max_classify_bp: fa.write(f">a{aid}\n{sq.decode()}\n")
+            else: big += 1
+    con.executemany("INSERT INTO m VALUES (?,?)", [("ref_key", ref), ("refhid", str(refhid)), ("H", str(H)), ("ref_minor_thr", str(thr)), ("trav_size", str(os.path.getsize(a.trav))),
+                                                   ("n_ins", str(len(ins))), ("n_allele", str(len(arows))), ("n_big", str(big)), ("min_bp", str(a.min_bp)), ("max_classify_bp", str(a.max_classify_bp))])
+    con.commit(); con.close(); os.replace(f"{W}/detect.db.tmp", f"{W}/detect.db")
+    log(f"アレルの配列 → {W}/alleles.fa（{big} 本は長すぎて分類しない）")
+    # 参照の FASTA（--ref-fasta が無ければ参照パスを綴る。同じコンティグが複数のパス（断片）に分かれるときは p_start の位置に N で詰める）
+    if not a.ref_fasta and not os.path.exists(f"{W}/ref.fa"):
+        byc = {}
+        for pid in refpids: byc.setdefault(split_path(paths[pid][1])[2], []).append(pid)
+        with open(f"{W}/ref.fa.tmp", "w") as fo:
+            for c, pids in byc.items():
+                pids.sort(key=lambda q: int(p_start[q])); fo.write(f">{c}\n"); cur = 0
+                for pid in pids:
+                    s, e = tokof(pid); ps = int(p_start[pid])
+                    if ps > cur: fo.write("N" * (ps - cur)); cur = ps
+                    sq = spell(np.asarray(p_tok[s:e]), np.asarray(p_ori[s:e]), inv, so, seq); fo.write(sq.decode()); cur += len(sq)
+                fo.write("\n")
+        os.replace(f"{W}/ref.fa.tmp", f"{W}/ref.fa"); log(f"参照を綴った → {W}/ref.fa（{os.path.getsize(f'{W}/ref.fa')/1e6:.0f} MB）")
+
+
+def tool_version(cmd):
+    try: return subprocess.run(cmd, capture_output=True, text=True, timeout=120).stdout.strip().splitlines()[0]
+    except Exception as e: return f"? ({e})"
+
+
+# ───────────────────────── 2. 分類 ─────────────────────────
+def run_rm():
+    if not a.lib: sys.exit("--lib が要る（insann_lib.py で Dfam のライブラリを作る）")
+    fa = f"{W}/alleles.fa"; d = f"{W}/rm"; os.makedirs(d, exist_ok=True)
+    if os.path.exists(f"{d}/done"): log("RepeatMasker は済"); return
+    if os.path.getsize(fa) == 0: open(f"{d}/done", "w").close(); return
+    pa = max(1, a.threads // 4)
+    cmd = [RM, "-e", "rmblast", "-lib", os.path.abspath(a.lib), "-pa", str(pa), "-dir", d, "-no_is", "-norna", "-xsmall", "-gff", fa]
+    log("$ " + " ".join(cmd)); t = time.time()
+    r = subprocess.run(cmd, stdout=open(f"{d}/rm.log", "w"), stderr=subprocess.STDOUT)
+    if r.returncode != 0: sys.exit(f"RepeatMasker が失敗（{r.returncode}）: {d}/rm.log")
+    with open(f"{d}/done", "w") as f: f.write(f"{time.time()-t:.1f}\n")
+    log(f"RepeatMasker 済 {time.time()-t:.0f} s")
+
+
+def run_map():
+    fa = f"{W}/alleles.fa"; out = f"{W}/map.paf"
+    if os.path.exists(out + ".done"): log("minimap2 は済"); return
+    ref = a.ref_fasta or f"{W}/ref.fa"
+    cmd = [MM2, "-c", "-x", "asm20", "-N", "20", "--secondary=yes", "-t", str(a.threads), ref, fa]
+    log("$ " + " ".join(cmd)); t = time.time()
+    with open(out + ".tmp", "w") as fo: r = subprocess.run(cmd, stdout=fo, stderr=open(f"{W}/map.log", "w"))
+    if r.returncode != 0: sys.exit(f"minimap2 が失敗: {W}/map.log")
+    os.replace(out + ".tmp", out); open(out + ".done", "w").write(f"{time.time()-t:.1f}\n"); log(f"minimap2 済 {time.time()-t:.0f} s")
+
+
+# ───────────────────────── 3. まとめ ─────────────────────────
+def parse_rm(path):
+    hits = {}
+    if not os.path.exists(path): return hits
+    for ln in open(path):
+        f = ln.split()
+        if len(f) < 15 or not f[0].isdigit(): continue
+        q = f[4]
+        if not q.startswith("a"): continue
+        aid = int(q[1:]); qs, qe = int(f[5]) - 1, int(f[6])
+        strand = "-" if f[8] == "C" else "+"; name = f[9]; cls = f[10]
+        hits.setdefault(aid, []).append((qs, qe, strand, name, cls, float(f[1]), int(f[0])))
+    return hits
+
+
+def union_len(iv):
+    iv = sorted(iv); tot = 0; ce = -1; cs = 0
+    for s, e in iv:
+        if s > ce:
+            if ce > cs: tot += ce - cs
+            cs, ce = s, e
+        else: ce = max(ce, e)
+    if ce > cs: tot += ce - cs
+    return tot
+
+
+def fmt_pos(c, p):
+    return f"{c}:{p/1e6:.2f}M" if p >= 1e6 else (f"{c}:{p/1e3:.1f}k" if p >= 1e3 else f"{c}:{p}")
+
+
+def finish():
+    det = sqlite3.connect(f"{W}/detect.db")
+    m = dict(det.execute("SELECT key, value FROM m"))
+    rmout = None
+    for root, _, files in os.walk(f"{W}/rm"):
+        for fn in files:
+            if fn.endswith(".fa.out"): rmout = os.path.join(root, fn)
+    hits = parse_rm(rmout) if rmout else {}
+    # 参照への写し（PAF）: アレルごとに当たりを並べる
+    maps = {}
+    if os.path.exists(f"{W}/map.paf"):
+        for ln in open(f"{W}/map.paf"):
+            f = ln.rstrip("\n").split("\t")
+            if len(f) < 12: continue
+            aid = int(f[0][1:]); ql = int(f[1]); qs, qe = int(f[2]), int(f[3]); tn = f[5]; ts, te = int(f[7]), int(f[8])
+            nm, al = int(f[9]), int(f[10]); mq = int(f[11]); tp = next((t[5:] for t in f[12:] if t.startswith("tp:A:")), "P")
+            maps.setdefault(aid, []).append(dict(q=(qe - qs) / max(1, ql), id=nm / max(1, al), c=tn, s=ts, e=te, st=f[4], mq=mq, tp=tp, sc=nm))
+    # 自分の位置（参照側のアレルは参照の自分自身に当たるので除く。alt は隣の直列重複の判定に使う）
+    own = {}
+    for aid, side, rc, rs, re_ in det.execute("SELECT aid, side, ref_contig, ref_s, ref_e FROM ins GROUP BY aid"):
+        own[aid] = (side, rc, rs, re_)
+    # 出典
+    libmeta = {}
+    lm = a.lib_meta or ((a.lib + ".json") if a.lib else "")
+    if lm and os.path.exists(lm): libmeta = json.load(open(lm))
+    today = time.strftime("%Y-%m-%d")
+    rmver = tool_version([RM, "-v"]) if shutil.which(RM) else "?"
+    mmver = tool_version([MM2, "--version"]) if shutil.which(MM2) else "?"
+    sources = [
+        (1, "classifier", "RepeatMasker", rmver.replace("RepeatMasker version", "").strip(), json.dumps({"options": "-no_is -norna -xsmall", "engine": "rmblast"}), today, "Open Software License v2.1", "https://www.repeatmasker.org/",
+         "Smit AFA, Hubley R, Green P. RepeatMasker Open-4.0. 2013-2015. http://www.repeatmasker.org"),
+        (2, "library", libmeta.get("name", "Dfam curated"), libmeta.get("version", "?"), json.dumps({k: v for k, v in libmeta.items() if k not in ("name", "version", "citation", "license", "url")}, ensure_ascii=False),
+         libmeta.get("date", today), libmeta.get("license", "CC0 1.0"), libmeta.get("url", "https://www.dfam.org/"),
+         libmeta.get("citation", "Storer J, Hubley R, Rosen J, Wheeler TJ, Smit AF. The Dfam community resource of transposable element families, sequence models, and genome annotations. Mob DNA. 2021;12:2. doi:10.1186/s13100-020-00230-y")),
+        (3, "mapper", "minimap2", mmver, json.dumps({"options": "-c -x asm20 -N 20 --secondary=yes"}), today, "MIT", "https://github.com/lh3/minimap2",
+         "Li H. Minimap2: pairwise alignment for nucleotide sequences. Bioinformatics. 2018;34(18):3094-3100. doi:10.1093/bioinformatics/bty191"),
+        (4, "reference", f"{m['ref_key']}（グラフの参照パス）" if not a.ref_fasta else os.path.basename(a.ref_fasta), "", json.dumps({"ref_fasta": a.ref_fasta or "graph"}), today, "", "", ""),
+    ]
+    tmp = a.out + ".tmp"
+    if os.path.exists(tmp): os.remove(tmp)
+    con = sqlite3.connect(tmp); con.execute("PRAGMA journal_mode=OFF")
+    con.executescript("""
+      CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+      CREATE TABLE sources(sid INTEGER PRIMARY KEY, kind TEXT, name TEXT, version TEXT, detail TEXT, date TEXT, license TEXT, url TEXT, citation TEXT);
+      CREATE TABLE allele(aid INTEGER PRIMARY KEY, len INTEGER, nnode INTEGER, gc REAL, n_carrier INTEGER, kind TEXT, label TEXT,
+        rm_name TEXT, rm_cls TEXT, rm_div REAL, rm_cov REAL, rm_n INTEGER,
+        map_chrom TEXT, map_s INTEGER, map_e INTEGER, map_strand TEXT, map_ident REAL, map_cov REAL, map_mapq INTEGER, map_n INTEGER, src TEXT);
+      CREATE TABLE rmhit(aid INTEGER, qs INTEGER, qe INTEGER, strand TEXT, name TEXT, cls TEXT, div REAL, score INTEGER);
+      CREATE TABLE ins(id INTEGER PRIMARY KEY, x0 INTEGER, x1 INTEGER, hid INTEGER, pid INTEGER, i0 INTEGER, i1 INTEGER, cs INTEGER, ce INTEGER, aid INTEGER, strand INTEGER, side TEXT, ref_contig TEXT, ref_s INTEGER, ref_e INTEGER, bp INTEGER, rdir INTEGER);
+      CREATE TABLE seq(aid INTEGER PRIMARY KEY, z BLOB);
+    """)
+    con.executemany("INSERT INTO sources VALUES (?,?,?,?,?,?,?,?,?)", sources)
+    maxcls = a.max_classify_bp if "max_classify_bp" not in m else int(m["max_classify_bp"])
+    kinds = {}
+    for aid, ln_, nn, gc, nc in det.execute("SELECT aid, len, nnode, gc, n_carrier FROM allele0 ORDER BY aid"):
+        hs = hits.get(aid, [])
+        for h in hs: con.execute("INSERT INTO rmhit VALUES (?,?,?,?,?,?,?,?)", (aid,) + h)
+        cov = union_len([(h[0], h[1]) for h in hs]) / max(1, ln_)
+        # 最も多くの bp を覆う反復（名前ごと）
+        byname = {}
+        for h in hs: byname.setdefault((h[3], h[4]), []).append(h)
+        top = max(byname.items(), key=lambda kv: union_len([(h[0], h[1]) for h in kv[1]]), default=None)
+        rm_name = rm_cls = None; rm_div = None; topcov = 0.0
+        if top:
+            (rm_name, rm_cls), hh = top; topcov = union_len([(h[0], h[1]) for h in hh]) / max(1, ln_)
+            w = sum(h[1] - h[0] for h in hh); rm_div = sum((h[1] - h[0]) * h[5] for h in hh) / max(1, w)
+        # 写し: 自分自身（参照側のアレル）を除いた最良
+        side, rc, rs, re_ = own.get(aid, ("alt", "", 0, 0))
+        cand = []
+        for h in maps.get(aid, []):
+            if side == "ref" and h["c"] == rc and h["s"] < re_ and h["e"] > rs: continue
+            cand.append(h)
+        cand.sort(key=lambda h: (-h["q"] * h["id"], -h["sc"]))
+        best = cand[0] if cand else None
+        good = [h for h in cand if h["q"] >= 0.8 and h["id"] >= 0.9]
+        kind, label = "unclassified", ""
+        if ln_ > maxcls:
+            kind, label = "large", "分類せず（長い）"
+        elif rm_cls and topcov >= 0.5:
+            simple = rm_cls in ("Simple_repeat", "Low_complexity", "Satellite") or rm_cls.startswith("Satellite")
+            kind = "simple" if simple else "repeat"
+            label = f"{rm_name} {100 - rm_div:.0f}%" if not simple else rm_name
+        elif best and best["q"] >= 0.8 and best["id"] >= 0.9:
+            near = side == "alt" and best["c"] == rc.split("|")[0] and abs(best["s"] - rs) <= max(1000, ln_)
+            if len(good) > 3: kind, label = "multicopy", f"参照に {len(good)} か所の写し"
+            elif near: kind, label = "tandem", f"隣の直列重複（{fmt_pos(best['c'], best['s'])}）"
+            else: kind, label = "copy", f"{fmt_pos(best['c'], best['s'])} の写し"
+        elif rm_cls and cov >= 0.3:
+            kind, label = "repeat_part", f"{rm_name} ほか（{cov*100:.0f}%）"
+        elif best and best["q"] >= 0.3:
+            kind, label = "partial_copy", f"一部が {fmt_pos(best['c'], best['s'])} に似る"
+        elif ln_ >= 200:   # 200 bp 未満は minimap2（asm20）が当たりを出しにくいので「写しなし」とは言わない
+            kind, label = "novel", "参照に写しなし"
+        kinds[kind] = kinds.get(kind, 0) + 1
+        src = ",".join(str(s) for s, ok in ((1, ln_ <= maxcls), (2, ln_ <= maxcls), (3, ln_ <= maxcls), (4, ln_ <= maxcls)) if ok)
+        con.execute("INSERT INTO allele VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (aid, ln_, nn, gc, nc, kind, label, rm_name, rm_cls, rm_div, cov if hs else 0.0, len(hs),
+            best["c"] if best else None, best["s"] if best else None, best["e"] if best else None, best["st"] if best else None, best["id"] if best else None, best["q"] if best else None,
+            best["mq"] if best else None, len(good), src))
+    con.commit()
+    con.execute("ATTACH ? AS d", (f"{W}/detect.db",))
+    con.execute("INSERT INTO ins SELECT * FROM d.ins ORDER BY x0, hid")
+    con.execute("INSERT INTO seq SELECT * FROM d.seq ORDER BY aid"); con.commit(); con.execute("DETACH d")
+    # 前後の端の合意座標が大きく離れる挿入（端が再編成をまたぐ）は左の端の 1 点に置く（閲覧側の範囲の問い合わせを x0 の索引の狭い幅で済ませる）
+    con.execute("UPDATE ins SET x1 = x0 WHERE x1 - x0 > 50000"); con.commit()
+    con.executescript("CREATE INDEX ins_x ON ins(x0, x1); CREATE INDEX ins_pid ON ins(pid, i0); CREATE INDEX ins_aid ON ins(aid); CREATE INDEX rmhit_aid ON rmhit(aid);")
+    maxspan = con.execute("SELECT MAX(x1 - x0) FROM ins").fetchone()[0] or 0
+    rmdone = f"{W}/rm/done"; mpdone = f"{W}/map.paf.done"
+    mt = dict(format="1", ref_key=m["ref_key"], refhid=m["refhid"], min_bp=m["min_bp"], max_classify_bp=str(maxcls), ref_minor=str(a.ref_minor), ref_minor_thr=m["ref_minor_thr"],
+              trav_size=m["trav_size"], n_ins=m["n_ins"], n_allele=m["n_allele"], maxspan=str(maxspan), kinds=json.dumps(kinds, ensure_ascii=False), built=time.strftime("%Y-%m-%d %H:%M:%S"),
+              rm_sec=open(rmdone).read().strip() if os.path.exists(rmdone) else "", map_sec=open(mpdone).read().strip() if os.path.exists(mpdone) else "")
+    con.executemany("INSERT INTO meta VALUES (?,?)", list(mt.items()))
+    con.commit(); con.execute("VACUUM"); con.close(); os.replace(tmp, a.out)
+    log(f"→ {a.out}（{os.path.getsize(a.out)/1e6:.1f} MB）種類 {kinds}")
+
+
+if a.step in ("detect", "all"): detect()
+if a.step in ("classify", "rm", "all"): run_rm()
+if a.step in ("classify", "map", "all"): run_map()
+if a.step in ("finish", "all"): finish()

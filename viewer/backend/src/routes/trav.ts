@@ -7,6 +7,7 @@ import Database from 'better-sqlite3'
 import { sendTrav } from '../travClient'
 import { annPathOf } from '../travOps'
 import { searchGenes, geneCopies } from '../geneSearch'
+import { insannRange, insannAllele, insannSeq } from '../insann'
 
 export const travRouter = Router()
 
@@ -26,6 +27,21 @@ travRouter.get('/trav/genecopies', (req, res) => {
 })
 travRouter.post('/trav/pathbp', (req, res) => { const b = (req.body ?? {}) as Record<string, unknown>; if (!b.db) { res.status(400).json({ error: 'Missing db' }); return } sendTrav(res, 'pathbp', { db: String(b.db), items: b.items as any, x0: String(b.x0 ?? 0), x1: String(b.x1 ?? 0) } as any) })   // 11-16: トークン番号 → コンティグ上の位置
 travRouter.post('/trav/locate', (req, res) => { const b = (req.body ?? {}) as Record<string, unknown>; if (!b.db) { res.status(400).json({ error: 'Missing db' }); return } sendTrav(res, 'locate', { db: String(b.db), names: Array.isArray(b.names) ? b.names : [] }) })
+
+// 11-24: 株の側の挿入配列の分類（<db>.insann。prep の insann_build.py が RepeatMasker（Dfam）と minimap2 で手元で付けたもの）。小さな問い合わせなのでメインで直接引く
+travRouter.get('/trav/insann', (req, res) => {
+  const q = req.query as Record<string, string>; const x0 = Number(q.x0), x1 = Number(q.x1)
+  if (!q.db || !Number.isFinite(x0) || !Number.isFinite(x1) || x1 < x0) { res.status(400).json({ error: 'db, x0, x1 が要る' }); return }
+  try { const r = insannRange(q.db, Math.floor(x0), Math.ceil(x1), Math.max(1, Math.min(20000, Number(q.max) || 4000))); res.status(r.status).json(r.json) } catch (e) { res.status(500).json({ error: String(e) }) }
+})
+travRouter.get('/trav/insann/allele', (req, res) => {
+  const q = req.query as Record<string, string>; if (!q.db || !Number.isInteger(Number(q.aid))) { res.status(400).json({ error: 'db, aid が要る' }); return }
+  try { const r = insannAllele(q.db, Number(q.aid)); res.status(r.status).json(r.json) } catch (e) { res.status(500).json({ error: String(e) }) }
+})
+travRouter.get('/trav/insann/seq', (req, res) => {
+  const q = req.query as Record<string, string>; if (!q.db || !Number.isInteger(Number(q.id))) { res.status(400).json({ error: 'db, id が要る' }); return }
+  try { const r = insannSeq(q.db, Number(q.id), q.ref === '1'); res.status(r.status).json(r.json) } catch (e) { res.status(500).json({ error: String(e) }) }
+})
 
 // 撮影・試験用: 指定 ms 待ってから 1×1 の GIF を返す（headless firefox で <img src=…/api/sleep?ms=8000> を置くと load がその分遅れ、非同期の描画を待てる）
 travRouter.get('/sleep', (req, res) => {
