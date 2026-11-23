@@ -396,6 +396,7 @@ async function loadTReads() {
 async function loadIns(my: number) {
   insItems = []; insByHid = new Map(); insNote = ''
   if (!root || !showIns()) return
+  if (bpOfX(view[1] + 1) - bpOfX(view[0]) > 20e6) { insNote = '挿入の分類: 20 Mb 以下に拡大すると出る'; return }   // 全ゲノムの全景で 130 万件を長さの順に並べない
   try {
     const r = await getJson(`/api/trav/insann?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&max=3000`); if (my !== loading) return
     const j = await r.json(); if (j.error) { insNote = `挿入の分類: ${j.error}`; draw(); return }
@@ -456,7 +457,7 @@ async function loadRange() {
       else if (genesAll.length && genesAll.length <= 20000) { const gids = [...new Set(genesAll.filter(gn => geneKind(gn) === 'cds').map(gn => gn.gid))]; if (gids.length) void (async () => { try { const rl = await fetch('/api/trav/genelof', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, gids }) }); const jl = await rl.json(); if (my !== loading || !jl.genes) return; lof = new Map(Object.entries(jl.genes).map(([k, v]) => [Number(k), v as any])); renderGpres(); draw() } catch { /* 目安なので失敗は無視 */ } })() }
       if (genesNote) $('info').textContent += ' | ' + genesNote; else $('info').textContent += ` | 遺伝子 ${fmt(genes.length)}${genes.length < genesAll.length ? `（写し ${fmt(genesAll.length - genes.length)} を除く）` : ''}`
     }
-    void loadIns(my)
+    await loadIns(my); if (my !== loading) return; if (insNote) $('info').textContent += ' | ' + insNote
     const syncOn = ($('sync') as HTMLInputElement).checked, hideOn = ($('gfilter') as HTMLInputElement).checked && !!root && (view[1] - view[0] < 0.98 * (root.R - 1)); const fitNow = userMoved && (explicitFit || ($('gfit') as HTMLInputElement).checked); userMoved = false; explicitFit = false   /* 全体を見ているときは絞らない。寄せるのは「グラフを寄せる」か、場所を選んだとき（11-05） */
     if (cb.onRange && !syncOn && !hideOn && fitNow) {   // 塗らず絞らずに寄せるだけ
       const rn = await getJson(`/api/trav/nodes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&max=1500`); if (my !== loading) return
@@ -1344,11 +1345,19 @@ function openInsPanel(it: InsItem, cx: number, cy: number) {
       return { lines: [`${chr} ${it.rs + 1} ${it.re} ${s0.toUpperCase()}/- +`], keys: ['ins:' + it.id], note: '参照だけの配列を、ほかの株での欠失として' } }
     return { lines: [], keys: [], note: '参照の一部を置き換える挿入は、参照側の配列がこの窓に無いので VEP に送れない（塩基の段の VEP を使う）' }
   } : undefined
-  openExtPanel(host, cx, cy, { title: `${hap} ${insLabel(it) || '挿入'}`, info, name, getSeq: () => seqOf(false), organism: human ? 'Homo sapiens' : fly ? 'Drosophila melanogaster' : ref,
+  const el = openExtPanel(host, cx, cy, { title: `${hap} ${insLabel(it) || '挿入'}`, info, name, getSeq: () => seqOf(false), organism: human ? 'Homo sapiens' : fly ? 'Drosophila melanogaster' : ref,
     ucscDb: /^grch38$/i.test(ref) ? 'hg38' : fly ? 'dm6' : /chm13/i.test(ref) ? 'hs1' : null, vcf, resultKey: 'ins:' + it.id, onResult: () => draw() })
+  void (async () => { try { const j = await (await fetch(`/api/trav/insann/allele?db=${encodeURIComponent(db)}&aid=${it.aid}`)).json(); if (!j.hits?.length || !el.isConnected) return   // RepeatMasker の当たりの一覧（アレルの位置）
+    const d = document.createElement('div'); d.style.cssText = 'color:#444;white-space:pre-wrap;margin:2px 0 6px;font-size:11px'
+    d.textContent = `RepeatMasker の当たり ${j.hits.length}${j.allele?.rep != null && j.allele.rep !== it.aid ? '（同じ座位の代表のアレルのもの）' : ''}:\n` + (j.hits as any[]).slice(0, 8).map(h => `  ${h.qs + 1}–${h.qe}  ${h.name}（${h.cls}）${h.strand}  分岐 ${Number(h.div).toFixed(1)}%`).join('\n') + (j.hits.length > 8 ? `\n  ほか ${j.hits.length - 8}` : '')
+    el.children[1]?.after(d) } catch { /* 無くてもよい */ } })()
 }
 // 塩基の段: 選んだ行（主画面で選んだ株の最初の行、無ければ最後にホバーした行）の見えている列を外部で調べる窓
 let baseLastMi = -1
+// 塩基の段で参照（seed_ref、例 GRCh38）の株の行。列の参照位置（rb + so[ri]）はこの株のノードの位置なので、VCF の REF はこの行から取る（B.refRow は比べる基準の行で、参照とは限らない）
+function refSeqRow(B: BaseState): number | null { if (!root) return null; const rh = (root as any).refHid as number | undefined; const pre = String((root as any).meta?.params?.seed_ref || 'GRCh38')
+  for (const ln of B.lines) if (ln.hid >= 0 && ln.hid === rh && !ln.cov) return ln.mi
+  const i = B.rows.findIndex(r => r.label === pre || r.label.startsWith(pre + '#') || r.label.startsWith(pre + '.') || r.label.startsWith(pre + ' ')); return i >= 0 ? i : null }
 const baseVep = new Map<number, Map<number, string>>()   // 塩基の段: 行 mi → 列 → VEP の札（このブラウザで問い合わせたもの）
 function openBaseExt(cx: number, cy: number) {
   const B = base; if (!B || !root) return
@@ -1358,7 +1367,7 @@ function openBaseExt(cx: number, cy: number) {
   const it0 = B.items[k0] as any, it1 = B.items[k1] as any; const c0 = it0.kind === 'col' ? it0.ci : it0.ci0, c1 = it1.kind === 'col' ? it1.ci : it1.ci1
   const row = B.rows[mi]; const seq = (row.seq || '').slice(c0, c1 + 1).replace(/[-.~]/g, '')
   const ref = String((root as any).meta?.params?.seed_ref || 'GRCh38'); const human = /grch38|hg38|chm13/i.test(ref); const fly = /dm6|dmel/i.test(ref)
-  const A = B.ann; const refRow = B.refRow; let vepCols = new Map<string, number>()
+  const A = B.ann; const refRow = refSeqRow(B); let vepCols = new Map<string, number>()
   const vcf = /^grch38$/i.test(ref) && refRow != null && mi !== refRow ? async () => {
     let rp = A?.refPos; if (!rp) { rp = new Int32Array(B.cols.length).fill(-1); B.cols.forEach((c, i) => { const cc = c as any; if (c.kind !== 'base' || c.rb == null || cc.ri == null || !c.so || cc.cp) return; const o = c.so[cc.ri]; if (o != null && o >= 0) rp![i] = c.rb + o }) }
     const v = alnToVcf(B.rows[refRow].seq || '', row.seq || '', rp, c0, c1, B.M.refname || '')
@@ -1368,6 +1377,22 @@ function openBaseExt(cx: number, cy: number) {
     getSeq: async () => seq, organism: human ? 'Homo sapiens' : fly ? 'Drosophila melanogaster' : ref, ucscDb: /^grch38$/i.test(ref) ? 'hg38' : fly ? 'dm6' : null, vcf, resultKey: `seq:${row.label}:${c0}-${c1}`, onResult: () => {
     const m = baseVep.get(mi) || new Map<number, string>(); for (const [k2, ci] of vepCols) { const r = extResults.get(k2)?.find(x => x.service === 'VEP'); if (r) m.set(ci, r.short) } baseVep.set(mi, m); draw() } })
 }
+// 検証用（11-24）: 塩基の段の 1 行（ラベルの先頭一致）と参照の違いを VCF の行に（全列）
+;(window as any).__amipaBaseVcf = (label: string) => { const B = base; const RR = B ? refSeqRow(B) : null; if (!B || RR == null) return null; const mi = B.rows.findIndex(r => r.label.startsWith(label)); if (mi < 0) return null
+  const rp = new Int32Array(B.cols.length).fill(-1); B.cols.forEach((c, i) => { const cc = c as any; if (c.kind !== 'base' || c.rb == null || cc.ri == null || !c.so || cc.cp) return; const o = c.so[cc.ri]; if (o != null && o >= 0) rp[i] = c.rb + o })
+  return { ref: B.rows[RR].label, row: B.rows[mi].label, refname: B.M.refname, ...alnToVcf(B.rows[RR].seq || '', B.rows[mi].seq || '', rp, 0, B.cols.length - 1, B.M.refname || '') } }
+;(window as any).__amipaVcfRoundtrip = (label: string) => { const v = (window as any).__amipaBaseVcf(label); const B = base; const RR = B ? refSeqRow(B) : null; if (!v || !B || RR == null) return null
+  const isB = (ch: string) => !!ch && ch !== '-' && ch !== '.' && ch !== '~'
+  const rs = (B.rows[RR].seq || '').toUpperCase(), as = (B.rows.find(r => r.label.startsWith(label))!.seq || '').toUpperCase()
+  const rp = new Int32Array(B.cols.length).fill(-1); B.cols.forEach((c, i) => { const cc = c as any; if (c.kind !== 'base' || c.rb == null || cc.ri == null || !c.so || cc.cp) return; const o = c.so[cc.ri]; if (o != null && o >= 0) rp[i] = c.rb + o })
+  // 参照の行の塩基（位置 → 塩基）と、両端の列
+  const refAt = new Map<number, string>(); let cA = -1, cB = -1; for (let c = 0; c < rs.length; c++) if (isB(rs[c]) && rp[c] >= 0) { refAt.set(rp[c], rs[c]); if (cA < 0) cA = c; cB = c }
+  const p0 = rp[cA], p1 = rp[cB]; let out = '', p = p0; let refMis = 0
+  const vs = (v.lines as string[]).map(l => l.split(' ')).map(f => ({ pos: Number(f[1]) - 1, ref: f[3], alt: f[4] })).filter(x => x.pos >= p0 && x.pos <= p1).sort((a, b) => a.pos - b.pos)
+  for (const x of vs) { while (p < x.pos) { out += refAt.get(p) ?? 'N'; p++ } for (let k = 0; k < x.ref.length; k++) if (refAt.get(x.pos + k) !== x.ref[k]) refMis++; out += x.alt; p = x.pos + x.ref.length }
+  while (p <= p1) { out += refAt.get(p) ?? 'N'; p++ }
+  let want = ''; for (let c = cA; c <= cB; c++) if (isB(as[c])) want += as[c]
+  return { row: label, nvar: vs.length, skipped: v.skipped, refMismatch: refMis, len: [out.length, want.length], same: out === want, firstDiff: (() => { for (let i = 0; i < Math.min(out.length, want.length); i++) if (out[i] !== want[i]) return i; return out.length === want.length ? -1 : Math.min(out.length, want.length) })() } }
 function updateKey() {
   const el = document.getElementById('tv_key'); if (!el) return
   const sw = (bg: string, extra = '') => `<span class="sw" style="background:${bg};${extra}"></span>`
