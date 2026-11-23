@@ -1540,6 +1540,7 @@ function drawCore() {
   { // 撮影・検証用（11-23）: 見えている片の印の数（通過単位）。window.__amipaPieceStats
     const dsp = new Set<Trav>(), mrg = new Set<Trav>(), spr = new Set<Trav>(); const ex: string[] = []
     for (const [hid, pcs] of piecesOf) for (const p of pcs) { if (p.disp && !dsp.has(p.tr)) { dsp.add(p.tr); if (ex.length < 12) ex.push(`${root.haps[hid].hap} ${p.tr.pn ?? ''} ${p.tr.cs ?? ''}-${p.tr.ce ?? ''} x${p.tr.x0}-${p.tr.x1} k${p.tr.k ?? 1}`) } if ((p.tr.k || 1) >= 2) mrg.add(p.tr); if ((p as any).sparse) spr.add(p.tr) }
+    ;(window as any).__amipaPieces = (hap: string) => { const h = root!.haps.findIndex(x => x.hap === hap); return (piecesOf.get(h) || []).map(p => ({ px0: Math.round(p.px0), px1: Math.round(p.px1), blk: p.blk, pn: p.tr.pn, cs: p.tr.cs, ce: p.tr.ce, x0: p.c0, x1: p.c1, dir: p.tr.dir, inv: p.inv, disp: p.disp, sparse: !!p.sparse })).sort((a, b) => Math.min(a.px0, a.px1) - Math.min(b.px0, b.px1)) }   // 検証用
     ;(window as any).__amipaPieceStats = { disp: dsp.size, merged: mrg.size, sparse: spr.size, dispEx: ex, sparseEx: [...spr].slice(0, 8).map(t => `${root!.haps[t.hid].hap} ${t.pn ?? ''} ${t.cs ?? ''}-${t.ce ?? ''} nanch ${t.nanch} x${t.x0}-${t.x1}`) } }
   const genesByTr = new Map<number, Gene[]>(); if (genes.length && showGenes()) for (const gn of genes) { if (!genesByTr.has(gn.tr)) genesByTr.set(gn.tr, []); genesByTr.get(gn.tr)!.push(gn) }
   rowHids.forEach((hid, k) => {
