@@ -56,7 +56,8 @@ if [ "$AMIPA_WITH_INSANN" = 1 ]; then
   chmod 0755 "$RMDIR/RepeatMasker" "$RMDIR/ProcessRepeats"
   ln -sf "$RMDIR/RepeatMasker" /opt/insann/bin/RepeatMasker
   rm -f "$RMDIR"/Libraries/famdb/*.h5 "$RMDIR"/Libraries/Dfam.h5 "$RMDIR"/Libraries/RepeatMaskerLib.h5
-  export RMBLAST_DIR=/opt/insann/bin TRF_PRGM=/opt/insann/bin/trf
+  mkdir -p "$RMDIR/Libraries/famdb"   # 空でよい（RepeatMasker の Taxonomy が場所の実在だけを見る）
+  export RMBLAST_DIR=/opt/insann/bin TRF_PRGM=/opt/insann/bin/trf LIBDIR=$RMDIR/Libraries
   mkdir -p /opt/dfam
   curl -sSfL -o /opt/dfam/Dfam_curatedonly.embl.gz "https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz"
   curl -sSfL -o /opt/dfam/Dfam_3.8_relnotes.txt "https://www.dfam.org/releases/Dfam_3.8/relnotes.txt"

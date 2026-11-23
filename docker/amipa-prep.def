@@ -47,7 +47,7 @@ From: python:3.9-slim-bookworm
     # insann 段の道具（/opt/insann は PATH に足さない）と同梱の Dfam 3.8 curated（/opt/dfam）
     export AMIPA_REPEATMASKER=/opt/insann/bin/RepeatMasker
     export AMIPA_MINIMAP2=/opt/insann/bin/minimap2
-    export RMBLAST_DIR=/opt/insann/bin TRF_PRGM=/opt/insann/bin/trf   # RepeatMasker は configure していない（famdb が要るため）。環境変数で渡す
+    export RMBLAST_DIR=/opt/insann/bin TRF_PRGM=/opt/insann/bin/trf LIBDIR=/opt/insann/share/RepeatMasker/Libraries   # RepeatMasker は configure していない（famdb が要るため）。環境変数で渡す
     export AMIPA_DFAM_EMBL=/opt/dfam/Dfam_curatedonly.embl.gz
     export AMIPA_EMITTER_REV=${AMIPA_EMITTER_REV:-container}
     export PYTHONDONTWRITEBYTECODE=1
