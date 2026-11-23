@@ -182,7 +182,7 @@ Linear の行で、参照に無い配列を持つ区間（挿入。参照の一�
 - RepeatMasker（rmblast）と、Dfam の curated 版（`Dfam_curatedonly.embl.gz`、CC0 1.0）から作った反復ライブラリ。RepBase は使わない（使用許諾が要るため）。
 - minimap2（`-x asm20`）。参照はグラフの参照のパスを綴ったもの（`--insann-ref-fasta` で別の FASTA も使える）。
 
-どちらも PATH に要る（コンテナには入っていない）。ライブラリは種の系統で絞って作る:
+Apptainer の定義（`docker/amipa-prep.def`）で焼いたイメージには、RepeatMasker 4.1.6（rmblast・TRF）と minimap2、Dfam 3.8 の curated 版（`/opt/dfam/Dfam_curatedonly.embl.gz`）が入っている（famdb の区画は入れていない）。Docker のイメージ（`Dockerfile.prep`）には入っていないので、そのときは両方を PATH に用意する（`AMIPA_REPEATMASKER`・`AMIPA_MINIMAP2` で場所も指定できる）。ライブラリは種の系統で絞って作る:
 
 ```bash
 curl -O https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz
@@ -192,6 +192,8 @@ amipa prep run --out graph.amipa --only insann --insann-lib dfam_human.fa --thre
 ```
 
 `--lineage` は対象の種の祖先の名前を `;` で並べたもの（RepeatMasker に同梱の `famdb.py lineage -a -f semicolon '<種>'` の出力をそのまま渡せる。`--lineage-famdb '<種>'` でも引ける）。その祖先に付いた Dfam の家族だけを残す。ライブラリの出典（版・md5・家族の数・系統）は `dfam_human.fa.json` に残り、DB の出典の表に写る。
+
+ヒト以外では curated 版の家族が少ないことがある（Dfam 3.8 の curated 版でキイロショウジョウバエの系統に付くのは 213 家族）。そのときは Dfam の配布（https://www.dfam.org/releases/Dfam_3.8/families/FamDB/）からその生物の群を含む famdb の区画を取り、RepeatMasker に同梱の `famdb.py` で FASTA に抜いて `--insann-lib` に渡す（例 `famdb.py -i <famdb の置き場> families -f fasta_name -ad --include-class-in-name Diptera > diptera.fa`）。区画は数 GB〜数十 GB あるので、必要な群の区画だけを取る。Dfam は真核生物の反復だけを持つので、細菌などでは家族が 0 になる。そのときは RepeatMasker を飛ばし、minimap2 の写し（参照の写し・直列重複・写しなし）だけで札を付ける。
 
 | 選択肢 | 既定 | 意味 |
 |---|---|---|

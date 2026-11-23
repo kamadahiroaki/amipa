@@ -250,6 +250,12 @@ def run_rm():
     fa = f"{W}/rm.fa" if os.path.exists(f"{W}/rm.fa") else f"{W}/alleles.fa"; d = f"{W}/rm"; os.makedirs(d, exist_ok=True)
     if os.path.exists(f"{d}/done"): log("RepeatMasker は済"); return
     if os.path.getsize(fa) == 0: open(f"{d}/done", "w").close(); return
+    # release-2612: ライブラリに家族が 1 つも無い（Dfam は真核生物だけなので、細菌では系統で絞ると 0 家族になる）ときは
+    #   RepeatMasker を走らせず（空のライブラリでは失敗する）、minimap2 の写しだけで札を付ける
+    with open(a.lib) as f_:
+        if not any(ln.startswith(">") for ln in f_):
+            log(f"ライブラリ {a.lib} に家族が無いので RepeatMasker は飛ばす（minimap2 の写しだけで分類する）")
+            open(f"{d}/done", "w").write("skip: empty library\n"); return
     pa = max(1, a.threads // 4)
     # RepeatMasker は塊ごとの小さな一時ファイルを大量に作るので、ノードローカルの $TMPDIR で走らせて結果（.out・.gff）だけ写す（共有ファイルシステムの負荷を避ける）
     tmpd = os.environ.get("TMPDIR"); run_d = os.path.join(tmpd, "insann_rm") if tmpd and os.path.isdir(tmpd) else d

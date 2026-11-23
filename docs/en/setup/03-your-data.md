@@ -182,7 +182,7 @@ Tools and resources:
 - RepeatMasker (rmblast) with a library built from the curated Dfam release (`Dfam_curatedonly.embl.gz`, CC0 1.0). RepBase is not used, because it requires a licence.
 - minimap2 (`-x asm20`). The reference is the graph's reference path spelled out (`--insann-ref-fasta` takes another FASTA).
 
-Both must be on PATH (they are not in the container). Build the library for your species' lineage:
+The image built from the Apptainer definition (`docker/amipa-prep.def`) contains RepeatMasker 4.1.6 (rmblast, TRF), minimap2 and the curated Dfam 3.8 release (`/opt/dfam/Dfam_curatedonly.embl.gz`); it does not contain famdb partitions. The Docker image (`Dockerfile.prep`) contains none of these; put both tools on PATH (or point `AMIPA_REPEATMASKER` and `AMIPA_MINIMAP2` at them). Build the library for your species' lineage:
 
 ```bash
 curl -O https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz
@@ -192,6 +192,8 @@ amipa prep run --out graph.amipa --only insann --insann-lib dfam_human.fa --thre
 ```
 
 `--lineage` lists the species' ancestors separated by `;` (the output of `famdb.py lineage -a -f semicolon '<species>'`, shipped with RepeatMasker, can be pasted as is; `--lineage-famdb '<species>'` looks it up). Only Dfam families assigned to one of those clades are kept. The library's provenance (release, md5, family count, lineage) is written to `dfam_human.fa.json` and copied into the DB's sources table.
+
+For species other than human, the curated release may have few families (213 families for the Drosophila melanogaster lineage in Dfam 3.8 curated). Then fetch the famdb partition that covers your organism from the Dfam release (https://www.dfam.org/releases/Dfam_3.8/families/FamDB/), extract a FASTA with `famdb.py` (shipped with RepeatMasker) and pass it with `--insann-lib`, for example `famdb.py -i <famdb directory> families -f fasta_name -ad --include-class-in-name Diptera > diptera.fa`. Partitions are several to tens of GB, so fetch only the one you need. Dfam holds eukaryotic repeats only, so for bacteria the library has no families; RepeatMasker is then skipped and labels come from the minimap2 mappings alone (copy of the reference, tandem duplication, no copy).
 
 | Option | Default | Meaning |
 |---|---|---|
