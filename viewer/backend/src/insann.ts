@@ -66,5 +66,7 @@ export function insannSeq(db: string, id: number, refOrient = false): any {
   let s = zlib.inflateSync(z.z).toString('latin1')
   const flip = refOrient ? r.strand * (r.rdir ?? 1) < 0 : r.strand < 0   // 既定はその株の通過の向き、ref=1 で参照の向き
   if (flip) { let o = ''; for (let i = s.length - 1; i >= 0; i--) o += COMP[s[i]] ?? s[i]; s = o }
-  return { status: 200, json: { seq: s, ...r } }
+  let refseq: string | null = null   // 置き換えられた参照の区間の配列（prep が 1 万 bp までを綴ったもの。古いサイドカーには無い）
+  if (refOrient && r.re > r.rs) { try { const q = I.db.prepare('SELECT seq FROM refseq WHERE ref_contig = ? AND ref_s = ? AND ref_e = ?').get(r.rc, r.rs, r.re) as { seq: string } | undefined; if (q) refseq = q.seq } catch { /* 表が無い */ } }
+  return { status: 200, json: { seq: s, refseq, ...r } }
 }

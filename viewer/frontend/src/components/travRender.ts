@@ -1343,7 +1343,11 @@ function openInsPanel(it: InsItem, cx: number, cy: number) {
       return { lines: [`${chr} ${it.rs + 1} ${it.rs} -/${s0.toUpperCase()} +`], keys: ['ins:' + it.id], note: `挿入（Ensembl の形式 ${chr} ${it.rs + 1} ${it.rs} -/…）` } }
     if (it.side === 'ref') { const s0 = await seqOf(true); if (s0.length > 5000) return { lines: [], keys: [], note: `参照だけの配列が ${s0.length.toLocaleString()} bp と長いので VEP には送らない（5,000 bp まで）` }
       return { lines: [`${chr} ${it.rs + 1} ${it.re} ${s0.toUpperCase()}/- +`], keys: ['ins:' + it.id], note: '参照だけの配列を、ほかの株での欠失として' } }
-    return { lines: [], keys: [], note: '参照の一部を置き換える挿入は、参照側の配列がこの窓に無いので VEP に送れない（塩基の段の VEP を使う）' }
+    if (it.side === 'alt' && it.re > it.rs) { const j = await (await fetch(`/api/trav/insann/seq?db=${encodeURIComponent(db)}&id=${it.id}&ref=1`)).json(); if (j.error) throw new Error(j.error)
+      if (!j.refseq) return { lines: [], keys: [], note: '置き換えられた参照の配列がサイドカーに無い（1 万 bp を超えるか、古い形式）。塩基の段の VEP を使う' }
+      if (j.refseq.length > 5000 || j.seq.length > 5000) return { lines: [], keys: [], note: `長すぎるので VEP には送らない（参照 ${j.refseq.length.toLocaleString()} bp・挿入 ${j.seq.length.toLocaleString()} bp、各 5,000 bp まで）` }
+      return { lines: [`${chr} ${it.rs + 1} ${it.re} ${j.refseq.toUpperCase()}/${j.seq.toUpperCase()} +`], keys: ['ins:' + it.id], note: `参照の ${it.re - it.rs} bp を ${j.seq.length} bp で置き換える（Ensembl の形式 ${chr} ${it.rs + 1} ${it.re} REF/ALT）` } }
+    return { lines: [], keys: [], note: '継ぎ目の挿入は VEP に送れない' }
   } : undefined
   const el = openExtPanel(host, cx, cy, { title: `${hap} ${insLabel(it) || '挿入'}`, info, name, getSeq: () => seqOf(false), organism: human ? 'Homo sapiens' : fly ? 'Drosophila melanogaster' : ref,
     ucscDb: /^grch38$/i.test(ref) ? 'hg38' : fly ? 'dm6' : /chm13/i.test(ref) ? 'hs1' : null, vcf, resultKey: 'ins:' + it.id, onResult: () => draw() })

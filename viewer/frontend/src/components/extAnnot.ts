@@ -38,7 +38,7 @@ export function insTooltip(it: InsItem, hap: string, ctg: string, sources: InsSo
   out.push(`  ${ctg} ${it.cs.toLocaleString('en-US')}–${it.ce.toLocaleString('en-US')}　参照 ${it.rc.includes('|') ? it.rc.replace('|', ' と ') + ' の継ぎ目' : fmtPos(it.rc, it.rs)}　同じ配列を持つ通過 ${it.n_carrier}`)
   if (it.rm_name) out.push(`  RepeatMasker: ${it.rm_name}（${it.rm_cls}）コンセンサスとの分岐 ${(it.rm_div ?? 0).toFixed(1)}%、反復が覆う割合 ${Math.round(100 * (it.rm_cov || 0))}%（当たり ${it.rm_n}）`)
   if (it.map_chrom) out.push(`  minimap2: ${fmtPos(it.map_chrom, it.map_s ?? 0)}（${it.map_strand}）一致 ${Math.round(100 * (it.map_ident ?? 0))}%、覆う割合 ${Math.round(100 * (it.map_cov ?? 0))}%${it.map_n > 1 ? `、同程度の写し ${it.map_n} か所` : ''}`)
-  else if (it.kind !== 'large') out.push('  minimap2: 参照に当たりなし')
+  else if (it.kind !== 'large') out.push(it.side === 'ref' ? '  minimap2: 参照のほかの場所に当たりなし（自分自身の位置は除く）' : '  minimap2: 参照に当たりなし')
   for (const r of ext || []) out.push(`  ${r.service}（このブラウザで ${r.at} に問い合わせ）: ${r.long}`)
   const used = new Set(it.src.split(',').filter(Boolean).map(Number))
   const srcTxt = sources.filter(s => used.has(s.sid) && s.kind !== 'reference').map(s => `${s.name}${s.version ? ' ' + s.version : ''}`).join('、')

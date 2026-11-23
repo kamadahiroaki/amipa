@@ -67,6 +67,8 @@ with tempfile.TemporaryDirectory() as td:
     check(seq0 in (seqs[4], rc(seqs[4])), "綴った配列（代表の向き）")
     s2 = zlib.decompress(d.execute("SELECT z FROM seq WHERE aid=?", (a[(2, 120)][0],)).fetchone()[0]).decode()
     check(s2 in (seqs[8], rc(seqs[8])), "置き換えの配列")
+    rq = d.execute("SELECT seq FROM refseq WHERE ref_s=120 AND ref_e=180").fetchone()
+    check(rq is not None and rq[0] == seqs[7], "置き換えられた参照の配列（参照の向き）", rq)
     xs = {(h, rs_): (x0, x1) for h, _, _, rs_, _, _, _, _, _, x0, x1 in ins}
     check(xs[(1, 60)] == (1, 2), "合意座標は前後の端のノード", xs[(1, 60)])
 

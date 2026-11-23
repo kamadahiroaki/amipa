@@ -33,6 +33,7 @@ Linear の行（通過）で、参照に無い配列を持つ区間（挿入。�
         ref_* = 参照の 0 始まり半開区間（alt は端の間＝置き換えられた参照、ref はその区間そのもの）、strand = アレルの代表の向きに対する向き、
         rdir = この通過が参照を順向き（1）・逆向き（-1）にたどるか（配列を参照の向きにするときは strand × rdir）
   seq(aid, z)             アレルの配列（zlib）。閲覧側の FASTA の書き出しに使う
+  refseq(ref_contig, ref_s, ref_e, seq)   置き換えられた参照の区間（1 万 bp まで）の配列（参照の向き）。閲覧側が VEP に REF/ALT で渡す
 """
 import argparse, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, time, zlib
 import numpy as np
@@ -130,7 +131,7 @@ def detect():
     if buf: cnt += np.bincount(np.concatenate(buf), minlength=N1)[:N1]
     thr = int(np.floor(a.ref_minor * len(others)))
     log(f"参照以外の株 {len(others)}、参照だけの区間とみなす通過回数 ≤ {thr}")
-    alle = {}; arows = []; ins = []; ntok_all = 0
+    alle = {}; arows = []; ins = []; ntok_all = 0; refspan = set()
     for (pid, p, hid, exc), r in zip(paths, isref):
         if exc: continue
         s, e = tokof(pid)
@@ -161,6 +162,7 @@ def detect():
                     A = int(refpos[lft] + BP[lft]); B = int(refpos[rgt])
                     if A > B: A, B = int(refpos[rgt] + BP[rgt]), int(refpos[lft]); rdir = -1
                     rs, re_ = (A, B) if B >= A else (A, A)
+                    if 0 < re_ - rs <= 10000: refspan.add((pa, rc, rs, re_))   # 置き換えられた参照の配列も綴る（閲覧側が VEP に REF/ALT で渡す）
             tt = tk[s_:e_]; oo = ori[s_:e_]
             f = tt.astype(np.int64).tobytes() + oo.tobytes(); rv = tt[::-1].astype(np.int64).tobytes() + (1 - oo[::-1]).astype(np.uint8).tobytes()
             strand = 1 if f <= rv else -1
@@ -179,8 +181,20 @@ def detect():
       CREATE TABLE m(key TEXT PRIMARY KEY, value TEXT);
       CREATE TABLE ins(id INTEGER PRIMARY KEY, x0 INTEGER, x1 INTEGER, hid INTEGER, pid INTEGER, i0 INTEGER, i1 INTEGER, cs INTEGER, ce INTEGER, aid INTEGER, strand INTEGER, side TEXT, ref_contig TEXT, ref_s INTEGER, ref_e INTEGER, bp INTEGER, rdir INTEGER);
       CREATE TABLE allele0(aid INTEGER PRIMARY KEY, len INTEGER, nnode INTEGER, gc REAL, n_carrier INTEGER, rep INTEGER);
-      CREATE TABLE seq(aid INTEGER PRIMARY KEY, z BLOB);""")
+      CREATE TABLE seq(aid INTEGER PRIMARY KEY, z BLOB);
+      DROP TABLE IF EXISTS refseq; CREATE TABLE refseq(ref_contig TEXT, ref_s INTEGER, ref_e INTEGER, seq TEXT, PRIMARY KEY(ref_contig, ref_s, ref_e));""")
     con.executemany("INSERT INTO ins VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ins)
+    # 置き換えられた参照の区間（1 万 bp まで）の配列: 参照パスの累積の位置から区間に掛かるトークンを綴って端を切る
+    byp = {}
+    for pa, rc, rs, re_ in refspan: byp.setdefault(pa, []).append((rc, rs, re_))
+    for pa, lst in byp.items():
+        s0, e0 = tokof(pa); tk = np.asarray(p_tok[s0:e0], np.int64); oo = np.asarray(p_ori[s0:e0], np.uint8)
+        cum = np.zeros(len(tk) + 1, np.int64); np.cumsum(BP[tk], out=cum[1:]); cum += int(p_start[pa])
+        for rc, rs, re_ in lst:
+            i0 = max(0, int(np.searchsorted(cum, rs, "right")) - 1); i1 = int(np.searchsorted(cum, re_, "left"))
+            sq = spell(tk[i0:i1], oo[i0:i1], inv, so, seq); off = rs - int(cum[i0])
+            con.execute("INSERT OR IGNORE INTO refseq VALUES (?,?,?,?)", (rc, rs, re_, sq[off:off + (re_ - rs)].decode()))
+    log(f"置き換えられた参照の区間 {len(refspan):,}")
     # 代表のアレル: 同じ座位（参照の区間を 100 bp で丸めたもの）で長さが 1 割以内のアレルは、持つ通過の最も多いもの 1 つだけを分類し、ほかはその札を受け継ぐ。
     #   全ゲノム v1 で、塩基 1 つ違いの長い挿入が株ごとに別のアレルになり、のべ 1.33 Gbp を綴っていた（代表だけなら 0.40 Gbp、20 万 bp 以下は 0.23 Gbp）
     import math
@@ -402,7 +416,10 @@ def finish():
     con.commit()
     con.execute("ATTACH ? AS d", (f"{W}/detect.db",))
     con.execute("INSERT INTO ins SELECT * FROM d.ins ORDER BY x0, hid")
-    con.execute("INSERT INTO seq SELECT * FROM d.seq ORDER BY aid"); con.commit(); con.execute("DETACH d")
+    con.execute("INSERT INTO seq SELECT * FROM d.seq ORDER BY aid")
+    if det.execute("SELECT 1 FROM sqlite_master WHERE name='refseq'").fetchone():
+        con.execute("CREATE TABLE refseq(ref_contig TEXT, ref_s INTEGER, ref_e INTEGER, seq TEXT, PRIMARY KEY(ref_contig, ref_s, ref_e))"); con.execute("INSERT INTO refseq SELECT * FROM d.refseq ORDER BY 1, 2, 3")
+    con.commit(); con.execute("DETACH d")
     # 前後の端の合意座標が大きく離れる挿入（端が再編成をまたぐ）は左の端の 1 点に置く（閲覧側の範囲の問い合わせを x0 の索引の狭い幅で済ませる）
     con.execute("UPDATE ins SET x1 = x0 WHERE x1 - x0 > 50000"); con.commit()
     con.executescript("CREATE INDEX ins_x ON ins(x0, x1); CREATE INDEX ins_pid ON ins(pid, i0); CREATE INDEX ins_aid ON ins(aid); CREATE INDEX rmhit_aid ON rmhit(aid);")
