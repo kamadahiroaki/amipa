@@ -53,8 +53,10 @@ def summary(work, sample_ids):
         fz = os.path.join(work, "reads", f"{s}.gaf.zst")
         if shutil.which("zstd"):
             body[s] = subprocess.run(["zstd", "-dcq", fz], capture_output=True).stdout
-        else:
-            body[s] = None
+        else:   # zstd の CLI が無い（コンテナ）: 容器の枠を順に展開する
+            from zstd_seek import SeekableZstdReader
+            r = SeekableZstdReader(fz)
+            body[s] = b"".join(r._frame(i) for i in range(len(r.csize))); r.close()
     return dict(src=src, aln=aln, nr=nr, er=er, lc=lc, body=body)
 
 def build(work, reads_args, rust):
@@ -71,7 +73,7 @@ def build(work, reads_args, rust):
     return r.returncode
 
 try:
-    import reads_core  # noqa: F401
+    import reads_core
     paths = [False, True]
 except Exception:
     paths = [False]
@@ -93,6 +95,8 @@ with tempfile.TemporaryDirectory() as td:
         rc1 = build(os.path.join(td, tag, "comma"), ["--reads", f"S1={a},{b}", "--reads", f"S2={c}"], rust)
         rc2 = build(os.path.join(td, tag, "repeat"), ["--reads", f"S1={a}", "--reads", f"S2={c}", "--reads", f"S1={b}"], rust)
         check(rc0 == rc1 == rc2 == 0, f"{tag}: 3 通りとも通る", (rc0, rc1, rc2))
+        if rust and rc0 == 0 and rc1 != 0:
+            print(f"  （読み込んだ reads_core {reads_core.__file__} は複数の GAF に未対応の古いビルド。prep/core/reads_core を作り直す）")
         if FAIL: continue
         s0 = summary(os.path.join(td, tag, "cat"), ["S1", "S2"])
         s1 = summary(os.path.join(td, tag, "comma"), ["S1", "S2"])
