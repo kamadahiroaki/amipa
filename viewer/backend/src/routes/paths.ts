@@ -6,7 +6,7 @@ import { contigToHap, buildSelection, maskWhere, type Selection } from '../hapid
 import { spatialSource } from '../spatial'
 import { tiledInfo, tiledProblem, morton, zranges, rangesParams, buildTiledEdgesSql } from '../tiled'
 import { covFmt, rangeMaxFn, rangeSumFn, listAll } from '../covBlob'
-import { covKind, hasEdgeCov, covNHap, decodeHs, hapcovRibbonBest, hapcovFilterEdges, nodeContigs } from '../covStore'
+import { covKind, hasEdgeCov, covNHap, decodeHs, hapcovRibbonBest, hapcovFilterEdges, hapcovPartialHits, nodeContigs } from '../covStore'
 
 import { sendBg } from '../bgClient'
 import { openAnc, ancOf, ancCode, ancSlice } from '../anc'
@@ -383,7 +383,19 @@ export function ribbonHandler(req: { query: any }, res: any): void {
         //   （hap の一部の contig だけを選んだ θ>0 は hap の q で近似。以前は contig の q）
         const H = covNHap(d)
         type HRow = { id: number; name: string; x: number; y: number; a: number; r: number; hs: Buffer; q: Buffer | null; xb: Buffer | null }
-        const hrows = (hasBbox
+        // 11-24: hap の一部だけの選択で .anc が使えるときは、矩形の行（.tiled の番号と名前だけ）から先に contig が通る行を決め、
+        //   その行だけ本体の nodes と ncov を引く（矩形の全行を引かない）。並びは矩形の行の順のまま
+        const pre = hasBbox ? (() => { const sp = spOf(); const r0 = d.prepare(`SELECT rt.rowid AS id, rt.nm AS name FROM ${sp.from}`).all(...sp.params) as { id: number; name: string }[]
+          const hit = hapcovPartialHits(d, [[lo, hi]], r0.map(r => r.id), { layer: L, names: new Map(r0.map(r => [r.id, r.name])) })
+          return hit ? r0.filter(r => hit.has(r.id)).map(r => r.id) : null })() : null
+        const hrows = (pre
+          ? (() => { const by = new Map<number, HRow>(); const CH = 900
+            for (let i = 0; i < pre.length; i += CH) { const ch = pre.slice(i, i + CH)
+              for (const r of d.prepare(`SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y,
+                    n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q, ncc.x AS xb
+                 FROM nodes n JOIN nc.ncov ncc ON ncc.node_rowid = n.rowid WHERE n.rowid IN (${ch.map(() => '?').join(',')})`).all(...ch) as HRow[]) by.set(r.id, r) }
+            return pre.map(id => by.get(id)).filter((r): r is HRow => !!r) })()
+          : hasBbox
           ? (() => { const sp = spOf(); return d.prepare(
             `SELECT n.rowid AS id, n.node_name AS name, n.xCoord AS x, n.yCoord AS y,
                     n.angle AS a, n.radius AS r, ncc.hs AS hs, ncc.q AS q, ncc.x AS xb

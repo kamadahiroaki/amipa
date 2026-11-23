@@ -316,6 +316,13 @@ function ancMember(d: Database, plan: CovPlan, rowids: number[], hint?: NameHint
 }
 
 // ── 厳密判定（選択と交差するか）──────────────────────────────────────────────
+/** hap の一部だけの選択（全部選んだ hap が無い）で .anc が使えるとき、rowids のうち選んだ contig が通るもの。使えなければ null */
+export function hapcovPartialHits(d: Database, ranges: [number, number][], rowids: number[], hint?: NameHint): Set<number> | null {
+  const plan = covPlan(d, ranges); if (plan.full.size || !plan.partial.size) return null
+  const am = ancMember(d, plan, rowids, hint); if (!am) return null
+  return new Set(rowids.filter(r => am.any(r)))
+}
+
 /** ノードの厳密判定（hapcov1）。rowids のうち選択と交差するもの */
 export function hapcovFilterNodes(d: Database, rowids: number[], ranges: [number, number][], hint?: NameHint): Set<number> {
   const keep = new Set<number>(); if (!rowids.length) return keep
