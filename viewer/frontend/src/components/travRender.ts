@@ -1436,18 +1436,27 @@ function drawCore() {
   const dispRawAll = new Set<Trav>(), dispCommonRaw = new Set<Trav>(); const dispCommonInfo = new Map<Trav, [number, number]>()
   { const JFAR = 20000
     // 2 回: 1 回目で全株共通の置き違いを見つけ、2 回目はそれを隣に数えずに転座を判定し直す（置き違いの片の隣の片まで「離れている」になっていた。MAPT の 23 kb の片 47 株）
-    const pass = (skip: Set<Trav>) => { const byKey = new Map<string, { rows: Trav[]; haps: Set<number>; x0: number; x1: number }>(); const found = new Set<Trav>()
+    const pass = (skip: Set<Trav>) => { const byKey = new Map<string, { rows: Trav[]; haps: Set<number>; x0: number; x1: number }>(); const found = new Set<Trav>(); const nbOf = new Map<Trav, Trav[]>()
       for (const [h, rs] of rawByHap) { const byPid = new Map<number, Trav[]>(); for (const r of rs) { if (r.nanch < 50 || isSparse(r) || skip.has(r)) continue; if (!byPid.has(r.pid)) byPid.set(r.pid, []); byPid.get(r.pid)!.push(r) }
         for (const big of byPid.values()) { big.sort((a, b) => a.i0 - b.i0)
           for (let i = 0; i < big.length; i++) { const r = big[i]; const nb = [big[i - 1], big[i + 1]].filter(Boolean) as Trav[]; if (!nb.length) continue
-            if (nb.every(q => r.x0 > q.x1 + JFAR || r.x1 < q.x0 - JFAR)) { found.add(r); const k = Math.floor(r.x0 / 1000) + ':' + Math.floor(r.x1 / 1000); const e = byKey.get(k) || { rows: [], haps: new Set<number>(), x0: r.x0, x1: r.x1 }; e.rows.push(r); e.haps.add(h); byKey.set(k, e) } } } }
-      return { byKey, found } }
+            if (nb.every(q => r.x0 > q.x1 + JFAR || r.x1 < q.x0 - JFAR)) { found.add(r); nbOf.set(r, nb); const k = Math.floor(r.x0 / 1000) + ':' + Math.floor(r.x1 / 1000); const e = byKey.get(k) || { rows: [], haps: new Set<number>(), x0: r.x0, x1: r.x1 }; e.rows.push(r); e.haps.add(h); byKey.set(k, e) } } } }
+      return { byKey, found, nbOf } }
     const p1 = pass(new Set())
     for (const e of p1.byKey.values()) { if (e.haps.size < 3) continue
       const present = new Set<number>(); for (const r of rows) if (r.nanch >= 10 && r.x1 >= e.x0 && r.x0 <= e.x1) present.add(r.hid)
       if (e.haps.size >= 0.8 * present.size) for (const r of e.rows) { dispCommonRaw.add(r); dispCommonInfo.set(r, [e.haps.size, present.size]) } }
     const p2 = dispCommonRaw.size ? pass(dispCommonRaw) : p1
-    for (const r of p2.found) dispRawAll.add(r); for (const r of dispCommonRaw) dispRawAll.add(r) }
+    for (const r of p2.found) dispRawAll.add(r); for (const r of dispCommonRaw) dispRawAll.add(r)
+    // 参照では前後と一続きの片（11-23）: 片の端と隣の通過の端を参照の通過で参照の位置に引き、同じ参照のパスで 50 kb 以内なら、合意座標の並びだけが離している
+    //   （sv-validate で Linear の転座 16 件中 9 件が AMIPA 自身の参照位置でも隣に接していた）。参照の通過は錨 10 以上、x を含むもののうち幅の最も狭いもの
+    const refAtX = (x: number): [number, number] | null => { let best: Trav | null = null
+      const refHidW = (root as any).refHid as number | undefined; const refRows = refHidW != null && refHidW >= 0 ? [...rawOf(refHidW), ...refTrav] : refTrav
+      for (const t of refRows) { if (t.nanch < 10 || t.x0 > x || t.x1 < x || t.bp0 == null) continue; if (!best || t.x1 - t.x0 < best.x1 - best.x0) best = t }
+      if (!best) return null; const f = (x - best.x0) / Math.max(1, best.x1 - best.x0); return [best.pid, best.dir >= 0 ? best.bp0! + f * best.bp : best.bp0! + (1 - f) * best.bp] }
+    for (const r of p2.found) { if (dispCommonRaw.has(r)) continue; const ends = [refAtX(r.x0), refAtX(r.x1)].filter(Boolean) as [number, number][]; if (!ends.length) continue
+      const col = (p2.nbOf.get(r) || []).some(q => [refAtX(q.x0), refAtX(q.x1)].some(e => e && ends.some(f => f[0] === e[0] && Math.abs(f[1] - e[1]) <= 50_000)))
+      if (col) { dispCommonRaw.add(r); dispCommonInfo.set(r, [-1, -1]) } } }
   mrowsByHap = byHap
   const cpByHap = new Map<number, Copy[]>(); for (const c of copies) { if (!cpByHap.has(c.hid)) cpByHap.set(c.hid, []); cpByHap.get(c.hid)!.push(c) }
   const dpByHap = new Map<number, Dup[]>(); for (const c of dups) { if (!dpByHap.has(c.hid)) dpByHap.set(c.hid, []); dpByHap.get(c.hid)!.push(c) }
@@ -1744,7 +1753,9 @@ function mergePasses(ts: Trav[]): Trav[] {
         //   GRCh38 chr8 で 12.29–12.35 Mb（密度 0.0019）が長腕の通過（0.68）と「同じ場所を 3 回」にまとめられていた
         const cm = (c.members || [c])[0]; const da = densOf(cm), db = densOf(r)
         const denseOk = da * ov >= 5 && db * ov >= 5 && Math.min(da, db) >= 0.1 * Math.max(da, db)
-        if (r.rep === true || (r.rep == null && ov >= 0.5 * Math.min(c.x1 - c.x0 + 1, r.x1 - r.x0 + 1) && denseOk)) {
+        // 11-23: さらに、続きでなく「戻って」通ること: c の向きに見て r の始まりが c の後半より手前（sv-validate で「同じ場所を k 回」の多くが、参照で 0.7–2.4 kb 先へ続く 2 つの区間だった）
+        const back = cm.dir >= 0 ? r.x0 < c.x0 + 0.5 * (c.x1 - c.x0) : r.x1 > c.x1 - 0.5 * (c.x1 - c.x0)
+        if (r.rep === true || (r.rep == null && ov >= 0.5 * Math.min(c.x1 - c.x0 + 1, r.x1 - r.x0 + 1) && denseOk && back)) {
           const mem: Trav[] = [...(c.members || [c]), r].sort((a, b) => b.nanch - a.nanch); const main: Trav = mem[0]   // 代表＝錨の多い通過（id・向き）
           const merged: Trav = { ...c, id: main.id, dir: main.dir, x0: Math.min(c.x0, r.x0), x1: Math.max(c.x1, r.x1), i1: Math.max(c.i1, r.i1), nanch: c.nanch + r.nanch, bp: c.bp + r.bp, k: (c.k || 1) + 1, members: mem }
           cur = merged; continue }
@@ -1888,7 +1899,7 @@ cv.addEventListener('mousemove', e => {
   const what = (r: Trav): string[] => {   // その通過のカーソルの所の出来事（重い順）
     const ev: string[] = []; const pc = (lastPieces.get(hid) || []).find(p => p.tr === r && p.c0 <= xx && p.c1 + 1 >= xx) || (lastPieces.get(hid) || []).find(p => p.tr === r)
     if (pc?.sparse) ev.push(`合意座標での位置が定まらない片（共有する株が少ない。錨 ${fmt(r.nanch)} 個が ${fmt(r.x1 - r.x0 + 1)} 列に散らばる）`)
-    if (pc?.common) ev.push(`合意座標の置き違い（全株共通: この範囲を通る ${pc.common[1]} 株のうち ${pc.common[0]} 株が同じ片を同じ所に離して持つ。株のコンティグでは前後と一続き）`)
+    if (pc?.common) ev.push(pc.common[0] < 0 ? '合意座標の置き違い（参照の位置では前後の通過と一続き。合意座標の並びだけが離している）' : `合意座標の置き違い（全株共通: この範囲を通る ${pc.common[1]} 株のうち ${pc.common[0]} 株が同じ片を同じ所に離して持つ。株のコンティグでは前後と一続き）`)
     if (pc?.inv) ev.push('逆位（逆向きに通る）'); if (pc?.disp) ev.push('転座（離れた位置から来た片）'); if ((r.k || 1) >= 2) ev.push(`同じ場所を ${r.k} 回通る`)
     const cr = C && cAt >= 0 ? C.byId.get(r.id) : undefined
     if (cr && cr.cls[cAt] === 255) { for (let d = 1; d <= 3; d++) { if (cAt - d >= 0 && cr.cls[cAt - d] !== 255) { cAt = cAt - d; break } if (cAt + d < C!.ncol && cr.cls[cAt + d] !== 255) { cAt = cAt + d; break } } }   // 1 列が 1 座標の細かい列では列の間に空きがある: 近い列で
