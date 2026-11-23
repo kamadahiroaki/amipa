@@ -1852,8 +1852,11 @@ cv.addEventListener('mousemove', e => {
     }
     if (!ev.length) ev.push(anc && cr && cr.cls[cAt] === 0 ? '多数派アレル' : '合意と同じ並び')
     return ev }
-  const ctg = (r: Trav) => { if (!r.pn) return ''; const nm = contigOf(r.pn) || r.pn
-    return `  ${nm}${r.cs != null && r.ce != null ? ` ${fmtbp(r.cs)}–${fmtbp(r.ce)}` : ''}（${fmtbp(r.bp)}）` }
+  // 11-23: まとめた片（同じ場所を k 回通る）は通過ごとに出す。以前は最初の通過の範囲に k 個の合計の bp を添えていた（GRCh38 で「12.29–12.35M（59.31Mbp）」）
+  const ctg = (r: Trav) => { const one = (q: Trav) => { const nm = contigOf(q.pn || '') || q.pn || ''; return `${nm}${q.cs != null && q.ce != null ? ` ${fmtbp(q.cs)}–${fmtbp(q.ce)}` : ''}（${fmtbp(q.bp)}${q.dir < 0 ? '・逆向き' : ''}）` }
+    const mem = r.members && r.members.length > 1 ? r.members.slice().sort((a, b) => a.i0 - b.i0) : null
+    if (mem) return `  この片は ${mem.length} 個の通過をまとめたもの（合意座標の範囲が重なる）:\n` + mem.slice(0, 4).map(q => '    ' + one(q)).join('\n') + (mem.length > 4 ? `\n    ほか ${mem.length - 4}` : '')
+    if (!r.pn) return ''; return `  この通過 ${one(r)}` }
   const lines: string[] = []
   for (const r of hit) { lines.push(`${root!.haps[r.hid].hap}: ${what(r).join('・')}`); const c = ctg(r); if (c) lines.push(c) }
   if (!hit.length) lines.push(`${root!.haps[hid].hap}`)
