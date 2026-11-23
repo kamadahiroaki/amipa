@@ -12,7 +12,7 @@ import fs from 'fs'
 import path from 'path'
 import Database from 'better-sqlite3'
 import { getDbDir } from './db'
-import { ensureCols, refHidOf, type Trav } from './trav'
+import { ensureCols, refHidOf, travRefX, type Trav } from './trav'
 import { checkCancel } from './travCancel'
 
 const CAP_T = 4_000_000, CAP_P = 8_000_000   // 読むトークンの上限（対象・相手）。キーに id·2^23＋番号を使うので 2^23 未満
@@ -61,7 +61,7 @@ function mergeIv(ivs: Iv[], gap: number): Iv[] {
   return out
 }
 
-export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: number; wx1?: number; win?: boolean; gap?: number; minrun?: number }): any {
+export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: number; wx1?: number; win?: boolean; gap?: number; minrun?: number; rchrom?: string; rs?: number; re?: number }): any {
   const T0 = Date.now(); const lap: Record<string, number> = {}; let tl = T0; const mark = (k: string) => { const n = Date.now(); lap[k] = n - tl; tl = n }
   const deadline = T0 + 20_000
   if (!ensureCols(t) || !t.dist || !t.bpOfDense) return { error: 'distill（p_tok）か .trav の bp 配列が無いので対応は出せない' }
@@ -75,34 +75,13 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
   const win = q.wx0 != null && q.wx1 != null && Number.isFinite(q.wx0) && Number.isFinite(q.wx1) ? [q.wx0, q.wx1] as [number, number] : null
   const notes: string[] = []; let truncated: string | null = null
 
-  // ---- 1. 対象の範囲 ----
-  const rowsIn = (pid: number, x0: number, x1: number, s0 = 0, e0 = Infinity) => (R.byPid.get(pid) || []).filter(k => R.x1[k] >= x0 && R.x0[k] <= x1 && R.i1[k] >= s0 && R.i0[k] < e0)
-  let tIv: Iv[] = []
-  const tPids = tg.pids.filter(p => !t.paths[p].excluded)
-  if (tg.kind === 'path' && !tPids.length) return { error: '冗長なコンティグ（同じ株の別のコンティグに含まれる）なので .trav の行が無く、範囲を決められない' }
-  const totTok = tPids.reduce((a, p) => a + t.paths[p].ntok, 0)
-  let whole = tg.kind === 'path' && !q.win && totTok <= WHOLE_MAX
-  if (tg.kind === 'path' && !q.win && !whole) notes.push(`コンティグが長い（${totTok.toLocaleString()} ノード）ので窓の中だけ`)
-  if (whole) tIv = tPids.map(pid => { const ks = R.byPid.get(pid) || []; let xs = Infinity, xe = -Infinity; for (const k of ks) { xs = Math.min(xs, R.x0[k]); xe = Math.max(xe, R.x1[k]) } return { pid, s0: 0, e0: t.paths[pid].ntok, xs, xe, w: t.paths[pid].ntok } })
-  else { if (!win) return { error: '窓（x0, x1）が要る' }
-    // 窓に掛かる行。行の合意座標の幅が窓をはみ出すときは、その行のトークンを読み、錨の x が窓の中にある最初と最後のトークンまでに詰める
-    //   （行の x0..x1 は最小・最大なので、窓の外を長く通る行が窓に掛かって見える。全ゲノムの chr8 で、窓 8.4–12.4 Mb なのに 85–145 Mb まで入っていた）
-    for (const pid of tPids) for (const k of rowsIn(pid, win[0], win[1])) {
-      let s0 = R.i0[k], e0 = R.i1[k] + 1
-      if (R.x0[k] < win[0] || R.x1[k] > win[1]) { const tk = D.read(piOf(pid), s0, e0); let a = -1, b = -1
-        for (let i = 0; i < tk.length; i++) { const xd = XD[tk[i]]; if (xd >= win[0] && xd <= win[1]) { if (a < 0) a = i; b = i } }
-        if (a < 0) continue; e0 = s0 + b + 1; s0 = s0 + a }
-      tIv.push({ pid, s0, e0, xs: Math.max(R.x0[k], win[0]), xe: Math.min(R.x1[k], win[1]), w: e0 - s0 }) }
-    tIv = mergeIv(tIv, MERGE_TOK) }
-  if (!tIv.length) return { error: '窓の中を通らない' }
-  // 対象のコンティグ（断片は p_start の順）・株単位は窓に最初に掛かる合意座標の順
+  // ---- 1. 範囲の決め方（11-23 改）: 最後の切り出しは合意座標を使わず、共有するノードで決める ----
+  //   窓あり（株単位・「窓の中」・長いコンティグ）: 参照の窓 W＝参照のパスの bp の区間そのもの（go の chr8:6–12.5 Mb。無ければ合意座標の窓から参照の区間を 1 つ見積もる）。
+  //     対象・相手（株）は「W のノードを通る部分」。合意座標は候補のコンティグとトークン範囲を探すのにだけ使う（窓の全部の塊の錨の x）
+  //   窓なし（コンティグ全体）: 対象＝コンティグ全体、相手（参照・株）は「対象のノードを通る部分」
   const startOf = (pid: number) => pst ? pst[piOf(pid)] ?? 0 : 0
-  if (tg.kind === 'path') tIv.sort((a, b) => startOf(a.pid) - startOf(b.pid) || a.s0 - b.s0)
-  else tIv.sort((a, b) => a.xs - b.xs)
-  { let n = 0; const keep: Iv[] = []; for (const v of tIv) { if (n + (v.e0 - v.s0) > CAP_T) { truncated = `対象が多い（上限 ${CAP_T.toLocaleString()} ノード）ので一部だけ。窓を狭めると全部出る`; continue } n += v.e0 - v.s0; keep.push(v) } tIv = keep }
-
-  // ---- 3a. 対象を読む（相手の範囲を決めるのに対象の錨の x も使う） ----
   const RX = sideDb(t, '.refx'); const rxSt = RX ? RX.prepare('SELECT bp, ti FROM refx WHERE pid = ? AND ti <= ? ORDER BY ti DESC LIMIT 1') : null
+  const rxBp = RX ? RX.prepare('SELECT bp, ti FROM refx WHERE pid = ? AND bp <= ? ORDER BY bp DESC LIMIT 1') : null
   // パス pid のトークン s0 のコンティグ上の位置（bp の精度）: 手前のいちばん近い既知の点（.refx の点・.trav の行の始まり・パスの頭）から足す
   const posAt = (pid: number, s0: number): number => {
     const ps = startOf(pid); let ti = 0, bp = ps
@@ -110,6 +89,50 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
     if (rxSt && s0 > ti) { const r = rxSt.get(pid, s0) as { bp: number; ti: number } | undefined; if (r && r.ti > ti) { ti = r.ti; bp = r.bp } }
     if (s0 > ti) { const tk = D.read(piOf(pid), ti, s0); for (let i = 0; i < tk.length; i++) bp += BP[tk[i]] }
     return bp
+  }
+  // パス pid の bp 区間 [b0, b1)（コンティグ上の位置）に掛かるトークン範囲。手前の既知の点から読み進める
+  const tokOfBp = (pid: number, b0: number, b1: number): [number, number] | null => {
+    const ps = startOf(pid); let ti = 0, bp = ps
+    for (const k of R.byPid.get(pid) || []) { const b = ps + R.bp0[k]; if (b <= b0 && R.i0[k] > ti) { ti = R.i0[k]; bp = b } }
+    if (rxBp) { const r = rxBp.get(pid, b0) as { bp: number; ti: number } | undefined; if (r && r.ti > ti) { ti = r.ti; bp = r.bp } }
+    const nt = t.paths[pid].ntok; const pi = piOf(pid); let s0 = -1
+    for (let a = ti; a < nt; a += 65536) { const tk = D.read(pi, a, Math.min(nt, a + 65536))
+      for (let i = 0; i < tk.length; i++) { const L = BP[tk[i]] || 0; if (s0 < 0 && bp + L > b0) s0 = a + i; if (bp >= b1) return s0 < 0 ? null : [s0, a + i]; bp += L } }
+    return s0 < 0 ? null : [s0, nt]
+  }
+  // ノードの集合（dense id のビット集合）と、その集合のノードの x（候補探しの合意座標）
+  const N = XD.length; const mkSet = () => new Uint32Array((N >> 5) + 1)
+  const has = (S: Uint32Array, d: number) => (S[d >> 5] >>> (d & 31)) & 1
+  const xmOf = (ids: Int32Array): [number, number][] => { const xs: number[] = []; for (let i = 0; i < ids.length; i++) { const xd = XD[ids[i]]; if (xd >= 0) xs.push(xd) } xs.sort((a, b) => a - b)
+    const out: [number, number][] = []; let a = -1, b = -1; for (const v of xs) { if (a >= 0 && v <= b + 2000) b = v; else { if (a >= 0) out.push([a, b]); a = b = v } } if (a >= 0) out.push([a, b]); return out }
+  const xHitIn = (xm: [number, number][], a: number, b: number) => { let lo = 0, hi = xm.length - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (xm[m][1] < a) lo = m + 1; else hi = m - 1 } return lo < xm.length && xm[lo][0] <= b }
+  // pids のうち集合 S のノードを通る部分（トークン範囲）。候補＝xm に掛かる行のトークン範囲（前後に余白・近いものはつなぐ）＋冗長なコンティグ（.excl・短いもの丸ごと）。
+  //   候補を読み、S のノードに当たるトークンを、コンティグ上の隙間 gapTol 以下ならつなぎ、当たりの合計が minHit 以上の部分を返す（端は当たりのノード）
+  const portions = (pids: number[], hid: number, S: Uint32Array, xm: [number, number][], gapTol: number, minHit: number, cap: number, sPos: (d: number) => number): { ivs: Iv[]; capped: boolean } => {
+    let cand: Iv[] = []
+    for (const pid of pids) { if (t.paths[pid].excluded) continue; const nt = t.paths[pid].ntok
+      for (const k of R.byPid.get(pid) || []) if (xHitIn(xm, R.x0[k], R.x1[k])) cand.push({ pid, s0: Math.max(0, R.i0[k] - PAD_TOK), e0: Math.min(nt, R.i1[k] + 1 + PAD_TOK), xs: R.x0[k], xe: R.x1[k], w: R.i1[k] - R.i0[k] + 1 }) }
+    cand = mergeIv(cand, MERGE_P)
+    const E = sideDb(t, '.excl')
+    if (E && hid >= 0) { try { const st = E.prepare('SELECT pid, x0, x1 FROM excl WHERE hid = ?'); const seen = new Set<number>()
+      for (const e of st.all(hid) as { pid: number; x0: number; x1: number }[]) { if (seen.has(e.pid) || !pids.includes(e.pid) || !xHitIn(xm, e.x0, e.x1)) continue; seen.add(e.pid); const p = t.paths[e.pid]; if (!p || p.ntok > 300_000) continue
+        cand.push({ pid: e.pid, s0: 0, e0: p.ntok, xs: e.x0, xe: e.x1, w: p.ntok, excl: true }) } } catch { /* 古い形式は使わない */ } }
+    let capped = false; { const tot = cand.reduce((a, v) => a + v.e0 - v.s0, 0); if (tot > 3 * cap) { cand.sort((a, b) => b.w - a.w); const keep: Iv[] = []; let n = 0; for (const v of cand) { if (n + v.e0 - v.s0 > 3 * cap) { capped = true; continue } n += v.e0 - v.s0; keep.push(v) } cand = keep } }
+    // 当たりの塊: パスごとに [始まりのトークン, 終わりのトークン+1, 始まり bp, 終わり bp, 当たり bp, S での位置の例]
+    type Hit = { pid: number; s0: number; e0: number; b0: number; b1: number; hb: number; sp: number[]; excl?: boolean }
+    const hits: Hit[] = []
+    for (const v of cand) { checkCancel(); const pi = piOf(v.pid); const tk = D.read(pi, v.s0, v.e0); let c = posAt(v.pid, v.s0); let cur: Hit | null = null
+      for (let i = 0; i < tk.length; i++) { const d = tk[i]; const L = BP[d] || 0
+        if (has(S, d)) { if (cur && c - cur.b1 <= gapTol) { cur.e0 = v.s0 + i + 1; cur.b1 = c + L; cur.hb += L; if (cur.sp.length < 64 && (i & 63) === 0) cur.sp.push(sPos(d)) }
+          else { cur = { pid: v.pid, s0: v.s0 + i, e0: v.s0 + i + 1, b0: c, b1: c + L, hb: L, sp: [sPos(d)], excl: v.excl }; hits.push(cur) } }
+        c += L } }
+    hits.sort((a, b) => a.pid - b.pid || a.b0 - b.b0)
+    const merged: Hit[] = []; for (const h of hits) { const o = merged[merged.length - 1]; if (o && o.pid === h.pid && h.b0 - o.b1 <= gapTol) { o.e0 = Math.max(o.e0, h.e0); o.b1 = Math.max(o.b1, h.b1); o.hb += h.hb; o.sp.push(...h.sp.slice(0, 16)) } else merged.push({ ...h, sp: [...h.sp] }) }
+    let ivs: Iv[] = merged.filter(h => h.hb >= minHit).map(h => { const sp = h.sp.filter(v => v >= 0).sort((a, b) => a - b); return { pid: h.pid, s0: h.s0, e0: h.e0, xs: sp.length ? sp[sp.length >> 1] : 0, xe: 0, w: h.hb, excl: h.excl } })
+    // 上限: 当たりの多い順に
+    const tot = ivs.reduce((a, v) => a + v.e0 - v.s0, 0); if (tot > cap) { ivs.sort((a, b) => b.w - a.w); const keep: Iv[] = []; let n = 0; for (const v of ivs) { if (n + v.e0 - v.s0 > cap) { capped = true; continue } n += v.e0 - v.s0; keep.push(v) } ivs = keep }
+    ivs.sort((a, b) => a.xs - b.xs)   // xs＝S の中での位置（参照の窓・対象の順）の中央値
+    return { ivs, capped }
   }
   type Side = { id: Int32Array; ori: Uint8Array; pos: Float64Array; len: Int32Array; sl: Int32Array; slices: Slice[]; total: number }
   const load = (ivs: Iv[]): Side => {
@@ -120,39 +143,57 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
       S.slices.push({ pid: v.pid, name: t.paths[v.pid].path, s0: v.s0, e0: v.e0, c0, c1: c, off, xs: v.xs, xe: v.xe, excl: v.excl }); off += c - c0 })
     S.total = off; return S
   }
-  const A = load(tIv); mark('readT')
+  // 集合 S（Side のトークン）と、id → Side での位置（並べ替えたキーの 2 分探索）
+  const setOf = (A: Side) => { const S = mkSet(); for (let i = 0; i < A.id.length; i++) { const d = A.id[i]; S[d >> 5] |= 1 << (d & 31) } return S }
+  const posFn = (A: Side) => { const kk = new Float64Array(A.id.length); for (let i = 0; i < A.id.length; i++) kk[i] = A.id[i] * SH + i; kk.sort()
+    return (d: number) => { let lo = 0, hi = kk.length; const key = d * SH; while (lo < hi) { const m = (lo + hi) >> 1; if (kk[m] < key) lo = m + 1; else hi = m } return lo < kk.length && Math.floor(kk[lo] / SH) === d ? A.pos[kk[lo] - d * SH] : -1 } }
 
-  // ---- 2. 相手の範囲 ----
-  // 対象の範囲に掛かる対象の行の合意座標（重ねてつなぐ）
-  const xiv: [number, number][] = []
-  for (const v of tIv) for (const k of R.byPid.get(v.pid) || []) if (R.i1[k] >= v.s0 && R.i0[k] < v.e0) xiv.push([R.x0[k], R.x1[k]])
-  // 対象の錨の x も（行に入らない区間の錨。分節重複の所は行が欠けやすい）
-  { const xs: number[] = []; for (let i = 0; i < A.id.length; i++) { const xd = XD[A.id[i]]; if (xd >= 0) xs.push(xd) } xs.sort((a, b) => a - b)
-    let a = -1, b = -1; for (const v of xs) { if (a >= 0 && v <= b + 2000) b = v; else { if (a >= 0) xiv.push([a, b]); a = b = v } } if (a >= 0) xiv.push([a, b]) }
-  xiv.sort((a, b) => a[0] - b[0]); const xm: [number, number][] = []; for (const v of xiv) { const o = xm[xm.length - 1]; if (o && v[0] <= o[1] + 1) o[1] = Math.max(o[1], v[1]); else xm.push([v[0], v[1]]) }
-  const xHit = (a: number, b: number) => { let lo = 0, hi = xm.length - 1; while (lo <= hi) { const m = (lo + hi) >> 1; if (xm[m][1] < a) lo = m + 1; else hi = m - 1 } return lo < xm.length && xm[lo][0] <= b }
-  let pIv: Iv[] = []
-  const pPids = pa.pids
-  if (pa.kind === 'path') { for (const pid of pPids) { const ks = R.byPid.get(pid) || []; let xs = Infinity, xe = -Infinity; for (const k of ks) { xs = Math.min(xs, R.x0[k]); xe = Math.max(xe, R.x1[k]) } pIv.push({ pid, s0: 0, e0: t.paths[pid].ntok, xs, xe, w: 1, excl: !!t.paths[pid].excluded }) } }
-  else {
-    for (const pid of pPids) { if (t.paths[pid].excluded) continue; const nt = t.paths[pid].ntok
-      for (const k of R.byPid.get(pid) || []) if (xHit(R.x0[k], R.x1[k])) pIv.push({ pid, s0: Math.max(0, R.i0[k] - PAD_TOK), e0: Math.min(nt, R.i1[k] + 1 + PAD_TOK), xs: R.x0[k], xe: R.x1[k], w: R.i1[k] - R.i0[k] + 1 }) }
-    pIv = mergeIv(pIv, MERGE_P)
-    // 相手の株の冗長なコンティグ（.trav に行が無い）: <db>.excl の通過が掛かれば、短いもの（30 万ノード以下）は丸ごと
-    const E = sideDb(t, '.excl')
-    if (E) { try { const st = E.prepare('SELECT pid, x0, x1 FROM excl WHERE hid = ?'); const seen = new Set<number>()
-      for (const e of st.all(pa.hid) as { pid: number; x0: number; x1: number }[]) { if (seen.has(e.pid) || !xHit(e.x0, e.x1)) continue; seen.add(e.pid); const p = t.paths[e.pid]; if (!p || p.ntok > 300_000) continue
-        pIv.push({ pid: e.pid, s0: 0, e0: p.ntok, xs: e.x0, xe: e.x1, w: p.ntok, excl: true }) } } catch { /* 古い形式は使わない */ } }
+  const tPids = tg.pids.filter(p => !t.paths[p].excluded)
+  if (tg.kind === 'path' && !tPids.length) return { error: '冗長なコンティグ（同じ株の別のコンティグに含まれる）なので .trav の行が無く、範囲を決められない' }
+  const totTok = tPids.reduce((a, p) => a + t.paths[p].ntok, 0)
+  const whole = tg.kind === 'path' && !q.win && totTok <= WHOLE_MAX
+  if (tg.kind === 'path' && !q.win && !whole) notes.push(`コンティグが長い（${totTok.toLocaleString()} ノード）ので窓の中だけ`)
+  const refHid = refHidOf(t)
+  let A: Side, B: Side, refWin: any = null
+  if (!whole) {
+    // 参照の窓 W
+    let wIv: Iv | null = null
+    if (q.rchrom && q.rs != null && q.re != null) {
+      const rx = travRefX(t, { chrom: q.rchrom, start: q.rs, end: q.re }); if (!rx.ok || rx.pid == null) return { error: `参照の窓 ${q.rchrom}:${q.rs}-${q.re} が見つからない（${rx.reason || ''}）` }
+      const tr = tokOfBp(rx.pid, q.rs, q.re); if (!tr) return { error: '参照の窓のノードが取れない' }
+      wIv = { pid: rx.pid, s0: tr[0], e0: tr[1], xs: 0, xe: 0, w: 0 }
+    } else {
+      if (!win) return { error: '窓（x0, x1）か参照の区間が要る' }
+      // 見積もり: 参照のパスのうち窓に錨の多い区間 1 つ（窓に掛かる行を錨の x で詰め、近いものはつなぎ、錨の最も多い塊）
+      let best: Iv | null = null
+      for (const pid of t.hapPaths[refHid] || []) { if (t.paths[pid].excluded) continue; const ivs: Iv[] = []
+        for (const k of R.byPid.get(pid) || []) { if (R.x1[k] < win[0] || R.x0[k] > win[1]) continue; const tk = D.read(piOf(pid), R.i0[k], R.i1[k] + 1); let a = -1, b = -1, n = 0
+          for (let i = 0; i < tk.length; i++) { const xd = XD[tk[i]]; if (xd >= win[0] && xd <= win[1]) { if (a < 0) a = i; b = i; n++ } }
+          if (a >= 0) ivs.push({ pid, s0: R.i0[k] + a, e0: R.i0[k] + b + 1, xs: 0, xe: 0, w: n }) }
+        for (const v of mergeIv(ivs, MERGE_TOK)) if (!best || v.w > best.w) best = v }
+      if (!best) return { error: '窓に参照が通っていないので窓を決められない（相手を合意座標にするか、参照の通る所で開く）' }
+      wIv = best; notes.push('参照の区間は Linear の窓から見積もった（go で参照の座標を指定すると正確）')
+    }
+    const W = load([wIv]); const WS = setOf(W), wPos = posFn(W), wxm = xmOf(W.id); const wbp = W.total
+    refWin = { name: t.paths[wIv.pid].path, c0: W.slices[0].c0, c1: W.slices[0].c1 }
+    const gapTol = Math.min(5e6, Math.max(2e5, 0.3 * wbp)), minHit = Math.max(5000, 0.002 * wbp)
+    mark('refwin')
+    // 対象
+    if (tg.kind === 'ref' && tPids.length === (t.hapPaths[refHid] || []).length) A = W
+    else { const r = portions(tPids, tg.hid, WS, wxm, gapTol, tg.kind === 'path' ? 1000 : minHit, CAP_T, wPos); if (!r.ivs.length) return { error: '参照の窓のノードを通らない' }; if (r.capped) truncated = `対象が多い（上限 ${CAP_T.toLocaleString()} ノード）ので一部だけ`; A = load(r.ivs) }
+    mark('readT')
+    // 相手
+    if (pa.kind === 'ref') B = W
+    else if (pa.kind === 'path' && pa.pids.reduce((a, p) => a + t.paths[p].ntok, 0) <= CAP_P) B = load(pa.pids.map(pid => ({ pid, s0: 0, e0: t.paths[pid].ntok, xs: startOf(pid), xe: 0, w: 1, excl: !!t.paths[pid].excluded })).sort((a, b) => a.xs - b.xs))
+    else { const r = portions(pa.pids, pa.hid, WS, wxm, gapTol, minHit, CAP_P, wPos); if (!r.ivs.length) return { error: `${pa.label} は参照の窓のノードを通らない` }; if (r.capped) truncated = (truncated ? truncated + '。' : '') + `相手が多い（上限 ${CAP_P.toLocaleString()} ノード）ので一部だけ`; B = load(r.ivs) }
+    mark('readP')
+  } else {
+    A = load(tPids.map(pid => ({ pid, s0: 0, e0: t.paths[pid].ntok, xs: startOf(pid), xe: 0, w: 1 })).sort((a, b) => a.xs - b.xs)); mark('readT')
+    if (pa.kind === 'path' && pa.pids.reduce((a, p) => a + t.paths[p].ntok, 0) <= CAP_P) B = load(pa.pids.map(pid => ({ pid, s0: 0, e0: t.paths[pid].ntok, xs: startOf(pid), xe: 0, w: 1, excl: !!t.paths[pid].excluded })).sort((a, b) => a.xs - b.xs))
+    else { const AS = setOf(A), aPos = posFn(A); const r = portions(pa.pids, pa.hid, AS, xmOf(A.id), Math.min(5e6, Math.max(2e5, 0.3 * A.total)), Math.max(2000, 0.002 * A.total), CAP_P, aPos)
+      if (!r.ivs.length) return { error: `${pa.label} はこのコンティグのノードを通らない` }; if (r.capped) truncated = `相手が多い（上限 ${CAP_P.toLocaleString()} ノード）ので一部だけ`; B = load(r.ivs) }
+    mark('readP')
   }
-  if (!pIv.length) return { error: `${pa.label} はこの範囲を通らない` }
-  { const tot = pIv.reduce((a, v) => a + v.e0 - v.s0, 0)
-    if (tot > CAP_P) { pIv.sort((a, b) => b.w - a.w); const keep: Iv[] = []; let n = 0; for (const v of pIv) { if (n + v.e0 - v.s0 > CAP_P) continue; n += v.e0 - v.s0; keep.push(v) } pIv = keep
-      truncated = (truncated ? truncated + '。' : '') + `相手の範囲が広い（上限 ${CAP_P.toLocaleString()} ノード）ので対象とよく重なる所だけ` } }
-  pIv.sort((a, b) => a.xs - b.xs || a.pid - b.pid || a.s0 - b.s0)
-  mark('ranges')
-
-  // ---- 3b. 相手を読む ----
-  const B = load(pIv); mark('readP')
 
   // ---- 4. 突き合わせ ----
   const nA = A.id.length, nB = B.id.length
@@ -202,7 +243,7 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
   const MAXRUN = 5000; if (kept.length > MAXRUN) { kept = [...kept].sort((a, b) => b.mbp - a.mbp).slice(0, MAXRUN).sort((a, b) => a.x0 - b.x0); truncated = (truncated ? truncated + '。' : '') + `区間が多いので長い ${MAXRUN} 個だけ` }
 
   // 縦軸は対応のある範囲だけにする（相手の範囲は広めに読むので、空の所が縦軸の大半を占める）: 区間の無い相手の範囲は外し、ある範囲は区間の上下 2% の余白まで詰める
-  { const lo = new Float64Array(B.slices.length).fill(Infinity), hi = new Float64Array(B.slices.length).fill(-Infinity)
+  if (!(refWin && pa.kind === 'ref')) { const lo = new Float64Array(B.slices.length).fill(Infinity), hi = new Float64Array(B.slices.length).fill(-Infinity)
     for (const r of kept) { lo[r.ps] = Math.min(lo[r.ps], r.yA, r.yB); hi[r.ps] = Math.max(hi[r.ps], r.yA, r.yB) }
     const ns: Slice[] = []; const map = new Int32Array(B.slices.length).fill(-1); const shift = new Float64Array(B.slices.length); let off = 0
     B.slices.forEach((sl, si) => { if (!(hi[si] >= lo[si])) return; const len = sl.c1 - sl.c0; const pad = Math.max(2000, (hi[si] - lo[si]) * 0.02)
@@ -214,7 +255,9 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
   const tn = (r: Run) => t.paths[A.slices[r.ts].pid].path, pn = (r: Run) => t.paths[B.slices[r.ps].pid].path
   const orient = new Map<string, number>(); for (const r of kept) { const key = tn(r) + '\t' + pn(r); orient.set(key, (orient.get(key) || 0) + r.s * r.mbp) }
   const flags = kept.map(() => new Set<string>())
-  kept.forEach((r, k) => { const o = orient.get(tn(r) + '\t' + pn(r)) || 1; if (r.s !== (o >= 0 ? 1 : -1)) flags[k].add('逆位') })
+  // 向き: コンティグの向きは組み立てで任意。同じ「対象コンティグ×相手コンティグ」の組の中に両方の向きがあるときだけ、主な向き（bp の多い方）と逆の区間を「逆位」にする。
+  //   主な向きが逆向きの組の逆向きの区間は「向き逆」（コンティグごと逆に置かれている。逆位かどうかはこの組だけでは決まらない）
+  kept.forEach((r, k) => { const o = orient.get(tn(r) + '\t' + pn(r)) || 1; const main = o >= 0 ? 1 : -1; if (r.s !== main) flags[k].add('逆位'); else if (main < 0) flags[k].add('向き逆') })
   const dupWith: number[][] = kept.map(() => [])
   // 横も縦も重なる 2 区間（同じ所の中の向きの違う短い区間）は重複でなく、短い方が入れ子の逆位
   const yOv = (p: Run, r: Run) => p.ps === r.ps ? Math.min(Math.max(p.yA, p.yB), Math.max(r.yA, r.yB)) - Math.max(Math.min(p.yA, p.yB), Math.min(r.yA, r.yB)) : -1
@@ -224,6 +267,7 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
     for (let a = 0; a < byY.length; a++) for (let b = a + 1; b < byY.length && byY[b].lo < byY[a].hi - DUPMIN; b++) { const p = kept[byY[a].k], r = kept[byY[b].k]; if (yOv(p, r) < DUPMIN) continue
       const xo = Math.min(p.x1, r.x1) - Math.max(p.x0, r.x0); if (xo >= DUPMIN) continue   // 横も重なる＝上で扱った
       flags[byY[a].k].add('こちらに 2 か所'); flags[byY[b].k].add('こちらに 2 か所') } }
+  flags.forEach(f => { if (f.has('入れ子の逆位')) f.delete('逆位') })
   // 対応なし: 各対象の範囲の中で、どの区間にも入らない横の範囲
   const gaps: any[] = []
   A.slices.forEach((sl, si) => { const iv = kept.filter(r => r.ts === si).map(r => [r.x0, r.x1]).sort((a, b) => a[0] - b[0]); let cur = sl.off; const end = sl.off + (sl.c1 - sl.c0)
@@ -237,7 +281,7 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
   const matchedX = (() => { let s = 0; A.slices.forEach((sl, si) => { const iv = kept.filter(r => r.ts === si).map(r => [r.x0, r.x1]).sort((a, b) => a[0] - b[0]); let cur = -Infinity; for (const [a, b] of iv) { const lo = Math.max(a, cur); if (b > lo) s += b - lo; cur = Math.max(cur, b) } }); return s })()
   const out = (S: Side) => S.slices.map(s => ({ pid: s.pid, name: s.name, short: tail(s.name), hap: t.haps[t.paths[s.pid].hid] || '', c0: s.c0, c1: s.c1, off: s.off, len: s.c1 - s.c0, s0: s.s0, e0: s.e0, ntokPath: t.paths[s.pid].ntok, whole: s.s0 === 0 && s.e0 === t.paths[s.pid].ntok && !s.trimmed, trimmed: !!s.trimmed, excl: !!s.excl }))
   return {
-    target: { kind: tg.kind, label: tg.label, hid: tg.hid }, partner: { kind: pa.kind, label: pa.label, hid: pa.hid }, whole,
+    target: { kind: tg.kind, label: tg.label, hid: tg.hid }, partner: { kind: pa.kind, label: pa.label, hid: pa.hid }, whole, refWin,
     xsegs: out(A), ysegs: out(B), X: A.total, Y: B.total,
     runs: kept.map((r, k) => { const xs = A.slices[r.ts], ys = B.slices[r.ps]
       return { k: k + 1, ts: r.ts, ps: r.ps, s: r.s, x0: r.x0, x1: r.x1, y0: r.yA, y1: r.yB, tc0: xs.c0 + (r.x0 - xs.off), tc1: xs.c0 + (r.x1 - xs.off), pc0: ys.c0 + (r.yA - ys.off), pc1: ys.c0 + (r.yB - ys.off), mbp: r.mbp, n: r.n,

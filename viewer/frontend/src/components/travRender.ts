@@ -647,7 +647,12 @@ function routeCtx(pn: string | null) {
     diff: (x0: number, x1: number, pids: number[], axis: any) => routeDiff(x0, x1, pids, axis),
   }
 }
-function pairUrl(tgt: string): string { return `/api/trav/pair?db=${encodeURIComponent(db)}&tgt=${encodeURIComponent(tgt)}&par=${encodeURIComponent(routeAxis)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&gap=${routeGap}${routeWin ? '&win=1' : ''}` }
+// 道筋の参照の窓（11-23）: go で参照の座標へ移ったまま範囲を動かしていなければ、その参照の区間（chr8:6,000,000-12,500,000）を渡す。
+//   動かした後はサーバが Linear の窓から参照の区間を 1 つ見積もる
+let goRef: { chrom: string; start: number; end: number; v0: number; v1: number } | null = null
+function pairUrl(tgt: string): string {
+  const rr = goRef && goRef.v0 === view[0] && goRef.v1 === view[1] ? `&rchrom=${encodeURIComponent(goRef.chrom)}&rs=${goRef.start}&re=${goRef.end}` : ''
+  return `/api/trav/pair?db=${encodeURIComponent(db)}&tgt=${encodeURIComponent(tgt)}&par=${encodeURIComponent(routeAxis)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&gap=${routeGap}${routeWin ? '&win=1' : ''}${rr}` }
 async function openRoute(pn: string, axis?: string) {
   if (axis) routeAxis = axis
   const el = $('route'); const my = ++routeReq; routePn = pn; routeHap = null; el.style.display = 'block'; el.innerHTML = `<div class="cr-head"><b>${pn.replace(/[<>&]/g, '')}</b><span class="cr-muted">読み込み中…</span></div>`
@@ -2334,6 +2339,7 @@ async function goTarget(tt: Target | string, opt: { pad?: number; label?: string
   const { x0, x1 } = r.resolved; const pad = opt.pad ?? Math.max(200, 0.2 * (x1 - x0 + 1))
   if (base) { base = null; $('basegrp').style.display = 'none' }
   pushHist(); view = [Math.max(0, Math.floor(x0 - pad)), Math.min(root.R - 1, Math.ceil(x1 + pad))]; located = [x0, x1]; userMoved = true; explicitFit = true
+  goRef = t.kind === 'ref' && !t.ref ? { chrom: t.chrom, start: t.start, end: t.end, v0: view[0], v1: view[1] } : null   // 11-23: 道筋の参照の窓（範囲を動かすまで）
   stageWant = opt.stage ?? null; stageNote = ''
   await loadRange(); stageWant = null; lastStageNote = stageNote
   $('info').textContent = `${lab}: 座標 ${fmt(x0)}–${fmt(x1)}${r.note ? '　' + r.note : ''}${stageNote ? '　' + stageNote : ''}`
