@@ -22,12 +22,12 @@ const GT = 4000             // 連ねるときの歩みの番号の飛びの上�
 const MERGE_TOK = 20_000, MERGE_P = 150_000, PAD_TOK = 2_000   // 相手は間を広めにつなぐ（ヒトで 150k ノード ≈ 8 Mb。行の無い分節重複の写しを取りこぼさない）
 const SH = 8_388_608        // 2^23
 
-type Rows = { pid: Int32Array; i0: Int32Array; i1: Int32Array; x0: Int32Array; x1: Int32Array; bp0: Float64Array; byPid: Map<number, number[]> }
+type Rows = { pid: Int32Array; i0: Int32Array; i1: Int32Array; x0: Int32Array; x1: Int32Array; bp0: Float64Array; byPid: Map<number, number[]>; dirW: Map<number, number> }
 function rowsOf(t: Trav): Rows {
   const c = (t as any).__pairRows as Rows | undefined; if (c) return c
-  const all = t.db.prepare('SELECT pid, i0, i1, x0, x1, bp0 FROM trav').raw(true).all() as number[][]; const n = all.length
-  const R: Rows = { pid: new Int32Array(n), i0: new Int32Array(n), i1: new Int32Array(n), x0: new Int32Array(n), x1: new Int32Array(n), bp0: new Float64Array(n), byPid: new Map() }
-  for (let k = 0; k < n; k++) { const r = all[k]; R.pid[k] = r[0]; R.i0[k] = r[1]; R.i1[k] = r[2]; R.x0[k] = r[3]; R.x1[k] = r[4]; R.bp0[k] = r[5] ?? 0
+  const all = t.db.prepare('SELECT pid, i0, i1, x0, x1, bp0, dir, bp FROM trav').raw(true).all() as number[][]; const n = all.length
+  const R: Rows = { pid: new Int32Array(n), i0: new Int32Array(n), i1: new Int32Array(n), x0: new Int32Array(n), x1: new Int32Array(n), bp0: new Float64Array(n), byPid: new Map(), dirW: new Map() }
+  for (let k = 0; k < n; k++) { const r = all[k]; R.pid[k] = r[0]; R.i0[k] = r[1]; R.i1[k] = r[2]; R.x0[k] = r[3]; R.x1[k] = r[4]; R.bp0[k] = r[5] ?? 0; R.dirW.set(r[0], (R.dirW.get(r[0]) || 0) + (r[6] >= 0 ? 1 : -1) * (r[7] || 0))
     let a = R.byPid.get(r[0]); if (!a) R.byPid.set(r[0], a = []); a.push(k) }
   for (const a of R.byPid.values()) a.sort((p, q) => R.i0[p] - R.i0[q])
   ;(t as any).__pairRows = R; return R
@@ -52,7 +52,7 @@ function sideOf(t: Trav, spec: string | undefined, dflt: string): PairSide | { e
   return { error: `相手 ${s} は分からない` }
 }
 
-type Slice = { pid: number; name: string; s0: number; e0: number; c0: number; c1: number; off: number; xs: number; xe: number; excl?: boolean; trimmed?: boolean }
+type Slice = { pid: number; name: string; s0: number; e0: number; c0: number; c1: number; off: number; xs: number; xe: number; excl?: boolean; trimmed?: boolean; flip?: boolean }
 type Iv = { pid: number; s0: number; e0: number; xs: number; xe: number; w: number; excl?: boolean }
 function mergeIv(ivs: Iv[], gap: number): Iv[] {
   ivs.sort((a, b) => a.pid - b.pid || a.s0 - b.s0); const out: Iv[] = []
@@ -134,13 +134,20 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
     ivs.sort((a, b) => a.xs - b.xs)   // xs＝S の中での位置（参照の窓・対象の順）の中央値
     return { ivs, capped }
   }
+  // 表示の向き（11-23）: コンティグ（同じ名前の断片を合わせる）の向きを、全体の .trav の行の向き（bp で重み）で合意座標に揃える。逆なら逆相補で表示
+  const flipC = new Map<string, boolean>()
+  const flipOf = (pid: number): boolean => { const nm = t.paths[pid].path; let f = flipC.get(nm); if (f === undefined) { let w = 0; for (const p of t.paths) if (p.path === nm) w += R.dirW.get(p.pid) || 0; f = w < 0; flipC.set(nm, f) } return f }
   type Side = { id: Int32Array; ori: Uint8Array; pos: Float64Array; len: Int32Array; sl: Int32Array; slices: Slice[]; total: number }
   const load = (ivs: Iv[]): Side => {
     const n = ivs.reduce((a, v) => a + v.e0 - v.s0, 0); const S: Side = { id: new Int32Array(n), ori: new Uint8Array(n), pos: new Float64Array(n), len: new Int32Array(n), sl: new Int32Array(n), slices: [], total: 0 }
     let k = 0, off = 0
+    // 逆相補で表示するコンティグ（flipOf）は、トークンを後ろから並べ、向きを反転し、軸の位置を c1 → c0 に（表示の順＝軸の昇順は保つ）
     ivs.forEach((v, si) => { const pi = piOf(v.pid); const tk = D.read(pi, v.s0, v.e0); const or = D.readOri(pi, v.s0, v.e0); const c0 = posAt(v.pid, v.s0); let c = c0
-      for (let i = 0; i < tk.length; i++) { const d = tk[i]; const L = BP[d] || 0; S.id[k] = d; S.ori[k] = or[i]; S.pos[k] = off + (c - c0); S.len[k] = L; S.sl[k] = si; c += L; k++ }
-      S.slices.push({ pid: v.pid, name: t.paths[v.pid].path, s0: v.s0, e0: v.e0, c0, c1: c, off, xs: v.xs, xe: v.xe, excl: v.excl }); off += c - c0 })
+      const fl = flipOf(v.pid)
+      if (!fl) for (let i = 0; i < tk.length; i++) { const d = tk[i]; const L = BP[d] || 0; S.id[k] = d; S.ori[k] = or[i]; S.pos[k] = off + (c - c0); S.len[k] = L; S.sl[k] = si; c += L; k++ }
+      else { let tot = 0; for (let i = 0; i < tk.length; i++) tot += BP[tk[i]] || 0; c = c0 + tot; let p = 0
+        for (let i = tk.length - 1; i >= 0; i--) { const d = tk[i]; const L = BP[d] || 0; S.id[k] = d; S.ori[k] = or[i] ? 0 : 1; S.pos[k] = off + p; S.len[k] = L; S.sl[k] = si; p += L; k++ } }
+      S.slices.push({ pid: v.pid, name: t.paths[v.pid].path, s0: v.s0, e0: v.e0, c0, c1: c, off, xs: v.xs, xe: v.xe, excl: v.excl, flip: fl }); off += c - c0 })
     S.total = off; return S
   }
   // 集合 S（Side のトークン）と、id → Side での位置（並べ替えたキーの 2 分探索）
@@ -248,16 +255,17 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
     const ns: Slice[] = []; const map = new Int32Array(B.slices.length).fill(-1); const shift = new Float64Array(B.slices.length); let off = 0
     B.slices.forEach((sl, si) => { if (!(hi[si] >= lo[si])) return; const len = sl.c1 - sl.c0; const pad = Math.max(2000, (hi[si] - lo[si]) * 0.02)
       const a = Math.round(Math.max(sl.off, lo[si] - pad)), b = Math.round(Math.min(sl.off + len, hi[si] + pad))
-      map[si] = ns.length; shift[si] = off - a; ns.push({ ...sl, c0: sl.c0 + (a - sl.off), c1: sl.c0 + (b - sl.off), off, trimmed: a > sl.off || b < sl.off + len } as Slice); off += b - a })
+      map[si] = ns.length; shift[si] = off - a; ns.push({ ...sl, c0: sl.flip ? sl.c1 - (b - sl.off) : sl.c0 + (a - sl.off), c1: sl.flip ? sl.c1 - (a - sl.off) : sl.c0 + (b - sl.off), off, trimmed: a > sl.off || b < sl.off + len } as Slice); off += b - a })
     for (const r of kept) { r.yA += shift[r.ps]; r.yB += shift[r.ps]; r.ps = map[r.ps] }
     B.slices = ns; B.total = off }
+  const cAt = (sl: Slice, g: number) => sl.flip ? sl.c1 - (g - sl.off) : sl.c0 + (g - sl.off)
   // ---- 5. 印 ----
   const tn = (r: Run) => t.paths[A.slices[r.ts].pid].path, pn = (r: Run) => t.paths[B.slices[r.ps].pid].path
-  const orient = new Map<string, number>(); for (const r of kept) { const key = tn(r) + '\t' + pn(r); orient.set(key, (orient.get(key) || 0) + r.s * r.mbp) }
   const flags = kept.map(() => new Set<string>())
-  // 向き: コンティグの向きは組み立てで任意。同じ「対象コンティグ×相手コンティグ」の組の中に両方の向きがあるときだけ、主な向き（bp の多い方）と逆の区間を「逆位」にする。
-  //   主な向きが逆向きの組の逆向きの区間は「向き逆」（コンティグごと逆に置かれている。逆位かどうかはこの組だけでは決まらない）
-  kept.forEach((r, k) => { const o = orient.get(tn(r) + '\t' + pn(r)) || 1; const main = o >= 0 ? 1 : -1; if (r.s !== main) flags[k].add('逆位'); else if (main < 0) flags[k].add('向き逆') })
+  // 向き（11-23 改）: 両軸のコンティグは合意座標の向きに揃えてある。逆向きの区間は、その対象コンティグか相手コンティグに同じ向きの区間（5 kb 以上）もあるとき「逆位」
+  //   （切れ目が見えている）、どちらも逆向きの区間しか無いときは「向き逆」（コンティグ全体が逆。逆位かどうかはここからは決まらない）。窓の中の多数決は使わない
+  const tBlue = new Set<string>(), pBlue = new Set<string>(); for (const r of kept) if (r.s > 0 && r.mbp >= 5000) { tBlue.add(tn(r)); pBlue.add(pn(r)) }
+  kept.forEach((r, k) => { if (r.s > 0) return; flags[k].add(tBlue.has(tn(r)) || pBlue.has(pn(r)) ? '逆位' : '向き逆') })
   const dupWith: number[][] = kept.map(() => [])
   // 横も縦も重なる 2 区間（同じ所の中の向きの違う短い区間）は重複でなく、短い方が入れ子の逆位
   const yOv = (p: Run, r: Run) => p.ps === r.ps ? Math.min(Math.max(p.yA, p.yB), Math.max(r.yA, r.yB)) - Math.max(Math.min(p.yA, p.yB), Math.min(r.yA, r.yB)) : -1
@@ -275,16 +283,16 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
       // その範囲の合意座標（錨のノードの x）: 歩みを 2 分探索して前後の錨を見る
       let lo = 0, hi = nA; while (lo < hi) { const m = (lo + hi) >> 1; if (A.pos[m] < a) lo = m + 1; else hi = m } let xa = Infinity, xb = -Infinity
       for (let i = Math.max(0, lo - 200); i < nA && A.pos[i] <= b + 1; i++) { if (A.sl[i] !== si) continue; const xd = XD[A.id[i]]; if (xd >= 0) { xa = Math.min(xa, xd); xb = Math.max(xb, xd) } if (i - lo > 200_000) break }
-      gaps.push({ ts: si, x0: a, x1: b, tc0: sl.c0 + (a - sl.off), tc1: sl.c0 + (b - sl.off), xa: Number.isFinite(xa) ? xa : null, xb: Number.isFinite(xb) ? xb : null }) }
+      gaps.push({ ts: si, x0: a, x1: b, tc0: cAt(sl, a), tc1: cAt(sl, b), xa: Number.isFinite(xa) ? xa : null, xb: Number.isFinite(xb) ? xb : null }) }
     for (const [a, b] of iv) { if (a > cur) add(cur, a); cur = Math.max(cur, b) } if (end > cur) add(cur, end) })
   mark('flags')
   const matchedX = (() => { let s = 0; A.slices.forEach((sl, si) => { const iv = kept.filter(r => r.ts === si).map(r => [r.x0, r.x1]).sort((a, b) => a[0] - b[0]); let cur = -Infinity; for (const [a, b] of iv) { const lo = Math.max(a, cur); if (b > lo) s += b - lo; cur = Math.max(cur, b) } }); return s })()
-  const out = (S: Side) => S.slices.map(s => ({ pid: s.pid, name: s.name, short: tail(s.name), hap: t.haps[t.paths[s.pid].hid] || '', c0: s.c0, c1: s.c1, off: s.off, len: s.c1 - s.c0, s0: s.s0, e0: s.e0, ntokPath: t.paths[s.pid].ntok, whole: s.s0 === 0 && s.e0 === t.paths[s.pid].ntok && !s.trimmed, trimmed: !!s.trimmed, excl: !!s.excl }))
+  const out = (S: Side) => S.slices.map(s => ({ pid: s.pid, name: s.name, short: tail(s.name), hap: t.haps[t.paths[s.pid].hid] || '', c0: s.c0, c1: s.c1, off: s.off, len: s.c1 - s.c0, s0: s.s0, e0: s.e0, ntokPath: t.paths[s.pid].ntok, whole: s.s0 === 0 && s.e0 === t.paths[s.pid].ntok && !s.trimmed, trimmed: !!s.trimmed, flip: !!s.flip, excl: !!s.excl }))
   return {
     target: { kind: tg.kind, label: tg.label, hid: tg.hid }, partner: { kind: pa.kind, label: pa.label, hid: pa.hid }, whole, refWin,
     xsegs: out(A), ysegs: out(B), X: A.total, Y: B.total,
     runs: kept.map((r, k) => { const xs = A.slices[r.ts], ys = B.slices[r.ps]
-      return { k: k + 1, ts: r.ts, ps: r.ps, s: r.s, x0: r.x0, x1: r.x1, y0: r.yA, y1: r.yB, tc0: xs.c0 + (r.x0 - xs.off), tc1: xs.c0 + (r.x1 - xs.off), pc0: ys.c0 + (r.yA - ys.off), pc1: ys.c0 + (r.yB - ys.off), mbp: r.mbp, n: r.n,
+      return { k: k + 1, ts: r.ts, ps: r.ps, s: r.s, x0: r.x0, x1: r.x1, y0: r.yA, y1: r.yB, tc0: cAt(xs, r.x0), tc1: cAt(xs, r.x1), pc0: cAt(ys, r.yA), pc1: cAt(ys, r.yB), mbp: r.mbp, n: r.n,
         xa: Number.isFinite(r.xmin) ? r.xmin : null, xb: Number.isFinite(r.xmax) ? r.xmax : null, flags: [...flags[k]], dupWith: dupWith[k].map(v => v + 1) } }),
     gaps, stats: { ntokT: nA, ntokP: nB, nmatch: nm, nrunAll: runs.length, dropped, droppedBp, repBp, matchedX, gapParam: SPLIT, minrun: MINRUN, maxocc: MAXOCC },
     notes, truncated, ms: Date.now() - T0, lap,
