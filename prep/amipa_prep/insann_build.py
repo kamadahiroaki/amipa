@@ -52,6 +52,7 @@ ap.add_argument("--max-classify-bp", type=int, default=2_000_000, help="これ�
 ap.add_argument("--max-rm-bp", type=int, default=200_000, help="これより長いアレルは RepeatMasker にかけない（minimap2 の写しだけで札を付ける）")
 ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "4")))
 ap.add_argument("--work", default="", help="中間物の置き場（既定 <out>.work）")
+ap.add_argument("--tmp", default="", help="RepeatMasker を走らせる一時の置き場（ノードローカル。既定は $TMPDIR、無ければ <work>/rm）")
 ap.add_argument("--step", default="all", choices=["detect", "classify", "rm", "map", "finish", "all"])
 ap.add_argument("--chunks", type=int, default=0, help="RepeatMasker の入力をこの数に分ける（0 = スレッド数から決める）")
 a = ap.parse_args()
@@ -258,7 +259,7 @@ def run_rm():
             open(f"{d}/done", "w").write("skip: empty library\n"); return
     pa = max(1, a.threads // 4)
     # RepeatMasker は塊ごとの小さな一時ファイルを大量に作るので、ノードローカルの $TMPDIR で走らせて結果（.out・.gff）だけ写す（共有ファイルシステムの負荷を避ける）
-    tmpd = os.environ.get("TMPDIR"); run_d = os.path.join(tmpd, "insann_rm") if tmpd and os.path.isdir(tmpd) else d
+    tmpd = a.tmp or os.environ.get("TMPDIR"); run_d = os.path.join(tmpd, "insann_rm") if tmpd and os.path.isdir(tmpd) else d
     os.makedirs(run_d, exist_ok=True)
     cmd = [RM, "-e", "rmblast", "-lib", os.path.abspath(a.lib), "-pa", str(pa), "-dir", run_d, "-no_is", "-norna", "-xsmall", "-gff", fa]
     log("$ " + " ".join(cmd)); t = time.time()

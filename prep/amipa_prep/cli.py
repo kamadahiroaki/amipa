@@ -681,10 +681,11 @@ def build_stages(b: Bundle, a) -> dict:
     #   RepeatMasker・minimap2 は PATH 上のもの（コンテナには入っていない。AMIPA_REPEATMASKER / AMIPA_MINIMAP2 で変えられる）
     if getattr(a, "insann_lib", None) and has_paths and ("trav" in st or b.trav.exists()):
         icmd = [py, str(PKG / "insann_build.py"), "--trav", str(b.trav), "--distill", str(b.distill), "--out", str(b.insann),
-                "--lib", str(a.insann_lib), "--ref-key", ref, "--min-bp", str(a.insann_min_bp), "--threads", str(a.threads), "--work", str(b.work / "insann")]
+                "--lib", str(a.insann_lib), "--ref-key", ref, "--min-bp", str(a.insann_min_bp), "--threads", str(a.threads), "--work", str(b.work / "insann"),
+                "--tmp", str(tmp)]   # RepeatMasker の一時ファイル（数千個）はノードローカルに（release-2612: コンテナでは TMPDIR が渡らず Lustre に作っていた）
         if getattr(a, "insann_ref_fasta", None): icmd += ["--ref-fasta", str(a.insann_ref_fasta)]
         st["insann"] = Stage("insann", [icmd], inputs=[b.distill, Path(a.insann_lib)] + ([b.trav] if "trav" in st else []), outputs=[b.insann],
-                             env=thread_env(a.threads), key_exclude=["--threads", "--work"], note="株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、手元で）")
+                             env=thread_env(a.threads), key_exclude=["--threads", "--work", "--tmp"], note="株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、手元で）")
 
     # アノテ（任意）: <db>.annot サイドカーへ書き、被覆索引を張る。DB 本体は不変。
     #   11-17: 参照のパスに写すので、パスの無いグラフ（minigraph の rGFA・de Bruijn）では作らない（rGFA の SN/SO の参照座標は未対応）
