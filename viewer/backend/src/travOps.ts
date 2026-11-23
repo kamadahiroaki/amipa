@@ -7,6 +7,7 @@ import { getDbDir } from './db'
 import { TravCancelled } from './travCancel'
 import { dataAvail } from './availability'
 import { travContigRoute, travContigFine, travHapRoute } from './contigRoute'
+import { travContigPair } from './contigPair'
 import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travPathBp, type Trav } from './trav'
 
 export interface OpResult { status: number; json: any }
@@ -49,6 +50,9 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   contig: q => withT(q, t => { if (!q.path) return { error: 'path が要る' }; return travContigRoute(t, String(q.path), { axis: q.axis ? String(q.axis) : undefined }) }),   // 11-22: コンティグの道筋（contigRoute.ts）
   contigfine: q => withT(q, t => { if (!q.path) return { error: 'path が要る' }; return travContigFine(t, String(q.path), Number(q.k), q.axis ? String(q.axis) : undefined) }),
   haproute: q => { const r = range(q); if (!r || !q.hap) return bad('hap と x0/x1 が要る'); return withT(q, t => travHapRoute(t, String(q.hap), Math.floor(r[0]), Math.floor(r[1]), q.axis ? String(q.axis) : undefined)) },   // 株単位の道筋   // 区間の細かい内訳（.xtiles）
+  // 11-23: 2 本の直接の対応（共有ノードの対角線。contigPair.ts）。tgt=path:<コンティグ>|hap:<株>、par=ref|hap:<株>|path:<コンティグ>、x0/x1＝窓、win=1＝コンティグも窓の中だけ
+  pair: q => withT(q, t => { if (!q.tgt) return { error: 'tgt が要る' }; const n = (v: any) => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined
+    return travContigPair(t, { tgt: String(q.tgt), par: q.par ? String(q.par) : undefined, wx0: n(q.x0), wx1: n(q.x1), win: q.win === '1', gap: n(q.gap), minrun: n(q.minrun) }) }),
   genelof: q => withT(q, t => travGeneLof(t, (Array.isArray(q.gids) ? q.gids : []).filter((x: unknown) => Number.isInteger(x)))),
   genedensity: q => withT(q, t => travGeneDensity(t, Number(q.x0) || 0, Number(q.x1) || 1e12, Number(q.nbin) || 300, minanch(q))),
 }

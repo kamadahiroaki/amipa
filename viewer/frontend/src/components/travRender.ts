@@ -26,7 +26,7 @@ const u8 = (b: string) => Uint8Array.from(atob(b), ch => ch.charCodeAt(0)); cons
 import { contigOf, sampleOf } from '../pathNames'
 import { segName, segSetDb, onSegNames, segIds } from '../segNames'
 import { fetchBubbleMsaRanges, BubbleMsaResp, MsaCol, MsaRow } from '../api/client'
-import { renderContigRoute, renderHapRoute, diffEvents, type CRResp } from './contigRouteView'
+import { renderContigRoute, renderHapRoute, renderPair, diffEvents, type CRResp, type PResp } from './contigRouteView'
 import { matchHapToKey } from './hapKey'
 import { SvgContext } from './svgCtx'
 import { parseTarget, parseWorklist, targetText, toJsonl, type Target, type WorkRecord, type Status } from './worklist'
@@ -467,7 +467,8 @@ async function loadRange() {
   if (restoreRung === 'node' || restoreRung === 'base') { const r = restoreRung; restoreRung = null; if (!base && !($('base') as HTMLButtonElement).disabled) { setTimeout(() => { pendingMode = r as 'node' | 'base'; $('base').click() }, 0); return } }   // 戻る: ノード段・塩基段だった所へ
   if ((PARAMS.get('go') || PARAMS.get('list')) && !goAuto) { goAuto = true; const gq = PARAMS.get('go'), lq = PARAMS.get('list'); setTimeout(() => { if (lq) wlLoad(lq.split(';').join('\n'), 'URL'); else if (gq) void goTarget(gq) }, 0) }   // URL で地点へ（11-16）
   // 11-23: URL で道筋のパネルまで開く（?route=<コンティグ名>&rax=ref|cons|hap:<株>、株単位は ?rhap=<株>）。go があれば移った後の窓で
-  if (!routeAuto && (PARAMS.get('route') || PARAMS.get('rhap')) && root && (!PARAMS.get('go') || view[0] > 0 || view[1] < root.R - 1)) { routeAuto = true; const rp = PARAMS.get('route'), rh = PARAMS.get('rhap'), ra = PARAMS.get('rax') || undefined; setTimeout(() => { if (rh) void openHapRoute(rh, ra); else if (rp) void openRoute(rp, ra) }, 0) }
+  //   11-23: rax に path:<コンティグ> も。rwin=1＝コンティグも窓の中だけ、rgap=<bp>＝まとめる差
+  if (!routeAuto && (PARAMS.get('route') || PARAMS.get('rhap')) && root && (!PARAMS.get('go') || view[0] > 0 || view[1] < root.R - 1)) { routeAuto = true; const rp = PARAMS.get('route'), rh = PARAMS.get('rhap'), ra = PARAMS.get('rax') || undefined; routeWin = PARAMS.get('rwin') === '1'; if (Number(PARAMS.get('rgap')) > 0) routeGap = Number(PARAMS.get('rgap')); setTimeout(() => { if (rh) void openHapRoute(rh, ra); else if (rp) void openRoute(rp, ra) }, 0) }
   if (PARAMS.get('base') === '1' && !baseAuto && !($('base') as HTMLButtonElement).disabled) { baseAuto = true; setTimeout(() => $('base').click(), 0) }   // URL で塩基 MSA まで開く（撮影・再現用）
   // 11-17: 葉が軽ければノード段へ自動で降りるのはやめた（錨の列の段で見ていても範囲を読むたびに勝手に切り替わった）。段は操作したときだけ変わる
   // 11-22: 戻した。ただし「狭めて閾値を越えた時」だけ降りる（閾値の内側で動かしても、浅くした段のままにする）。閾値は計測から（notes: 葉 600・25 kb で
@@ -582,7 +583,7 @@ async function rangeByLocate(my: number, fitNames?: string[], signal?: AbortSign
   cb.onRange({ names: inR.map(n => n.name), colors: inR.map(n => hslToInt(hue(blockAt(n.x)), 70, 46)), fit: false, hide: false, direct: true, fitNames })
 }
 // ---- コンティグの道筋（11-22）: 片のクリックで横のパネルに（contigRouteView.ts）。リボンのトグルと一緒に開閉する ----
-let routePn: string | null = null, routeReq = 0, routeAxis = 'ref', routeHap: string | null = null, routeAuto = false
+let routePn: string | null = null, routeReq = 0, routeAxis = 'ref', routeHap: string | null = null, routeAuto = false, routeWin = false, routeGap = 2000
 function closeRoute() { routePn = null; routeHap = null; routeReq++; const el = $('route'); el.style.display = 'none'; el.innerHTML = '' }
 // 差分の位置: 列の参照位置＝rb + so[ri]（塩基段の注釈と同じ。0 始まり → 1 始まりに）。参照の塩基があるのに位置の無い列は直前から数え、塩基の無い列は直前の位置
 function refPosCols(m: BubbleMsaResp, rs: string): Float64Array {
@@ -633,8 +634,10 @@ async function routeDiff(x0: number, x1: number, pids: number[], axis: { kind: s
   return { ...diffEvents(pr.seq, ar.seq, pos), cols: n }
 }
 function routeCtx(pn: string | null) {
+  const reopen = () => { if (routeHap) void openHapRoute(routeHap); else if (routePn) void openRoute(routePn) }
   return {
-    close: closeRoute,
+    close: closeRoute, win: routeWin, gap: routeGap, unitHap: routeHap,
+    setWin: (w: boolean) => { routeWin = w; reopen() }, setGap: (g: number) => { routeGap = g; reopen() },
     haps: root ? root.haps.map(h => h.hap) : [], axis: routeAxis,
     setAxis: (a: string) => { routeAxis = a; if (routeHap) void openHapRoute(routeHap); else if (routePn) void openRoute(routePn) },
     setUnit: (u: string | null) => { if (u) void openHapRoute(u); else if (routePn) void openRoute(routePn) },
@@ -644,18 +647,33 @@ function routeCtx(pn: string | null) {
     diff: (x0: number, x1: number, pids: number[], axis: any) => routeDiff(x0, x1, pids, axis),
   }
 }
+function pairUrl(tgt: string): string { return `/api/trav/pair?db=${encodeURIComponent(db)}&tgt=${encodeURIComponent(tgt)}&par=${encodeURIComponent(routeAxis)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&gap=${routeGap}${routeWin ? '&win=1' : ''}` }
 async function openRoute(pn: string, axis?: string) {
   if (axis) routeAxis = axis
   const el = $('route'); const my = ++routeReq; routePn = pn; routeHap = null; el.style.display = 'block'; el.innerHTML = `<div class="cr-head"><b>${pn.replace(/[<>&]/g, '')}</b><span class="cr-muted">読み込み中…</span></div>`
+  const own = root ? (root.haps.find(h => pn.startsWith(h.hap + '#'))?.hap ?? '') : ''
+  if (routeAxis !== 'cons') {   // 11-23: 相手が参照・株・コンティグなら 2 本の直接の対応（/api/trav/pair）。合意座標だけ従来の .trav の写し（近似）
+    let d: PResp; try { const r = await getJson(pairUrl('path:' + pn)); d = await r.json() } catch (e) { d = { error: String(e) } as any }
+    if (my !== routeReq) return
+    ;(window as any).__amipaRouteMs = d.ms
+    renderPair(el, d, routeCtx(pn) as any, pn, own); return
+  }
   let d: CRResp; try { const r = await getJson(`/api/trav/contig?db=${encodeURIComponent(db)}&path=${encodeURIComponent(pn)}&axis=${encodeURIComponent(routeAxis)}`); d = await r.json() } catch (e) { d = { error: String(e) } as any }
   if (my !== routeReq) return
   ;(window as any).__amipaRouteMs = d.ms
   renderContigRoute(el, d, routeCtx(pn) as any)
+  el.querySelector('.cr-head')?.insertAdjacentHTML('afterend', '<div class="cr-note" style="color:#9a6700">合意座標との対応は .trav の通過から写した近似（錨の少ない区間は出ない）</div>')
 }
 /** 株単位（11-23）: 今の Linear の窓を通るその株のコンティグを全部 */
 async function openHapRoute(hap: string, axis?: string) {
   if (axis) routeAxis = axis
   const el = $('route'); const my = ++routeReq; routeHap = hap; el.style.display = 'block'; el.innerHTML = `<div class="cr-head"><b>${hap.replace(/[<>&]/g, '')}</b><span class="cr-muted">読み込み中…</span></div>`
+  if (routeAxis !== 'cons') {
+    let d: PResp; try { const r = await getJson(pairUrl('hap:' + hap)); d = await r.json() } catch (e) { d = { error: String(e) } as any }
+    if (my !== routeReq) return
+    ;(window as any).__amipaRouteMs = d.ms
+    renderPair(el, d, routeCtx(null) as any, `株 ${hap}（窓の中）`, hap); return
+  }
   let d: any; try { const r = await getJson(`/api/trav/haproute?db=${encodeURIComponent(db)}&hap=${encodeURIComponent(hap)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&axis=${encodeURIComponent(routeAxis)}`); d = await r.json() } catch (e) { d = { error: String(e) } }
   if (my !== routeReq) return
   ;(window as any).__amipaRouteMs = d.ms

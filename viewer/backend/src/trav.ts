@@ -490,7 +490,7 @@ function colsScanTok(rows: { x0: number; x1: number; i0: number; i1: number }[],
 /** 画面向け: この範囲で錨の列を開けるか（ntok > max なら断られる）。rows は travCols と同じ床（effFloor）で絞った通過 */
 function colsScanOf(rows: { x0: number; x1: number; i0: number; i1: number }[], x0: number, x1: number) { return { ntok: colsScanTok(rows, x0, x1), max: COLS_SCAN_MAX, nrows: rows.length } }
 function b64(buf: ArrayBufferView): string { return Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString('base64') }
-function ensureCols(t: Trav): boolean {
+export function ensureCols(t: Trav): boolean {
   if (t.xOfDense && t.kindOfDense && t.bpOfDense && t.dist) return true
   if (t.dist === null) return false
   const xd = arrRow(t.db, 'x_of_dense')
