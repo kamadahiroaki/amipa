@@ -21,6 +21,7 @@ graph.amipa/
   graph.db.xtiles      任意: .trav と一緒に作る。通過を合意座標の区画ごとにまとめたもの
   graph.db.anc         任意: .trav と一緒に作る。元のノードから各層の祖先への対応
   graph.db.refx        任意: .trav と一緒に作る。パスの座標と合意座標の対応点（座標での移動・BED の書き出し）
+  graph.db.excl        任意: .trav と一緒に作る。除外コンティグ（冗長として行に出さないもの）の合意座標の区間（コンティグの道筋の重なり）
   graph.db.tiledx      任意: .tiled と同じ並びでノードの合意座標を持つ（Linear があるとき）
   graph.db.xdepth      任意: 合意座標ごとのリードの深さ（リードと .trav があるとき）
   graph.db.genes       任意: 株ごとの遺伝子。入力の GFF を欠けなく持つ（下記）

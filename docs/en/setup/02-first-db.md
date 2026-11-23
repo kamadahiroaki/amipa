@@ -92,7 +92,7 @@ chrY.amipa/
   chrY.db            main DB (multi-layer SQLite)
   chrY.db.distill/   path walks and sequences (input for Linear and the base view)
   chrY.db.trav       index for Linear (the bottom panel that compares haplotypes row by row)
-                     .travx .xtiles .anc .refx are built with it
+                     .travx .xtiles .anc .refx .excl are built with it
   chrY.db.tiled      tile index for drawing (required to open the DB)
   chrY.db.annot      with --band
   chrY.db.reads      with --reads (read index)

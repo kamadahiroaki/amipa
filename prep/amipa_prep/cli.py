@@ -281,6 +281,7 @@ class Bundle:
         self.travx = Path(str(self.db) + ".travx")     # 範囲の索引と配列ファイル .travx.arr（trav_xindex.py、11-12）
         self.xtiles = Path(str(self.db) + ".xtiles")   # 通過のトークンのタイル（trav_xtiles.py、11-12）
         self.refx = Path(str(self.db) + ".refx")       # パスの座標 → 合意座標の索引（trav_refx.py、11-16。Linear の地点の一覧の go）
+        self.excl = Path(str(self.db) + ".excl")       # 除外コンティグの通過（trav_excl.py、11-22。Linear のコンティグの道筋で重なりを出す）
         self.anc = Path(str(self.db) + ".anc")         # 葉 → 各層の祖先（anc_build.py、11-12）
         self.xdepth = Path(str(self.db) + ".xdepth")   # 座標ごとのリードの深さ（reads_xdepth.py）
         self.segnames = Path(str(self.db) + ".segnames")   # 内部名 n<整数> ↔ 元のセグメント名（segnames_build.py。整数でない id のグラフだけ）
@@ -603,13 +604,15 @@ def build_stages(b: Bundle, a) -> dict:
              [py, str(PKG / "trav_xtiles.py"), str(tmp_trav), str(b.distill), str(b.xtiles) + ".tmp", "--threads", str(threads)],
              # 11-16: パスの座標（参照 256 bp・ほか 16 kb ごと）→ 合意座標の点。go("chr1:…") が数ページの読みで引く。中で .tmp に書いて置き換える
              [py, str(PKG / "trav_refx.py"), str(tmp_trav), str(b.distill), str(b.refx)],
+             # 11-22: 除外コンティグ（冗長として行に出さないもの）の通過。コンティグの道筋の「3 回目の重なり」に使う。中で .tmp に書いて置き換える
+             [py, str(PKG / "trav_excl.py"), str(tmp_trav), str(b.distill), str(b.excl)],
              ["mv", "-f", str(tmp_trav), str(b.trav)],
              ["mv", "-f", str(b.travx) + ".tmp.arr", str(b.travx) + ".arr"],
              ["mv", "-f", str(b.travx) + ".tmp", str(b.travx)],
              ["mv", "-f", str(b.xtiles) + ".tmp", str(b.xtiles)],
              ["mv", "-f", str(b.anc) + ".tmp", str(b.anc)]],
             cleanup=[tmp_trav, str(b.travx) + ".tmp", str(b.travx) + ".tmp.arr", str(b.xtiles) + ".tmp", str(b.anc) + ".tmp"],
-            inputs=[b.distill, b.db], outputs=[b.trav, b.travx, b.xtiles, b.anc, b.refx],
+            inputs=[b.distill, b.db], outputs=[b.trav, b.travx, b.xtiles, b.anc, b.refx, b.excl],
             env={**thread_env(1), "NUMBA_NUM_THREADS": "1"},
             key_exclude=["--threads"],   # xtiles の圧縮のスレッド数は出力を変えない
             note="Traversals の錨・座標・通過（種は参照パス）",

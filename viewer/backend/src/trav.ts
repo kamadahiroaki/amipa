@@ -158,7 +158,7 @@ function refxOf(t: Trav): RefX | null {
   ;(t as any).__refx = r; return r
 }
 /** 区間 [a, b) の x の範囲。端は前後の点を線形に補う（点の間の x の差が bp の差に釣り合わない＝再編成をまたぐときは近い方の点に寄せる） */
-function refxRange(t: Trav, R: RefX, pid: number, a: number, b: number): { x0: number; x1: number; gap?: boolean; gapBp?: number } | null {
+function refxRange(t: Trav, R: RefX, pid: number, a: number, b: number): { x0: number; x1: number; gap?: boolean; gapBp?: number; split?: { x0: number; x1: number; frac: number }[] } | null {
   const at = (pos: number): { x: number; d: number } | null => {
     const lo = R.below.get(pid, pos) as { bp: number; x: number } | undefined, hi = R.above.get(pid, pos) as { bp: number; x: number } | undefined
     if (!lo && !hi) return null; if (!lo) return { x: hi!.x, d: hi!.bp - pos }; if (!hi) return { x: lo.x, d: pos - lo.bp }
@@ -171,7 +171,19 @@ function refxRange(t: Trav, R: RefX, pid: number, a: number, b: number): { x0: n
   const ins = R.inside.get(pid, a, b) as { a: number | null; b: number | null; n: number }
   const xs = [p.x, q.x]; if (ins && ins.n) xs.push(ins.a!, ins.b!)
   const gapBp = ins && ins.n ? 0 : Math.min(p.d, q.d)
-  return { x0: Math.min(...xs), x1: Math.max(...xs), ...(gapBp > 4 * R.step ? { gap: true, gapBp } : {}) }
+  let x0 = Math.min(...xs), x1 = Math.max(...xs)
+  // 11-23: 区間の中で x が大きく飛ぶ（参照のこの区間の一部が合意座標の離れた所に置かれている）ときは、点を x で塊に分け、点の多い塊を返す（ほかの塊は split に）。
+  //   以前は最小〜最大を返し、chr17:45.3–46.7 Mb（MAPT の逆位）で、間の別の染色体（chr18 の頭）まで含む範囲を開いていた
+  let split: { x0: number; x1: number; frac: number }[] | undefined
+  const expect = Math.max(2000, (b - a) * R.xPerBp)
+  if (x1 - x0 > 4 * expect && ins && ins.n) {
+    const st = (R as any).__pts || ((R as any).__pts = R.db.prepare('SELECT x FROM refx WHERE pid = ? AND bp >= ? AND bp < ? LIMIT 200000'))
+    const px = (st.raw(true).all(pid, a, b) as [number][]).map(r => r[0]).sort((u, v) => u - v)
+    if (px.length >= 2) { const G = Math.max(2000, expect * 0.2); const cl: { x0: number; x1: number; n: number }[] = []
+      for (const v of px) { const c = cl[cl.length - 1]; if (c && v - c.x1 <= G) { c.x1 = v; c.n++ } else cl.push({ x0: v, x1: v, n: 1 }) }
+      if (cl.length > 1) { cl.sort((u, v) => v.n - u.n); x0 = cl[0].x0; x1 = cl[0].x1; split = cl.map(c => ({ x0: c.x0, x1: c.x1, frac: Math.round(100 * c.n / px.length) / 100 })) } }
+  }
+  return { x0, x1, ...(split ? { split } : {}), ...(gapBp > 4 * R.step ? { gap: true, gapBp } : {}) }
 }
 /** パスのトークン番号 → コンティグ上の位置（11-16、Linear の BED の書き出し）。items＝[pid, ti]。x0..x1＝そのトークンが入っている窓（合意座標）。
  *  手前の最寄りの .refx の点（同じ通過の中、参照 256 bp・その他 16 kb 以内）の bp に、その点から ti の手前までのトークンの bp を .xtiles から足す。
@@ -297,6 +309,7 @@ export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: 
   const rows = t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ? ORDER BY hid, pid, i0').all(x1, x0) as TravRow[]
   const mo = opts.minOverlap ?? 0; const ma = effFloor(opts.minAnchors ?? 0, x0, x1)   // 錨が少ない断片（硬い領域のかけら）は既定で出さない。ヒト v2 は 50 錨未満が 8,964 本で、x≈1.52M の 1 か所に 5,298 本集中
   const out = rows.filter(r => r.nanch >= ma && (mo <= 0 || Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1 >= mo))
+  const colsScan = colsScanOf(rows.filter(r => r.nanch >= ma), x0, x1)   // travCols と同じ通過（床だけで絞る）で
   lap('rows'); try { markRepeats(t, out) } catch (e) { console.warn('[trav/range] markRepeats', e) }
   lap('markRepeats'); const copies = t.db.prepare('SELECT id, pid, hid, x0, x1, ia0, ia1, ib0, ib1, bpa, bpb FROM copies WHERE x0 <= ? AND x1 >= ? ORDER BY hid, pid').all(x1, x0) as CopyRow[]
   const perHap: Record<number, number> = {}
@@ -310,7 +323,7 @@ export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: 
   // 行に出ない 2 回目（紫）は求められたときだけ（11-11: 冗長コンティグのトークンを全部読むので、ヒトの初回で 23 秒かかっていた）
   if (opts.dups) try { const rs = redundSpans(t); lap('redund'); dups = [...rs.filter(d => d.x1 >= x0 && d.x0 <= x1), ...pieceOverlaps(out.filter(r => r.nanch >= 50 && !(r as any).fill))] } catch (e) { console.warn('[trav/range] dups', e) }
   lap('overlaps'); const tot = tm.reduce((a, b) => a + b[1], 0); if (tot > 2000) console.log(`[trav/range] ${x0}-${x1} rows ${out.length} ${tot}ms ` + tm.map(([k, v]) => `${k}=${v}`).join(' '))
-  return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps: repsOut, perHap, dups }
+  return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps: repsOut, perHap, dups, colsScan }
 }
 // 11-12: 索引 <db>.travx から。反復の判定・trim・コンティグの情報は前計算の列（trav_xindex.py）。窓に依らない（以前は表示範囲に入った行だけで判定していた）
 function txRows(t: Trav, x0: number, x1: number, hid?: number): TravRow[] {
@@ -325,14 +338,15 @@ function txRows(t: Trav, x0: number, x1: number, hid?: number): TravRow[] {
 }
 function travRangeX(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; dups?: boolean }): any {
   const mo = opts.minOverlap ?? 0; const ma = effFloor(opts.minAnchors ?? 0, x0, x1)
-  const out = txRows(t, x0, x1).filter(r => r.nanch >= ma && (mo <= 0 || Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1 >= mo))
+  const floored = txRows(t, x0, x1).filter(r => r.nanch >= ma); const colsScan = colsScanOf(floored, x0, x1)   // travCols と同じ通過（床だけで絞る）で
+  const out = floored.filter(r => mo <= 0 || Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1 >= mo)
     .sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
   const copies = (binQuery<CopyRow>(t.tx!, t.tx!.q.copies, x0, x1)).sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.id - b.id)
   const perHap: Record<number, number> = {}; for (const r of out) perHap[r.hid] = (perHap[r.hid] || 0) + 1
   const reps = binQuery<any>(t.tx!, t.tx!.q.reps, x0, x1).filter(r => r.tnanch >= ma).map(r => ({ id: r.id, pid: r.pid, hid: r.hid, i0: r.i0, i1: r.i1, bp: r.bp, x0: r.x0, x1: r.x1 }))
   let dups: Dup[] = []
   if (opts.dups) try { dups = [...redundSpans(t).filter(d => d.x1 >= x0 && d.x0 <= x1), ...pieceOverlaps(out.filter(r => r.nanch >= 50 && !(r as any).fill))] } catch (e) { console.warn('[trav/range] dups', e) }
-  return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps, perHap, dups }
+  return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps, perHap, dups, colsScan }
 }
 
 // 通過にコンティグの情報を付ける（11-10。構造変異を見るのにコンティグの切れ目と向きが要る）:
@@ -467,8 +481,16 @@ export function nodeNamesForRange(t: Trav, x0: number, x1: number, max = 5000): 
 //   （同じトークン列＝同じ番号。0 ＝最多、255 ＝その列に掛からない）、ins = 錨でないノードの bp（挿入の長さ）
 // を返す。トークンは distill の p_tok を通過の範囲だけ読む。走査が COLS_SCAN_MAX トークンを超える範囲は tooBig で断る（画面はブロックの段のまま）。
 const COLS_SCAN_MAX = Number(process.env.AMIPA_TRAV_COLS_MAX) || 30_000_000
+// 錨の列の走査量の見積もり: 通過のうち窓に掛かる割合（x が錨の番号に比例するとして）× トークン数 ＋ 余白。ヒトは 1 通過が 100 万トークンなので全長で数えると小さな窓でも断ってしまう。
+// travCols・travNodeSet が断る判定と、travRange が画面に返す colsScan（Anchors の段を押せるか）は必ずこの 1 つを使う（判定がずれると「押せるのに開けない」が起きる）
+function colsScanTok(rows: { x0: number; x1: number; i0: number; i1: number }[], x0: number, x1: number): number {
+  let ntok = 0; for (const r of rows) { const span = Math.max(1, r.x1 - r.x0 + 1); const ov = Math.max(0, Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1); ntok += Math.ceil((r.i1 - r.i0 + 1) * Math.min(1, ov / span) * 1.2) + 1000 }
+  return ntok
+}
+/** 画面向け: この範囲で錨の列を開けるか（ntok > max なら断られる）。rows は travCols と同じ床（effFloor）で絞った通過 */
+function colsScanOf(rows: { x0: number; x1: number; i0: number; i1: number }[], x0: number, x1: number) { return { ntok: colsScanTok(rows, x0, x1), max: COLS_SCAN_MAX, nrows: rows.length } }
 function b64(buf: ArrayBufferView): string { return Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength).toString('base64') }
-function ensureCols(t: Trav): boolean {
+export function ensureCols(t: Trav): boolean {
   if (t.xOfDense && t.kindOfDense && t.bpOfDense && t.dist) return true
   if (t.dist === null) return false
   const xd = arrRow(t.db, 'x_of_dense')
@@ -537,12 +559,13 @@ function forEachWindowToken(r: TravRow, toks: Float64Array, s0: number, x0: numb
 function markRepeats(t: Trav, rows: TravRow[]): void {
   const ok = ensureCols(t); const byPid = new Map<number, TravRow[]>(); let budget = 400
   for (const r of rows) { (r as any).rep = undefined; if (!byPid.has(r.pid)) byPid.set(r.pid, []); byPid.get(r.pid)!.push(r) }
-  const anchorsIn = (r: TravRow, a: number, b: number): number => {
-    if (!ok || budget <= 0) return Infinity
-    const pi = (t.dist!.names[r.pid] === t.paths[r.pid].path) ? r.pid : t.dist!.pidx.get(t.paths[r.pid].path); if (pi == null) return Infinity
-    budget--; const wt = windowTokens(t, r, pi, a, b); let n = 0
-    forEachWindowToken(r, wt.toks, wt.s0, a, b, t.xOfDense!, t.kindOfDense!, (_d, isA) => { if (isA) n++ })
-    return n }
+  // 11-23: 重なりの中の錨のノードの集合（null＝読めない・上限超え＝従来どおり重なりだけで判定）。反復は同じ錨のノードを両方が通るときだけ（prep の trav_xindex と同じ規則）
+  const anchorsIn = (r: TravRow, a: number, b: number): Set<number> | null => {
+    if (!ok || budget <= 0) return null
+    const pi = (t.dist!.names[r.pid] === t.paths[r.pid].path) ? r.pid : t.dist!.pidx.get(t.paths[r.pid].path); if (pi == null) return null
+    budget--; const wt = windowTokens(t, r, pi, a, b); const st = new Set<number>()
+    forEachWindowToken(r, wt.toks, wt.s0, a, b, t.xOfDense!, t.kindOfDense!, (d, isA) => { if (isA) st.add(d) })
+    return st }
   for (const trs of byPid.values()) {
     if (trs.length < 2) continue
     trs.sort((p, q) => p.i0 - q.i0)
@@ -551,8 +574,9 @@ function markRepeats(t: Trav, rows: TravRow[]): void {
       const ov = Math.min(gx1, r.x1) - Math.max(gx0, r.x0) + 1
       if (ov >= 0.5 * Math.min(gx1 - gx0 + 1, r.x1 - r.x0 + 1)) {
         const a = Math.max(gx0, r.x0), b = Math.min(gx1, r.x1); const need = 10
-        const nr = anchorsIn(r, a, b); let ng = 0; if (nr >= need) for (const m of members) { ng += anchorsIn(m, a, b); if (ng >= need) break }
-        const rep = nr >= need && ng >= need; (r as any).rep = rep
+        const rs = anchorsIn(r, a, b); const nr = rs ? rs.size : Infinity; let ng = 0, nsh = 0
+        if (nr >= need) for (const m of members) { const ms = anchorsIn(m, a, b); if (!rs || !ms) { ng = nsh = Infinity; break } ng += ms.size; for (const d of rs) if (ms.has(d)) nsh++; if (nsh >= need) break }
+        const rep = nr >= need && nsh >= need; (r as any).rep = rep
         if (rep) { gx0 = Math.min(gx0, r.x0); gx1 = Math.max(gx1, r.x1); members.push(r); continue }
         // 反復でない重なり（逆位の片・接合部の乱れ）: 重なりの中に錨を持たない側の x 範囲からその区間を除く（trim）。通過の x0/x1 は錨の最小・最大なので、
         // ε で吸われた 1〜2 個の錨のせいで両側の通過が反転ブロックの座標まで食い込み、各行の並びで同じブロックが 2 度描かれて連結線が乱れた（DDTL）
@@ -606,8 +630,7 @@ export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAncho
   ncol = Math.max(1, Math.min(W, Math.floor(ncol) || 1))
   const src0 = windowSource(t, x0, x1, minAnchors); if ('error' in src0) return { error: src0.error }
   const src = src0; const rows = src.rows
-  // 読む量の見積もり: 通過のうち窓に掛かる割合（x が錨の番号に比例するとして）× トークン数 ＋ 余白。ヒトは 1 通過が 100 万トークンなので全長で数えると小さな窓でも断ってしまう
-  let ntok = 0; for (const r of rows) { const span = Math.max(1, r.x1 - r.x0 + 1); const ov = Math.max(0, Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1); ntok += Math.ceil((r.i1 - r.i0 + 1) * Math.min(1, ov / span) * 1.2) + 1000 }
+  const ntok = colsScanTok(rows, x0, x1)
   if (ntok > COLS_SCAN_MAX) return { tooBig: true, ntok, max: COLS_SCAN_MAX, x0, x1 }
   const colOf = (x: number) => Math.min(ncol - 1, Math.floor((x - x0) * ncol / W))
   const nanch = new Uint16Array(ncol); for (let c = 0; c < ncol; c++) { const a = Math.ceil(c * W / ncol), b = Math.ceil((c + 1) * W / ncol); nanch[c] = Math.min(65535, Math.max(0, b - a)) }
@@ -880,7 +903,7 @@ export function travNodeSet(t: Trav, x0: number, x1: number, minAnchors = 50, ma
   x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1)); if (x1 < x0) return { error: 'empty', names: [] }
   const src = windowSource(t, x0, x1, minAnchors); if ('error' in src) return { error: src.error, names: [] }
   const rows = src.rows; const idf = idOf(t)
-  let ntok = 0; for (const r of rows) { const span = Math.max(1, r.x1 - r.x0 + 1); const ov = Math.max(0, Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1); ntok += Math.ceil((r.i1 - r.i0 + 1) * Math.min(1, ov / span) * 1.2) + 1000 }
+  const ntok = colsScanTok(rows, x0, x1)
   if (ntok > COLS_SCAN_MAX) return { tooBig: true, ntok, max: COLS_SCAN_MAX, names: [] }
   const seen = new Set<number>(); const names: string[] = []; const xs: number[] = []; let truncated = false; const T0 = Date.now()
   for (const r of rows) {

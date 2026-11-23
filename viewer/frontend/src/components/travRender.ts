@@ -17,7 +17,7 @@ type Root = { meta: any; H: number; R: number; total_bp: number; haps: Hap[]; at
 type Block = { id: number; x0: number; x1: number; bp: number; a0: number; a1: number; nhap: number; nhap2: number; tangled: boolean }
 // 錨の列（ブロックと塩基の間の段）: /api/trav/cols。列＝表示範囲を画面幅で等分した座標区間。行＝通過。pres 錨の有無（0–255）、cls アレル番号（0 多数派、255 掛からない）、ins 挿入 bp
 type ColRow = { id: number; pid: number; hid: number; dir: number; copy: number; tw0: number; tw1: number; pres: Uint8Array; cls: Uint8Array; ins: Uint16Array; frq: Uint8Array; bpc: Uint32Array }   // bpc = 列ごとのこの行のトークンの bp（各行の並びの幅）
-type Cols = { x0: number; x1: number; ncol: number; ntok: number; nleaf?: number; nanch: Uint16Array; ncls: Uint8Array; nrow: Uint16Array; major: Uint16Array; rows: ColRow[]; byId: Map<number, ColRow> }
+type Cols = { x0: number; x1: number; ncol: number; ntok: number; nleaf?: number; nanch: Uint16Array; ncls: Uint8Array; nrow: Uint16Array; major: Uint16Array; rows: ColRow[]; byId: Map<number, ColRow>; majIns?: Uint16Array }   // majIns＝列ごとの多数派アレルの行の ins の中央値（挿入は多数派より長い分だけを示す。11-22）
 const CLS_COL = ['#c9ced2', '#e67e22', '#2980b9', '#27ae60', '#8e44ad', '#c0392b', '#16a085', '#d35400', '#7f8c8d']   // アレル番号 → 色（0 多数派は灰）
 // 色相 → 24 bit の整数（グラフのノード色）
 function hslToInt(h: number, sPct: number, lPct: number): number { const sat = sPct / 100, l = lPct / 100; const c = (1 - Math.abs(2 * l - 1)) * sat; const hp = (h % 360) / 60; const x = c * (1 - Math.abs(hp % 2 - 1)); let r = 0, g2 = 0, b = 0; if (hp < 1) { r = c; g2 = x } else if (hp < 2) { r = x; g2 = c } else if (hp < 3) { g2 = c; b = x } else if (hp < 4) { g2 = x; b = c } else if (hp < 5) { r = x; b = c } else { r = c; b = x } const m = l - c / 2; const R = Math.round((r + m) * 255), G = Math.round((g2 + m) * 255), B = Math.round((b + m) * 255); return (R << 16) | (G << 8) | B }
@@ -26,6 +26,7 @@ const u8 = (b: string) => Uint8Array.from(atob(b), ch => ch.charCodeAt(0)); cons
 import { contigOf, sampleOf } from '../pathNames'
 import { segName, segSetDb, onSegNames, segIds } from '../segNames'
 import { fetchBubbleMsaRanges, BubbleMsaResp, MsaCol, MsaRow } from '../api/client'
+import { renderPair, diffEvents, type PResp } from './contigRouteView'
 import { matchHapToKey } from './hapKey'
 import { SvgContext } from './svgCtx'
 import { parseTarget, parseWorklist, targetText, toJsonl, type Target, type WorkRecord, type Status } from './worklist'
@@ -59,8 +60,8 @@ export interface TravCallbacks {
 }
 export interface TravOpts { db: string; params?: URLSearchParams; page?: boolean }   // page: 試作ページ（window のエラー表示、説明を開いたまま、グラフ連動なし）
 export interface TravHandle { setDb(db: string): void; destroy(): void; locateNodes(names: string[]): void; openNames(names: string[]): void; setHapMarks(m: Map<string, string>): void; resetLinks(): void; graphMoved(): void; getState(): any; setState(st: any): void; hoverPeak(letter: string | null): void; goPeak(letter: string): void; setFilter(on: boolean): void; setNBlocks(n: number): void; focusRead(r: { aln: number; name: string; nodes: string[] } | null): Promise<void> }
-const BODY = "<div class=\"tv-bar\">\n  <span class=\"ui-seg\"><button id=\"tv_all\" title=\"全体を見る（今の範囲は履歴に残る）\" data-tiny=\"F\">Fit</button><button id=\"tv_back\" title=\"1 つ前の範囲と段に戻る\" data-tiny=\"B\">Back</button><button id=\"tv_wide\" title=\"中心を保って範囲を 3 倍に広げる\" data-short=\"Out\" data-tiny=\"O\">Zoom out</button></span>\n  <span class=\"ui-seg\" id=\"tv_modeseg\" role=\"radiogroup\" aria-label=\"並び\"><button data-mode=\"coord\" role=\"radio\" title=\"全株を合意座標（錨の並び）に揃えて並べる\" data-short=\"Cons\" data-tiny=\"C\">Consensus</button><button data-mode=\"rows\" role=\"radio\" title=\"各株を自分の並び（コンティグの順）で並べる\" data-short=\"Rows\" data-tiny=\"R\">Per row</button></span><select id=\"tv_mode\" style=\"display:none\"><option value=\"coord\">合意座標</option><option value=\"rows\">各行の並び</option></select>\n  <span class=\"tv-nav\" title=\"段: ブロック › 錨の列 › ノード（ノードを 1 区画ずつ） › 塩基（全塩基）。↑ 浅く／深く ↓ で 1 段ずつ、段の名前のクリックでその段へ。範囲の葉が 1,500 個以下になるとノード段に自動で降りる（浅くした後は範囲を動かすまで降りない）。灰色の段は今の範囲では使えない（ホバーで理由）\"><button id=\"tv_up\" class=\"ui-btn ui-btn-sm\" aria-label=\"浅く\" title=\"1 段浅く\">↑</button><span id=\"tv_crumb\"></span><button id=\"tv_down\" class=\"ui-btn ui-btn-sm\" aria-label=\"深く\" title=\"1 段深く\">↓</button></span><select id=\"tv_rung\" style=\"display:none\"><option value=\"auto\">自動</option><option value=\"blocks\">ブロック</option><option value=\"cols\">錨の列</option></select><button id=\"tv_base\" disabled style=\"display:none\">塩基へ ↓</button>\n  <button id=\"tv_graphrange\" class=\"ui-btn ui-btn-sm\" title=\"グラフで今見えているノードが合意座標のどこに当たるかを全体図の山で示す。山が 1 つならそこへ移る。複数なら全体図で選ぶ\" data-short=\"Graph\" data-tiny=\"G\">From graph</button>\n  <span id=\"tv_rng\" class=\"tv-muted fit-opt2\"></span>\n  <span style=\"position:relative\"><input id=\"tv_gfind\" type=\"search\" class=\"ui-input ui-select-sm\" placeholder=\"Gene\" title=\"遺伝子名・locus・別名の前方一致、産物名の部分一致（3 文字以上）。入力中に候補を出す。Enter で 1 件に決まればその範囲へ移る。写しが離れた場所に分かれる遺伝子は場所ごとに選べる\" style=\"width:130px\"><div id=\"tv_gres\"></div></span>\n  <button id=\"tv_gpres\" class=\"ui-btn ui-btn-sm\" title=\"表示範囲で株によって有無・コピー数が違う遺伝子群の一覧\" data-short=\"PAV\">Gene PAV</button>\n  <span class=\"ui-menu-wrap\"><button class=\"ui-btn ui-btn-sm\" data-pop=\"tv_popsel\" title=\"株の選択・並べ替え・まとめ\" data-short=\"Haps ▾\" data-tiny=\"H ▾\">Haplotypes ▾</button>\n    <div id=\"tv_popsel\" class=\"ui-menu tv-pop\" style=\"display:none;min-width:340px\">\n      <div class=\"ui-menu-title\">Haplotypes</div>\n      <label class=\"ui-menu-row\"><input id=\"tv_onlysel\" type=\"checkbox\"> Selected only</label>\n      <div class=\"ui-menu-row\"><span id=\"tv_selinfo\" class=\"tv-muted\"></span><span class=\"tv-spacer\"></span><button id=\"tv_selclear\" class=\"ui-btn ui-btn-sm\" disabled>Clear</button></div>\n      <div class=\"ui-menu-row\" title=\"株の名前の一部（大文字小文字は区別しない）。当たった行のラベルを黄色に。Enter で次の行へ飛ぶ\"><input id=\"tv_hfind\" type=\"search\" class=\"ui-input ui-select-sm\" placeholder=\"Find haplotype\" style=\"flex:1;min-width:0\"><small id=\"tv_hfindn\" class=\"tv-muted\" style=\"min-width:42px;text-align:right\"></small><button id=\"tv_hfindpin\" class=\"ui-btn ui-btn-sm\" title=\"当たった株をすべて固定する\" disabled>Pin</button></div>\n      <div class=\"ui-menu-row\" title=\"属性表（TSV または CSV）。1 行目は列名、1 列目は sample またはハプロタイプ名（HG00438、HG00438#1 など）。読み込むだけでサーバには送らない\"><span style=\"flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\" id=\"tv_attrinfo\" class=\"tv-muted\">No attributes</span><button id=\"tv_attrload\" class=\"ui-btn ui-btn-sm\">Load…</button><input id=\"tv_attrfile\" type=\"file\" accept=\".tsv,.txt,.csv,.tab\" style=\"display:none\"></div>\n      <label class=\"ui-menu-row\" title=\"属性表にある株だけを Linear に出す（主画面の選択・リボンは変えない）。参照の株は表に無くても残す\"><input id=\"tv_onlyattr\" type=\"checkbox\" disabled> Only haplotypes in table</label>\n      <div class=\"ui-menu-row\" title=\"株を群に分けて並べる。群の中は下の Order の順（Tree なら群ごとに系統樹を作る）\"><label for=\"tv_grpby\" style=\"flex:1\">Group by</label><select id=\"tv_grpby\" class=\"ui-select ui-select-sm\" style=\"max-width:190px\"><option value=\"\">None</option><option value=\"sel\">Selected first</option><option value=\"pin\">Pinned first</option></select></div>\n      <div class=\"ui-menu-row\"><label for=\"tv_order\" style=\"flex:1\">Order</label><select id=\"tv_order\" class=\"ui-select ui-select-sm\"><option value=\"tree\">Tree</option><option value=\"name\">Name</option></select></div>\n      <div class=\"ui-menu-row\" id=\"tv_cutwrap\" title=\"系統樹の高さの閾値。左へ動かすほど多くの枝をまとめる（右端で解除）。まとめた枝は代表 1 株（群の中心＝他との距離の和が最小）だけを出し、行頭に +n、木には三角\"><span style=\"flex:1;white-space:nowrap\">Collapse similar</span><input type=\"range\" id=\"tv_cut\" min=\"0\" max=\"100\" value=\"100\" style=\"width:110px\"><small id=\"tv_cuttxt\" class=\"tv-muted\"></small></div>\n      <div class=\"ui-menu-note\">行の名前のクリックで 1 株、木の枝（縦線）のクリックでその下の株をまとめて選ぶ・外す。グラフのパスの選択と同じもの</div>\n    </div></span>\n  <span class=\"ui-menu-wrap\"><button id=\"tv_linkbtn\" class=\"ui-btn ui-btn-sm\" data-pop=\"tv_poplink\" title=\"グラフとの連動\" data-tiny=\"K ▾\">Link ▾</button>\n    <div id=\"tv_poplink\" class=\"ui-menu tv-pop\" style=\"display:none;min-width:300px\">\n      <div class=\"ui-menu-title\">Link to graph</div>\n      <label class=\"ui-menu-item\" title=\"グラフに見えているノードを座標（葉＝錨、錨でない葉＝直前の錨、スーパーノード＝子孫の多数派）で引き、表示範囲の中をブロックの色、外を薄灰にする。灰のまま残るのは範囲外と座標の無いノード\"><input id=\"tv_sync\" type=\"checkbox\"><span>Color<span class=\"ui-sub\">範囲のノードをブロックの色、範囲外を薄い灰に</span></span></label>\n      <label class=\"ui-menu-item\" title=\"パネルの範囲を動かすたびに、グラフをその範囲に寄せる。切っていても、全体図の山・帯や遺伝子の検索で場所を選んだときは寄せる\"><input id=\"tv_gfit\" type=\"checkbox\" checked><span>Follow<span class=\"ui-sub\">範囲を動かすたびにグラフをその範囲へ</span></span></label>\n      <label class=\"ui-menu-item\" title=\"グラフに、この表示範囲に属するノード（錨と、錨の間の錨でないノード）だけを描く（薄灰でなく非表示）。複雑な領域でノードが予算を超えて粗い層に落とされたときに使う（グラフの「表示予算超過」の表示から入れられる）。範囲外へ繋がる辺とパスリボンは切れ端になる。範囲が全体のとき・範囲のノードが多すぎるときは絞らない\"><input id=\"tv_gfilter\" type=\"checkbox\"><span>Filter<span class=\"ui-sub\">範囲のノードだけ描く（表示予算を超えるとき）</span></span></label>\n    </div></span>\n  <span class=\"ui-menu-wrap\"><button id=\"tv_wlbtn\" class=\"ui-btn ui-btn-sm\" data-pop=\"tv_popwl\" title=\"地点の一覧（BED・VCF・遺伝子名・座標など）を 1 か所ずつ見る\" data-tiny=\"L ▾\">List ▾</button>\n    <div id=\"tv_popwl\" class=\"ui-menu tv-pop\" style=\"display:none;min-width:380px\">\n      <div class=\"ui-menu-title\">Worklist</div>\n      <div class=\"ui-menu-row\" title=\"BED（0 始まり）・VCF（.gz 可。END・SVLEN・BND、遺伝型から保有株の群）・JSON Lines（書き出した一覧）・1 行 1 項目の文字列。読み込むだけでサーバには送らない\"><span id=\"tv_wlinfo\" class=\"tv-muted\" style=\"flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">No list</span><button id=\"tv_wlload\" class=\"ui-btn ui-btn-sm\">Load…</button><button id=\"tv_wlexport\" class=\"ui-btn ui-btn-sm\" disabled title=\"印とメモを付けた一覧を JSON Lines で保存（Load で読み戻せる）\">Export</button><button id=\"tv_wlclear\" class=\"ui-btn ui-btn-sm\" disabled title=\"一覧を外す（印とメモもこのブラウザから消える。残すなら先に Export）\">Unload</button><input id=\"tv_wlfile\" type=\"file\" accept=\".bed,.vcf,.gz,.jsonl,.json,.txt,.tsv,.csv,.list\" style=\"display:none\"></div>\n      <div class=\"ui-menu-row\"><textarea id=\"tv_wlpaste\" class=\"ui-input\" rows=\"3\" placeholder=\"貼り付け: 1 行 1 項目（BRCA2 / chr22:36,253,964-36,266,033 / CHM13#chr22:… / node:123,456 / x:1000-2000）\" style=\"flex:1;min-width:0;font-size:11px\"></textarea><button id=\"tv_wlpastego\" class=\"ui-btn ui-btn-sm\">Use</button></div>\n      <div class=\"ui-menu-row\" title=\"各地点で開く段。Auto は範囲の葉が少なければノード段（今までどおり）。JSON Lines の stage があればそちらを優先\"><label for=\"tv_wlstage\" style=\"flex:1\">Open</label><select id=\"tv_wlstage\" class=\"ui-select ui-select-sm\"><option value=\"auto\">Auto</option><option value=\"node\">Nodes</option><option value=\"base\">Bases</option></select></div>\n      <div class=\"ui-menu-row\"><label for=\"tv_wlshow\" style=\"flex:1\">Show</label><select id=\"tv_wlshow\" class=\"ui-select ui-select-sm\"><option value=\"todo\">To do</option><option value=\"later\">Later</option><option value=\"skip\">Skipped</option><option value=\"done\">Done</option><option value=\"all\">All</option></select></div>\n      <div id=\"tv_wllist\" style=\"max-height:240px;overflow:auto;font-size:11px;border-top:1px solid #e3e3e3\"></div>\n      <div class=\"ui-menu-note\">◀ ▶ で移る。Later・Skip・Done は印を付けて次へ。印とメモはこのブラウザに残る（DB ごと）。コンソールの amipaLinear.go(\"chr22:1-2000\") や URL の ?go= でも同じ移動</div>\n    </div></span>\n  <span class=\"ui-menu-wrap\"><button id=\"tv_expbtn\" class=\"ui-btn ui-btn-sm\" data-pop=\"tv_popexp\" title=\"図・系統樹・データを書き出す\" data-tiny=\"E ▾\">Export ▾</button>\n    <div id=\"tv_popexp\" class=\"ui-menu tv-pop\" style=\"display:none;min-width:300px\">\n      <div class=\"ui-menu-title\">Figure</div>\n      <button class=\"ui-menu-item\" data-exp=\"svg\" title=\"今の段・範囲・並び・固定をそのまま。全行（スクロールで見えていない行も）。Illustrator・Inkscape で編集できる\">SVG (vector, all rows)</button>\n      <button class=\"ui-menu-item\" data-exp=\"png\" title=\"SVG と同じ内容を 3 倍の解像度で（行が多いと canvas の上限で倍率を下げる）\">PNG (3×, all rows)</button>\n      <div class=\"ui-menu-title\">Tree</div>\n      <button class=\"ui-menu-item\" data-exp=\"nwk\" title=\"今の範囲・段の距離で作った木（まとめる前の全株）。枝の長さ＝併合の高さの差。FigTree・iTOL・ape などで読める\">Newick (.nwk)</button>\n      <div class=\"ui-menu-title\">Data</div>\n      <button class=\"ui-menu-item\" data-exp=\"rows\" title=\"今の並び（上から）: 株・sample・群・固定・まとめ（代表なら枝の株数）・属性表の列\">Row order + groups (TSV)</button>\n      <button class=\"ui-menu-item\" data-exp=\"bed\" title=\"範囲に掛かる通過を、各株のコンティグの座標で（0 始まり）。名前＝株、ほかの列に合意座標・向き・何回目の写しか。bedtools などに\">Traversals (BED, contig coords)</button>\n      <button class=\"ui-menu-item\" data-exp=\"pav\" title=\"ブロック（合意座標の区間）× 株: + 順向き、- 逆向き、± 両方、. 無し、数字＝通過の回数（2 以上）\">Blocks × haplotypes (TSV)</button>\n      <button class=\"ui-menu-item\" data-exp=\"aln\" title=\"塩基段のときだけ: 見えている整列（表示の向き）を FASTA で\">Alignment (FASTA, bases stage)</button>\n      <div class=\"ui-menu-note\">The overview strip and hover highlights are not included in figures.</div>\n    </div></span>\n  <span id=\"tv_busy\" style=\"display:none\">Computing…</span><span id=\"tv_info\" class=\"tv-muted fit-opt\" style=\"font-size:11px\"></span>\n  <button id=\"tv_lgd\" class=\"ui-iconbtn\" aria-label=\"説明\" title=\"凡例・説明の表示／非表示\">?</button>\n  <label id=\"tv_minanchL\" class=\"tv-muted\" title=\"ブロックを作る錨の最小数\"><span data-short=\"Min\">Min anchors</span> <input id=\"tv_minanch\" class=\"ui-input ui-select-sm\" type=\"number\" value=\"50\" min=\"0\" step=\"10\" style=\"width:64px\"></label>\n  <label style=\"display:none\">ブロック <input id=\"tv_nblk\" type=\"number\" value=\"30\" min=\"1\" max=\"500\" step=\"5\"></label>\n</div>\n<div id=\"tv_basegrp\" class=\"tv-bar tv-bar2\" style=\"display:none\">\n  <button id=\"tv_bclose\" style=\"display:none\" title=\"塩基の段を閉じて、ブロック／錨の列に戻る\">↑ 戻る</button>\n  <span class=\"tv-muted fit-opt\">Zoom</span><span class=\"ui-seg\"><button id=\"tv_zout\" title=\"縮小（Ctrl+ホイール下）\">−</button><button id=\"tv_zin\" title=\"拡大（Ctrl+ホイール上。格子のダブルクリックは 2 段）\">＋</button><button id=\"tv_zfit\" title=\"窓全体を画面幅に（俯瞰）\">Fit</button><button id=\"tv_zbase\" style=\"display:none\" title=\"文字が読める 7 px/塩基まで一気に拡大\">Bases</button></span><span id=\"tv_ztxt\" class=\"tv-muted fit-opt2\"></span>\n  <span class=\"ui-divider fit-opt\"></span>\n  <label class=\"tv-muted\" title=\"比較の基準。多数派＝列ごとの最頻の塩基、参照＝参照パスの行（無ければ先頭の行）。列見出しの下段に出る\">Ref <select id=\"tv_cmp\" class=\"ui-select ui-select-sm\"><option value=\"major\">Majority</option><option value=\"ref\">Reference</option></select></label>\n  <label title=\"基準と同じ塩基を · で省き、違う塩基だけ色で出す\"><input id=\"tv_bdiff\" type=\"checkbox\" checked><span data-short=\"Diff\"> Diff only</span></label>\n  <label title=\"CDS の中の塩基の違いを、座位ごとのモデル（最も多くの株が同じ区間に持つ CDS の注釈）の読み枠で全行のコドンに読み、基準（多数派か参照）のコドンと比べる。セルの上辺の色: 灰 同義・橙 非同義・赤 終止獲得／終止喪失／開始喪失／フレームシフト・黄 インフレーム indel・薄い赤 読み枠がずれた区間。注釈の無い行もモデルの枠で読む。ホバーで p.Ala123Thr の形と遺伝子ごとの要約（★機能喪失）\"><input id=\"tv_beff\" type=\"checkbox\" checked><span data-short=\"Eff\"> Effects</span></label>\n  <label style=\"display:none\"><input id=\"tv_bfold\" type=\"checkbox\" checked> 変異の無い群を畳む</label>\n  <span class=\"ui-divider fit-opt\"></span>\n  <label title=\"窓のノードを通るリード（サイドカー <db>.reads）を株の行の下に並べる。サンプルごとに上限の本数まで（窓のノードを多く通るものから）\"><input id=\"tv_breads\" type=\"checkbox\" checked><span data-short=\"Rd\"> Reads</span></label><select id=\"tv_bmode\" class=\"ui-select ui-select-sm\" style=\"width:80px\" title=\"リードの表示。展開＝1 本 1 行（名前つき）、詰める＝サンプルごとに重ならないリードを同じ行に左から詰める（ショートリード・リード長より広い窓）、要約＝サンプルごとに深さ（灰の棒）と基準と違う塩基の割合（色）だけ。自動＝詰めて行が 3 割以上減るなら詰める、行が 120 を超えるなら要約\"><option value=\"auto\">Auto</option><option value=\"expand\">Expand</option><option value=\"pack\">Pack</option><option value=\"cov\">Summary</option></select><input id=\"tv_breadmax\" class=\"ui-input ui-select-sm\" type=\"number\" value=\"40\" min=\"5\" max=\"300\" step=\"5\" style=\"width:60px\" title=\"サンプルあたりのリードの本数\">\n  <label title=\"参照（GRCh38）座標の注釈（サイドカー <db>.ann）: RepeatMasker の反復と、GIAB ベンチマークの変異（HG002/3/4）を見出しの下に並べる。参照のノードの列にだけ付く\"><input id=\"tv_bann\" type=\"checkbox\" checked><span data-short=\"Rep\"> Repeats · GIAB</span></label>\n  <select id=\"tv_bexp\" class=\"ui-select ui-select-sm\" style=\"width:120px\" title=\"この塩基の段の配列をテキスト（FASTA）で保存する\"><option value=\"\">Export…</option><option value=\"aln\">Alignment (as shown)</option><option value=\"alnt\">Alignment (own strand)</option><option value=\"seq\">Sequences (unaligned)</option></select><select id=\"tv_bexpw\" class=\"ui-select ui-select-sm\" style=\"width:130px\" title=\"書き出す行\"><option value=\"all\">All rows</option><option value=\"shown\">Visible rows</option><option value=\"marked\">Selected haplotypes</option></select>\n</div>\n<div id=\"tv_wlbar\" class=\"tv-wlbar\" style=\"display:none\"><button id=\"tv_wlprev\" class=\"ui-btn ui-btn-sm\" title=\"前の地点\">◀</button><span id=\"tv_wlcur\" class=\"tv-wlcur\"></span><button id=\"tv_wlnext\" class=\"ui-btn ui-btn-sm\" title=\"次の地点（印は変えない）\">▶</button><button id=\"tv_wlend2\" class=\"ui-btn ui-btn-sm\" style=\"display:none\" title=\"もう一方の端（BND など）\">End 2</button><select id=\"tv_wlalt\" class=\"ui-select ui-select-sm\" style=\"display:none;max-width:220px\" title=\"候補（遺伝子の別の場所など）\"></select><span id=\"tv_wlkeys\" class=\"tv-wlkeys\" title=\"Keys work when no text box has focus\">[N]ext [P]rev [L]ater [S]kip [D]one</span><button id=\"tv_wllater\" class=\"ui-btn ui-btn-sm\" title=\"後で見る印を付けて次へ\">Later</button><button id=\"tv_wlskip\" class=\"ui-btn ui-btn-sm\" title=\"スキップの印を付けて次へ\">Skip</button><button id=\"tv_wldone\" class=\"ui-btn ui-btn-sm\" title=\"済の印を付けて次へ\">Done</button><input id=\"tv_wlnote\" class=\"ui-input ui-select-sm\" placeholder=\"Note\" style=\"width:160px\"></div>\n<div id=\"tv_ovw\"></div>\n<div id=\"tv_gptab\" style=\"display:none;max-height:240px;overflow:auto;font:12px system-ui;border:1px solid #ddd;margin:4px 0;padding:4px\"></div>\n<div id=\"tv_legend\" class=\"tv-legend\"><b>上段</b> 四角＝ブロック（表示範囲を持続度の高い境界で「ブロック」個に切った区間。横幅は bp に比例、高さ＝通るハプロタイプの割合、色は番号）／赤い帯＝反復の裏付けつきで 2 回以上通る株がある／灰色の覆いと「?」＝もつれ（順序が線形にならない領域、×n は数えない）／縦線＝境界（赤 支持 ≥50%・灰 ≥2 株・薄灰 1 株。高さ＝持続度＝その境界を潰したときの原子の幅。大きいほど大きなブロックを分ける境界）／ダブルクリックでそのブロックに寄る\n  <b>行</b> 色＝ブロック（同じ色＝同じブロック。株間の対応）／三角＝向き／<span style=\"color:#8e44ad\">紫の太い枠と左向き三角</span>＝コンティグの主な向きと逆（逆位。主な向きは同じ株・同じ名前のコンティグの断片を全部合わせ、全通過の bp で決めるので、表示範囲に依らない）／<span style=\"color:#333\">黒の破線</span>＝転座（コンティグ上の前後の通過から座標が 2 万錨以上離れている）／各行の並び: 1 コンティグの株は主な向きで鏡にし座標最小の通過を左に回す（環状）／連結線＝bp で等間隔に標本し、隣の行の同じ場所を結ぶ（交差＝逆位・転座、無い＝持たない、二又＝重複）。範囲の拡大は上段のドラッグ（ホイールは無効）。拡大すると境界が増え、原子まで細かくなる。左の木＝表示範囲の UPGMA（枝の長さ＝ブロックの有無・向きの不一致率）／<span style=\"color:#7a1414\">上辺の濃い赤</span>＝反復（その株で 2 回以上出るノードの連なり＝重複の本体）／<span style=\"color:#d35400\">薄いオレンジ ·n</span>＝座標の再訪（同じコンティグの別の通過と座標が重なる。弱い指標）／下辺の赤＝再訪の重なり部分\n  <b>錨の列（ブロックと塩基の間の段）</b> 各行を画面の列（1 列＝数錨〜数百錨）に切り、<span style=\"color:#888\">灰</span>＝その列のトークン列が多数派と同じ、<span style=\"color:#e67e22\">橙</span>・<span style=\"color:#2980b9\">青</span>・<span style=\"color:#27ae60\">緑</span>…＝少数派のアレル（番号順。同じ色＝同じ配列）、薄い＝その列の錨を一部しか持たない（欠失）、上辺の黒＝錨でない配列の挿入（高さは bp の対数）、白＝通過はあるが錨が無い。下辺 2 px にブロックの色を残す。ホバーで列の錨数・アレル数・この行のトークン範囲（塩基 MSA へ渡す範囲）\n  <b>見出しの遺伝子群</b> 錨（ノード）を共有する遺伝子を 1 本の矢印にまとめる（同じ種類どうし。向きは多数）。<span style=\"color:#0d7c86\">濃い青緑</span>＝90% 以上の株が持つ、薄い＝それ未満、紫＝RNA 遺伝子、灰＝擬似が多数。ホバーで株数・遺伝子数・別名・産物\n  <b>繰り返し通過</b> 同じコンティグが同じ場所を続けて何度も通る（タンデム反復・もつれ）通過は 1 片にまとめ、斜線と ×k（回数）。ホバーで各回の座標と向き。粗い錨の列（1 列が 20 錨超）では、この行だけのアレル＝ごく薄い灰、2 行以上が共有する少数派＝共有する行の数の色（淡い橙 対 → 濃い赤 多くの行）\n  <b>行頭</b> +n冗長＝丸ごと別コンティグに含まれるコンティグ数／×n＝表示が 1 原子に収まるときの通過回数／(n)＝表示範囲内の通過数\n  <b>遺伝子レーン</b> 片の下の帯＝その株の遺伝子。<span style=\"color:#2e8b57\">緑</span>＝タンパク質をコードする遺伝子で合意の向きに +、<span style=\"color:#e67e22\">橙</span>＝同 −、<span style=\"color:#6c5ce7\">紫</span>＝RNA 遺伝子（lncRNA・tRNA・rRNA…。濃い＝+、薄い＝−）、<span style=\"color:#9a9a9a\">灰</span>＝擬似遺伝子。<span style=\"color:#d62728\">赤い枠</span>＝機能喪失の目安（CDS を株の配列で読み、参照と比べて フレームシフト・終止獲得（9 割未満）・開始コドンが無い）。<span style=\"color:#f39c12\">橙の点線の枠</span>＝参照と違うが、写した株の 9 割以上が同じ違い（参照の側が外れ値の見込み）。写しが部分的（コンティグの端・エキソンが写しに無い）・CDS の端が参照に揃わない・注釈が擬似／部分の遺伝子は判定しない（枠なし）。三角＝向き。重なる遺伝子（反対鎖の lncRNA など）は下の段に分ける。幅があれば名前を書く。子の注釈があれば、イントロン＝細い線、エキソン＝低い箱（薄い）、UTR＝さらに低く、CDS＝全高。錨の無い遺伝子は通過の中の位置から補間\n  <b>段の行き来</b> ↑ 浅く／深く ↓ と段の名前のクリックで ブロック › 錨の列 › ノード › 塩基 を行き来する。範囲の葉が 1,500 個以下になるとノード段に自動で降りる（浅くした後は範囲を動かすまで降りない）。灰色の段は今の範囲では使えない（ホバーで理由）\n  <b>ノード段・塩基段</b> 各通過の窓の中の配列を列（ノード＝群）に並べる（Blocks と同じ）。ノード段＝変異の有無に関わらず各ノードを同じ幅の 1 区画（行の色＝アレル。灰＝基準と同じ）、Ctrl＋ホイールで区画の幅。塩基段＝全塩基のセル、7 px/塩基で文字。「一致を省く」は基準（多数派か参照）と同じ塩基を · に。列見出し: 上段＝ノードの箱（名前・bp。上の青緑の線＝排他アレルを重ねた群）、下段＝基準の配列、底＝参照座標の錨（青緑）・行間で違う（橙）。Ctrl+ホイール＝拡大縮小、横スワイプ・Shift+ホイール／ドラッグ＝横に動かす（縦のホイールはページの縦スクロール）、列見出しのドラッグ＝その範囲を画面幅に、列見出しのクリック＝そのサイト（列）の塩基で並べ替え（複数可、再クリックで解除、マゼンタの印）。表示範囲の木は塩基の段では「行で塩基が違う列」の不一致率（ハミング）で作る。遺伝子: 見出しに遺伝子ごとの矢印（CDS の列は濃く、エキソンは薄く）、行の下に その株の遺伝子の帯（CDS 太い・エキソン中・イントロンや UTR は細い線）。紫の帯（セルの上の線と薄紫の地）＝列の多数と逆向きに通ったノード＝逆位。橙の見出しの列（↻ ノード名）＝写しの列: その株がノードを列の順と違う位置で通る（局所の入れ替わり）か、同じノードを 2 回目に通る所。各株の行は、欠失・範囲外を除いて左から読むとその株の配列になる（逆位の区間は「整列（各株の実際の向き）」で書き出すと株の向きの文字）。塩基は列の向きに直して比べるので、同じノードなら一致（·）。3 bp 以下のノードだけは逆相補のまま（向きで実現した SNP）。同じコンティグの隣り合う通過は 1 行に併合し、離れた 2 回目の通過と、同じ範囲を続けて繰り返す通過（再訪）だけを ·2 の行にする。リードの行（青い名前、株の行の下）: <span style=\"color:#e11d74\">桃色の縦線と三角</span>＝リードだけの挿入（グラフに無い配列なので列が無く、列の境界に印。太い＝10 bp 以上。ホバーで配列）、<span style=\"color:#d35400\">橙の縦線と三角</span>＝株より多い周回・株に無い経路（列は株の行だけで作るので、株に当てはまらないリードの通過は列にせず、直前の列の境界に畳む。ホバーで配列とノード）、俯瞰の薄い赤＝覆っている範囲でどの株の配列とも違う（読み取りエラーか新しい配列）。リードは多数派・変異の判定に数えない。リードの表示（10-29）: 展開＝1 本 1 行、詰める＝サンプルごとに重ならないリードを同じ行に左から詰める（ホバーでその列のリード）、要約＝サンプルごとに深さ（灰の棒）と基準と違う割合（その文字の色、2 割未満は薄く、欠失は黒）\n</div>\n<div class=\"tv-body\"><div id=\"tv_wrap\" class=\"tv-wrap\"><canvas id=\"tv_pin\"></canvas><div id=\"tv_sp0\"></div><canvas id=\"tv_cv\"></canvas><canvas id=\"tv_ov\"></canvas><div id=\"tv_sp1\"></div><div id=\"tv_bscroll\" title=\"塩基の段の横スクロール（格子のドラッグ、横スワイプ・Shift+ホイールでも動く）\"><div></div></div><div id=\"tv_tip\"></div></div>\n<aside id=\"tv_lanes\" class=\"tv-lanes\">\n  <button id=\"tv_lanesbtn\" class=\"tv-lanes-strip\" aria-label=\"表示する帯\" title=\"表示する帯（遺伝子・リード・連結線など）\"><span id=\"tv_lanesarrow\">‹</span><span class=\"tv-vert\">Tracks <span id=\"tv_lanescnt\"></span></span></button>\n  <div class=\"tv-lanes-panel\">\n    <div class=\"tv-lanes-head\"><b>Tracks</b></div>\n    <label title=\"各行の片の下に、その株の遺伝子（.genes サイドカー）を置く。緑＝合意の向きに +、橙＝−、灰＝擬似。ホバーで名前・産物\"><input id=\"tv_genes\" type=\"checkbox\" checked> Genes</label>\n    <div class=\"tv-sub\"><label for=\"tv_gsrc\">Source</label><select id=\"tv_gsrc\" class=\"ui-select ui-select-sm\" title=\"出す遺伝子の組: Annotation＝各株の GFF の注釈と、注釈の無い株へ参照の注釈をノードの共有で写したもの（prep の genes 段）。GFF only＝写したものを出さない（行の帯・機能喪失の目安・塩基の段の帯）。Projection＝全株へ参照の注釈を写したもの（prep の --gene-sets annot,proj のとき、注釈のある株にも写しがある）。Both＝行ごとに注釈（上）と写し（下、注釈のある株だけ）の 2 段。塩基の段の変異の効果は、GFF の注釈だけでも参照の CDS の読み枠で全行を読む。「遺伝子の有無」の一覧は常に写しで数える\"><option value=\"all\">Annotation</option><option value=\"gff\">GFF only</option><option value=\"proj\">Projection</option><option value=\"both\">Both</option></select></div>\n    <div id=\"tv_lanereads\">\n      <label title=\"株の行の下に、整列したリード（<db>.reads）を出す。サンプルごとに上が深さ（その位置の錨を通る整列の数）、下がリード（掛かる範囲を詰めて並べる。途切れはリードが錨を外れた所）。リードが多すぎる範囲（4,000 本超、詰めた段が 40 超）は深さだけ。合意座標の並びのときだけ\"><input id=\"tv_treads\" type=\"checkbox\" checked> Reads</label>\n      <div class=\"tv-sub\" style=\"position:relative\"><span>Samples</span><button id=\"tv_rsamp\" class=\"ui-btn ui-btn-sm\" title=\"出すリードのサンプル（既定は全部）。1 つ以上選ぶとそのサンプルだけを、ブロック・錨の列・ノード・塩基の段で出す。サンプルが 9 以上で全部のときは、合計の深さ 1 行とリードを混ぜて詰めた表示\">All samples ▾</button><div id=\"tv_rsbox\" style=\"display:none;position:absolute;right:0;top:30px;z-index:30;background:#fff;border:1px solid var(--ui-border);border-radius:8px;box-shadow:var(--ui-shadow);padding:6px;max-height:320px;overflow:auto;font:12px system-ui;min-width:220px\"></div></div>\n    </div>\n    <label><input id=\"tv_showlines\" type=\"checkbox\" checked> Links<span class=\"ui-sub\">隣の行の同じ場所を結ぶ線</span></label>\n    <label><input id=\"tv_showctg\" type=\"checkbox\"> Contigs<span class=\"ui-sub\">黒の縦線＝本当のコンティグの端（その株の並びがそこで切れる所だけ）、名前と区間、同じコンティグの続きを結ぶ弧。片のクリックでそのコンティグのリボンをグラフに</span></label>\n    <label><input id=\"tv_showclip\" type=\"checkbox\"> Clips<span class=\"ui-sub\">灰の破線。minigraph-cactus が整列しない区間を切ってコンティグを断片に分けた所と、長さが分からず本当の端か分からないコンティグの終わり</span></label>\n    <label><input id=\"tv_showdup\" type=\"checkbox\"> Hidden copies<span class=\"ui-sub\">行の下の紫。破線＝冗長として除いたコンティグ、実線＝同じ株の別の通過が同じ座標を通る所（ヘテロの別アレルの小さなコンティグなど）</span></label>\n    <label><input id=\"tv_showcopies\" type=\"checkbox\" checked> Copies<span class=\"ui-sub\">2 回以上通る株の赤い帯</span></label>\n    <label><input id=\"tv_showreps\" type=\"checkbox\" checked> Repeats<span class=\"ui-sub\">反復の本体・再訪の印</span></label>\n    <label><input id=\"tv_showbounds\" type=\"checkbox\" checked> Boundaries<span class=\"ui-sub\">ブロックの境界の縦線</span></label>\n  </div>\n</aside></div>\n"
-const CSS = ".tvpanel { display:flex; flex-direction:column; height:100%; font:12px/1.4 var(--ui-font, system-ui, sans-serif); color:var(--ui-text, #222); background:#fff; }\n.tvpanel .tv-bar { display:flex; gap:4px; align-items:center; padding:0 6px; --ui-h:18px; --ui-h-sm:18px; line-height:1.2; background:var(--ui-panel, #fff); border-bottom:1px solid var(--ui-border, #ddd); flex-wrap:wrap; flex-shrink:0; font-size:var(--ui-fs, 13px); }\n.tvpanel .tv-bar label { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; } .tvpanel button { font:inherit; }\n.tvpanel .tv-status { display:flex; gap:8px; align-items:center; padding:2px 10px; font-size:11px; color:var(--ui-muted, #555); border-bottom:1px solid var(--ui-border, #eee); flex-shrink:0; min-height:18px; } .tvpanel #tv_info { user-select:text; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; flex:1; } .tvpanel #tv_busy { color:var(--ui-warn, #b45309); font-weight:600; }\n.tvpanel .tv-legend { font-size:11px; color:#444; padding:4px 10px; border-bottom:1px solid #e5e5e5; background:#fdfdfd; line-height:1.5; flex-shrink:0; } .tvpanel .tv-legend b { margin-right:4px; }\n.tvpanel .tv-body { display:flex; flex:1; min-height:0; position:relative; } .tvpanel .tv-wrap { position:relative; flex:1; min-width:0; min-height:0; overflow:auto; } .tvpanel canvas { display:block; } .tvpanel #tv_ov { position:absolute; left:0; top:0; pointer-events:none; } .tvpanel .tv-bar .ui-input, .tvpanel .tv-bar .ui-select { box-sizing:border-box; padding-top:0; padding-bottom:0; } .tvpanel .tv-wlbar .ui-btn, .tvpanel .tv-wlbar .ui-input, .tvpanel .tv-wlbar .ui-select { box-sizing:border-box; padding-top:0; padding-bottom:0; font-size:10.5px; } .tvpanel .tv-wlbar .ui-btn { padding:0 6px; } .tvpanel .tv-wlbar { display:flex; align-items:center; gap:3px; padding:0 6px; --ui-h:14px; --ui-h-sm:14px; line-height:1.15; min-height:15px; border-bottom:1px solid #e3e3e3; background:#fffbe6; font-size:11px; } .tvpanel .tv-wlkeys { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:pre; text-align:center; color:#8a8a8a; font:10px/1 ui-monospace, Menlo, Consolas, monospace; } .tvpanel .tv-wlcur { max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .tvpanel .tv-wlit { padding:1px 6px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .tvpanel .tv-wlit:hover { background:#eef3ff; } .tvpanel .tv-wlit.cur { background:#fff0b3; } .tvpanel #tv_pin { position:sticky; top:0; z-index:2; display:none; box-shadow:0 2px 3px rgba(0,0,0,.18); }\n.tvpanel #tv_tip { position:fixed; pointer-events:none; background:rgba(30,30,30,.92); color:#fff; padding:4px 7px; border-radius:3px; font-size:11px; display:none; max-width:min(560px, 90vw); white-space:pre-wrap; overflow-wrap:anywhere; z-index:9; }\n.tvpanel #tv_bscroll { display:none; position:sticky; bottom:0; left:0; height:14px; overflow-x:scroll; overflow-y:hidden; background:#fff; border-top:1px solid #ddd; z-index:3; } .tvpanel #tv_bscroll > div { height:1px; }\n.tvpanel #tv_gres { display:none; position:absolute; left:0; top:22px; z-index:20; max-height:320px; overflow:auto; background:#fff; border:1px solid #c8cdd3; border-radius:4px; box-shadow:0 6px 20px rgba(20,30,40,.14); font:11px system-ui; min-width:360px; } .tvpanel #tv_gres .it { padding:3px 8px; cursor:pointer; white-space:nowrap; } .tvpanel #tv_gres .it:hover { background:#eef6ff; } .tvpanel #tv_gres .k { color:#777; margin-left:6px; } .tvpanel #tv_gres .hd { padding:3px 8px; color:#666; background:#f6f7f9; border-bottom:1px solid #e5e5e5; }\n.tvpanel .tv-bar2 { background:var(--ui-bg, #f7f8fa); }\n.tvpanel .tv-spacer { flex:1 1 0; }\n.tvpanel #tv_ztxt { flex:1 1 0; min-width:40px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; order:0; }\n.tvpanel #tv_rng { flex:1 1 0; min-width:40px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }\n.tvpanel .tv-muted { color:var(--ui-muted, #555); }\n.tvpanel .tv-nav { display:inline-flex; align-items:center; gap:4px; }\n.tvpanel #tv_crumb { display:inline-flex; align-items:center; gap:2px; margin:0 2px; }\n.tvpanel .tv-pop { top:calc(100% + 6px); right:0; }\n.tvpanel .tv-pop label.ui-menu-row, .tvpanel .tv-pop label.ui-menu-item { cursor:pointer; align-items:flex-start; }\n.tvpanel .tv-pop input[type=checkbox] { margin-top:2px; }\n.tvpanel .tv-lanes { flex-shrink:0; display:flex; flex-direction:row-reverse; position:relative; }\n.tvpanel .tv-lanes-strip { width:28px; border:none; border-left:1px solid var(--ui-border, #ddd); background:#fafbfc; color:var(--ui-muted, #555); cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px 0; }\n.tvpanel .tv-lanes-strip:hover { background:var(--ui-hover, #f2f4f7); color:var(--ui-text, #222); }\n.tvpanel .tv-vert { writing-mode:vertical-rl; letter-spacing:0.08em; white-space:nowrap; }\n.tvpanel .tv-lanes-panel { display:none; width:240px; flex-direction:column; gap:10px; padding:0 14px 14px; background:#fff; border-left:1px solid var(--ui-border, #ddd); overflow:auto; font-size:var(--ui-fs, 13px); }\n.tvpanel .tv-lanes.is-open .tv-lanes-panel { display:flex; position:static; }\n.tvpanel .tv-lanes.is-pinned .tv-lanes-panel { display:flex; position:static; box-shadow:none; }\n.tvpanel .tv-lanes.is-pinned .tv-lanes-strip { display:none; }\n.tvpanel .tv-lanes-head { display:flex; align-items:center; gap:6px; padding:8px 0; border-bottom:1px solid var(--ui-border, #eee); position:sticky; top:0; background:#fff; }\n.tvpanel .tv-lanes-panel > label, .tvpanel #tv_lanereads > label { display:block; cursor:pointer; }\n.tvpanel .tv-lanes-panel .ui-sub { display:block; margin-left:22px; font-size:11px; color:var(--ui-muted, #555); }\n.tvpanel .tv-sub { display:flex; flex-direction:column; gap:4px; padding-left:22px; font-size:12px; color:var(--ui-muted, #555); margin-top:4px; }\n.tvpanel #tv_lanereads { display:flex; flex-direction:column; gap:4px; }"
+const BODY = "<div class=\"tv-bar\">\n  <span class=\"ui-seg\"><button id=\"tv_all\" title=\"全体を見る（今の範囲は履歴に残る）\" data-tiny=\"F\">Fit</button><button id=\"tv_back\" title=\"1 つ前の範囲と段に戻る\" data-tiny=\"B\">Back</button><button id=\"tv_wide\" title=\"中心を保って範囲を 3 倍に広げる\" data-short=\"Out\" data-tiny=\"O\">Zoom out</button></span>\n  <span class=\"ui-seg\" id=\"tv_modeseg\" role=\"radiogroup\" aria-label=\"並び\"><button data-mode=\"coord\" role=\"radio\" title=\"全株を合意座標（錨の並び）に揃えて並べる\" data-short=\"Cons\" data-tiny=\"C\">Consensus</button><button data-mode=\"rows\" role=\"radio\" title=\"各株を自分の並び（コンティグの順）で並べる\" data-short=\"Rows\" data-tiny=\"R\">Per row</button></span><select id=\"tv_mode\" style=\"display:none\"><option value=\"coord\">合意座標</option><option value=\"rows\">各行の並び</option></select>\n  <span class=\"tv-nav\" title=\"段: Blocks › Anchors › Nodes › Bases。灰色の段は今の範囲では開けない（ホバーで理由）\"><button id=\"tv_up\" class=\"ui-btn ui-btn-sm\" aria-label=\"浅く\" title=\"1 段浅く\">↑</button><span id=\"tv_crumb\"></span><button id=\"tv_down\" class=\"ui-btn ui-btn-sm\" aria-label=\"深く\" title=\"1 段深く\">↓</button></span><select id=\"tv_rung\" style=\"display:none\"><option value=\"auto\">自動</option><option value=\"blocks\">ブロック</option><option value=\"cols\">錨の列</option></select><button id=\"tv_base\" disabled style=\"display:none\">塩基へ ↓</button>\n  <button id=\"tv_graphrange\" class=\"ui-btn ui-btn-sm\" title=\"グラフで今見えているノードが合意座標のどこに当たるかを全体図の山で示す。山が 1 つならそこへ移る。複数なら全体図で選ぶ\" data-short=\"Graph\" data-tiny=\"G\">From graph</button>\n  <span id=\"tv_rng\" class=\"tv-muted fit-opt2\"></span>\n  <span style=\"position:relative\"><input id=\"tv_gfind\" type=\"search\" class=\"ui-input ui-select-sm\" placeholder=\"Gene\" title=\"遺伝子名・locus・別名の前方一致、産物名の部分一致（3 文字以上）。入力中に候補を出す。Enter で 1 件に決まればその範囲へ移る。写しが離れた場所に分かれる遺伝子は場所ごとに選べる\" style=\"width:130px\"><div id=\"tv_gres\"></div></span>\n  <button id=\"tv_gpres\" class=\"ui-btn ui-btn-sm\" title=\"表示範囲で株によって有無・コピー数が違う遺伝子群の一覧\" data-short=\"PAV\">Gene PAV</button>\n  <span class=\"ui-menu-wrap\"><button class=\"ui-btn ui-btn-sm\" data-pop=\"tv_popsel\" title=\"株の選択・並べ替え・まとめ\" data-short=\"Haps ▾\" data-tiny=\"H ▾\">Haplotypes ▾</button>\n    <div id=\"tv_popsel\" class=\"ui-menu tv-pop\" style=\"display:none;min-width:340px\">\n      <div class=\"ui-menu-title\">Haplotypes</div>\n      <label class=\"ui-menu-row\"><input id=\"tv_onlysel\" type=\"checkbox\"> Selected only</label>\n      <div class=\"ui-menu-row\"><span id=\"tv_selinfo\" class=\"tv-muted\"></span><span class=\"tv-spacer\"></span><button id=\"tv_selclear\" class=\"ui-btn ui-btn-sm\" disabled>Clear</button></div>\n      <div class=\"ui-menu-row\" title=\"株の名前の一部（大文字小文字は区別しない）。当たった行のラベルを黄色に。Enter で次の行へ飛ぶ\"><input id=\"tv_hfind\" type=\"search\" class=\"ui-input ui-select-sm\" placeholder=\"Find haplotype\" style=\"flex:1;min-width:0\"><small id=\"tv_hfindn\" class=\"tv-muted\" style=\"min-width:42px;text-align:right\"></small><button id=\"tv_hfindpin\" class=\"ui-btn ui-btn-sm\" title=\"当たった株をすべて固定する\" disabled>Pin</button></div>\n      <div class=\"ui-menu-row\" title=\"属性表（TSV または CSV）。1 行目は列名、1 列目は sample またはハプロタイプ名（HG00438、HG00438#1 など）。読み込むだけでサーバには送らない\"><span style=\"flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\" id=\"tv_attrinfo\" class=\"tv-muted\">No attributes</span><button id=\"tv_attrload\" class=\"ui-btn ui-btn-sm\">Load…</button><input id=\"tv_attrfile\" type=\"file\" accept=\".tsv,.txt,.csv,.tab\" style=\"display:none\"></div>\n      <label class=\"ui-menu-row\" title=\"属性表にある株だけを Linear に出す（主画面の選択・リボンは変えない）。参照の株は表に無くても残す\"><input id=\"tv_onlyattr\" type=\"checkbox\" disabled> Only haplotypes in table</label>\n      <div class=\"ui-menu-row\" title=\"株を群に分けて並べる。群の中は下の Order の順（Tree なら群ごとに系統樹を作る）\"><label for=\"tv_grpby\" style=\"flex:1\">Group by</label><select id=\"tv_grpby\" class=\"ui-select ui-select-sm\" style=\"max-width:190px\"><option value=\"\">None</option><option value=\"sel\">Selected first</option><option value=\"pin\">Pinned first</option></select></div>\n      <div class=\"ui-menu-row\"><label for=\"tv_order\" style=\"flex:1\">Order</label><select id=\"tv_order\" class=\"ui-select ui-select-sm\"><option value=\"tree\">Tree</option><option value=\"name\">Name</option></select></div>\n      <div class=\"ui-menu-row\" id=\"tv_cutwrap\" title=\"系統樹の高さの閾値。左へ動かすほど多くの枝をまとめる（右端で解除）。まとめた枝は代表 1 株（群の中心＝他との距離の和が最小）だけを出し、行頭に +n、木には三角\"><span style=\"flex:1;white-space:nowrap\">Collapse similar</span><input type=\"range\" id=\"tv_cut\" min=\"0\" max=\"100\" value=\"100\" style=\"width:110px\"><small id=\"tv_cuttxt\" class=\"tv-muted\"></small></div>\n      <div class=\"ui-menu-note\">行の名前のクリックで 1 株、木の枝（縦線）のクリックでその下の株をまとめて選ぶ・外す。グラフのパスの選択と同じもの</div>\n    </div></span>\n  <span class=\"ui-menu-wrap\"><button id=\"tv_linkbtn\" class=\"ui-btn ui-btn-sm\" data-pop=\"tv_poplink\" title=\"グラフとの連動\" data-tiny=\"K ▾\">Link ▾</button>\n    <div id=\"tv_poplink\" class=\"ui-menu tv-pop\" style=\"display:none;min-width:300px\">\n      <div class=\"ui-menu-title\">Link to graph</div>\n      <label class=\"ui-menu-item\" title=\"グラフに見えているノードを座標（葉＝錨、錨でない葉＝直前の錨、スーパーノード＝子孫の多数派）で引き、表示範囲の中をブロックの色、外を薄灰にする。灰のまま残るのは範囲外と座標の無いノード\"><input id=\"tv_sync\" type=\"checkbox\"><span>Color<span class=\"ui-sub\">範囲のノードをブロックの色、範囲外を薄い灰に</span></span></label>\n      <label class=\"ui-menu-item\" title=\"パネルの範囲を動かすたびに、グラフをその範囲に寄せる。切っていても、全体図の山・帯や遺伝子の検索で場所を選んだときは寄せる\"><input id=\"tv_gfit\" type=\"checkbox\" checked><span>Follow<span class=\"ui-sub\">範囲を動かすたびにグラフをその範囲へ</span></span></label>\n      <label class=\"ui-menu-item\" title=\"グラフに、この表示範囲に属するノード（錨と、錨の間の錨でないノード）だけを描く（薄灰でなく非表示）。複雑な領域でノードが予算を超えて粗い層に落とされたときに使う（グラフの「表示予算超過」の表示から入れられる）。範囲外へ繋がる辺とパスリボンは切れ端になる。範囲が全体のとき・範囲のノードが多すぎるときは絞らない\"><input id=\"tv_gfilter\" type=\"checkbox\"><span>Filter<span class=\"ui-sub\">範囲のノードだけ描く（表示予算を超えるとき）</span></span></label>\n    </div></span>\n  <span class=\"ui-menu-wrap\"><button id=\"tv_wlbtn\" class=\"ui-btn ui-btn-sm\" data-pop=\"tv_popwl\" title=\"地点の一覧（BED・VCF・遺伝子名・座標など）を 1 か所ずつ見る\" data-tiny=\"L ▾\">List ▾</button>\n    <div id=\"tv_popwl\" class=\"ui-menu tv-pop\" style=\"display:none;min-width:380px\">\n      <div class=\"ui-menu-title\">Worklist</div>\n      <div class=\"ui-menu-row\" title=\"BED（0 始まり）・VCF（.gz 可。END・SVLEN・BND、遺伝型から保有株の群）・JSON Lines（書き出した一覧）・1 行 1 項目の文字列。読み込むだけでサーバには送らない\"><span id=\"tv_wlinfo\" class=\"tv-muted\" style=\"flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap\">No list</span><button id=\"tv_wlload\" class=\"ui-btn ui-btn-sm\">Load…</button><button id=\"tv_wlexport\" class=\"ui-btn ui-btn-sm\" disabled title=\"印とメモを付けた一覧を JSON Lines で保存（Load で読み戻せる）\">Export</button><button id=\"tv_wlclear\" class=\"ui-btn ui-btn-sm\" disabled title=\"一覧を外す（印とメモもこのブラウザから消える。残すなら先に Export）\">Unload</button><input id=\"tv_wlfile\" type=\"file\" accept=\".bed,.vcf,.gz,.jsonl,.json,.txt,.tsv,.csv,.list\" style=\"display:none\"></div>\n      <div class=\"ui-menu-row\"><textarea id=\"tv_wlpaste\" class=\"ui-input\" rows=\"3\" placeholder=\"貼り付け: 1 行 1 項目（BRCA2 / chr22:36,253,964-36,266,033 / CHM13#chr22:… / node:123,456 / x:1000-2000）\" style=\"flex:1;min-width:0;font-size:11px\"></textarea><button id=\"tv_wlpastego\" class=\"ui-btn ui-btn-sm\">Use</button></div>\n      <div class=\"ui-menu-row\" title=\"各地点で開く段。Auto は範囲の葉が少なければノード段（今までどおり）。JSON Lines の stage があればそちらを優先\"><label for=\"tv_wlstage\" style=\"flex:1\">Open</label><select id=\"tv_wlstage\" class=\"ui-select ui-select-sm\"><option value=\"auto\">Auto</option><option value=\"node\">Nodes</option><option value=\"base\">Bases</option></select></div>\n      <div class=\"ui-menu-row\"><label for=\"tv_wlshow\" style=\"flex:1\">Show</label><select id=\"tv_wlshow\" class=\"ui-select ui-select-sm\"><option value=\"todo\">To do</option><option value=\"later\">Later</option><option value=\"skip\">Skipped</option><option value=\"done\">Done</option><option value=\"all\">All</option></select></div>\n      <div id=\"tv_wllist\" style=\"max-height:240px;overflow:auto;font-size:11px;border-top:1px solid #e3e3e3\"></div>\n      <div class=\"ui-menu-note\">◀ ▶ で移る。Later・Skip・Done は印を付けて次へ。印とメモはこのブラウザに残る（DB ごと）。コンソールの amipaLinear.go(\"chr22:1-2000\") や URL の ?go= でも同じ移動</div>\n    </div></span>\n  <span class=\"ui-menu-wrap\"><button id=\"tv_expbtn\" class=\"ui-btn ui-btn-sm\" data-pop=\"tv_popexp\" title=\"図・系統樹・データを書き出す\" data-tiny=\"E ▾\">Export ▾</button>\n    <div id=\"tv_popexp\" class=\"ui-menu tv-pop\" style=\"display:none;min-width:300px\">\n      <div class=\"ui-menu-title\">Figure</div>\n      <button class=\"ui-menu-item\" data-exp=\"svg\" title=\"今の段・範囲・並び・固定をそのまま。全行（スクロールで見えていない行も）。Illustrator・Inkscape で編集できる\">SVG (vector, all rows)</button>\n      <button class=\"ui-menu-item\" data-exp=\"png\" title=\"SVG と同じ内容を 3 倍の解像度で（行が多いと canvas の上限で倍率を下げる）\">PNG (3×, all rows)</button>\n      <div class=\"ui-menu-title\">Tree</div>\n      <button class=\"ui-menu-item\" data-exp=\"nwk\" title=\"今の範囲・段の距離で作った木（まとめる前の全株）。枝の長さ＝併合の高さの差。FigTree・iTOL・ape などで読める\">Newick (.nwk)</button>\n      <div class=\"ui-menu-title\">Data</div>\n      <button class=\"ui-menu-item\" data-exp=\"rows\" title=\"今の並び（上から）: 株・sample・群・固定・まとめ（代表なら枝の株数）・属性表の列\">Row order + groups (TSV)</button>\n      <button class=\"ui-menu-item\" data-exp=\"bed\" title=\"範囲に掛かる通過を、各株のコンティグの座標で（0 始まり）。名前＝株、ほかの列に合意座標・向き・何回目の写しか。bedtools などに\">Traversals (BED, contig coords)</button>\n      <button class=\"ui-menu-item\" data-exp=\"pav\" title=\"ブロック（合意座標の区間）× 株: + 順向き、- 逆向き、± 両方、. 無し、数字＝通過の回数（2 以上）\">Blocks × haplotypes (TSV)</button>\n      <button class=\"ui-menu-item\" data-exp=\"aln\" title=\"塩基段のときだけ: 見えている整列（表示の向き）を FASTA で\">Alignment (FASTA, bases stage)</button>\n      <div class=\"ui-menu-note\">The overview strip and hover highlights are not included in figures.</div>\n    </div></span>\n  <span id=\"tv_busy\" style=\"display:none\">Computing…</span><span id=\"tv_info\" class=\"tv-muted fit-opt\" style=\"font-size:11px\"></span>\n  <button id=\"tv_lgd\" class=\"ui-iconbtn\" aria-label=\"説明\" title=\"凡例・説明の表示／非表示\">?</button>\n  <label id=\"tv_minanchL\" class=\"tv-muted\" title=\"ブロックを作る錨の最小数\"><span data-short=\"Min\">Min anchors</span> <input id=\"tv_minanch\" class=\"ui-input ui-select-sm\" type=\"number\" value=\"50\" min=\"0\" step=\"10\" style=\"width:64px\"></label>\n  <label style=\"display:none\">ブロック <input id=\"tv_nblk\" type=\"number\" value=\"30\" min=\"1\" max=\"500\" step=\"5\"></label>\n</div>\n<div id=\"tv_basegrp\" class=\"tv-bar tv-bar2\" style=\"display:none\">\n  <button id=\"tv_bclose\" style=\"display:none\" title=\"塩基の段を閉じて、ブロック／錨の列に戻る\">↑ 戻る</button>\n  <span class=\"tv-muted fit-opt\">Zoom</span><span class=\"ui-seg\"><button id=\"tv_zout\" title=\"縮小（Ctrl+ホイール下）\">−</button><button id=\"tv_zin\" title=\"拡大（Ctrl+ホイール上。格子のダブルクリックは 2 段）\">＋</button><button id=\"tv_zfit\" title=\"窓全体を画面幅に（俯瞰）\">Fit</button><button id=\"tv_zbase\" style=\"display:none\" title=\"文字が読める 7 px/塩基まで一気に拡大\">Bases</button></span><span id=\"tv_ztxt\" class=\"tv-muted fit-opt2\"></span>\n  <span class=\"ui-divider fit-opt\"></span>\n  <label class=\"tv-muted\" title=\"比較の基準。多数派＝列ごとの最頻の塩基、参照＝参照パスの行（無ければ先頭の行）。列見出しの下段に出る\">Ref <select id=\"tv_cmp\" class=\"ui-select ui-select-sm\"><option value=\"major\">Majority</option><option value=\"ref\">Reference</option></select></label>\n  <label title=\"基準と同じ塩基を · で省き、違う塩基だけ色で出す\"><input id=\"tv_bdiff\" type=\"checkbox\" checked><span data-short=\"Diff\"> Diff only</span></label>\n  <label title=\"CDS の中の塩基の違いを、座位ごとのモデル（最も多くの株が同じ区間に持つ CDS の注釈）の読み枠で全行のコドンに読み、基準（多数派か参照）のコドンと比べる。セルの上辺の色: 灰 同義・橙 非同義・赤 終止獲得／終止喪失／開始喪失／フレームシフト・黄 インフレーム indel・薄い赤 読み枠がずれた区間。注釈の無い行もモデルの枠で読む。ホバーで p.Ala123Thr の形と遺伝子ごとの要約（★機能喪失）\"><input id=\"tv_beff\" type=\"checkbox\" checked><span data-short=\"Eff\"> Effects</span></label>\n  <label style=\"display:none\"><input id=\"tv_bfold\" type=\"checkbox\" checked> 変異の無い群を畳む</label>\n  <span class=\"ui-divider fit-opt\"></span>\n  <label title=\"窓のノードを通るリード（サイドカー <db>.reads）を株の行の下に並べる。サンプルごとに上限の本数まで（窓のノードを多く通るものから）\"><input id=\"tv_breads\" type=\"checkbox\" checked><span data-short=\"Rd\"> Reads</span></label><select id=\"tv_bmode\" class=\"ui-select ui-select-sm\" style=\"width:80px\" title=\"リードの表示。展開＝1 本 1 行（名前つき）、詰める＝サンプルごとに重ならないリードを同じ行に左から詰める（ショートリード・リード長より広い窓）、要約＝サンプルごとに深さ（灰の棒）と基準と違う塩基の割合（色）だけ。自動＝詰めて行が 3 割以上減るなら詰める、行が 120 を超えるなら要約\"><option value=\"auto\">Auto</option><option value=\"expand\">Expand</option><option value=\"pack\">Pack</option><option value=\"cov\">Summary</option></select><input id=\"tv_breadmax\" class=\"ui-input ui-select-sm\" type=\"number\" value=\"40\" min=\"5\" max=\"300\" step=\"5\" style=\"width:60px\" title=\"サンプルあたりのリードの本数\">\n  <label title=\"参照（GRCh38）座標の注釈（サイドカー <db>.ann）: RepeatMasker の反復と、GIAB ベンチマークの変異（HG002/3/4）を見出しの下に並べる。参照のノードの列にだけ付く\"><input id=\"tv_bann\" type=\"checkbox\" checked><span data-short=\"Rep\"> Repeats · GIAB</span></label>\n  <select id=\"tv_bexp\" class=\"ui-select ui-select-sm\" style=\"width:120px\" title=\"この塩基の段の配列をテキスト（FASTA）で保存する\"><option value=\"\">Export…</option><option value=\"aln\">Alignment (as shown)</option><option value=\"alnt\">Alignment (own strand)</option><option value=\"seq\">Sequences (unaligned)</option></select><select id=\"tv_bexpw\" class=\"ui-select ui-select-sm\" style=\"width:130px\" title=\"書き出す行\"><option value=\"all\">All rows</option><option value=\"shown\">Visible rows</option><option value=\"marked\">Selected haplotypes</option></select>\n</div>\n<div id=\"tv_wlbar\" class=\"tv-wlbar\" style=\"display:none\"><button id=\"tv_wlprev\" class=\"ui-btn ui-btn-sm\" title=\"前の地点\">◀</button><span id=\"tv_wlcur\" class=\"tv-wlcur\"></span><button id=\"tv_wlnext\" class=\"ui-btn ui-btn-sm\" title=\"次の地点（印は変えない）\">▶</button><button id=\"tv_wlend2\" class=\"ui-btn ui-btn-sm\" style=\"display:none\" title=\"もう一方の端（BND など）\">End 2</button><select id=\"tv_wlalt\" class=\"ui-select ui-select-sm\" style=\"display:none;max-width:220px\" title=\"候補（遺伝子の別の場所など）\"></select><span id=\"tv_wlkeys\" class=\"tv-wlkeys\" title=\"Keys work when no text box has focus\">[N]ext [P]rev [L]ater [S]kip [D]one</span><button id=\"tv_wllater\" class=\"ui-btn ui-btn-sm\" title=\"後で見る印を付けて次へ\">Later</button><button id=\"tv_wlskip\" class=\"ui-btn ui-btn-sm\" title=\"スキップの印を付けて次へ\">Skip</button><button id=\"tv_wldone\" class=\"ui-btn ui-btn-sm\" title=\"済の印を付けて次へ\">Done</button><input id=\"tv_wlnote\" class=\"ui-input ui-select-sm\" placeholder=\"Note\" style=\"width:160px\"></div>\n<div id=\"tv_ovw\"></div>\n<div id=\"tv_gptab\" style=\"display:none;max-height:240px;overflow:auto;font:12px system-ui;border:1px solid #ddd;margin:4px 0;padding:4px\"></div>\n<div id=\"tv_key\" class=\"tv-key\"></div>\n<div id=\"tv_legend\" class=\"tv-legend\"><b>上段</b> 四角＝ブロック（高さ＝通る株の割合）。赤い帯＝2 回以上通る株がある。灰と「?」＝もつれ（順序が一直線にならない）。縦線＝ブロックの境界。ダブルクリックでそのブロックへ\n  <b>Blocks</b> 色＝ブロック（同じ色＝株の間で同じ場所）。<span style=\"color:#8e44ad\">紫の枠と ◀</span>＝逆向き（そのコンティグの主な向きと逆＝逆位）。矢印は逆向きの片にだけ付く。黒の破線＝転座。灰の点線＝合意座標の置き違い（その範囲の株の 8 割以上が同じ片を同じ所に離して持つ。転座と数えない）。各行の並びの茶の二重線＝同じコンティグの中で参照の位置が大きく跳ぶ所（合意座標で隣に置かれた別の区間）。薄い色と上辺の橙＝合意座標での位置が定まらない片（共有する株が少なく、錨が合意座標の広い範囲に散らばる。転座とは数えない）。白の抜け＝欠失。斜線と ×k＝同じ場所を k 回通る\n  <b>Anchors</b> 片を画面の列に切って塗る。アレル＝列の中でその株が通るノードの並び。淡いブロックの色＝多数派アレル（最も多くの株が持つ）。それ以外は少数派アレル（この株だけのものも含む）: 列が細かいときは橙・青・緑・紫…（同じ色＝同じ配列）、列が広い（20 錨超）ときは灰＝この株だけ、橙→赤＝共有する株が多いほど赤。白＝錨なし（欠失）、薄い＝一部欠失、上辺の黒＝挿入（錨でない配列が多数派アレルより長い分。アレルの別とは独立）。下辺の帯＝ブロックの色\n  <b>遺伝子</b> 見出しの矢印＝遺伝子群（濃い青緑＝9 割以上の株が持つ、紫＝RNA、灰＝擬似）。行の下の帯＝その株の遺伝子（緑 +・橙 −・紫 RNA・灰 擬似）。赤い枠＝機能喪失の目安、橙の点線＝参照の側が外れ値の見込み\n  <b>行頭</b> +n冗長＝別コンティグに含まれるコンティグの数。(n)＝範囲内の通過の数\n  <b>Nodes・Bases</b> 各株の配列を列に並べる。· ＝基準（多数派か参照）と同じ。紫＝逆向きに通る区間\n</div>\n<div class=\"tv-body\"><div id=\"tv_wrap\" class=\"tv-wrap\"><canvas id=\"tv_pin\"></canvas><div id=\"tv_sp0\"></div><canvas id=\"tv_cv\"></canvas><canvas id=\"tv_ov\"></canvas><div id=\"tv_sp1\"></div><div id=\"tv_bscroll\" title=\"塩基の段の横スクロール（格子のドラッグ、横スワイプ・Shift+ホイールでも動く）\"><div></div></div><div id=\"tv_tip\"></div></div>\n<aside id=\"tv_route\" class=\"tv-route\" style=\"display:none\"></aside><aside id=\"tv_lanes\" class=\"tv-lanes\">\n  <button id=\"tv_lanesbtn\" class=\"tv-lanes-strip\" aria-label=\"表示する帯\" title=\"表示する帯（遺伝子・リード・連結線など）\"><span id=\"tv_lanesarrow\">‹</span><span class=\"tv-vert\">Tracks <span id=\"tv_lanescnt\"></span></span></button>\n  <div class=\"tv-lanes-panel\">\n    <div class=\"tv-lanes-head\"><b>Tracks</b></div>\n    <label title=\"各行の片の下に、その株の遺伝子（.genes サイドカー）を置く。緑＝合意の向きに +、橙＝−、灰＝擬似。ホバーで名前・産物\"><input id=\"tv_genes\" type=\"checkbox\" checked> Genes</label>\n    <div class=\"tv-sub\"><label for=\"tv_gsrc\">Source</label><select id=\"tv_gsrc\" class=\"ui-select ui-select-sm\" title=\"出す遺伝子の組: Annotation＝各株の GFF の注釈と、注釈の無い株へ参照の注釈をノードの共有で写したもの（prep の genes 段）。GFF only＝写したものを出さない（行の帯・機能喪失の目安・塩基の段の帯）。Projection＝全株へ参照の注釈を写したもの（prep の --gene-sets annot,proj のとき、注釈のある株にも写しがある）。Both＝行ごとに注釈（上）と写し（下、注釈のある株だけ）の 2 段。塩基の段の変異の効果は、GFF の注釈だけでも参照の CDS の読み枠で全行を読む。「遺伝子の有無」の一覧は常に写しで数える\"><option value=\"all\">Annotation</option><option value=\"gff\">GFF only</option><option value=\"proj\">Projection</option><option value=\"both\">Both</option></select></div>\n    <div id=\"tv_lanereads\">\n      <label title=\"株の行の下に、整列したリード（<db>.reads）を出す。サンプルごとに上が深さ（その位置の錨を通る整列の数）、下がリード（掛かる範囲を詰めて並べる。途切れはリードが錨を外れた所）。リードが多すぎる範囲（4,000 本超、詰めた段が 40 超）は深さだけ。合意座標の並びのときだけ\"><input id=\"tv_treads\" type=\"checkbox\" checked> Reads</label>\n      <div class=\"tv-sub\" style=\"position:relative\"><span>Samples</span><button id=\"tv_rsamp\" class=\"ui-btn ui-btn-sm\" title=\"出すリードのサンプル（既定は全部）。1 つ以上選ぶとそのサンプルだけを、ブロック・錨の列・ノード・塩基の段で出す。サンプルが 9 以上で全部のときは、合計の深さ 1 行とリードを混ぜて詰めた表示\">All samples ▾</button><div id=\"tv_rsbox\" style=\"display:none;position:absolute;right:0;top:30px;z-index:30;background:#fff;border:1px solid var(--ui-border);border-radius:8px;box-shadow:var(--ui-shadow);padding:6px;max-height:320px;overflow:auto;font:12px system-ui;min-width:220px\"></div></div>\n    </div>\n    <label><input id=\"tv_showlines\" type=\"checkbox\" checked> Links<span class=\"ui-sub\">隣の行の同じ場所を結ぶ線</span></label>\n    <label><input id=\"tv_showctg\" type=\"checkbox\"> Contigs<span class=\"ui-sub\">黒の縦線＝コンティグの端、名前、続きを結ぶ弧</span></label>\n    <label><input id=\"tv_showclip\" type=\"checkbox\"> Clips<span class=\"ui-sub\">灰の破線＝構築時にコンティグが切られた所</span></label>\n    <label><input id=\"tv_showdup\" type=\"checkbox\"> Hidden copies<span class=\"ui-sub\">行の下の紫＝行に出していない 2 回目</span></label>\n    <label><input id=\"tv_showcopies\" type=\"checkbox\" checked> Copies<span class=\"ui-sub\">2 回以上通る株の赤い帯</span></label>\n    <label><input id=\"tv_showreps\" type=\"checkbox\" checked> Repeats<span class=\"ui-sub\">反復の本体・再訪の印</span></label>\n    <label><input id=\"tv_showbounds\" type=\"checkbox\" checked> Boundaries<span class=\"ui-sub\">ブロックの境界の縦線</span></label>\n  </div>\n</aside></div>\n"
+const CSS = ".tvpanel { display:flex; flex-direction:column; height:100%; font:12px/1.4 var(--ui-font, system-ui, sans-serif); color:var(--ui-text, #222); background:#fff; }\n.tvpanel .tv-bar { display:flex; gap:4px; align-items:center; padding:0 6px; --ui-h:18px; --ui-h-sm:18px; line-height:1.2; background:var(--ui-panel, #fff); border-bottom:1px solid var(--ui-border, #ddd); flex-wrap:wrap; flex-shrink:0; font-size:var(--ui-fs, 13px); }\n.tvpanel .tv-bar label { display:inline-flex; align-items:center; gap:4px; white-space:nowrap; } .tvpanel button { font:inherit; }\n.tvpanel .tv-status { display:flex; gap:8px; align-items:center; padding:2px 10px; font-size:11px; color:var(--ui-muted, #555); border-bottom:1px solid var(--ui-border, #eee); flex-shrink:0; min-height:18px; } .tvpanel #tv_info { user-select:text; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0; flex:1; } .tvpanel #tv_busy { color:var(--ui-warn, #b45309); font-weight:600; }\n.tvpanel .tv-legend { font-size:11px; color:#444; padding:4px 10px; border-bottom:1px solid #e5e5e5; background:#fdfdfd; line-height:1.5; flex-shrink:0; } .tvpanel .tv-legend b { margin-right:4px; }\n.tvpanel .tv-body { display:flex; flex:1; min-height:0; position:relative; } .tvpanel .tv-wrap { position:relative; flex:1; min-width:0; min-height:0; overflow:auto; } .tvpanel canvas { display:block; } .tvpanel #tv_ov { position:absolute; left:0; top:0; pointer-events:none; } .tvpanel .tv-bar .ui-input, .tvpanel .tv-bar .ui-select { box-sizing:border-box; padding-top:0; padding-bottom:0; } .tvpanel .tv-wlbar .ui-btn, .tvpanel .tv-wlbar .ui-input, .tvpanel .tv-wlbar .ui-select { box-sizing:border-box; padding-top:0; padding-bottom:0; font-size:10.5px; } .tvpanel .tv-wlbar .ui-btn { padding:0 6px; } .tvpanel .tv-wlbar { display:flex; align-items:center; gap:3px; padding:0 6px; --ui-h:14px; --ui-h-sm:14px; line-height:1.15; min-height:15px; border-bottom:1px solid #e3e3e3; background:#fffbe6; font-size:11px; } .tvpanel .tv-wlkeys { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:pre; text-align:center; color:#8a8a8a; font:10px/1 ui-monospace, Menlo, Consolas, monospace; } .tvpanel .tv-wlcur { max-width:40%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .tvpanel .tv-wlit { padding:1px 6px; cursor:pointer; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .tvpanel .tv-wlit:hover { background:#eef3ff; } .tvpanel .tv-wlit.cur { background:#fff0b3; } .tvpanel #tv_pin { position:sticky; top:0; z-index:2; display:none; box-shadow:0 2px 3px rgba(0,0,0,.18); }\n.tvpanel #tv_tip { position:fixed; pointer-events:none; background:rgba(30,30,30,.92); color:#fff; padding:4px 7px; border-radius:3px; font-size:11px; display:none; max-width:min(560px, 90vw); white-space:pre-wrap; overflow-wrap:anywhere; z-index:9; }\n.tvpanel #tv_bscroll { display:none; position:sticky; bottom:0; left:0; height:14px; overflow-x:scroll; overflow-y:hidden; background:#fff; border-top:1px solid #ddd; z-index:3; } .tvpanel #tv_bscroll > div { height:1px; }\n.tvpanel #tv_gres { display:none; position:absolute; left:0; top:22px; z-index:20; max-height:320px; overflow:auto; background:#fff; border:1px solid #c8cdd3; border-radius:4px; box-shadow:0 6px 20px rgba(20,30,40,.14); font:11px system-ui; min-width:360px; } .tvpanel #tv_gres .it { padding:3px 8px; cursor:pointer; white-space:nowrap; } .tvpanel #tv_gres .it:hover { background:#eef6ff; } .tvpanel #tv_gres .k { color:#777; margin-left:6px; } .tvpanel #tv_gres .hd { padding:3px 8px; color:#666; background:#f6f7f9; border-bottom:1px solid #e5e5e5; }\n.tvpanel .tv-bar2 { background:var(--ui-bg, #f7f8fa); }\n.tvpanel .tv-spacer { flex:1 1 0; }\n.tvpanel #tv_ztxt { flex:1 1 0; min-width:40px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; order:0; }\n.tvpanel #tv_rng { flex:1 1 0; min-width:40px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }\n.tvpanel .tv-muted { color:var(--ui-muted, #555); }\n.tvpanel .tv-nav { display:inline-flex; align-items:center; gap:4px; }\n.tvpanel #tv_crumb { display:inline-flex; align-items:center; gap:2px; margin:0 2px; }\n.tvpanel .tv-pop { top:calc(100% + 6px); right:0; }\n.tvpanel .tv-pop label.ui-menu-row, .tvpanel .tv-pop label.ui-menu-item { cursor:pointer; align-items:flex-start; }\n.tvpanel .tv-pop input[type=checkbox] { margin-top:2px; }\n.tvpanel .tv-lanes { flex-shrink:0; display:flex; flex-direction:row-reverse; position:relative; }\n.tvpanel .tv-lanes-strip { width:28px; border:none; border-left:1px solid var(--ui-border, #ddd); background:#fafbfc; color:var(--ui-muted, #555); cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:6px; padding:10px 0; }\n.tvpanel .tv-lanes-strip:hover { background:var(--ui-hover, #f2f4f7); color:var(--ui-text, #222); }\n.tvpanel .tv-vert { writing-mode:vertical-rl; letter-spacing:0.08em; white-space:nowrap; }\n.tvpanel .tv-lanes-panel { display:none; width:240px; flex-direction:column; gap:10px; padding:0 14px 14px; background:#fff; border-left:1px solid var(--ui-border, #ddd); overflow:auto; font-size:var(--ui-fs, 13px); }\n.tvpanel .tv-lanes.is-open .tv-lanes-panel { display:flex; position:static; }\n.tvpanel .tv-lanes.is-pinned .tv-lanes-panel { display:flex; position:static; box-shadow:none; }\n.tvpanel .tv-lanes.is-pinned .tv-lanes-strip { display:none; }\n.tvpanel .tv-lanes-head { display:flex; align-items:center; gap:6px; padding:8px 0; border-bottom:1px solid var(--ui-border, #eee); position:sticky; top:0; background:#fff; }\n.tvpanel .tv-lanes-panel > label, .tvpanel #tv_lanereads > label { display:block; cursor:pointer; }\n.tvpanel .tv-lanes-panel .ui-sub { display:block; margin-left:22px; font-size:11px; color:var(--ui-muted, #555); }\n.tvpanel .tv-sub { display:flex; flex-direction:column; gap:4px; padding-left:22px; font-size:12px; color:var(--ui-muted, #555); margin-top:4px; }\n.tvpanel #tv_lanereads { display:flex; flex-direction:column; gap:4px; }\n.tvpanel .tv-key { display:flex; flex-wrap:wrap; align-items:center; gap:2px 12px; font-size:11px; color:#444; padding:2px 8px; border-bottom:1px solid #eee; flex-shrink:0; min-height:16px; } .tvpanel .tv-key:empty { display:none; } .tvpanel .tv-key .k { white-space:nowrap; } .tvpanel .tv-key .sw { display:inline-block; width:14px; height:9px; margin-right:3px; vertical-align:-1px; box-sizing:border-box; border:1px solid rgba(0,0,0,.3); } .tvpanel .tv-key .kt { color:#888; margin-right:-4px; }\n.tvpanel .tv-route { flex-shrink:0; width:520px; max-width:50%; overflow:auto; border-left:1px solid var(--ui-border, #ddd); background:#fff; padding:0 10px 12px; font-size:12px; }\n.tvpanel .cr-head { display:flex; align-items:center; gap:8px; position:sticky; top:0; background:#fff; padding:6px 0; border-bottom:1px solid #eee; z-index:1; } .tvpanel .cr-head b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .tvpanel .cr-x { margin-left:auto; border:none; background:none; font-size:16px; cursor:pointer; color:#555; }\n.tvpanel .cr-muted { color:#57606a; } .tvpanel .cr-note { color:#57606a; margin:6px 0; } .tvpanel .cr-sub { font-weight:600; margin:10px 0 4px; }\n.tvpanel .cr-key { display:flex; flex-wrap:wrap; gap:2px 12px; color:#57606a; font-size:11px; margin:4px 0; } .tvpanel .cr-key span { white-space:nowrap; } .tvpanel .cr-key i { display:inline-block; width:16px; height:3px; vertical-align:middle; margin-right:3px; }\n.tvpanel .cr-tbl { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; } .tvpanel .cr-tbl th, .tvpanel .cr-tbl td { border-bottom:1px solid #eee; padding:2px 4px; text-align:left; white-space:nowrap; } .tvpanel .cr-tbl td.num { text-align:right; font-family:ui-monospace, monospace; font-size:11px; }\n.tvpanel .cr-tbl tr.cr-sub2 td { border-bottom:none; padding:0 4px; white-space:normal; } .tvpanel .cr-tbl tr.cr-clip td { color:#8c959f; font-style:italic; }\n.tvpanel .cr-chip { display:inline-block; font-size:10px; border:1px solid #bf8700; color:#9a6700; background:rgba(191,135,0,.12); border-radius:3px; padding:0 4px; margin-right:4px; }\n.tvpanel .cr-go { font-size:11px; border:1px solid #d0d7de; background:#fff; border-radius:3px; padding:0 5px; margin-left:3px; cursor:pointer; } .tvpanel .cr-go:disabled { color:#aaa; cursor:not-allowed; }\n.tvpanel .cr-bp { border:1px solid #eee; border-radius:4px; padding:4px 6px; margin-bottom:6px; } .tvpanel .cr-diffbox { margin:2px 0 4px; }\n.tvpanel .cr-ctl { display:flex; gap:10px; flex-wrap:wrap; margin:4px 0; color:#57606a; } .tvpanel .cr-ctl select { font-size:11px; max-width:190px; } .tvpanel .cr-ctgbox { border-top:1px solid #eee; margin-top:6px; }"
 function injectStyle() { if (document.getElementById('tv-style')) return; const st = document.createElement('style'); st.id = 'tv-style'; st.textContent = CSS; document.head.appendChild(st) }
 
 export function mountTrav(host: HTMLElement, opts: TravOpts, cb: TravCallbacks): TravHandle {
@@ -99,6 +100,8 @@ let treeRoot: Clade | null = null   // 表示範囲の木（描画用）
 let atomCum: number[] = []        // 原子 i の開始 bp（root.atoms の順）
 let blocks: Block[] = []           // 今の表示範囲のブロック
 let cols: Cols | null = null, colsNote = ''   // 錨の列（今の表示範囲）
+// 錨の列を開けるか（11-22）: /api/trav/range が返す走査量の見積もり（サーバが /api/trav/cols を断る判定と同じ式）。colsFail＝取りに行って断られた・失敗した理由
+let colsScan: { ntok: number; max: number; nrows: number } | null = null, colsFail = ''
 let genes: Gene[] = [], genesAll: Gene[] = [], genesNote = ''      // 遺伝子レーン（今の表示範囲、通過ごと）
 let gdens: { x0: number; x1: number; nbin: number; n: number[]; v: number[]; hasVar: boolean } | null = null   // 全景の遺伝子の密度（3）
 // ブロック・錨の列の段のリード（10-29）: /api/trav/reads。dep＝サンプルごとの列の深さ、reads＝整列ごとの掛かる列の片 [c0, c1, c0, c1, …]（多すぎると null）
@@ -215,6 +218,8 @@ let explicitFit = false                    // 場所を選んだ移動（全体�
 let graphMovedTimer: ReturnType<typeof setTimeout> | null = null
 let lastHoverNodes = ''                    // 塩基の段でグラフに送ったホバーのノード（同じなら送らない）
 // 主画面のパス群の鍵（サンプル／ハプロタイプ／コンティグの粒度）とハプロタイプ名の照合は Blocks と同じ規則（接頭辞）
+// 11-22: グラフにリボンを出しているコンティグ（パス一覧の単位がコンティグのとき hapMarks の鍵はパス名そのもの）→ その色
+const ctgMarkOf = (pn: string | undefined): string | undefined => pn ? hapMarks.get(pn) : undefined
 const markOf = (hap: string): string | undefined => { if (!hapMarks.size) return undefined; const d = hapMarks.get(hap); if (d) return d; const k = matchHapToKey(hap, hapMarks.keys()); return k ? hapMarks.get(k) : undefined }
 const FOLD_W = 28                          // 変異の無い群を畳んだときの幅
 // ---- 塩基の段（Blocks の塩基の段と同じ見え方。README 改訂 117 のズーム軸）----
@@ -292,7 +297,15 @@ function applyGeneSrc() {
 }
 const rungSel = () => ($('rung') as HTMLSelectElement).value
 // 段の自動切替: ブロックが 3 個以下（表示範囲が原子の中〜数個）か 200 kb 以下なら錨の列
-function wantCols(): boolean { if (!root) return false; const r = rungSel(); if (r === 'blocks') return false; if (r === 'cols') return true; return blocks.length <= 3 || (bpOfX(view[1] + 1) - bpOfX(view[0])) <= 200_000 }
+/** 今の範囲で Anchors の段を開けないなら理由（短く）。開けるなら null。判定はサーバが断る条件そのもの（colsScan）か、実際に断られた結果（colsFail） */
+function colsWhy(): string | null {
+  if (colsFail) return colsFail
+  const S = colsScan; if (!S || S.ntok <= S.max) return null
+  // 走査量は範囲にほぼ比例（通過ごとの固定分 1,000 を除く）。範囲を狭めると通過も減るので、この見積もりは安全側
+  const bp = Math.max(0, bpOfX(view[1] + 1) - bpOfX(view[0])); const fixed = 1000 * S.nrows; const f = S.max > fixed ? (S.max - fixed) / Math.max(1, S.ntok - fixed) : 0
+  return f > 0 && bp > 0 ? `範囲が広すぎます（約 ${fmtbp(bp * f)} 以下で開けます）` : '範囲が広すぎます（狭めると開けます）'
+}
+function wantCols(): boolean { if (!root) return false; const r = rungSel(); if (r === 'blocks' || colsWhy()) return false; if (r === 'cols') return true; return blocks.length <= 3 || (bpOfX(view[1] + 1) - bpOfX(view[0])) <= 200_000 }
 const bodyPx = () => Math.max(100, cv.parentElement!.clientWidth - LAB)
 const fmt = (n: number) => n.toLocaleString('en-US')
 const fmtbp = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(2) + ' Mb' : n >= 1e3 ? (n / 1e3).toFixed(1) + ' kb' : Math.round(n) + ' bp'
@@ -434,7 +447,7 @@ async function loadRange() {
     if (my !== loading) return
     const j = await r.json()
     if (!j || j.error || !Array.isArray(j.trav)) { $('info').textContent = `範囲を読めない: ${j?.error ?? '応答が空'}`; $('info').style.color = '#c0392b'; $('busy').style.display = 'none'; return }   // 11-17: エラーの応答で落ちていた（地点の一覧の範囲外の地点など）
-    rows = j.trav; copies = j.copies; reps = j.reps || []; dups = j.dups || []; perHap = j.perHap; sel = null; $('info').style.color = ''; void loadTReads()
+    rows = j.trav; copies = j.copies; reps = j.reps || []; dups = j.dups || []; perHap = j.perHap; sel = null; colsScan = j.colsScan || null; colsFail = ''; $('info').style.color = ''; void loadTReads()
     // 反復でない重なり（backend の trim）: 錨を持たない側の通過からその区間を除く。残る側が 2 つに割れたら広い方（ε で吸われた端の数錨は捨てる）
     for (const t of rows as Trav[]) { if (!t.trim) continue; const [a, b] = t.trim; t.ox0 = t.x0; t.ox1 = t.x1; const lo = a - t.x0, hi = t.x1 - b; if (lo >= hi) t.x1 = Math.max(t.x0, a - 1); else t.x0 = Math.min(t.x1, b + 1) }
     blocks = makeBlocks()
@@ -443,14 +456,14 @@ async function loadRange() {
     $('info').textContent = `${db}: 座標 ${fmt(Math.floor(view[0]))}–${fmt(Math.ceil(view[1]))} / ${fmt(root.R)}（${fmtbp(j.bp0)}–${fmtbp(j.bp1)}） ブロック ${blocks.length}（原子 ${root.atoms.length}） 通過 ${fmt(rows.length)} コピー ${fmt(copies.length)} 2 回以上通る株 ${nh2} | 錨 強 ${fmt(root.meta.strong)} 補間 ${fmt(root.meta.interp)}`
     cols = null; colsNote = ''
     const viewBp = bpOfX(view[1] + 1) - bpOfX(view[0])
-    if (wantCols() || viewBp <= 2_000_000) {   // 錨の列: まずブロックの段を描いてから取りに行く（ブロックの段でも 2 Mb 以下なら読み、欠失の切れ目に使う）
+    if ((wantCols() || viewBp <= 2_000_000) && !colsWhy()) {   // 錨の列（開けない範囲では取りに行かない）: まずブロックの段を描いてから取りに行く（ブロックの段でも 2 Mb 以下なら読み、欠失の切れ目に使う）
       draw()
       const rc = await getJson(`/api/trav/cols?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&ncol=${Math.floor(bodyPx())}&minanch=${numOf('minanch', 50)}`)
       if (my !== loading) return
       const jc = await rc.json()
-      if (jc.tooBig) colsNote = `錨の列: 範囲が広すぎる（トークン ${fmt(jc.ntok)} > ${fmt(jc.max)}）`
-      else if (jc.error) colsNote = `錨の列: ${jc.error}`
-      else { const rc2: ColRow[] = (jc.rows as any[]).map(r => ({ ...r, pres: u8(r.pres), cls: u8(r.cls), ins: u16(r.ins), frq: r.frq ? u8(r.frq) : new Uint8Array(0), bpc: r.bpc ? u32(r.bpc) : new Uint32Array(0) })); cols = { x0: jc.x0, x1: jc.x1, ncol: jc.ncol, ntok: jc.ntok, nleaf: jc.nleaf, nanch: u16(jc.cols.nanch), ncls: u8(jc.cols.ncls), nrow: u16(jc.cols.nrow), major: u16(jc.cols.major), rows: rc2, byId: new Map(rc2.map(r => [r.id, r])) } }
+      if (jc.tooBig) { colsScan = { ntok: jc.ntok, max: jc.max, nrows: colsScan?.nrows ?? 0 }; colsNote = `Anchors: ${colsWhy()}` }   // 古い backend（colsScan を返さない）はここで初めて分かる
+      else if (jc.error) { colsFail = `開けません（${jc.error}）`; colsNote = `Anchors: ${colsFail}` }
+      else { const rc2: ColRow[] = (jc.rows as any[]).map(r => ({ ...r, pres: u8(r.pres), cls: u8(r.cls), ins: u16(r.ins), frq: r.frq ? u8(r.frq) : new Uint8Array(0), bpc: r.bpc ? u32(r.bpc) : new Uint32Array(0) })); cols = { x0: jc.x0, x1: jc.x1, ncol: jc.ncol, ntok: jc.ntok, nleaf: jc.nleaf, nanch: u16(jc.cols.nanch), ncls: u8(jc.cols.ncls), nrow: u16(jc.cols.nrow), major: u16(jc.cols.major), rows: rc2, byId: new Map(rc2.map(r => [r.id, r])) }; cols.majIns = majInsOf(cols) }
       $('info').textContent = (colsNote ? colsNote : `錨の列 ${fmt(jc.ncol)} 列（トークン ${fmt(jc.nread)}・${fmt(jc.ms)} ms）`) + ' | ' + $('info').textContent
       if (cols && ($('order') as HTMLSelectElement).value === 'tree') hapOrder = treeOrder()   // 木を錨の列（アレル）で作り直す
     }
@@ -496,9 +509,18 @@ async function loadRange() {
   if (stageWant) { const md = stageWant; stageWant = null; if (!base && !($('base') as HTMLButtonElement).disabled) { setTimeout(() => { pendingMode = md; $('base').click() }, 0); return } stageNote = `${md === 'base' ? '塩基' : 'ノード'}段は開けない: ${rungWhy(md) ?? ''}` }   // 地点の一覧の「開く段」（11-16）
   if (restoreRung === 'node' || restoreRung === 'base') { const r = restoreRung; restoreRung = null; if (!base && !($('base') as HTMLButtonElement).disabled) { setTimeout(() => { pendingMode = r as 'node' | 'base'; $('base').click() }, 0); return } }   // 戻る: ノード段・塩基段だった所へ
   if ((PARAMS.get('go') || PARAMS.get('list')) && !goAuto) { goAuto = true; const gq = PARAMS.get('go'), lq = PARAMS.get('list'); setTimeout(() => { if (lq) wlLoad(lq.split(';').join('\n'), 'URL'); else if (gq) void goTarget(gq) }, 0) }   // URL で地点へ（11-16）
+  // 11-23: URL で道筋のパネルまで開く（?route=<コンティグ名>&rax=ref|cons|hap:<株>、株単位は ?rhap=<株>）。go があれば移った後の窓で
+  //   11-23: route=<コンティグ> はその株を X にしてコンティグを強調。rax=ref|cons|hap:<株>（Y）、rwin=0＝コンティグ全体、rgap=<bp>＝まとめる差
+  if (!routeAuto && (PARAMS.get('route') || PARAMS.get('rhap')) && root && (!PARAMS.get('go') || view[0] > 0 || view[1] < root.R - 1)) { routeAuto = true; const rp = PARAMS.get('route'), rh = PARAMS.get('rhap'), ra = PARAMS.get('rax') || undefined; routeWin = PARAMS.get('rwin') !== '0'; if (Number(PARAMS.get('rgap')) > 0) routeGap = Number(PARAMS.get('rgap')); setTimeout(() => { if (rh) void openHapRoute(rh === 'cons' ? CONS_X : rh, ra); else if (rp) void openRoute(rp, ra) }, 0) }
   if (PARAMS.get('base') === '1' && !baseAuto && !($('base') as HTMLButtonElement).disabled) { baseAuto = true; setTimeout(() => $('base').click(), 0) }   // URL で塩基 MSA まで開く（撮影・再現用）
   // 11-17: 葉が軽ければノード段へ自動で降りるのはやめた（錨の列の段で見ていても範囲を読むたびに勝手に切り替わった）。段は操作したときだけ変わる
+  // 11-22: 戻した。ただし「狭めて閾値を越えた時」だけ降りる（閾値の内側で動かしても、浅くした段のままにする）。閾値は計測から（notes: 葉 600・25 kb で
+  //   全ゲノム v1 の応答が warm 約 1 秒・cold 2〜5 秒）。リードの標本が離れた id の範囲を丸ごと読んでいた不具合（31〜113 秒）を直したのが前提
+  const elig = autoNodeOk(); const was = autoPrevElig; autoPrevElig = elig
+  if (elig && !was && !base && !navNoAuto && rungSel() === 'auto' && !walkMode && !($('base') as HTMLButtonElement).disabled) setTimeout(() => { if (!base && autoNodeOk()) { pendingMode = 'node'; $('base').click() } }, 0)
 }
+let autoPrevElig = false
+function autoNodeOk(): boolean { if (!root || !cols || cols.nleaf == null) return false; const bp = bpOfX(view[1] + 1) - bpOfX(view[0]); return cols.nleaf <= NODE_AUTO && bp <= NODE_AUTO_BP && !rungWhy('node') }
 
 // 塗り分け: 主画面に見えているノード（≤5,000）の座標を引き（葉＝錨の x、錨でない葉＝直前の錨の x、スーパーノード＝子孫の bp 多数派）、表示範囲の中をブロックの色、外を薄灰に。
 // 見えているノードが 0 のとき（タイル読み込み中）は前の塗りを保つ。fitNames があればそこへ寄せる
@@ -603,12 +625,107 @@ async function rangeByLocate(my: number, fitNames?: string[], signal?: AbortSign
   $('info').textContent = $('info').textContent.replace(/ \| グラフ連動:[^|]*$/, '') + ` | グラフ連動: 見えている ${fmt(nodes.length)}（座標あり ${fmt(withX)}、範囲内 ${fmt(inR.length)}${!j.hasFill ? '、錨でない葉は座標なし' : ''}）`
   cb.onRange({ names: inR.map(n => n.name), colors: inR.map(n => hslToInt(hue(blockAt(n.x)), 70, 46)), fit: false, hide: false, direct: true, fitNames })
 }
+// ---- コンティグの道筋（11-22）: 片のクリックで横のパネルに（contigRouteView.ts）。リボンのトグルと一緒に開閉する ----
+let routePn: string | null = null, routeReq = 0, routeAxis = 'ref', routeHap: string | null = null, routeAuto = false, routeWin = true, routeGap = 2000, routeHl: string | null = null
+function closeRoute() { routePn = null; routeHap = null; routeHl = null; routeReq++; const el = $('route'); el.style.display = 'none'; el.innerHTML = '' }
+// 差分の位置: 列の参照位置＝rb + so[ri]（塩基段の注釈と同じ。0 始まり → 1 始まりに）。参照の塩基があるのに位置の無い列は直前から数え、塩基の無い列は直前の位置
+function refPosCols(m: BubbleMsaResp, rs: string): Float64Array {
+  const n = m.cols!.length; const pos = new Float64Array(n); let last = NaN
+  for (let i = 0; i < n; i++) { const c = m.cols![i] as any; const ch = rs[i]; let p = NaN
+    if (c.kind === 'base' && c.rb != null && c.ri != null && Array.isArray(c.so) && c.so[c.ri] != null && c.so[c.ri] >= 0) p = c.rb + c.so[c.ri] + 1
+    if (!Number.isFinite(p) && ch && ch !== '-' && ch !== '.' && Number.isFinite(last)) p = last + 1
+    if (Number.isFinite(p) && ch && ch !== '-' && ch !== '.') last = p
+    pos[i] = Number.isFinite(p) ? p : last }
+  return pos
+}
+/** 差分（11-23）: 相手＝参照（参照の行）・ほかの株（その株の行。位置はその株のコンティグ上の位置）・合意座標（窓の全株の行の列ごとの多数派をつないだ配列） */
+async function routeDiff(x0: number, x1: number, pids: number[], axis: { kind: string; hid: number; label: string }) {
+  if (!root) return { error: '読み込み中' }
+  const bp = bpOfX(x1 + 1) - bpOfX(x0); if (bp > 50_000) return { error: `範囲 ${fmtbp(bp)} は広すぎます（50 kb 以下）` }
+  const rc = await getJson(`/api/trav/cols?db=${encodeURIComponent(db)}&x0=${Math.floor(x0)}&x1=${Math.ceil(x1)}&ncol=200&minanch=10`); const jc = await rc.json()
+  if (jc.tooBig || jc.error) return { error: jc.error || '範囲が広すぎます' }
+  const okRows = (jc.rows as any[]).filter(r => r.tw0 >= 0)
+  const pick = (f: (r: any) => boolean) => okRows.filter(f).sort((a, b) => (b.tw1 - b.tw0) - (a.tw1 - a.tw0))[0]
+  const alt = pick(r => pids.includes(r.pid)); if (!alt) return { error: 'この範囲をこのコンティグが通らない' }
+  const dirOf = (r: any) => (cdirOf(r.pid) ?? r.dir) >= 0 ? 1 : -1
+  const xw: [number, number] = [Math.floor(x0), Math.ceil(x1)]
+  if (axis.kind === 'cons') {   // 多数派の配列: 窓を通る全株の行（各株の最長の通過 1 本）で MSA を作り、列ごとに最も多い文字（欠け「-」も 1 つの文字）をつなぐ
+    const byHap = new Map<number, any>(); for (const r of okRows) { const q = byHap.get(r.hid); if (!q || (r.tw1 - r.tw0) > (q.tw1 - q.tw0)) byHap.set(r.hid, r) }
+    if (byHap.get(alt.hid) !== alt) byHap.set(-999, alt)
+    const ranges = [...byHap.values()].map(r => [r.pid, r.tw0, r.tw1 + 1, dirOf(r)])
+    const m = await fetchBubbleMsaRanges(db, ranges, '多数派', 0, 0, 3000, undefined, xw)
+    if (m.error || !m.rows || !m.cols) return { error: m.error || '配列が取れない' }
+    const ar = m.rows.find(r => (r as any).pi === alt.pid) ?? m.rows.find(r => r.label.startsWith(root!.haps[alt.hid].hap)) ?? m.rows[0]   // pi＝distill のパス番号（＝.trav の pid）
+    const n = m.cols.length; let maj = ''; const cnt = new Map<string, number>()
+    for (let i = 0; i < n; i++) { cnt.clear(); for (const r of m.rows) { if ((r as any).read) continue; const ch = (r.seq[i] || '.').toUpperCase(); if (ch === '.' || ch === '~') continue; cnt.set(ch, (cnt.get(ch) || 0) + 1) }
+      let best = '.', bn = 0; for (const [ch, c] of cnt) if (c > bn) { bn = c; best = ch } maj += best }
+    // 位置: 多数派の配列の中の何塩基目か（窓の始まりから。実在の配列ではないので座標系は無い）
+    const pos = new Float64Array(n); let k = 0; for (let i = 0; i < n; i++) { if (maj[i] !== '-' && maj[i] !== '.') k++; pos[i] = Math.max(1, k) }
+    return { ...diffEvents(maj, ar.seq, pos), cols: n, note: '多数派の配列（実在の配列ではない）と比べる。位置は窓の始まりからの塩基の数' }
+  }
+  const part = pick(r => r.hid === axis.hid); if (!part) return { error: `この範囲を ${axis.label} が通らない` }
+  const m = await fetchBubbleMsaRanges(db, [[part.pid, part.tw0, part.tw1 + 1, dirOf(part)], [alt.pid, alt.tw0, alt.tw1 + 1, dirOf(alt)]], '差分', 0, 0, 3000, undefined, xw)
+  if (m.error || !m.rows || m.rows.length < 2) return { error: m.error || '配列が取れない' }
+  if (axis.kind === 'ref') { const rr = m.rows.find(r => (r as any).isref) ?? m.rows[0]; const ar = m.rows.find(r => r !== rr)!; return { ...diffEvents(rr.seq, ar.seq, refPosCols(m, rr.seq)), cols: m.cols!.length } }
+  // ほかの株: 相手の行の塩基を数えて、相手のコンティグ上の位置にする（窓の端のトークンの位置は /trav/pathbp で bp の精度）
+  const pr = m.rows.find(r => (r as any).pi === part.pid) ?? m.rows[0]; const ar = m.rows.find(r => r !== pr)!
+  let start = NaN; try { const j = await (await fetch('/api/trav/pathbp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, items: [[part.pid, part.tw0], [part.pid, part.tw1]], x0: xw[0], x1: xw[1] }) })).json()
+    const it = j && Array.isArray(j.items) ? j.items : null   // 応答は { items: [{ bp, len, exact }] }
+    if (it && it[0] && it[0].bp >= 0) start = dirOf(part) >= 0 ? it[0].bp + 1 : (it[1] && it[1].bp >= 0 ? it[1].bp + it[1].len : NaN) } catch { /* */ }
+  const n = m.cols!.length; const pos = new Float64Array(n); const step = dirOf(part) >= 0 ? 1 : -1; let k = -1
+  for (let i = 0; i < n; i++) { const ch = pr.seq[i]; if (ch && ch !== '-' && ch !== '.' && ch !== '~') k++; pos[i] = Number.isFinite(start) ? start + step * Math.max(0, k) : NaN }
+  return { ...diffEvents(pr.seq, ar.seq, pos), cols: n }
+}
+// 道筋の X・Y で選べる株（11-23）: 今の窓の行に出ている株（参照を先頭に）。X の株は必ず入れる
+const CONS_X = '__cons'   // X axis の Consensus
+function routeHaps(extra?: string | null): string[] {
+  if (!root) return []; const rh = (root as any).refHap as string | null; const seen = new Set<number>(); for (const r of rows) seen.add(r.hid)
+  // 11-23: Linear の行の順（系統樹の順）。参照は呼び手が先頭に置く
+  const ord = hapOrder.length ? hapOrder : root.haps.map(h => h.hid)
+  const out = ord.filter(h => seen.has(h)).map(h => root!.haps[h].hap); if (extra && extra !== CONS_X && !out.includes(extra)) out.push(extra)
+  if (rh) { const i = out.indexOf(rh); if (i > 0) { out.splice(i, 1); out.unshift(rh) } }
+  return out
+}
+function routeCtx() {
+  const reopen = () => { if (routeHap) void openHapRoute(routeHap) }
+  return {
+    close: closeRoute, win: routeWin, gap: routeGap, unitHap: routeHap, hl: routeHl, refHap: (root as any)?.refHap ?? null,
+    setWin: (w: boolean) => { routeWin = w; reopen() }, setGap: (g: number) => { routeGap = g; reopen() },
+    haps: routeHaps(routeHap), axis: routeAxis,
+    setAxis: (a: string) => { routeAxis = a; reopen() },
+    setUnit: (u: string | null) => { if (u) { if (routeHl && !routeHl.startsWith(u + '#')) routeHl = null; void openHapRoute(u) } },
+    refLabel: (x: number) => refPos(x),
+    goX: (x0: number, x1: number) => { if (!root) return; const pad = Math.max(2, Math.round((x1 - x0) * 0.05)); pushHist(); view = [Math.max(0, x0 - pad), Math.min(root.R - 1, x1 + pad)]; userMoved = true; draw(); loadRange() },
+    diff: (x0: number, x1: number, pids: number[], axis: any) => routeDiff(x0, x1, pids, axis),
+  }
+}
+// 道筋の参照の窓（11-23）: go で参照の座標へ移ったまま範囲を動かしていなければ、その参照の区間（chr8:6,000,000-12,500,000）を渡す。
+//   動かした後はサーバが Linear の窓から参照の区間を 1 つ見積もる
+let goRef: { chrom: string; start: number; end: number; v0: number; v1: number } | null = null
+function pairUrl(tgt: string): string {
+  const rr = goRef && goRef.v0 === view[0] && goRef.v1 === view[1] ? `&rchrom=${encodeURIComponent(goRef.chrom)}&rs=${goRef.start}&re=${goRef.end}` : ''
+  return `/api/trav/pair?db=${encodeURIComponent(db)}&tgt=${encodeURIComponent(tgt)}&par=${encodeURIComponent(routeAxis)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&gap=${routeGap}${routeWin ? '&win=1' : ''}${rr}` }
+/** 片のクリック（11-23 改）: そのコンティグの株を X にして開き、そのコンティグを強調する */
+async function openRoute(pn: string, axis?: string) {
+  const hap = root ? (root.haps.map(h => h.hap).filter(h => pn.startsWith(h + '#')).sort((a, b) => b.length - a.length)[0] ?? null) : null
+  if (!hap) { const el = $('route'); el.style.display = 'block'; el.innerHTML = `<div class="cr-note">${pn.replace(/[<>&]/g, '')} の株が分からない</div>`; return }
+  routeHl = pn; await openHapRoute(hap, axis); routePn = pn
+}
+/** X＝株（窓の中のコンティグ）、Y＝参照・合意座標・株。どれも同じ 2 本の対応（/api/trav/pair） */
+async function openHapRoute(hap: string, axis?: string) {
+  if (axis) routeAxis = axis.startsWith('path:') ? axis : axis
+  const el = $('route'); const my = ++routeReq; routeHap = hap; routePn = null; el.style.display = 'block'; el.innerHTML = `<div class="cr-head"><b>${(hap === CONS_X ? 'Consensus' : hap).replace(/[<>&]/g, '')}</b><span class="cr-muted">読み込み中…</span></div>`
+  let d: PResp; try { const r = await getJson(pairUrl(hap === CONS_X ? 'cons' : 'hap:' + hap)); d = await r.json() } catch (e) { d = { error: String(e) } as any }
+  if (my !== routeReq) return
+  ;(window as any).__amipaRouteMs = d.ms
+  renderPair(el, d, routeCtx() as any, hap === CONS_X ? 'Consensus' : hap, hap)
+}
 // ---- 段の行き来（10-30）: ブロック › 錨の列 › ノード › 塩基。↑ 浅く／深く ↓ と段の名前のクリック。ノード段は葉が NODE_AUTO 以下で自動で降りる。
 // 浅くした範囲（navKey）では自動で降りない。表示範囲が変わったら段の選択（tv_rung）を自動に戻す
 const RUNG_ORDER = ['blocks', 'cols', 'node', 'base'] as const; type Rung = typeof RUNG_ORDER[number]
 const RUNG_NAME: Record<Rung, string> = { blocks: 'Blocks', cols: 'Anchors', node: 'Nodes', base: 'Bases' }
 const RUNG_SHORT: Record<Rung, string> = { blocks: 'Blk', cols: 'Anc', node: 'Nod', base: 'Bas' }   // 幅が足りないとき（fitBar）
-const NODE_AUTO = 1500, NODE_MAX = 3000
+const NODE_AUTO = 600, NODE_AUTO_BP = 25_000, NODE_MAX = 3000   // NODE_AUTO・NODE_AUTO_BP＝ノード段へ自動で降りる上限（11-22 に計測から。葉 1,500 は 5 秒を超えた）
 // 株数 × 範囲の bp の上限（11-16）。葉の上限だけでは株数を見ないので、株が増えると同じ範囲でも重くなる。
 //   実測（chr202122v2・全ゲノム、90 株、APOL1 の周り）: 100 kb で葉 1,855–2,478・サーバ 1.2 s・応答 30 MB・画面のヒープ +170 MB・開くまで 5.4 s。
 //   応答 ≈ bp × (120 + 2 × 株) バイト、ヒープ ≈ 19 バイト／（株 × bp）。900 万 → 1,200 万を上限に
@@ -619,16 +736,19 @@ function baseCells(): { H: number; bp: number; cells: number } {
   if (!root || !cols) return { H: 0, bp: 0, cells: 0 }; const keep = baseHidSet()
   const H = new Set(cols.rows.filter(r => r.tw0 >= 0 && (!keep || keep.has(r.hid))).map(r => r.hid)).size; const bp = Math.max(0, bpOfX(view[1] + 1) - bpOfX(view[0]))
   return { H, bp, cells: H * bp } }
-const cellsWhy = () => { const c = baseCells(); return c.cells > CELL_MAX ? `株 ${fmt(c.H)} × 範囲 ${fmtbp(c.bp)} は上限（株 × bp で ${fmt(CELL_MAX)}）を超える。範囲を狭めるか、属性表・選択で株を絞る（Haplotypes の Only …）` : null }
+const cellsWhy = () => { const c = baseCells(); return c.cells > CELL_MAX ? `株 × 範囲が上限を超えます（約 ${fmtbp(CELL_MAX / Math.max(1, c.H))} 以下に狭めるか、Haplotypes で株を絞ると開けます）` : null }
 let pendingMode: 'node' | 'base' = 'node', navKey = '', navNoAuto = false
 const viewKey = () => `${db}|${Math.floor(view[0])}:${Math.ceil(view[1])}`
 function curRung(): Rung { if (base) return base.mode === 'base' ? 'base' : 'node'; return (cols && wantCols()) ? 'cols' : 'blocks' }
 function rungWhy(r: Rung): string | null {
-  if (!root) return '読み込み中'; if (r === 'blocks' || r === 'cols' || base) return null
-  if (!cols) return '錨の列を読み込んでから（範囲を狭める）'
-  if (cols.nleaf != null && cols.nleaf > NODE_MAX) return `範囲の葉 ${fmt(cols.nleaf)} 個は上限 ${fmt(NODE_MAX)} を超える。範囲を狭める`
+  if (!root) return '読み込み中'; if (r === 'blocks' || base) return null
+  { const w = colsWhy(); if (w) return w }   // Nodes・Bases も錨の列から開くので、同じ理由で開けない
+  if (r === 'cols') return null
+  if (!cols) return $('busy').style.display !== 'none' ? '読み込み中' : 'Anchors の段を開ける範囲まで狭めてください'
+  const bp = Math.max(0, bpOfX(view[1] + 1) - bpOfX(view[0]))
+  if (cols.nleaf != null && cols.nleaf > NODE_MAX) return `範囲が広すぎます（ノード ${fmt(cols.nleaf)} 個。約 ${fmtbp(bp * NODE_MAX / cols.nleaf)} 以下で開けます）`
   { const w = cellsWhy(); if (w) return w }
-  if (!cols.rows.some(r2 => r2.tw0 >= 0)) return '範囲に通過が無い'
+  if (!cols.rows.some(r2 => r2.tw0 >= 0)) return '範囲に通過がありません'
   return null
 }
 function pushHist() {   // 範囲を変える前に、今の範囲と段を履歴へ。塩基の段は閉じる（範囲が変わると古い窓のまま残った）
@@ -638,17 +758,18 @@ function pushHist() {   // 範囲を変える前に、今の範囲と段を履�
 function updateNav() {
   const el = document.getElementById('tv_crumb'); if (!el) return; const cur = curRung()
   el.innerHTML = RUNG_ORDER.filter(r => !walkMode || r === 'node' || r === 'base').map(r => {   // 歩みの段（パスの無いグラフ）は範囲の段が無い
- const why = r === cur ? null : rungWhy(r); const st = r === cur ? 'background:#dbeafe;color:#1e3a8a;font-weight:600' : why ? 'color:#aaa' : 'color:#1d4ed8;cursor:pointer;text-decoration:underline dotted'
-    const tip = r === cur ? '今の段' : why ? `使えない: ${why}` : `${RUNG_NAME[r]}の段へ`; return `<span data-r="${r}" style="padding:1px 5px;border-radius:3px;${st}" title="${tip}" data-short="${RUNG_SHORT[r] || RUNG_NAME[r]}">${RUNG_NAME[r]}</span>` }).join('<span style="color:#999"> › </span>')
+ const why = r === cur ? null : rungWhy(r); const st = r === cur ? 'background:#dbeafe;color:#1e3a8a;font-weight:600' : why ? 'color:#b4b4b4;cursor:not-allowed' : 'color:#1d4ed8;cursor:pointer;text-decoration:underline dotted'
+    const tip = r === cur ? '今の段' : why ? why : `${RUNG_NAME[r]} の段へ`; return `<span data-r="${r}" style="padding:1px 5px;border-radius:3px;${st}" title="${tip}"${why ? ' aria-disabled="true"' : ''} data-short="${RUNG_SHORT[r] || RUNG_NAME[r]}">${RUNG_NAME[r]}</span>` }).join('<span style="color:#999"> › </span>')
   const i = RUNG_ORDER.indexOf(cur); const up = $('up') as HTMLButtonElement, dn = $('down') as HTMLButtonElement
-  up.disabled = i <= 0; up.title = i > 0 ? `${RUNG_NAME[RUNG_ORDER[i - 1]]}の段へ（浅く）` : 'いちばん浅い段'
-  const nx = RUNG_ORDER[i + 1]; const why = nx ? rungWhy(nx) : 'いちばん深い段'; dn.disabled = !!why; dn.title = why ? `使えない: ${why}` : `${RUNG_NAME[nx]}の段へ（深く）`
+  up.disabled = i <= 0; up.title = i > 0 ? `${RUNG_NAME[RUNG_ORDER[i - 1]]} の段へ` : 'いちばん浅い段'
+  const nx = RUNG_ORDER[i + 1]; const why = nx ? rungWhy(nx) : 'いちばん深い段'; dn.disabled = !!why; dn.title = why ? why : `${RUNG_NAME[nx]} の段へ`
   if (root) { const b0 = bpOfX(view[0]), b1 = bpOfX(view[1] + 1); const full = view[0] <= 0 && view[1] >= root.R - 1; const rg = document.getElementById('tv_rng'); if (rg) rg.textContent = `${full ? 'All' : b1 - b0 < 1e6 ? `${(b0 / 1e6).toFixed(3)}–${(b1 / 1e6).toFixed(3)} Mb` : `${fmtbp(b0)}–${fmtbp(b1)}`}（${fmtbp(b1 - b0)}${cols?.nleaf != null && wantCols() ? `・葉 ${fmt(cols.nleaf)}` : ''}）` }
   ;($('back') as HTMLButtonElement).disabled = !hist.length && !base; ($('wide') as HTMLButtonElement).disabled = !!root && view[0] <= 0 && view[1] >= root.R - 1
 }
 function goRung(t: Rung) {
   const cur = curRung(); if (t === cur) return; const shallower = RUNG_ORDER.indexOf(t) < RUNG_ORDER.indexOf(cur)
   if (shallower) { navKey = viewKey(); navNoAuto = true }
+  if (t === 'cols') { const w = colsWhy(); if (w) { $('info').textContent = `Anchors: ${w}`; return } }
   if (t === 'blocks' || t === 'cols') { ($('rung') as HTMLSelectElement).value = t; navKey = viewKey(); if (base) closeBase(); else if (t === 'cols' && !cols) loadRange(); else draw(); return }
   if (base) { const ci = baseCenterCi(); base.mode = t; if (t === 'base') base.z = BASE_LETTER_Z; else base.nw = null; baseCenterOn(ci); draw(); return }
   const why = rungWhy(t); if (why) { $('info').textContent = why; return }
@@ -678,10 +799,12 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   const my = ++loading; $('busy').style.display = 'inline'
   const wantReads = !!(root as any)?.hasReads && (($('breads') as HTMLInputElement | null)?.checked !== false)
   // xwin＝今の範囲（11-12）: サーバは通過のトークンをこの範囲のタイルから読む（範囲の外のトークンは distill を読むので、ずれていても結果は同じ）
-  const d = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, 3000, wantReads ? { max: numOf('breadmax', 40), ...(effReadSel().length ? { samples: effReadSel() } : {}), ...(focusRead ? { include: [focusRead.aln] } : {}) } : undefined, [Math.floor(view[0]), Math.ceil(view[1])])   // cap 0＝畳まない（画面側で畳む）、葉の上限 3,000
+  const tq = performance.now(); const d = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, 3000, wantReads ? { max: numOf('breadmax', 40), ...(effReadSel().length ? { samples: effReadSel() } : {}), ...(focusRead ? { include: [focusRead.aln] } : {}) } : undefined, [Math.floor(view[0]), Math.ceil(view[1])])   // cap 0＝畳まない（画面側で畳む）、葉の上限 3,000
   if (my !== loading) return
   $('busy').style.display = 'none'
-  applyBase(d, ranges, label, mode, centerCi)
+  const t1 = performance.now(); applyBase(d, ranges, label, mode, centerCi); const t2 = performance.now()
+  // 計測用（11-22）: 要求から画面までの内訳。fetch＝サーバの計算＋転送＋JSON の解釈、apply＝applyBase（描画 1 回を含む）。d.ms＝サーバの計算時間
+  try { (window as any).__amipaBaseTiming = { fetch: Math.round(t1 - tq), server: (d as any).ms ?? null, apply: Math.round(t2 - t1), rows: d.rows?.length ?? 0, cols: d.cols?.length ?? 0 } } catch { /* */ }
 }
 /** 塩基段の応答を画面に反映（11-17: パスの無いグラフの歩みの段からも使う） */
 function applyBase(d: BubbleMsaResp, ranges: number[][], label: string, mode: 'node' | 'base' = 'node', centerCi: number | null = null) {
@@ -845,8 +968,9 @@ function baseLayout(W: number) {
     B.sx = Math.max(0, Math.min(B.sx, Math.max(0, B.fullW - W)))
     $('ztxt').textContent = `ノード段 ${fmt(shown.length)} ノード · ${nw >= 2 ? Math.round(nw) : nw.toFixed(1)} px/ノード${bvar ? ' · 変異のあるノードだけ' : ''} · 列 ${fmt(B.cols.length)}`; return
   }
-  const varG = groups.filter(gr => gr.variant); const autoVar = !bvar && groups.length > W && varG.length <= W; const vOnly = bvar || autoVar; const shown = vOnly ? varG : groups
-  let gmin = 1; let z = B.z; if (z == null) { z = baseFitZ(shown, W); if (shown.length * gmin > W) { z = 0; gmin = W / Math.max(1, shown.length) } }
+  // 11-22: 「変異のある群だけ」に自動で絞るのはやめた（ユーザ要望: 変異の無い群も含めて全部を出す）。群が画面に 1 px ずつでも入らないときは 1 px で並べて横に動かす
+  const autoVar = false; const vOnly = bvar; const shown = groups
+  let gmin = 1; let z = B.z; if (z == null) { z = baseFitZ(shown, W); if (shown.length * gmin > W) z = 0 }
   const cw = z >= BASE_CELL_Z ? Math.floor(z) : 0; const items: BItem[] = []
   for (const gr of shown) { if (cw && !gr.hasEll && !(foldOn() && gr.foldable)) { for (let i = gr.from; i <= gr.to; i++) items.push({ kind: 'col', ci: i, g: gr.g }) } else items.push({ kind: 'blk', ci0: gr.from, ci1: gr.to, n: gr.bp, g: gr.g, w: baseGroupWidth(gr, z, gmin) }) }
   const xs = new Float64Array(items.length + 1); let x = 0; const colItem = new Int32Array(B.cols.length).fill(-1)
@@ -854,7 +978,7 @@ function baseLayout(W: number) {
   const gx = new Map<number, { x0: number; x1: number }>(); items.forEach((it, k) => { const e = gx.get(it.g) || { x0: xs[k], x1: xs[k + 1] }; e.x1 = xs[k + 1]; gx.set(it.g, e) }); for (const gr of groups) { const e = gx.get(gr.g); gr.x0 = e ? e.x0 : 0; gr.x1 = e ? e.x1 : 0 }
   B.items = items; B.xs = xs; B.colItem = colItem; B.cw = cw; B.zEff = z; B.fullW = x; B.vOnly = vOnly; B.autoVar = autoVar
   B.sx = Math.max(0, Math.min(B.sx, Math.max(0, B.fullW - W)))
-  $('ztxt').textContent = (z >= BASE_LETTER_Z ? `${cw} px/塩基（文字）` : z >= BASE_CELL_Z ? `${cw} px/塩基` : z > 0 ? `俯瞰 ${z.toFixed(2)} px/塩基` : '俯瞰（群 1 px 未満）') + (vOnly ? (autoVar ? ' · 変異のある群だけ（自動）' : ' · 変異のある群だけ') : '') + ` · 列 ${fmt(B.cols.length)} ノード ${fmt(groups.length)}`
+  $('ztxt').textContent = (z >= BASE_LETTER_Z ? `${cw} px/塩基（文字）` : z >= BASE_CELL_Z ? `${cw} px/塩基` : z > 0 ? `俯瞰 ${z.toFixed(2)} px/塩基` : '俯瞰（群ごとに 1 px・横に動かす）') + (vOnly ? (autoVar ? ' · 変異のある群だけ（自動）' : ' · 変異のある群だけ') : '') + ` · 列 ${fmt(B.cols.length)} ノード ${fmt(groups.length)}`
   ;($('zbase') as HTMLButtonElement).disabled = z >= BASE_LETTER_Z
 }
 // 比較の基準: 多数派（列ごとの最頻）か参照パスの行（無ければ先頭の行）
@@ -1156,6 +1280,11 @@ function cutClade(top: Clade, hd: (a: number, b: number) => number, hRef = top.h
 // ---- 描画 ----
 // コンティグの印（11-10）: 片の中の向きの山形、通過の端の切れ目（黒＝コンティグの端、灰の破線＝クリップした断片の切れ目）、名前と区間、
 //   合意座標の並びでは同じコンティグの続き（コンティグ上の位置の順で次の通過）へ結ぶ弧。構造変異（逆位のつなぎ目など）をコンティグで追うため
+// 逆向きの片の矢印（11-22）: 左向きの紫の三角に白の縁。ブロックの段（濃い色）でも錨の列の段（淡い色）でも見えるように
+function invArrow(x: number, yy: number, hh: number) {
+  g.beginPath(); g.moveTo(x + 7, yy + 1); g.lineTo(x + 1.5, yy + hh / 2); g.lineTo(x + 7, yy + hh - 1); g.closePath()
+  g.fillStyle = '#6c2a8c'; g.fill(); g.strokeStyle = '#fff'; g.lineWidth = 1; g.stroke()
+}
 function drawContigMarks(g: CanvasRenderingContext2D, hid: number, pcs: Piece[], y: number, W: number, mode: string, cellsMode: boolean) {
   void hid
   const yy = y + 2, hh = BLK
@@ -1200,12 +1329,13 @@ function drawContigMarks(g: CanvasRenderingContext2D, hid: number, pcs: Piece[],
     }
   }
 }
-type Piece = { blk: number; px0: number; px1: number; tr: Trav; inv: boolean; disp: boolean; fwd: boolean; c0: number; c1: number; cum?: Float64Array; k0?: number }   // cum＝錨の列ごとの累積の割合（各行の並びで欠失の列にも幅を取る）
+type Piece = { blk: number; px0: number; px1: number; tr: Trav; inv: boolean; disp: boolean; sparse?: boolean; common?: [number, number] | null; ca?: number; cb?: number; fwd: boolean; c0: number; c1: number; cum?: Float64Array; k0?: number }   // cum＝錨の列ごとの累積の割合（各行の並びで欠失の列にも幅を取る）
 // 片の中の座標 x → 片の中の割合（0〜1、合意の向き）。cum があれば錨の列ごとの幅で、無ければ座標に比例
 function fracOf(p: Piece, x: number): number { x = Math.max(p.c0, Math.min(p.c1 + 1, x)); if (!p.cum || !cols) return (x - p.c0) / Math.max(1, p.c1 + 1 - p.c0)
   const C = cols; const cw = (C.x1 - C.x0 + 1) / C.ncol; const fc = (x - C.x0) / cw; let c = Math.floor(fc); const k = Math.max(0, Math.min(p.cum.length - 2, c - p.k0!)); const t = Math.max(0, Math.min(1, fc - (p.k0! + k)))
   return p.cum[k] + t * (p.cum[k + 1] - p.cum[k]) }
 let rowColPx: Float64Array | null = null   // 各行の並びの列の画面位置（上段の描画用）
+let rowBreaks = new Map<number, { px: number; text: string }[]>()   // 各行の並びの「同じコンティグの跳び」（11-23）
 let lastPieces = new Map<number, Piece[]>(); let mrowsByHap = new Map<number, Trav[]>()   // 表示用（繰り返し通過をまとめた通過）
 let ogHits: { o: OGroup; pa: number; pb: number; ly: number; lh: number }[] = []
 // 11-20: 見出しの遺伝子帯で重なる群（APP の中の lncRNA など）を段に分ける（最大 3 段）。ogTH＝帯の高さ
@@ -1213,7 +1343,29 @@ const OGL = OGH; let ogTH = OGH; let ogLane = new Map<number, number>()
 function ogLayout() { ogLane = new Map(); const vis = ogroups.filter(o => o.x1 >= view[0] && o.x0 <= view[1]).sort((a, b) => a.x0 - b.x0 || (b.x1 - b.x0) - (a.x1 - a.x0)); const ends: number[] = []
   for (const o of vis) { let L = ends.findIndex(e => e < o.x0); if (L < 0) { if (ends.length < 3) { L = ends.length; ends.push(o.x1) } else { L = 2; ends[2] = Math.max(ends[2], o.x1) } } else ends[L] = o.x1; ogLane.set(o.og, L) }
   ogTH = ends.length > 1 ? 1 + ends.length * OGL : OGH }   // 見出しの遺伝子トラックの当たり
-function draw() { try { grpSync(); paintAll(); paintPins(); hfindCount() } catch (e) { showErr('draw', e) } try { updateNav(); updateSelInfo(); uiSync() } catch { /* */ } try { ovw.setHidden(walkMode); ovw.draw() } catch   /* 11-17: ブロックの段で強制的に広げるのはやめた（ボタンで選んだ状態が効かず、重ねた帯がブロックを隠した） */ { /* */ } }
+// 段の凡例（11-22）: パネルの上に 1 行。今の段で使っている色と印だけを短い語で（長い説明は ? の中）
+let lastKey = ''
+function updateKey() {
+  const el = document.getElementById('tv_key'); if (!el) return
+  const sw = (bg: string, extra = '') => `<span class="sw" style="background:${bg};${extra}"></span>`
+  const k = (swatch: string, label: string, tip = '') => `<span class="k"${tip ? ` title="${tip}"` : ''}>${swatch}${label}</span>`
+  const inv = k('<svg width="16" height="11" style="margin-right:3px;vertical-align:-1px"><rect x="1" y="1" width="14" height="9" fill="hsl(200,70%,46%)" stroke="#8e44ad" stroke-width="2"/><path d="M8.5 1.5 L2.5 5.5 L8.5 9.5 Z" fill="#6c2a8c" stroke="#fff" stroke-width="1"/></svg>', '逆向き（逆位）', 'そのコンティグの主な向きと逆に通る片。矢印は逆向きの片にだけ付く')
+  let html = ''
+  if (root && !base && !walkMode) {
+    if (curRung() === 'cols' && cols) {
+      const coarse = (cols.x1 - cols.x0 + 1) / cols.ncol > 20
+      const maj = k(sw('linear-gradient(90deg, hsl(0,45%,78%), hsl(120,45%,78%), hsl(240,45%,78%))'), '多数派アレル', '最も多くの株が持つ配列。淡い色はブロックの色')
+      const minor = coarse
+        ? `<span class="k" title="多数派以外の配列。この株だけのもの（灰）と、ほかの株と共有するもの（橙→赤、共有する株が多いほど赤）">少数派アレル: ${sw(SOLO_COL)}この株だけ ${sw(`linear-gradient(90deg, ${shareColor(2, 90)}, ${shareColor(90, 90)})`)}共有（赤いほど多くの株）</span>`
+        : k(CLS_COL.slice(1, 5).map(c => sw(c, 'width:7px;margin-right:0')).join('') + '<span style="margin-right:3px"></span>', '少数派アレル（同じ色＝同じ配列）', '多数派以外の配列。この株だけのものも含む')
+      html = `<span class="kt">Anchors</span>${maj}${minor}${k(sw('#fff'), '錨なし（欠失）')}${k(sw('linear-gradient(#141414 0 3px, #fff 3px)'), '挿入（多数派より長い）', 'アレルの別とは独立。錨でない配列が多数派アレルの行より長い分')}${inv}`
+    } else if (curRung() === 'blocks') {
+      html = `<span class="kt">Blocks</span>${k(sw('linear-gradient(90deg, hsl(0,70%,46%), hsl(100,70%,46%), hsl(200,70%,46%), hsl(300,70%,46%))'), 'ブロック（同じ色＝同じ場所）')}${inv}${cols ? k(sw('#fff', 'border:1px dashed rgba(192,57,43,.9)'), '欠失') : ''}${k(sw('#fff', 'border:1px dashed #333'), '転座')}${k(sw('rgba(120,160,200,.45)', 'border:none;border-top:2px solid #e67e22'), '位置の定まらない片')}${k(sw('#fff', 'border:1px dotted #9aa0a6'), '置き違い（全株共通）')}${k(sw('#fff', 'border:none;border-left:3px double #b45309'), 'コンティグの跳び')}${k(sw('repeating-linear-gradient(135deg, hsl(200,70%,46%) 0 3px, rgba(255,255,255,.7) 3px 4px)'), '同じ場所を複数回')}`
+    }
+  }
+  if (html !== lastKey) { el.innerHTML = html; lastKey = html }
+}
+function draw() { try { grpSync(); paintAll(); paintPins(); hfindCount() } catch (e) { showErr('draw', e) } try { updateNav(); updateKey(); updateSelInfo(); uiSync() } catch { /* */ } try { ovw.setHidden(walkMode); ovw.draw() } catch   /* 11-17: ブロックの段で強制的に広げるのはやめた（ボタンで選んだ状態が効かず、重ねた帯がブロックを隠した） */ { /* */ } }
 // リードの区画の配置: サンプルごとに 見出し＋深さ（12 px）＋詰めたリード（1 段 3 px、同じ段のリードの間は 6 px 以上空ける）。段は 64 まで（超えた分は出さず見出しに書く）。
 // 片が無い（リードが多すぎる・範囲が広すぎる）ときは深さだけ（10-30: 以前は 64 段を超えると深さだけにしていて、深さ 100 前後の ecoli では錨の列の段でリードが出なかった）
 const TR_DEP = 12, TR_LANE = 3, TR_MAXLANE = 64
@@ -1324,29 +1476,56 @@ function drawCore() {
 
   // 行: 通過をブロックごとの片に割る。合意座標モードは片をその座標の位置に、各行の並びモードはコンティグの順に詰める
   const byHap = mergedByHap
+  const rawByHap = new Map<number, Trav[]>(); for (const r of rows) { if (!rawByHap.has(r.hid)) rawByHap.set(r.hid, []); rawByHap.get(r.hid)!.push(r) }
+  const rawOf = (h: number) => rawByHap.get(h) || []
+  const sparseTr = (t: Trav) => (t.members || [t]).every(isSparse)   // まとめた片は全部の通過がまばらなときだけ
+  // 転座の前段（11-23）: 通過ごとに、コンティグ上で隣り合う（錨 ≥50 の、位置の定まらない通過を除く）通過のどちらからも x で JFAR 以上離れる通過。
+  //   同じ x の組（片の x0・x1 を 1,000 列で丸めたもの）で離れている株が、その範囲を通る株の 8 割以上なら、合意座標の置き違い（全株共通）として転座と呼ばない
+  //   （MAPT の窓で 90 株中 89 株が同じ 3.8 kb の片を同じ所に離して持っていた。株のコンティグでは前後と一続き）
+  const dispRawAll = new Set<Trav>(), dispCommonRaw = new Set<Trav>(); const dispCommonInfo = new Map<Trav, [number, number]>()
+  { const JFAR = 20000
+    // 2 回: 1 回目で全株共通の置き違いを見つけ、2 回目はそれを隣に数えずに転座を判定し直す（置き違いの片の隣の片まで「離れている」になっていた。MAPT の 23 kb の片 47 株）
+    const pass = (skip: Set<Trav>) => { const byKey = new Map<string, { rows: Trav[]; haps: Set<number>; x0: number; x1: number }>(); const found = new Set<Trav>(); const nbOf = new Map<Trav, Trav[]>()
+      for (const [h, rs] of rawByHap) { const byPid = new Map<number, Trav[]>(); for (const r of rs) { if (r.nanch < 50 || isSparse(r) || skip.has(r)) continue; if (!byPid.has(r.pid)) byPid.set(r.pid, []); byPid.get(r.pid)!.push(r) }
+        for (const big of byPid.values()) { big.sort((a, b) => a.i0 - b.i0)
+          for (let i = 0; i < big.length; i++) { const r = big[i]; const nb = [big[i - 1], big[i + 1]].filter(Boolean) as Trav[]; if (!nb.length) continue
+            if (nb.every(q => r.x0 > q.x1 + JFAR || r.x1 < q.x0 - JFAR)) { found.add(r); nbOf.set(r, nb); const k = Math.floor(r.x0 / 1000) + ':' + Math.floor(r.x1 / 1000); const e = byKey.get(k) || { rows: [], haps: new Set<number>(), x0: r.x0, x1: r.x1 }; e.rows.push(r); e.haps.add(h); byKey.set(k, e) } } } }
+      return { byKey, found, nbOf } }
+    const p1 = pass(new Set())
+    for (const e of p1.byKey.values()) { if (e.haps.size < 3) continue
+      const present = new Set<number>(); for (const r of rows) if (r.nanch >= 10 && r.x1 >= e.x0 && r.x0 <= e.x1) present.add(r.hid)
+      if (e.haps.size >= 0.8 * present.size) for (const r of e.rows) { dispCommonRaw.add(r); dispCommonInfo.set(r, [e.haps.size, present.size]) } }
+    const p2 = dispCommonRaw.size ? pass(dispCommonRaw) : p1
+    for (const r of p2.found) dispRawAll.add(r); for (const r of dispCommonRaw) dispRawAll.add(r)
+    // 参照では前後と一続きの片（11-23）: 片の端と隣の通過の端を参照の通過で参照の位置に引き、同じ参照のパスで 50 kb 以内なら、合意座標の並びだけが離している
+    //   （sv-validate で Linear の転座 16 件中 9 件が AMIPA 自身の参照位置でも隣に接していた）。参照の通過は錨 10 以上、x を含むもののうち幅の最も狭いもの
+    const refAtX = (x: number): [number, number] | null => { let best: Trav | null = null
+      const refHidW = (root as any).refHid as number | undefined; const refRows = refHidW != null && refHidW >= 0 ? [...rawOf(refHidW), ...refTrav] : refTrav
+      for (const t of refRows) { if (t.nanch < 10 || t.x0 > x || t.x1 < x || t.bp0 == null) continue; if (!best || t.x1 - t.x0 < best.x1 - best.x0) best = t }
+      if (!best) return null; const f = (x - best.x0) / Math.max(1, best.x1 - best.x0); return [best.pid, best.dir >= 0 ? best.bp0! + f * best.bp : best.bp0! + (1 - f) * best.bp] }
+    for (const r of p2.found) { if (dispCommonRaw.has(r)) continue; const ends = [refAtX(r.x0), refAtX(r.x1)].filter(Boolean) as [number, number][]; if (!ends.length) continue
+      const col = (p2.nbOf.get(r) || []).some(q => [refAtX(q.x0), refAtX(q.x1)].some(e => e && ends.some(f => f[0] === e[0] && Math.abs(f[1] - e[1]) <= 50_000)))
+      if (col) { dispCommonRaw.add(r); dispCommonInfo.set(r, [-1, -1]) } } }
   mrowsByHap = byHap
   const cpByHap = new Map<number, Copy[]>(); for (const c of copies) { if (!cpByHap.has(c.hid)) cpByHap.set(c.hid, []); cpByHap.get(c.hid)!.push(c) }
   const dpByHap = new Map<number, Dup[]>(); for (const c of dups) { if (!dpByHap.has(c.hid)) dpByHap.set(c.hid, []); dpByHap.get(c.hid)!.push(c) }
   const rpByHap = new Map<number, Rep[]>(); for (const c of reps) { if (!rpByHap.has(c.hid)) rpByHap.set(c.hid, []); rpByHap.get(c.hid)!.push(c) }
   const piecesOf = new Map<number, Piece[]>(); const fullView = v0 <= 0 && v1 >= root.R - 2
-  type Deferred = { hid: number; raw: { blk: number; tr: Trav; c0: number; c1: number; key: number; wbp: number; fwd: boolean; cum?: Float64Array; k0?: number }[]; gapBp: number; pcs: Piece[]; inv: Set<Trav>; disp: Set<Trav>; span: number }; const deferred: Deferred[] = []
+  type Deferred = { hid: number; raw: { blk: number; tr: Trav; c0: number; c1: number; key: number; wbp: number; fwd: boolean; cum?: Float64Array; k0?: number; ca?: number; cb?: number }[]; gapBp: number; pcs: Piece[]; inv: Set<Trav>; disp: Set<Trav>; common: Set<Trav>; span: number }; const deferred: Deferred[] = []
   for (const hid of hapOrder) {
     const ts = byHap.get(hid) || []
     // コンティグごとの主な向き（錨数で重み）と、コンティグ内の順が合意と合わない通過（転座: 最長単調部分列から外れるもの）
-    const pids = [...new Set(ts.map(r => r.pid))]; const inv = new Set<Trav>(), disp = new Set<Trav>(); const domOf = new Map<number, number>(); const firstX = new Map<number, number>()
+    const pids = [...new Set(ts.map(r => r.pid))]; const inv = new Set<Trav>(), disp = new Set<Trav>(), common = new Set<Trav>(); const domOf = new Map<number, number>(); const firstX = new Map<number, number>()
     for (const pid of pids) {
       const trs = ts.filter(r => r.pid === pid).sort((a, b) => a.i0 - b.i0); const dom = cdirOf(pid) ?? (trs.reduce((t, r) => t + r.dir * r.nanch, 0) >= 0 ? 1 : -1); domOf.set(pid, dom)   // 主な向きはコンティグ全体（断片を合わせる）で（11-05）
       const main = trs.reduce((m, r) => r.nanch > m.nanch ? r : m, trs[0]); firstX.set(pid, main.x0)   // コンティグの順は最大の通過の座標で決める（小さな転座片を基準にすると行が乱れる）
-      for (const r of trs) if (r.dir !== dom) inv.add(r)
+      for (const r of trs) if (r.dir !== dom && !sparseTr(r)) inv.add(r)   // 11-23: 位置の定まらない片は向きも合意と比べられないので逆位にしない
       // 転座: コンティグ上で隣り合う（錨 ≥50 の）通過のどちらからも座標が JFAR 以上離れている通過（局所の重なりや小片は数えない）
-      const JFAR = 20000; const big = trs.filter(r => r.nanch >= 50)
-      for (let i = 0; i < big.length; i++) {
-        const r = big[i]; const nb = [big[i - 1], big[i + 1]].filter(Boolean) as Trav[]; if (!nb.length) continue
-        const far = nb.every(q => r.x0 > q.x1 + JFAR || r.x1 < q.x0 - JFAR); if (far) disp.add(r)
-      }
+      // 11-23: 転座の判定はまとめる前の通過ごと（dispRawAll、下の前段）。全株共通の置き違いは転座でなく弱い印（common）
+      for (const m of trs) { const mem = m.members || [m]; if (mem.length === 1 && dispRawAll.has(mem[0])) (dispCommonRaw.has(mem[0]) ? common : disp).add(m) }
     }
     // 片（ブロック × 通過）。各行の並び用に、コンティグ上の bp 位置（読む向きに揃えた鍵）と幅を付ける
-    type Raw = { blk: number; tr: Trav; c0: number; c1: number; key: number; wbp: number; fwd: boolean; cum?: Float64Array; k0?: number }
+    type Raw = { blk: number; tr: Trav; c0: number; c1: number; key: number; wbp: number; fwd: boolean; cum?: Float64Array; k0?: number; ca?: number; cb?: number }
     const raw: Raw[] = []
     for (const r of ts) for (let bi = blockAt(r.x0); bi < blocks.length && blocks[bi].x0 <= r.x1; bi++) {
       const b = blocks[bi]; if (b.x1 < r.x0) continue
@@ -1354,10 +1533,11 @@ function drawCore() {
       const [q0, q1] = r.dir >= 0 ? [f0, f1] : [1 - f1, 1 - f0]; const bpA = (r.bp0 ?? 0) + q0 * r.bp, bpB = (r.bp0 ?? 0) + q1 * r.bp   // コンティグ上の bp 区間（格納向き）
       const mir = domOf.get(r.pid)! < 0; const key = mir ? -bpB : bpA   // 読む向き（主な向き）に並ぶ鍵
       const pc = mode === 'rows' ? pieceCum(r, c0, c1) : null
-      raw.push({ blk: bi, tr: r, c0, c1, key, wbp: pc ? pc.wbp : (pieceBp(r, c0, c1) ?? Math.max(1, bpB - bpA)), fwd: (r.dir >= 0) !== mir, cum: pc?.cum, k0: pc?.k0 })
+      const cbase = (r.cs ?? 0) - (r.bp0 ?? 0)   // コンティグ上の位置（断片の開始を含む）＝ cs − bp0 ＋ 断片の中の位置
+      raw.push({ blk: bi, tr: r, c0, c1, key, wbp: pc ? pc.wbp : (pieceBp(r, c0, c1) ?? Math.max(1, bpB - bpA)), fwd: (r.dir >= 0) !== mir, cum: pc?.cum, k0: pc?.k0, ca: cbase + bpA, cb: cbase + bpB })
     }
     const pcs: Piece[] = []
-    if (mode === 'coord') { for (const q of raw) pcs.push({ blk: q.blk, px0: X(q.c0), px1: X(q.c1 + 1), tr: q.tr, inv: inv.has(q.tr), disp: disp.has(q.tr), fwd: !inv.has(q.tr), c0: q.c0, c1: q.c1 }) }   // 向きはコンティグの主な向きに対する相対
+    if (mode === 'coord') { for (const q of raw) pcs.push({ blk: q.blk, px0: X(q.c0), px1: X(q.c1 + 1), tr: q.tr, inv: inv.has(q.tr), disp: disp.has(q.tr), sparse: sparseTr(q.tr), common: common.has(q.tr) ? dispCommonInfo.get((q.tr.members || [q.tr])[0]) ?? null : null, fwd: !inv.has(q.tr), c0: q.c0, c1: q.c1 }) }   // 向きはコンティグの主な向きに対する相対
     else {
       const order = pids.slice().sort((a, b) => firstX.get(a)! - firstX.get(b)!); const crank = new Map(order.map((p, i) => [p, i]))
       raw.sort((a, b) => crank.get(a.tr.pid)! - crank.get(b.tr.pid)! || a.key - b.key)
@@ -1367,7 +1547,7 @@ function drawCore() {
       }
       // 横の尺度は全行で共通（最長の行が幅いっぱい）。行ごとに幅いっぱいへ引き伸ばすと、欠失で短い行だけ尺度が変わり連結線が全部斜めになる（2026-10-26）
       const total = raw.reduce((t, q) => t + q.wbp, 0) + 1; const gapBp = total * 0.004
-      deferred.push({ hid, raw, gapBp, pcs, inv, disp, span: total + gapBp * Math.max(0, pids.length - 1) })
+      deferred.push({ hid, raw, gapBp, pcs, inv, disp, common, span: total + gapBp * Math.max(0, pids.length - 1) })
     }
     piecesOf.set(hid, pcs)
   }
@@ -1427,9 +1607,25 @@ function drawCore() {
     { const cp = new Float64Array(blocks.length + 1); let acc = 0; for (let i = 0; i < blocks.length; i++) { cp[i] = LAB + acc * scale; acc += colW[i] } cp[blocks.length] = LAB + acc * scale
       const changed = !rowColPx || rowColPx.length !== cp.length || cp.some((v, i) => Math.abs(v - rowColPx![i]) > 0.5); rowColPx = cp; if (changed) requestAnimationFrame(() => draw()) }
     for (const { d, xs } of placed) d.raw.forEach((q, i) => { const px0 = LAB + xs[i] * scale, px1 = LAB + (xs[i] + q.wbp) * scale
-      d.pcs.push({ blk: q.blk, px0, px1, tr: q.tr, inv: d.inv.has(q.tr), disp: d.disp.has(q.tr), fwd: q.fwd, c0: q.c0, c1: q.c1, cum: q.cum, k0: q.k0 }) })
+      d.pcs.push({ blk: q.blk, px0, px1, tr: q.tr, inv: d.inv.has(q.tr), disp: d.disp.has(q.tr), sparse: sparseTr(q.tr), common: d.common.has(q.tr) ? dispCommonInfo.get((q.tr.members || [q.tr])[0]) ?? null : null, ca: q.ca, cb: q.cb, fwd: q.fwd, c0: q.c0, c1: q.c1, cum: q.cum, k0: q.k0 }) })
   }
   lastPieces = piecesOf
+  // 11-23: 各行の並びで、同じコンティグの続く片の間でコンティグ上の位置が大きく跳ぶ所（窓の bp の 2 倍か 2 Mb の大きい方を超える）。
+  //   合意座標が離れた区間を隣に置いた所（chr8 で 8p23 の塊が q 端の後ろ）。転座の印とは別に、二重線と札で示す
+  rowBreaks = new Map()
+  if (mode === 'rows') { const TH = Math.max(2e6, 2 * (bpOfX(v1 + 1) - bpOfX(v0)))
+    for (const [hid, pcs] of piecesOf) { const ps = pcs.filter(p => p.ca != null && p.cb != null).slice().sort((a, b) => Math.min(a.px0, a.px1) - Math.min(b.px0, b.px1)); const out: { px: number; text: string }[] = []
+      for (let i = 1; i < ps.length; i++) { const a = ps[i - 1], b = ps[i]; if (!a.tr.pn || a.tr.pn !== b.tr.pn) continue
+        const alo = Math.min(a.ca!, a.cb!), ahi = Math.max(a.ca!, a.cb!), blo = Math.min(b.ca!, b.cb!), bhi = Math.max(b.ca!, b.cb!)
+        const gap = Math.max(blo - ahi, alo - bhi); if (gap <= TH) continue
+        const ea = blo > ahi ? ahi : alo, sb = blo > ahi ? blo : bhi; const nm = contigOf(a.tr.pn) || a.tr.pn
+        out.push({ px: Math.min(b.px0, b.px1), text: `${nm} ${(ea / 1e6).toFixed(2)} → ${(sb / 1e6).toFixed(2)} Mb（合意座標で隣に置かれた別の区間。転座ではない）` }) }
+      if (out.length) rowBreaks.set(hid, out) } }
+  { // 撮影・検証用（11-23）: 見えている片の印の数（通過単位）。window.__amipaPieceStats
+    const dsp = new Set<Trav>(), mrg = new Set<Trav>(), spr = new Set<Trav>(), cmn = new Set<Trav>(); const ex: string[] = []
+    for (const [hid, pcs] of piecesOf) for (const p of pcs) { if (p.disp && !dsp.has(p.tr)) { dsp.add(p.tr); if (ex.length < 12) ex.push(`${root.haps[hid].hap} ${p.tr.pn ?? ''} ${p.tr.cs ?? ''}-${p.tr.ce ?? ''} x${p.tr.x0}-${p.tr.x1} k${p.tr.k ?? 1}`) } if ((p.tr.k || 1) >= 2) mrg.add(p.tr); if ((p as any).sparse) spr.add(p.tr); if (p.common) cmn.add(p.tr) }
+    ;(window as any).__amipaPieces = (hap: string) => { const h = root!.haps.findIndex(x => x.hap === hap); return (piecesOf.get(h) || []).map(p => ({ px0: Math.round(p.px0), px1: Math.round(p.px1), blk: p.blk, pn: p.tr.pn, cs: p.tr.cs, ce: p.tr.ce, x0: p.c0, x1: p.c1, dir: p.tr.dir, inv: p.inv, disp: p.disp, sparse: !!p.sparse })).sort((a, b) => Math.min(a.px0, a.px1) - Math.min(b.px0, b.px1)) }   // 検証用
+    ;(window as any).__amipaPieceStats = { disp: dsp.size, merged: mrg.size, sparse: spr.size, common: cmn.size, breaks: [...rowBreaks.values()].reduce((a, b) => a + b.length, 0), breakEx: [...rowBreaks.values()].flat().slice(0, 6).map(b => b.text), dispEx: ex, sparseEx: [...spr].slice(0, 8).map(t => `${root!.haps[t.hid].hap} ${t.pn ?? ''} ${t.cs ?? ''}-${t.ce ?? ''} nanch ${t.nanch} x${t.x0}-${t.x1}`) } }
   const genesByTr = new Map<number, Gene[]>(); if (genes.length && showGenes()) for (const gn of genes) { if (!genesByTr.has(gn.tr)) genesByTr.set(gn.tr, []); genesByTr.get(gn.tr)!.push(gn) }
   rowHids.forEach((hid, k) => {
     if (rowTop[k] + rowHgt[k] < curOff - 40 || rowTop[k] > curY1 + 40) return   // 窓の外の行は描かない（11-16）
@@ -1451,17 +1647,21 @@ function drawCore() {
       if (w >= 3) { g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 1; g.strokeRect(px0 + .5, yy + .5, w - 1, hh - 1) }   // ブロック境界の枠
       if (mode === 'rows' && !p.fwd) { g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(px0, yy + hh - 2, w, 2) }   // 各行の並びで読む向きと逆（逆位）は下辺を暗く
       if ((p.tr.k || 1) >= 2 && w >= 4) { g.save(); g.beginPath(); g.rect(px0, yy, w, hh); g.clip(); g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 1; for (let xx = px0 - hh; xx < px1; xx += 5) { g.beginPath(); g.moveTo(xx, yy + hh); g.lineTo(xx + hh, yy); g.stroke() } g.restore() }   // 繰り返し通過＝斜線
-      if (p.inv) { g.strokeStyle = '#8e44ad'; g.lineWidth = 2; g.strokeRect(px0 + 1, yy + 1, Math.max(1, w - 2), hh - 2);   /* 11-05: 1 px だとブロックの色の上で見えなかった */ if (w > 10) { g.fillStyle = '#fff'; g.beginPath(); g.moveTo(px0 + 7, yy + 1); g.lineTo(px0 + 2, yy + hh / 2); g.lineTo(px0 + 7, yy + hh - 1); g.fill() } }   // 逆位: 細い紫の枠（ブロックの色は残す）と左向きの三角
+      if (p.sparse) { g.fillStyle = 'rgba(255,255,255,.6)'; g.fillRect(px0, yy, w, hh); g.fillStyle = '#e67e22'; g.fillRect(px0, yy, w, 2) }   // 11-23: 位置の定まらない片＝白く薄め、上辺に橙の線
+      if (p.inv) { g.strokeStyle = '#8e44ad'; g.lineWidth = 2; g.strokeRect(px0 + 1, yy + 1, Math.max(1, w - 2), hh - 2);   /* 11-05: 1 px だとブロックの色の上で見えなかった */ if (w >= 8) invArrow(px0 + 1, yy, hh) }   // 逆位: 細い紫の枠（ブロックの色は残す）と左向きの矢印
+      else if (p.common) { g.strokeStyle = '#9aa0a6'; g.lineWidth = 1; g.setLineDash([1, 2]); g.strokeRect(px0 + .5, yy + .5, w - 1, hh - 1); g.setLineDash([]) }   // 11-23: 合意座標の置き違い（全株共通）＝薄い灰の点線
       else if (p.disp) { g.strokeStyle = '#333'; g.lineWidth = 1; g.setLineDash([3, 2]); g.strokeRect(px0 + .5, yy + .5, w - 1, hh - 1); g.setLineDash([]) }   // 転座（多数派の位置と違う所にある片）は各行の並びでも破線で
+      { const mc = ctgMarkOf(p.tr.pn ?? p.tr.members?.find(m => m.pn)?.pn); if (mc) { g.fillStyle = mc; g.fillRect(px0, yy - 2, w, 2); g.fillRect(px0, yy + hh, w, 2) } }   // グラフに出しているコンティグ＝その色の上下の線（11-22）
     }
-    for (const r of byHap.get(hid) || []) {   // 通過ごとに向きの三角（右端または左端）とコピー番号
+    for (const r of byHap.get(hid) || []) {   // 通過ごとの繰り返しの回数
       const ps = pcs.filter(p => p.tr === r); if (!ps.length) continue
       const lo = Math.max(LAB, Math.min(...ps.map(p => Math.min(p.px0, p.px1)))), hi = Math.min(W, Math.max(...ps.map(p => Math.max(p.px0, p.px1)))); if (hi - lo < 24) continue
-      const fwd = ps[0].fwd; const yy = y + 2, hh = BLK
-      if (!ps[0].inv) { g.fillStyle = 'rgba(255,255,255,.95)'; g.beginPath(); if (fwd) { g.moveTo(hi - 6, yy); g.lineTo(hi - 1, yy + hh / 2); g.lineTo(hi - 6, yy + hh) } else { g.moveTo(lo + 6, yy); g.lineTo(lo + 1, yy + hh / 2); g.lineTo(lo + 6, yy + hh) } g.fill() }
+      // 11-22: 順向きの通過の右端に付けていた白い三角はやめた（通過の端＝コンティグの端・跳び・画面の右端にだけ出るので、一部のブロックにだけ矢印がある
+      //   ように見えた）。向きの矢印は逆向きの片（p.inv）にだけ、片ごとに付ける
       if ((r.k || 1) >= 2 && hi - lo > 18 && !(useCols && cols)) { g.fillStyle = '#fff'; g.font = 'bold 9px system-ui'; const t = '×' + r.k; const tw = g.measureText(t).width; g.fillStyle = 'rgba(0,0,0,.55)'; g.fillRect(lo + (hi - lo) / 2 - tw / 2 - 2, y + 1, tw + 4, 9); g.fillStyle = '#fff'; g.fillText(t, lo + (hi - lo) / 2 - tw / 2, y + 9) }   // 繰り返し通過の回数
       // コピー番号（·n）の表示はやめた（10-27: 判定がゆるく、小さな断片が重なるだけで付いた。薄塗りと同じ理由）
     }
+    for (const bk of rowBreaks.get(hid) || []) { const xx = Math.round(bk.px); g.fillStyle = '#fff'; g.fillRect(xx - 2, y, 5, BLK + 4); g.fillStyle = '#b45309'; g.fillRect(xx - 2, y, 1.5, BLK + 4); g.fillRect(xx + 1.5, y, 1.5, BLK + 4) }   // 11-23: 同じコンティグの跳び＝茶の二重線
     if (($('showctg') as HTMLInputElement).checked) drawContigMarks(g, hid, pcs, y, W, mode, !!(useCols && cols))
     if (genesByTr.size) {   // 遺伝子レーン: 片の下。種類 × 向きの色、重なりは段に分ける、三角＝向き、幅があれば名前
       const mine: Gene[] = []; for (const p of pcs) for (const gn of (genesByTr.get(p.tr.id) || [])) if (gn.x1 >= p.c0 && gn.x0 <= p.c1) mine.push(gn)
@@ -1605,6 +1805,12 @@ function pieceBp(r: Trav, c0: number, c1: number): number | null {
   for (let k = k0; k <= k1; k++) { const xa = C.x0 + k * cw, xb = xa + cw; const f = Math.max(0, Math.min(xb, c1 + 1) - Math.max(xa, c0)) / cw; bp += cr.bpc[k] * f }   // 端の列は片が覆う割合だけ
   return Math.max(1, Math.round(bp))
 }
+// 錨の密度＝錨の数 ÷ 合意座標の幅（11-23）。ほぼ全部の通過は 0.3 以上（8p23・MAPT・chr10q22・fly 3R の窓で 4,428 本中 4,418 本）、
+//   数株にしか無い配列の通過は錨が合意座標の広い範囲に散らばって 0.001〜0.002（GRCh38 chr8:12.29–12.35 Mb: 1,932 錨 ÷ 102 万列＝0.0019）。間の 0.01 で切る
+const SPARSE_DENS = 0.01, SPARSE_SPAN = 20_000
+const densOf = (q: Trav) => q.nanch / Math.max(1, q.x1 - q.x0 + 1)
+/** 合意座標での位置が定まらない通過: 錨の密度が SPARSE_DENS 未満で、幅が SPARSE_SPAN 列以上 */
+const isSparse = (q: Trav) => q.x1 - q.x0 + 1 >= SPARSE_SPAN && densOf(q) < SPARSE_DENS
 function mergePasses(ts: Trav[]): Trav[] {
   const byPid = new Map<number, Trav[]>(); for (const r of ts) { if (!byPid.has(r.pid)) byPid.set(r.pid, []); byPid.get(r.pid)!.push(r) }
   const out: Trav[] = []
@@ -1613,7 +1819,13 @@ function mergePasses(ts: Trav[]): Trav[] {
     for (const r of trs) {
       if (cur) { const c: Trav = cur; const ov = Math.min(c.x1, r.x1) - Math.max(c.x0, r.x0) + 1
         // 反復（同じ座標の再訪）かどうかは backend の rep（重なりの中に両方の通過の錨があるか）に従う。逆位の片は隣の通過の x 範囲に収まるが錨は重ならないので併合しない（2026-10-26）
-        if (r.rep === true || (r.rep == null && ov >= 0.5 * Math.min(c.x1 - c.x0 + 1, r.x1 - r.x0 + 1))) {
+        // 11-23: rep が無い（ブロックの段）ときは x の重なりに加えて、両方とも重なりの中に錨がありそうか（密度 × 重なり ≥ 5）と、密度が 10 倍以上違わないことを見る。
+        //   GRCh38 chr8 で 12.29–12.35 Mb（密度 0.0019）が長腕の通過（0.68）と「同じ場所を 3 回」にまとめられていた
+        const cm = (c.members || [c])[0]; const da = densOf(cm), db = densOf(r)
+        const denseOk = da * ov >= 5 && db * ov >= 5 && Math.min(da, db) >= 0.1 * Math.max(da, db)
+        // 11-23: さらに、続きでなく「戻って」通ること: c の向きに見て r の始まりが c の後半より手前（sv-validate で「同じ場所を k 回」の多くが、参照で 0.7–2.4 kb 先へ続く 2 つの区間だった）
+        const back = cm.dir >= 0 ? r.x0 < c.x0 + 0.5 * (c.x1 - c.x0) : r.x1 > c.x1 - 0.5 * (c.x1 - c.x0)
+        if (r.rep === true || (r.rep == null && ov >= 0.5 * Math.min(c.x1 - c.x0 + 1, r.x1 - r.x0 + 1) && denseOk && back)) {
           const mem: Trav[] = [...(c.members || [c]), r].sort((a, b) => b.nanch - a.nanch); const main: Trav = mem[0]   // 代表＝錨の多い通過（id・向き）
           const merged: Trav = { ...c, id: main.id, dir: main.dir, x0: Math.min(c.x0, r.x0), x1: Math.max(c.x1, r.x1), i1: Math.max(c.i1, r.i1), nanch: c.nanch + r.nanch, bp: c.bp + r.bp, k: (c.k || 1) + 1, members: mem }
           cur = merged; continue }
@@ -1643,6 +1855,14 @@ function drawGaps(cr: ColRow, p: Piece, px0: number, px1: number, yy: number, hh
 // 錨の列のセル: 片（ブロック × 通過）の座標区間に掛かる列を、合意座標モードは X()、各行の並びは片の中の比例で置く。濃さ＝錨の有無、色＝アレル番号、上辺の黒＝挿入 bp（対数）
 // 粗い段（1 列が 20 錨超）では、少数派の色をアレル番号でなく「そのアレルを持つ行の割合」で塗る（橙＝多くが持つ少数派 → 赤＝稀）。細かい段では同じ色＝同じ配列
 // 共有の大きさ: 2 行だけ（対）は淡い橙、多くの行が共有する少数派ほど濃い赤（対数。ヒトの数 kb の列は対の共有だらけなので、線形だと真っ赤になる）
+// 11-22: 用語の整理。アレル＝列（区間）の中でその行が通るノードの並び。多数派アレル＝最も多くの行が持つもの、少数派アレル＝それ以外（この株だけのものも含む）。
+//   挿入＝錨でない配列の bp が、その列の多数派アレルの行より長い分（アレルの別とは独立の長さの指標。以前は錨でない配列の bp そのもので、多数派にも黒が付いていた）
+function majInsOf(C: Cols): Uint16Array { const out = new Uint16Array(C.ncol); const v: number[] = []
+  for (let c = 0; c < C.ncol; c++) { v.length = 0; for (const r of C.rows) if (r.cls[c] === 0) v.push(r.ins[c]); if (v.length) { v.sort((a, b) => a - b); out[c] = v[v.length >> 1] } } return out }
+const insOver = (C: Cols, cr: ColRow, c: number) => Math.max(0, cr.ins[c] - (C.majIns ? C.majIns[c] : 0))
+/** 列 c で行 cr と同じアレルを持つ行の数 */
+function alleleCount(C: Cols, cr: ColRow, c: number): number { const k = cr.cls[c]; let n = 0; for (const o of C.rows) if (o.cls[c] === k) n++; return n }
+const SOLO_COL = '#d3d7db'   // 粗い列で「この株だけのアレル」（11-22: ほぼ白の #f4f4f4 だと「錨なし」の白と見分けられなかった）
 const shareColor = (cnt: number, nrow: number) => { const t = Math.log(Math.max(2, cnt)) / Math.log(Math.max(3, nrow)); return `hsl(${Math.round(30 - 30 * t)}, 85%, ${Math.round(80 - 35 * t)}%)` }
 function drawCells(cr: ColRow, p: Piece, px0: number, px1: number, yy: number, hh: number, mode: string) {
   const C = cols!; const Wc = C.x1 - C.x0 + 1; const coarse = Wc / C.ncol > 20
@@ -1656,9 +1876,9 @@ function drawCells(cr: ColRow, p: Piece, px0: number, px1: number, yy: number, h
     const a = Math.max(px0, Math.min(pa, pb)), b = Math.min(px1, Math.max(pa, pb)); if (b < a) continue; const wc = Math.max(1, b - a)
     // 粗い段: 多数派＝灰、この行だけのアレル＝ごく薄い灰（ヒトの数 kb の列は全行が別アレルになり、番号の色では真っ赤になる）、2 行以上が共有する少数派＝持つ行の割合の色
     let fill = k === 0 ? `hsl(${hue(p.blk)}, 45%, 78%)` : CLS_COL[Math.min(k, CLS_COL.length - 1)]   // 多数派＝ブロックの色の淡色（10-27: 灰だとブロックの順が読めなかった）
-    if (k > 0 && coarse && cr.frq.length) { const nr = Math.max(1, C.nrow[c]); const cnt = Math.round(cr.frq[c] / 255 * nr); fill = cnt <= 1 ? '#f4f4f4' : shareColor(cnt, nr) }
+    if (k > 0 && coarse && cr.frq.length) { const nr = Math.max(1, C.nrow[c]); const cnt = Math.round(cr.frq[c] / 255 * nr); fill = cnt <= 1 ? SOLO_COL : shareColor(cnt, nr) }
     g.globalAlpha = 0.3 + 0.7 * (cr.pres[c] / 255); g.fillStyle = fill; g.fillRect(a, yy, wc, hh); g.globalAlpha = 1
-    const ins = cr.ins[c]; if (ins > 0) { const ih = Math.min(hh, 1 + 1.5 * Math.log10(1 + ins)); g.fillStyle = 'rgba(20,20,20,.85)'; g.fillRect(a, yy, wc, ih) }
+    const ins = insOver(C, cr, c); if (ins > 0) { const ih = Math.min(hh, 1 + 1.5 * Math.log10(1 + ins)); g.fillStyle = 'rgba(20,20,20,.85)'; g.fillRect(a, yy, wc, ih) }
   }
 }
 // ---- 操作 ----
@@ -1697,7 +1917,7 @@ cv.addEventListener('mousedown', e => {
   if (root && e.offsetX >= LAB && oy(e) >= TOP) {   // 片 → そのコンティグのリボン（11-10）。11-18: Tracks の Contigs が切れていても効かせる（ツールチップは常に「クリックで」と案内していた）
     const k = rowAt(oy(e)); if (k >= 0 && k < rowHids.length) { const hid = rowHids[k]; const inR = ($('mode') as HTMLSelectElement).value === 'rows'; const x = xOfPx(e.offsetX)
       const r = inR ? (lastPieces.get(hid) || []).find(p => Math.min(p.px0, p.px1) <= e.offsetX && Math.max(p.px0, p.px1) >= e.offsetX)?.tr : (mrowsByHap.get(hid) || []).find(r => r.hid === hid && r.x0 <= x && r.x1 >= x)
-      const pn = r ? (r.pn ?? r.members?.find(m => m.pn)?.pn) : undefined; if (pn) { muteHoverKey = lastHoverNodes; muteAt = [e.offsetX, oy(e)]; sendHover(null); cb.onSelectContig?.(pn) } }
+      const pn = r ? (r.pn ?? r.members?.find(m => m.pn)?.pn) : undefined; if (pn) { muteHoverKey = lastHoverNodes; muteAt = [e.offsetX, oy(e)]; sendHover(null); const wasOn = !!ctgMarkOf(pn); cb.onSelectContig?.(pn); if (!wasOn) void openRoute(pn); else if (routePn === pn) closeRoute() } }
   }
 })
 cv.addEventListener('mousemove', e => {
@@ -1712,15 +1932,25 @@ cv.addEventListener('mousemove', e => {
       const hits = ogHits.filter(h => h.pa <= e.offsetX && h.pb >= e.offsetX && (ogTH === OGH || (oy(e) >= h.ly - 1 && oy(e) < h.ly + h.lh))); if (!hits.length) { tip.style.display = 'none'; return }
       const H2 = root!.H; tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'
       tip.textContent = hits.slice(0, 4).map(({ o }) => { const mem = genes.filter(gn => gn.og === o.og); const names = [...new Set(mem.map(gn => gn.name || gn.locus).filter(Boolean))].slice(0, 4).join(' / '); const prod = mem.find(gn => gn.product)?.product || ''
+        // 11-22: 1 行目に要点（何株が持つか・違う株の数）、2 行目以降に違う株の名前。座標・向き・遺伝子数は外した
         const P = o.pres; const hn = (hs: number[]) => hs.slice(0, 6).map(h => root!.haps[h].hap).join(', ') + (hs.length > 6 ? ` ほか ${hs.length - 6}` : '')
-        const presTxt = P ? `\n  範囲を通る ${P.cover} 株: 1 コピー ${P.n1}・無し ${P.n0}・2 コピー以上 ${P.n2}・一部だけ（一致 80% 未満）${P.part}${P.absent.length ? `\n  無し: ${hn(P.absent)}` : ''}${P.multi.length ? `\n  2 コピー以上: ${hn(P.multi)}` : ''}${P.partial.length ? `\n  一部だけ: ${hn(P.partial)}` : ''}` : ''
-        return `遺伝子群 ${o.name || names}  ${o.nhap}/${H2} 株（遺伝子 ${o.n}${o.npseudo ? `、擬似 ${o.npseudo}` : ''}${o.n > o.nhap ? `、1 株に複数 ${mem.length - o.nhap} 個` : ''}）  向き +${o.fwd}/−${o.n - o.fwd}  座標 ${fmt(o.x0)}–${fmt(o.x1)}${names && names !== o.name ? `  別名 ${names}` : ''}${prod ? `\n  ${prod}` : ''}${o.para ? `\n  旁系を含む（別の座位の遺伝子が配列の共有で 1 群になった。有無は遺伝子ごとに見る）: ${o.para.join(', ')}` : ''}${presTxt}` }).join('\n')
+        const diff = P ? [P.n0 ? `無し ${P.n0}` : '', P.n2 ? `2 コピー以上 ${P.n2}` : '', P.part ? `一部だけ ${P.part}` : ''].filter(Boolean).join('・') : ''
+        const out = [`遺伝子群 ${o.name || names}: ${P ? P.cover - P.n0 : o.nhap}/${P ? P.cover : H2} 株が持つ${diff ? `（${diff}）` : ''}${o.npseudo * 2 > o.n ? '・擬似が多数' : ''}`]
+        if (prod) out.push(`  ${prod.length > 60 ? prod.slice(0, 60) + '…' : prod}`)
+        if (P && P.absent.length) out.push(`  無し: ${hn(P.absent)}`); if (P && P.multi.length) out.push(`  2 コピー以上: ${hn(P.multi)}`); if (P && P.partial.length) out.push(`  一部だけ: ${hn(P.partial)}`)
+        if (o.para) out.push(`  別の座位の遺伝子を含む: ${o.para.join(', ')}`)
+        return out.join('\n') }).join('\n')
       return
     }
     const b = blocks[topBlockAt(e.offsetX)]; if (!b) { tip.style.display = 'none'; return }
     const multi: string[] = []; for (let a = b.a0; a <= b.a1; a++) { const st = atomStats[a]; if (!st || st.tangled) continue; for (const [h, n] of Object.entries(st.counts)) if (n >= 2) multi.push(`${root!.haps[Number(h)].hap} ×${n}`) }
     tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'
-    tip.textContent = `ブロック ${b.id + 1}/${blocks.length}  座標 ${fmt(b.x0)}–${fmt(b.x1)}  ${fmtbp(b.bp)}  原子 #${b.a0 + 1}–#${b.a1 + 1}  通るハプロタイプ ${b.nhap}/${root.H}  ${refPos(b.x0)}${b.tangled ? '  【もつれ: 順序が線形にならない領域を含む】' : ''}` + (multi.length ? `\n2 回以上: ${[...new Set(multi)].slice(0, 12).join(', ')}` : '') + (() => { const dh = [...new Set(dups.filter(d => d.x1 >= b.x0 && d.x0 <= b.x1).map(d => root!.haps[d.hid].hap))]; return dh.length ? `\n行に出ない 2 回目（冗長コンティグ・通過の重なり）: ${dh.slice(0, 12).join(', ')}` : '' })()
+    { // 11-22: 1 行目に要点（何株が通るか・もつれ）、2 行目に長さと参照の位置、3 行目以降に 2 回以上通る株
+      const miss = root.H - b.nhap; const uniq = [...new Set(multi)]; const dh = [...new Set(dups.filter(d => d.x1 >= b.x0 && d.x0 <= b.x1).map(d => root!.haps[d.hid].hap))]
+      const out = [`ブロック ${b.id + 1}/${blocks.length}: ${b.nhap}/${root.H} 株が通る${miss > 0 ? `（${miss} 株に無い）` : ''}${b.tangled ? '・もつれ（順序が一直線にならない）' : ''}`, `  ${fmtbp(b.bp)}${refPos(b.x0) ? `  ${refPos(b.x0)}〜` : ''}`]
+      if (uniq.length) out.push(`  2 回以上: ${uniq.slice(0, 6).join(', ')}${uniq.length > 6 ? ` ほか ${uniq.length - 6}` : ''}`)
+      if (dh.length) out.push(`  行に出ない 2 回目: ${dh.slice(0, 6).join(', ')}${dh.length > 6 ? ` ほか ${dh.length - 6}` : ''}`)
+      tip.textContent = out.join('\n') }
     return
   }
   if (k < 0 || k >= rowHids.length || e.offsetX < LAB) { tip.style.display = 'none'; return }
@@ -1729,24 +1959,51 @@ cv.addEventListener('mousemove', e => {
   const rhit = inRows ? [] : reps.filter(r => r.hid === hid && r.x0 <= x && r.x1 >= x)
   const pxTol = (view[1] - view[0] + 1) / Math.max(1, bodyPx()) * 2   // 狭い印にも乗れるように 2 px ぶん広げる
   const dhit = inRows || !($('showdup') as HTMLInputElement).checked ? [] : dups.filter(d => d.hid === hid && d.x0 - pxTol <= x && d.x1 + pxTol >= x)
-  if (!hit.length && !rhit.length && !dhit.length) { tip.style.display = 'none'; return }
+  if (!hit.length && !rhit.length && !dhit.length) { if (inRows) { tip.style.display = 'none'; return } tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = `${root.haps[hid].hap}: ここを通らない（欠失か、コンティグの切れ目）`; return }
   tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'
-  const ctgLine = (r: Trav) => r.pn ? `\n  コンティグ ${r.pn}  ${r.cs != null ? `${fmt(Math.round(r.cs))}–${fmt(Math.round(r.ce!))} bp` : ''}${r.cs0 ? '  ［始まりがコンティグの端（W の start が 0）］' : r.fs ? '  ［始まりがクリップの切れ目］' : ''}${r.ce1 ? '  ［終わりがコンティグの端］' : r.ceL ? '  ［終わりが最後の断片の端（コンティグの長さが GFA に無く、本当の端かクリップか分からない）］' : r.fe ? '  ［終わりがクリップの切れ目］' : ''}  クリックでこのコンティグのリボンをグラフに` : ''
-  const lines = hit.map(r => `${root!.haps[r.hid].hap}  pid ${r.pid}  トークン ${fmt(r.i0)}–${fmt(r.i1)}${r.bp0 != null ? `  コンティグ ${fmtbp(r.bp0)}〜` : ''}  座標 ${fmt(r.x0)}–${fmt(r.x1)}  ${r.dir >= 0 ? '→' : '←'}  錨 ${fmt(r.nanch)}  ${fmtbp(r.bp)}${r.copy ? `  コピー ·${r.copy}` : ''}${(r.k || 1) >= 2 ? `\n  同じ場所を ${r.k} 回通る（まとめた通過）: ` + r.members!.map(m => `${m.dir >= 0 ? '→' : '←'}${fmt(m.x0)}–${fmt(m.x1)} 錨${fmt(m.nanch)}`).join(', ') : ''}${ctgLine(r)}`).concat(rhit.map(r => `反復（この株で 2 回以上出るノードの連なり） トークン ${fmt(r.i0)}–${fmt(r.i1)}  ${fmtbp(r.bp)}`))
-    .concat(dhit.map(d => d.kind === 'redund' ? `冗長コンティグ ${d.path}（${fmtbp(d.bp)}）: 同じ株のほかのコンティグと 9 割以上を共有するので行には出していない。この株はここを 2 回以上持つ  座標 ${fmt(d.x0)}–${fmt(d.x1)}` : `この株の 2 つの通過が重なる（pid ${d.pid} と ${d.pid2}）: ここを 2 回通る  座標 ${fmt(d.x0)}–${fmt(d.x1)}（${fmt(d.x1 - d.x0 + 1)} 座標）`))
+  // 11-22: 1 行目＝その株のその場所で起きていること（逆位・転座・欠失・挿入・少数派アレル…）。2 行目以降に短い補足（コンティグ・遺伝子）。内部の番号（pid・トークン）は出さない
   let xx = x   // カーソルの座標（各行の並びでは片の中の比例から）
   if (inRows) { const p = (lastPieces.get(hid) || []).find(p => Math.min(p.px0, p.px1) <= e.offsetX && Math.max(p.px0, p.px1) >= e.offsetX); if (p) { const f = (e.offsetX - Math.min(p.px0, p.px1)) / Math.max(1, Math.abs(p.px1 - p.px0)); const ft = p.fwd ? f : 1 - f; let lo = p.c0, hi = p.c1 + 1; for (let it = 0; it < 30; it++) { const m = (lo + hi) / 2; if (fracOf(p, m) < ft) lo = m; else hi = m } xx = lo } }
-  if (genes.length && showGenes()) for (const gn of genes.filter(gn => gn.hid === hid && gn.x0 <= xx && gn.x1 >= xx).slice(0, 6)) lines.push(`遺伝子 ${gn.name || gn.locus || ('#' + gn.gid)}${gn.pseudo ? '（擬似）' : ''}  ${gn.type}${geneKind(gn) === 'rna' ? '（RNA 遺伝子）' : ''} 鎖 ${gn.strand}${gn.fwd ? '' : '（合意と逆向き）'}  ${fmtbp(gn.end - gn.start + 1)}  コンティグ ${fmt(gn.start)}–${fmt(gn.end)}  ${gn.product || ''}${gn.anchored ? '' : '  [錨なし: 位置は補間]'}${gn.proj != null ? `  [参照の注釈から写した。一致 ${Math.round((gn.frac ?? 1) * 100)}%]` : ''}` + (gn.vfx && (gn.vfx.a === 'lof' || gn.vfx.a === 'refdiff' || gn.vfx.a === 'ok' || gn.vfx.a === 'nosrc' || gn.vfx.b) ? '\n' + vfxLines(gn).join('\n') : (() => { const lf = lof.get(gn.gid); if (!lf) return ''
-            if (isLof(lf.st)) return `  ★機能喪失の目安: ${LOF_TEXT[lf.st]}（${lf.aa} aa／参照 ${lf.ref ?? '?'} aa）`
-            if (lf.st === 'refdiff') return `  ☆参照と違うが 9 割以上の株が同じ（参照の側が外れ値の見込み。${lf.aa} aa／参照 ${lf.ref ?? '?'} aa）`
-            if (lf.st === 'partial') return '  （機能喪失の目安は判定しない: 写しが部分的・CDS の端が参照に揃わない・注釈が擬似／部分）'
-            return '' })()))
-  if (cols && wantCols()) {   // 錨の列: カーソルの列と、この行のアレル・錨の有無・挿入・窓の中のトークン範囲（塩基 MSA へ渡す範囲）
-    const C = cols; const Wc = C.x1 - C.x0 + 1
-    const c = Math.max(0, Math.min(C.ncol - 1, Math.floor((xx - C.x0) * C.ncol / Wc))); const xa = Math.floor(C.x0 + c * Wc / C.ncol), xb = Math.floor(C.x0 + (c + 1) * Wc / C.ncol) - 1
-    lines.push(`列 ${c + 1}/${C.ncol}  座標 ${fmt(xa)}–${fmt(Math.max(xa, xb))}  錨 ${C.nanch[c]}  アレル ${C.ncls[c]} 種（多数派 ${C.major[c]}/${C.nrow[c]} 行）`)
-    for (const r of hit) { const cr = C.byId.get(r.id); if (!cr || cr.cls[c] === 255) continue; lines.push(`  この行: アレル #${cr.cls[c] + 1}  錨 ${Math.round(100 * cr.pres[c] / 255)}%  挿入 ${fmt(cr.ins[c])} bp  窓のトークン ${fmt(cr.tw0)}–${fmt(cr.tw1)}`) }
-  }
+  const anc = !!cols && wantCols(); const C = cols; let cAt = C ? Math.max(0, Math.min(C.ncol - 1, Math.floor((xx - C.x0) * C.ncol / (C.x1 - C.x0 + 1)))) : -1
+  const coarse = !!C && (C.x1 - C.x0 + 1) / C.ncol > 20
+  const what = (r: Trav): string[] => {   // その通過のカーソルの所の出来事（重い順）
+    const ev: string[] = []; const pc = (lastPieces.get(hid) || []).find(p => p.tr === r && p.c0 <= xx && p.c1 + 1 >= xx) || (lastPieces.get(hid) || []).find(p => p.tr === r)
+    if (pc?.sparse) ev.push(`合意座標での位置が定まらない片（共有する株が少ない。錨 ${fmt(r.nanch)} 個が ${fmt(r.x1 - r.x0 + 1)} 列に散らばる）`)
+    if (pc?.common) ev.push(pc.common[0] < 0 ? '合意座標の置き違い（参照の位置では前後の通過と一続き。合意座標の並びだけが離している）' : `合意座標の置き違い（全株共通: この範囲を通る ${pc.common[1]} 株のうち ${pc.common[0]} 株が同じ片を同じ所に離して持つ。株のコンティグでは前後と一続き）`)
+    if (pc?.inv) ev.push('逆位（逆向きに通る）'); if (pc?.disp) ev.push('転座（離れた位置から来た片）'); if ((r.k || 1) >= 2) ev.push(`同じ場所を ${r.k} 回通る`)
+    const cr = C && cAt >= 0 ? C.byId.get(r.id) : undefined
+    if (cr && cr.cls[cAt] === 255) { for (let d = 1; d <= 3; d++) { if (cAt - d >= 0 && cr.cls[cAt - d] !== 255) { cAt = cAt - d; break } if (cAt + d < C!.ncol && cr.cls[cAt + d] !== 255) { cAt = cAt + d; break } } }   // 1 列が 1 座標の細かい列では列の間に空きがある: 近い列で
+    if (cr && cr.cls[cAt] !== 255) {
+      const pr = cr.pres[cAt] / 255, k = cr.cls[cAt], ins = cr.ins[cAt]
+      if (pr === 0 && C!.nanch[cAt] > 0) ev.push('欠失（この列の錨が無い）')
+      else if (anc) {
+        if (pr < 0.9) ev.push(`一部欠失（錨 ${Math.round(100 * pr)}%）`)
+        const io = insOver(C!, cr, cAt); if (io > 0) ev.push(`挿入 +${fmtbp(io)}（多数派より長い）`)
+        if (k > 0) { const cnt = alleleCount(C!, cr, cAt); ev.push(cnt <= 1 ? '少数派アレル（この株だけ）' : `少数派アレル（${cnt}/${C!.nrow[cAt]} 株）`) }
+      }
+    }
+    if (!ev.length) ev.push(anc && cr && cr.cls[cAt] === 0 ? '多数派アレル' : '合意と同じ並び')
+    return ev }
+  // 11-23: まとめた片（同じ場所を k 回通る）は通過ごとに出す。以前は最初の通過の範囲に k 個の合計の bp を添えていた（GRCh38 で「12.29–12.35M（59.31Mbp）」）
+  const ctg = (r: Trav) => { const one = (q: Trav) => { const nm = contigOf(q.pn || '') || q.pn || ''; return `${nm}${q.cs != null && q.ce != null ? ` ${fmtbp(q.cs)}–${fmtbp(q.ce)}` : ''}（${fmtbp(q.bp)}${q.dir < 0 ? '・逆向き' : ''}）` }
+    const mem = r.members && r.members.length > 1 ? r.members.slice().sort((a, b) => a.i0 - b.i0) : null
+    if (mem) return `  この片は ${mem.length} 個の通過をまとめたもの（合意座標の範囲が重なる）:\n` + mem.slice(0, 4).map(q => '    ' + one(q)).join('\n') + (mem.length > 4 ? `\n    ほか ${mem.length - 4}` : '')
+    if (!r.pn) return ''; return `  この通過 ${one(r)}` }
+  const lines: string[] = []
+  if (inRows) for (const bk of rowBreaks.get(hid) || []) if (Math.abs(e.offsetX - bk.px) <= 4) lines.push(`${root!.haps[hid].hap}: 同じコンティグの跳び ${bk.text}`)
+  for (const r of hit) { lines.push(`${root!.haps[r.hid].hap}: ${what(r).join('・')}`); const c = ctg(r); if (c) lines.push(c) }
+  if (!hit.length) lines.push(`${root!.haps[hid].hap}`)
+  for (const r of rhit) lines.push(`  反復: この株で 2 回以上出る配列（${fmtbp(r.bp)}）`)
+  for (const d of dhit) lines.push(d.kind === 'redund' ? `  行に出ない 2 回目: 冗長コンティグ ${contigOf(d.path) || d.path}（${fmtbp(d.bp)}）` : '  行に出ない 2 回目: 同じ株の 2 つの通過が重なる')
+  if (genes.length && showGenes()) for (const gn of genes.filter(gn => gn.hid === hid && gn.x0 <= xx && gn.x1 >= xx).slice(0, 4)) {
+    const lf = lof.get(gn.gid); const v = gn.vfx   // release-2612: 配列の違いの判定（varfx）があればそれを、無ければ以前の機能喪失の目安
+    const lofTxt = v && v.a === 'lof' ? `  ★機能喪失: ${v.aty === 'fs' ? 'フレームシフト' : v.aty === 'start_lost' ? '開始喪失' : '終止獲得'}${v.b === 'ok' || v.b === 'exondiff' ? '（注釈の CDS は読み枠を保つ）' : ''}`
+      : v && v.a === 'refdiff' ? '  ☆機能喪失の事象を 9 割以上の株が持つ'
+      : v && v.a ? ''
+      : lf && isLof(lf.st) ? `  ★機能喪失の目安: ${LOF_TEXT[lf.st]}` : lf && lf.st === 'refdiff' ? '  ☆参照と違うが 9 割以上の株が同じ' : ''
+    lines.push(`  遺伝子 ${gn.name || gn.locus || ('#' + gn.gid)}${gn.pseudo ? '（擬似）' : geneKind(gn) === 'rna' ? '（RNA）' : ''}${lofTxt}${gn.proj != null ? '  ［参照から写した］' : ''}`)
+    if (v && (v.a === 'lof' || v.a === 'refdiff')) for (const l of vfxLines(gn)) lines.push('  ' + l) }   // 機能喪失の候補だけ事象の内訳を添える（varfx）
+  { const r0 = hit.find(r => r.pn ?? r.members?.find(m => m.pn)?.pn); if (r0) lines.push(ctgMarkOf(r0.pn ?? r0.members?.find(m => m.pn)?.pn) ? '  クリック: グラフから外す' : '  クリック: このコンティグをグラフに') }
   tip.textContent = lines.join('\n')
 })
 const onWinUp = (e: MouseEvent) => {
@@ -1999,35 +2256,38 @@ function hoverLine(B: BaseState, ln: BaseState['lines'][number], it: BItem, line
 function baseHover(e: MouseEvent) {
   const B = base!; if (e.offsetX < LAB) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; draw() } return }
   const px = e.offsetX - LAB + B.sx; const k = baseItemAt(px); if (k == null) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; draw() } return }
-  const it = B.items[k]; const ci = it.kind === 'col' ? it.ci : it.ci0; const gr = B.groups.find(gr => gr.g === it.g); const lines: string[] = []
+  const it = B.items[k]; const ci = it.kind === 'col' ? it.ci : it.ci0; const gr = B.groups.find(gr => gr.g === it.g); const lines: string[] = [], head: string[] = []   // head＝その行の要点（先頭に出す）
   sendHover(gr ? gr.nodes.filter(n => /^n\d+$/.test(n)) : null)
-  if (gr) lines.push(`ノード ${gr.nodes.map(segName).join(' / ')}  ${fmt(gr.bp)} bp  列 ${fmt(gr.from)}–${fmt(gr.to)}${gr.rb ? `  参照 bp ${fmt(gr.rb)}` : ''}${gr.variant ? '  行間で違う' : ''}`)
+  if (gr) lines.push(`ノード ${gr.nodes.slice(0, 4).map(segName).join(' / ')}${gr.nodes.length > 4 ? ` ほか ${gr.nodes.length - 4}` : ''}（${fmtbp(gr.bp)}）`)
   setHdr(B)
-  if (oy(e) >= BH_BOX && oy(e) < BH_BOX + BH_BOXH) lines.push('［ノードの行］区画＝ノード（濃い＝株によって違うノードを 1 列に重ねた群、薄い橙 ↻＝写しの列: 列の順と違う位置か 2 回目の通過、灰みの青＝畳んだ変異の無い群）')
-  else if (BH_REF >= 0 && oy(e) >= BH_REF && oy(e) < BH_REF + BH_REFH) lines.push('［基準の行］比較の基準（多数派か参照）の塩基。各行の · はこの塩基と同じ')
-  else if (oy(e) >= BH_MARK && oy(e) < BH_MARK + BH_MARKH) lines.push('［参照／変異の行］上半分の青緑＝参照（GRCh38）が通る列、下半分の橙＝行（株）によって中身が違う列')
+  if (oy(e) >= BH_BOX && oy(e) < BH_BOX + BH_BOXH) lines.push('ノードの行（濃い＝株で違うノードの群、↻＝2 回目の通過、灰青＝変異の無い群）')
+  else if (BH_REF >= 0 && oy(e) >= BH_REF && oy(e) < BH_REF + BH_REFH) lines.push('基準の塩基（各行の · はこれと同じ）')
+  else if (oy(e) >= BH_MARK && oy(e) < BH_MARK + BH_MARKH) lines.push('青緑＝参照が通る列、橙＝株で違う列')
   const kr = rowAt(oy(e))
   { const AH = annH(B); const A = B.ann; if (AH && A && oy(e) >= BH_A && oy(e) < BH_A + AH) {   // 注釈の帯
     const c0 = it.kind === 'col' ? it.ci : it.ci0, c1 = it.kind === 'col' ? it.ci : it.ci1; let rp = -1; for (let c = c0; c <= c1; c++) if (A.refPos[c] >= 0) { rp = A.refPos[c]; break }
-    lines.push(rp >= 0 ? `参照 ${A.contig}:${fmt(rp + 1)}（GRCh38、1 始まり）` : 'この列は参照を通らない（挿入・株固有のアレル）。注釈は付かない')
-    if (oy(e) < BH_A + ANN_REP_H) { let rk = -1; for (let c = c0; c <= c1 && rk < 0; c++) rk = A.rep[c]; if (rk >= 0) { const r = A.reps[rk]; lines.push(`反復 ${r.name}  ${r.cls}/${r.fam}  鎖 ${r.strand}  ${A.contig}:${fmt(r.s + 1)}–${fmt(r.e)}（${fmt(r.e - r.s)} bp）  祖先からの分岐 ${r.div.toFixed(1)}%`) } else lines.push('反復なし') }
+    lines.push(rp >= 0 ? `参照 ${A.contig}:${fmt(rp + 1)}` : '参照が通らない列（注釈なし）')
+    if (oy(e) < BH_A + ANN_REP_H) { let rk = -1; for (let c = c0; c <= c1 && rk < 0; c++) rk = A.rep[c]; if (rk >= 0) { const r = A.reps[rk]; lines.push(`反復 ${r.name}（${r.cls}、${fmtbp(r.e - r.s)}）`) } else lines.push('反復なし') }
     else { const si = Math.floor((oy(e) - BH_A - ANN_REP_H) / ANN_VAR_H); const sm = A.samples[si]; if (sm) { let v: any = null, inb = false; for (let c = c0; c <= c1; c++) { if (A.inBench.get(sm)![c]) inb = true; if (!v) v = A.varAt.get(sm)!.get(c) || null }
-      lines.push(v ? `GIAB ${sm}: ${A.contig}:${fmt(v.pos + 1)} ${v.ref} → ${v.alt}  遺伝型 ${v.gt}${/^1[/|]1$/.test(v.gt) ? '（ホモ）' : '（ヘテロ）'}${v.ref.length > 1 && !v.first ? '  ＝欠失の範囲' : ''}` : (inb ? `GIAB ${sm}: 変異なし（ベンチマーク領域の中＝参照と同じと判定されている）` : `GIAB ${sm}: ベンチマーク領域の外（変異の有無は判定されていない）`)) } } } }
+      lines.push(v ? `GIAB ${sm}: ${v.ref.length > 1 && !v.first ? '欠失の範囲' : `${v.ref}>${v.alt}`}（${/^1[/|]1$/.test(v.gt) ? 'ホモ' : 'ヘテロ'}）  ${A.contig}:${fmt(v.pos + 1)}` : (inb ? `GIAB ${sm}: 変異なし` : `GIAB ${sm}: 判定の範囲外`)) } } } }
   if (B.genes.length && showGenes()) {   // 遺伝子: 見出しのトラック（58..58+OGH）か、この行の遺伝子
     const inTrack = oy(e) >= BH_A + annH(B) && oy(e) < BH_A + annH(B) + OGH; const hid = kr >= 0 && kr < B.lines.length ? B.lines[kr].hid : -1
     const gs = inTrack ? B.genes : (B.genesByHid.get(hid) || []); const hit = gs.filter(bg => bg.cols[ci]); const seenG = new Set<number>()
-    for (const bg of hit) { if (seenG.has(bg.g.gid)) continue; seenG.add(bg.g.gid); const kd = bg.kindOf[ci]; lines.push(`遺伝子 ${bg.g.name || bg.g.locus}${bg.g.pseudo ? '（擬似）' : ''}  ${root!.haps[bg.g.hid].hap}  ${bg.g.type} 鎖 ${bg.g.strand}${bg.g.fwd ? '' : '（合意と逆向き）'}  この列は ${kd === 1 ? 'CDS' : kd === 2 ? 'エキソン' : '遺伝子内（イントロン・UTR）'}  ${bg.g.product || ''}`) }
+    for (const bg of hit) { if (seenG.has(bg.g.gid)) continue; seenG.add(bg.g.gid); const kd = bg.kindOf[ci]; lines.push(`遺伝子 ${bg.g.name || bg.g.locus}${bg.g.pseudo ? '（擬似）' : ''}: ${kd === 1 ? 'CDS' : kd === 2 ? 'エキソン' : 'イントロン・UTR'}  ${root!.haps[bg.g.hid].hap}`) }
   }
-  const lnH = kr >= 0 && kr < B.lines.length ? hoverLine(B, B.lines[kr], it, lines) : null
+  const lnH = kr >= 0 && kr < B.lines.length ? hoverLine(B, B.lines[kr], it, head) : null
   if (lnH) { const ln = lnH; const row = B.rows[ln.mi]
-    if (it.kind === 'blk') { const a = baseBlkAllele(it, ln.mi); const e2 = B.blk.get(it.ci0)!; lines.push(`${row.label}  アレル ${a === -3 ? 'どの株とも違う（覆っている範囲で。読み取りエラーか新しい配列）' : a < 0 ? '無し' : `#${a + 1}（${e2.counts[a]} 株の行）${(row as any).read ? '  ※覆っている範囲で一致' : ''}`}`) }
-    else { const ch = (B.norm[ln.mi] || row.seq)[it.ci]; const raw = row.seq[it.ci]; const cmp = baseCmpSeq(); lines.push(`${row.label}  塩基 ${ch === '-' ? '欠失' : ch === '.' ? '範囲の外' : ch === '~' ? '読んでいない' : ch}${cmp.seq && cmp.seq[it.ci] && cmp.seq[it.ci] !== ch ? `（基準 ${cmp.seq[it.ci]}）` : ''}${B.inv[ln.mi].has(it.ci) ? `  逆向きに通過（逆位。この株の向きでは ${raw}）` : ''}`) }
-    for (const [ci2, side, isq, lab] of ((row as any).rins || []) as [number, number, string, string?][]) { const x = baseInsX(ci2, side); if (x != null && Math.abs(x - px) <= 4) lines.push(lab ? `${lab} ${fmt(isq.length)} bp: ${isq.length > 80 ? isq.slice(0, 80) + '…' : isq}（列は株だけで作るので、株に当てはまらない通過は列にせずここに畳む。表示の向き）` : `リードだけの挿入 ${fmt(isq.length)} bp: ${isq.length > 80 ? isq.slice(0, 80) + '…' : isq}（グラフに無い配列なので列は無い。格納向き）`) }
-    { const cix = it.kind === 'col' ? it.ci : it.ci0; const bk = (B.brk[ln.mi] || []).find(b => Math.abs(b.ci - cix) <= 1); if (bk) lines.push(`継ぎ目: 同じコンティグの離れた範囲をここで繋いだ（間に ${fmt(bk.n)} トークン、窓の外）`) }
+    if (it.kind === 'blk') { const a = baseBlkAllele(it, ln.mi); const e2 = B.blk.get(it.ci0)!; head.push(`${row.label}: ${a === -3 ? 'どの株とも違う配列' : a < 0 ? '欠失（配列なし）' : a === 0 ? `多数派と同じ（${e2.counts[a]} 株）` : `アレル #${a + 1}（${e2.counts[a]} 株）`}`) }
+    else { const ch = (B.norm[ln.mi] || row.seq)[it.ci]; const cmp = baseCmpSeq(); const rf = cmp.seq ? cmp.seq[it.ci] : undefined; const isInv = B.inv[ln.mi].has(it.ci)
+      // 11-22: 1 行目に変異の種類（SNP A>G・欠失・挿入・逆位）。基準は Ref の選択（多数派か参照）
+      const kind = ch === '.' ? '範囲の外' : ch === '~' ? '読んでいない' : !rf || rf === '.' || rf === '~' ? `塩基 ${ch === '-' ? '欠失' : ch}` : ch === rf ? '基準と同じ' : ch === '-' ? `欠失（基準 ${rf}）` : rf === '-' ? `挿入 ${ch}` : `SNP ${rf}>${ch}`
+      head.push(`${row.label}: ${kind}${isInv ? '・逆位（逆向きに通る）' : ''}`) }
+    for (const [ci2, side, isq, lab] of ((row as any).rins || []) as [number, number, string, string?][]) { const x = baseInsX(ci2, side); if (x != null && Math.abs(x - px) <= 4) head.push(lab ? `${lab} ${fmt(isq.length)} bp: ${isq.length > 60 ? isq.slice(0, 60) + '…' : isq}` : `リードだけの挿入 ${fmt(isq.length)} bp: ${isq.length > 60 ? isq.slice(0, 60) + '…' : isq}`) }
+    { const cix = it.kind === 'col' ? it.ci : it.ci0; const bk = (B.brk[ln.mi] || []).find(b => Math.abs(b.ci - cix) <= 1); if (bk) head.push('  継ぎ目: 同じコンティグの離れた範囲をここで繋いだ') }
     const BE = ensureEffects(); if (BE) { const EC = BE.code.get(ln.mi); const ec = EC ? (it.kind === 'col' ? EC[it.ci] : effMaxIn(EC, it.ci0, it.ci1)) : 0; const EI = BE.info.get(ln.mi)?.get(ci)
-      if (ec) lines.push(`変異の効果: ${EFF[ec]}${EI ? `  コドン ${EI.cc || '?'}→${EI.cr || '?'}（p.${AA3[EI.ac] || EI.ac}${EI.k + 1}${AA3[EI.ar] || EI.ar}）  遺伝子 ${EI.gene}` : ''}`)
-      for (const L of BE.loci) { if (ci < L.cA || ci > L.cB) continue; const S = L.rows.get(ln.mi); if (!S || S.absent) continue; lines.push(`  ${L.name}（モデル ${L.modelN} 株の注釈、${L.ncodon} コドン）: 同義 ${S.syn} 非同義 ${S.mis} 終止獲得 ${S.nonsense} 終止喪失 ${S.stopLost} 開始喪失 ${S.startLost} フレームシフト ${S.fs} インフレーム ${S.inframe}  タンパク質 ${S.aaLen ?? '?'}/${S.modelAa} aa${S.lof ? '  ★機能喪失' : ''}`) } } }
-  tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = lines.join('\n')
+      if (ec) head.push(`  ${EFF[ec]}${EI ? ` p.${AA3[EI.ac] || EI.ac}${EI.k + 1}${AA3[EI.ar] || EI.ar}（${EI.gene}）` : ''}`)
+      for (const L of BE.loci) { if (ci < L.cA || ci > L.cB) continue; const S = L.rows.get(ln.mi); if (!S || S.absent) continue; const cnt = ([['非同義', S.mis], ['終止獲得', S.nonsense], ['終止喪失', S.stopLost], ['開始喪失', S.startLost], ['フレームシフト', S.fs], ['インフレーム indel', S.inframe]] as [string, number][]).filter(([, n]) => n > 0).map(([t, n]) => `${t} ${n}`).join('・'); head.push(`  ${L.name}: ${S.lof ? '★機能喪失の目安・' : ''}${cnt || '同義のみ'}`) } } }
+  tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = [...head, ...lines].join('\n')
   if (B.hoverCi !== ci) { B.hoverCi = ci; draw() }
 }
 $('minanch').addEventListener('change', () => { loadAtoms().then(loadRange) }); $('nblk').addEventListener('change', () => { blocks = makeBlocks(); if (($('order') as HTMLSelectElement).value === 'tree') hapOrder = treeOrder(); draw() })
@@ -2188,7 +2448,9 @@ async function resolveTarget(t: Target): Promise<GoResult> {
       const qs = t.kind === 'ref' ? `chrom=${enc(t.chrom)}${t.ref ? '&ref=' + enc(t.ref) : ''}` : `path=${enc(t.path)}`
       const j = await (await fetch(`/api/trav/refx?db=${enc(db)}&${qs}&start=${t.start}&end=${t.end}`)).json()
       if (!j.ok) return { ok: false, target: t, reason: j.reason || j.error || '見つからない' }
-      return { ok: true, target: t, resolved: { x0: j.x0, x1: j.x1 }, note: (j.gap ? `錨の無い所（最寄りの錨まで ${fmtbp(j.gapBp)}）` : '') + (j.index ? '' : '（索引 .refx が無いので粗い）'), hits: j.alts }
+      // 11-23: 参照のこの区間が合意座標で離れた塊に分かれるとき（MAPT の逆位など）は、いちばん大きい塊を開き、ほかの塊は候補に
+      const sp = Array.isArray(j.split) && j.split.length > 1 ? (j.split as { x0: number; x1: number; frac: number }[]).filter(c => c.frac >= 0.02) : null
+      return { ok: true, target: t, resolved: { x0: j.x0, x1: j.x1 }, note: (j.gap ? `錨の無い所（最寄りの錨まで ${fmtbp(j.gapBp)}）` : '') + (sp && sp.length > 1 ? `合意座標で ${sp.length} か所に分かれる（大きい所を開いた）` : '') + (j.index ? '' : '（索引 .refx が無いので粗い）'), hits: sp && sp.length > 1 ? sp.map(c => ({ x0: c.x0, x1: c.x1, name: `${Math.round(c.frac * 100)}%` })) : j.alts }
     }
     if (t.kind === 'gene') {
       const j = await (await fetch(`/api/trav/findgene?db=${enc(db)}&q=${enc(t.name)}&limit=300`)).json()   // 索引の無い DB は株ごとの当たりなので多めに（60 だと 1 遺伝子の株で埋まった）
@@ -2215,6 +2477,7 @@ async function goTarget(tt: Target | string, opt: { pad?: number; label?: string
   const { x0, x1 } = r.resolved; const pad = opt.pad ?? Math.max(200, 0.2 * (x1 - x0 + 1))
   if (base) { base = null; $('basegrp').style.display = 'none' }
   pushHist(); view = [Math.max(0, Math.floor(x0 - pad)), Math.min(root.R - 1, Math.ceil(x1 + pad))]; located = [x0, x1]; userMoved = true; explicitFit = true
+  goRef = t.kind === 'ref' && !t.ref ? { chrom: t.chrom, start: t.start, end: t.end, v0: view[0], v1: view[1] } : null   // 11-23: 道筋の参照の窓（範囲を動かすまで）
   stageWant = opt.stage ?? null; stageNote = ''
   await loadRange(); stageWant = null; lastStageNote = stageNote
   $('info').textContent = `${lab}: 座標 ${fmt(x0)}–${fmt(x1)}${r.note ? '　' + r.note : ''}${stageNote ? '　' + stageNote : ''}`
@@ -2300,6 +2563,7 @@ $('wlend2').addEventListener('click', () => { if (wl && wl.pos >= 0) void wlGo(w
 $('wlnote').addEventListener('change', () => { if (!wl || wl.pos < 0) return; wl.recs[wl.pos].note = ($('wlnote') as HTMLInputElement).value; wlSave(); wlUi() })
 ;(window as any).amipaLinear = {
   walks: (n: string) => openWalks(n),   // 11-17: パスの無いグラフの歩みの段（コンソール・試験用）
+  route: (pn: string | null, axis?: string) => pn ? openRoute(pn, axis) : closeRoute(), hapRoute: (hap: string, axis?: string) => openHapRoute(hap, axis),   // 11-22: コンティグの道筋のパネル（コンソール・試験用。リボンは変えない）
   go: goTarget, resolve: (t: Target | string) => { const q = typeof t === 'string' ? parseTarget(t) : t; return q ? resolveTarget(q) : Promise.resolve({ ok: false, reason: '読めない地点' }) }, parse: parseTarget,
   pin: apiPin, order: apiOrder, select: apiSelect, focusRead: (r: { aln: number; name: string; nodes: string[] } | null) => apiFocusRead(r),
   list: { load: wlLoad, next: () => wlStep(1), prev: () => wlStep(-1), goto: (i: number) => wlGo(i), mark: (st: Status) => wlMark(st), get: () => wl, convert: parseWorklist },

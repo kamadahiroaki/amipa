@@ -92,7 +92,7 @@ chrY.amipa/
   chrY.db            本体（多層 SQLite）
   chrY.db.distill/   パスの通り道（Linear と塩基の表示の材料）
   chrY.db.trav       Linear（画面下の、株ごとの行で並びを比べるパネル）の索引
-                     ほかに .travx .xtiles .anc .refx も一緒にできる
+                     ほかに .travx .xtiles .anc .refx .excl も一緒にできる
   chrY.db.tiled      描画用のタイル索引（無いと開けない）
   chrY.db.annot      --band を渡したとき
   chrY.db.reads      --reads を渡したとき（リードの索引）

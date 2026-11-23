@@ -21,6 +21,7 @@ graph.amipa/
   graph.db.xtiles      optional, built with .trav: traversals grouped by consensus-coordinate tile
   graph.db.anc         optional, built with .trav: original node → ancestors on each layer
   graph.db.refx        optional, built with .trav: anchor points between path coordinates and consensus coordinates (coordinate jumps, BED export)
+  graph.db.excl        optional, built with .trav: consensus-coordinate intervals of excluded (redundant) contigs (overlaps in the contig route)
   graph.db.tiledx      optional: consensus coordinates of nodes in the same order as .tiled (when Linear exists)
   graph.db.xdepth      optional: read depth per consensus coordinate (with reads and .trav)
   graph.db.genes       optional: per-strain genes; keeps the input GFF complete (below)

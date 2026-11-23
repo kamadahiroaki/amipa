@@ -8,6 +8,7 @@ import { stainToColor, GIE_COLORS, GENE_DENSITY_LOW, GENE_DENSITY_HIGH } from '.
 // §8.2 Phase 3: 図版の幾何＋SVG 直列化は backend の純粋モジュールを共有する(ヘッドレス CLI と一本化)。
 import { buildGraphFigure, drawListToSvg, FIG_SCALE } from '../../../backend/src/figure/svgSerialize'
 import type { FigNodeIn, FigEdgeIn, FigLabel, FigMark, LegendSection } from '../../../backend/src/figure/svgSerialize'
+import { ribbonLayout, ribbonLayoutCached, RIB_GAP_PX, type RibSlot } from './ribbonLanes'
 import {
   nodeStore, edgeStore,
   tileBbox, tilesForRect, getMissingTiles, markFetching, unmarkFetching,
@@ -860,7 +861,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       const ribbonMarks: FigMark[] = []
       {
         const ribs = ribbonsRef.current || []
-        const rW = 3 / zoom, rhalf = rW / 2, STAGGER = rW * 1.6, scale = nodeScl
+        const rW = 3 / zoom, rhalf = rW / 2, scale = nodeScl
+        const lay = ribbonLayout(ribs, () => false, zoom, scale); const Z0 = [0, 0] as const; const G = RIB_GAP_PX / zoom   // 11-22: 画面と同じずらし（書き出しは道筋もリボンの形で描く）
         const seg = (ax: number, ay: number, bx: number, by: number, h: number) => {
           let dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy)
           if (len < rW) {
@@ -876,7 +878,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         }
         ribs.forEach((rib, ri) => {
           if (!((rib.nodes && rib.nodes.length) || (rib.edges && rib.edges.length))) return
-          const off = (ri - (ribs.length - 1) / 2) * STAGGER
+          const NO = lay.nodeOff[ri]; const oo = (id: number): readonly [number, number] => { const v = NO?.get(id); return v ? [v[0] * G, v[1] * G] : Z0 }
           const ctr = scale !== 1 ? new Map(rib.nodes.map(n => [n.id, n])) : null
           const col = hex(rib.color)
           for (const e of rib.edges) {
@@ -887,15 +889,17 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
               if (t) { ex = t.x + (e.ex - t.x) * scale; ey = t.y + (e.ey - t.y) * scale }
             }
             if (!inVp(sx, sy, rhalf) && !inVp(ex, ey, rhalf)) continue
-            ribbonMarks.push({ pts: seg(sx, sy + off, ex, ey + off, rhalf), fill: col, opacity: 0.9 })
-            if (e.inv) ribbonMarks.push({ pts: seg(sx, sy + off, ex, ey + off, rhalf * 1.7), fill: '#111111', opacity: 0.95 })
+            const a = oo(e.su), b = oo(e.tv)
+            ribbonMarks.push({ pts: seg(sx + a[0], sy + a[1], ex + b[0], ey + b[1], rhalf), fill: col, opacity: 0.9 })
+            if (e.inv) ribbonMarks.push({ pts: seg(sx + a[0], sy + a[1], ex + b[0], ey + b[1], rhalf * 1.7), fill: '#111111', opacity: 0.95 })
           }
           for (const n of rib.nodes) {
             const nb = n.r * scale
             if (!inVp(n.x, n.y, nb)) continue
             const dx = Math.cos(n.a) * nb, dy = Math.sin(n.a) * nb
-            ribbonMarks.push({ pts: seg(n.x - dx, n.y - dy + off, n.x + dx, n.y + dy + off, rhalf), fill: col, opacity: 0.9 })
-            if (n.inv) ribbonMarks.push({ pts: seg(n.x - dx, n.y - dy + off, n.x + dx, n.y + dy + off, rhalf * 1.7), fill: '#111111', opacity: 0.95 })
+            const o = oo(n.id)
+            ribbonMarks.push({ pts: seg(n.x - dx + o[0], n.y - dy + o[1], n.x + dx + o[0], n.y + dy + o[1], rhalf), fill: col, opacity: 0.9 })
+            if (n.inv) ribbonMarks.push({ pts: seg(n.x - dx + o[0], n.y - dy + o[1], n.x + dx + o[0], n.y + dy + o[1], rhalf * 1.7), fill: '#111111', opacity: 0.95 })
           }
         })
       }
@@ -947,7 +951,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         const ribItems = (ribbonsRef.current || [])
           .filter(r => (r.nodes && r.nodes.length) || (r.edges && r.edges.length))
           .map(r => ({ color: hex(r.color), stroke: hex(darken(r.color)), label: (r.label ?? 'ribbon').slice(0, 22) }))
-        if (ribItems.length) legendSecs.push({ caption: 'path ribbons', items: ribItems })
+        if (ribItems.length) legendSecs.push({ caption: ribbonsRef.current?.some(r => r.route) ? 'ribbons (arrows = direction)' : 'ribbons (arrows = inversions)', items: ribItems })
       }
 
       // 幾何(ノード5点グリフ・エッジ細線＋太さクアッド・図版座標・物理mm)＋レイヤ付き SVG 直列化は
@@ -2108,16 +2112,16 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     // 理由: lineStyle(native:false) は内部 buildLine が closePointEps(≈1e-4) より短い区間を
     // スキップするため、正規化座標[0,1]の深層(edge長~2e-5)で消える。塗りつぶしポリゴンはこの
     // スキップが無く、最小長を保証すれば layer に依らず一定太さ(=W スクリーン px)で描ける。
-    // 複数リボンは y 方向に STAGGER ずらして重なりを見せ、1 群だけ別経路へ逸れるのを可視化。
+    // 複数リボンは、同じノードを通る所だけ法線の向きへずらして並べる（ribbonLanes.ts。11-22 まで y 方向に一律 STAGGER）
     // コンティグの道筋（11-10）: コンティグが通る順にノードを結ぶ一筆書き。アニメーションを使わずに道筋を誤解なく読めるように、
     //   ・ノードの中は軸に沿って直線、ノードの間は両端の接線に沿う 3 次ベジエで滑らかに曲げる（曲がる所は滑らかな弧になる）
     //   ・後から通る線ほど上に描き、下の線との間に白い縁を空ける（交わる所は「上を越える」形になり、曲がり角と見分けられる）
     //   ・同じノードを 2 回以上通るときは、回ごとにノードの軸と直交する向きへずらして平行に並べる
     //   ・進む向きを矢羽根で、コンティグの本当の端を黒い横棒、断片の端（クリップの切れ目）を白抜きの丸で示す
-    function drawRoute(route: NonNullable<RibbonData['route']>, color: number, zoom: number, originX: number, originY: number, scale: number) {
+    function drawRoute(route: NonNullable<RibbonData['route']>, color: number, zoom: number, originX: number, originY: number, scale: number, slotOf?: (name: string) => RibSlot | null, normalAt?: (x: number, y: number) => [number, number]) {
       const rl = ribbonLayerRef.current; if (!rl) return
       const px = 1 / zoom
-      const Wc = 2.6 * px, CASE = 2.0 * px, GAP = 5 * px
+      const Wc = 2.6 * px, CASE = 2.0 * px, GAP = RIB_GAP_PX * px
       const nodes = route.nodes
       // 各ノードを通る回数と、その回が何回目か（コンティグ上の順）
       const total = new Map<number, number>()
@@ -2162,7 +2166,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
           if (2 * h * zoom >= 10) { const sg = ux * ttx + uy * tty >= 0 ? 1 : -1; ttx = ux * sg; tty = uy * sg } else h = 0
           cx.push(n.x); cy.push(n.y); tx.push(ttx); ty.push(tty); hl.push(h)
           const K = total.get(S[j]) ?? 1, k = seen.get(S[j]) ?? 0; seen.set(S[j], k + 1)
-          lane.push(K > 1 ? k - (K - 1) / 2 : NaN)
+          const sl = slotOf ? slotOf(n.name) : null   // 11-22: ほかのリボンと共有するノードは、全リボンの通る回数で枠を数える（ribbonLanes）
+          lane.push(sl ? sl.start + k - (sl.total - 1) / 2 : K > 1 ? k - (K - 1) / 2 : NaN)
         }
         // ずらし量: 1 回しか通らないノード（アレルの片側など）は前後の値をつなぐ。その後 5 ステップの移動平均で跳びをならす
         { let last = -1
@@ -2178,8 +2183,10 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         // 通過点の列（ずらしは向きに依らない法線へ: 接線を x が正になる向きにそろえてから直交させる。逆向きに通る 2 本も別の側に並ぶ）
         const pts: P[] = [], ppos: number[] = []; const ent: P[] = [], ext: P[] = [], tan: P[] = []
         for (let j = 0; j < m; j++) {
-          const cs = tx[j] < 0 || (tx[j] === 0 && ty[j] < 0) ? -1 : 1
-          const ox = -ty[j] * cs * lane[j] * GAP, oy = tx[j] * cs * lane[j] * GAP
+          // 11-22: ずらしの向きは全リボン共通の向きの場（ribbonLanes）。無ければ従来どおり接線を x が正になる向きにそろえた法線
+          let ox: number, oy: number
+          if (normalAt && lane[j]) { const [nx3, ny3] = normalAt(cx[j], cy[j]); ox = nx3 * lane[j] * GAP; oy = ny3 * lane[j] * GAP }
+          else { const cs = tx[j] < 0 || (tx[j] === 0 && ty[j] < 0) ? -1 : 1; ox = -ty[j] * cs * lane[j] * GAP; oy = tx[j] * cs * lane[j] * GAP }
           const e: P = [cx[j] - tx[j] * hl[j] + ox, cy[j] - ty[j] * hl[j] + oy], x: P = [cx[j] + tx[j] * hl[j] + ox, cy[j] + ty[j] * hl[j] + oy]
           ent.push(e); ext.push(x); tan.push([tx[j], ty[j]])
           const push = (p: P, c: number) => { const q = pts[pts.length - 1]; if (!q || Math.hypot(p[0] - q[0], p[1] - q[1]) * zoom >= 2.5) { pts.push(p); ppos.push(c) } }
@@ -2263,7 +2270,9 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       }
     }
 
-    function renderRibbons() {
+    // 計測用（11-22）: リボンの描画 1 回の時間（直近 50 回）を window.__amipaRibbonMs に
+    function renderRibbons() { const t0 = performance.now(); renderRibbonsBody(); try { const w = window as any; const a: number[] = w.__amipaRibbonMs || (w.__amipaRibbonMs = []); a.push(performance.now() - t0); if (a.length > 50) a.shift() } catch { /* */ } }
+    function renderRibbonsBody() {
       const rl = ribbonLayerRef.current
       if (!rl) return
       rl.clear(); routeLabelsRef.current = []
@@ -2272,7 +2281,6 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       const zoom = world.scale.x
       const W = 3 / zoom            // 一定太さ = 3 スクリーン px（world 単位に換算）
       const half = W / 2
-      const STAGGER = W * 1.6        // リボン間隔(本体幅 W の 1.6 倍)=隙間を空けて複数を見分けやすく
       const vp = getViewport()
       const rr = expandRect(vp, RENDER_MARGIN)
       // floating origin（render() と同方式; 絶対座標の float32 量子化を避ける）
@@ -2310,15 +2318,21 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       const rbByName = new Map<string, number>()   // 参照座標（ref_bp と ref_bp_end の中点）。矢羽根の向き
       if (ribs.some(r => r.nodes.some(n => n.inv))) for (const vn of visibleNodesRef.current) { if (vn.ref_bp != null && Number(vn.ref_bp) >= 0 && !vn.ref_multi) rbByName.set(vn.node_name, (Number(vn.ref_bp) + Number(vn.ref_bp_end ?? vn.ref_bp)) / 2) }
       let chevTotal = 0; const MAX_CHEV = 3000
+      const useRoute = (ri: number) => { const r = ribs[ri].route; return !subF && !!r && !!r.runs && r.runs.length > 0 }
+      const lay = ribbonLayoutCached(ribs, useRoute, zoom, scale); const Z0 = [0, 0] as const; const G = RIB_GAP_PX / zoom; const SA: [number, number] = [0, 0], SB: [number, number] = [0, 0]
       ribs.forEach((rib0, ri) => {
-        if (!subF && rib0.route && rib0.route.runs && rib0.route.runs.length) { try { drawRoute(rib0.route, rib0.color, zoom, originX, originY, scale); return } catch (e) { console.warn('[route] 描けないのでリボンで', e) } }   // 失敗したらリボンで描く
+        if (useRoute(ri) && rib0.route) { try { drawRoute(rib0.route, rib0.color, zoom, originX, originY, scale, name => lay.slotOf(ri, name), lay.normalAt); return } catch (e) { console.warn('[route] 描けないのでリボンで', e) } }   // 失敗したらリボンで描く
         let rib = rib0
         if (keepId && keepNm) { const nodes = rib0.nodes.filter(n => keepId.has(n.id) || keepNm.has(n.name)); const ids = new Set(nodes.map(n => n.id))
           const edges: typeof rib0.edges = []; for (const e of rib0.edges) { const a = ids.has(e.su), b = ids.has(e.tv); if (a && b) edges.push(e); else if (a !== b) { const f = .35; edges.push(a ? { ...e, ex: e.sx + (e.ex - e.sx) * f, ey: e.sy + (e.ey - e.sy) * f } : { ...e, sx: e.ex + (e.sx - e.ex) * f, sy: e.ey + (e.sy - e.ey) * f }) } }
           rib = { ...rib0, nodes, edges } }
         const hasGeom = (rib.nodes && rib.nodes.length) || (rib.edges && rib.edges.length)
         if (!hasGeom) return
-        const off = (ri - (ribs.length - 1) / 2) * STAGGER
+        // 11-22: 共有するノードだけ法線の向きへずらす（ribbonLanes）。以前は全リボンを縦（y）に STAGGER ずつずらしていて、縦や斜めに走る所で重なった
+        // 描き直しのたびに配列を作らないよう、ずらしは 2 つの作業用の配列に書いて返す（辺の両端で A・B を使い分ける）
+        const NO = lay.nodeOff[ri]; const hasOff = !!NO && NO.size > 0
+        const ooA = (id: number): readonly [number, number] => { if (!hasOff) return Z0; const v = NO!.get(id); if (!v) return Z0; SA[0] = v[0] * G; SA[1] = v[1] * G; return SA }
+        const ooB = (id: number): readonly [number, number] => { if (!hasOff) return Z0; const v = NO!.get(id); if (!v) return Z0; SB[0] = v[0] * G; SB[1] = v[1] * G; return SB }
         // エッジ端点を su/tv ノード中心の周りに scale 倍するための rowid → 中心 索引（scale≠1 のときだけ）。
         const ctr = scale !== 1 ? new Map(rib.nodes.map(n => [n.id, n])) : null
         // エッジ端点を su/tv 中心周りに scale 倍した座標(fill/縁取り両パスで共用)。
@@ -2340,8 +2354,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         const invStart: number[] = []
         if (rib.edges.some(e => e.inv) || rib.nodes.some(n => n.inv)) {
           invStart.push(1); rl.beginFill(0x1b1b1b, 0.9); const hb = half + 1.2 / zoom
-          for (const e of rib.edges) { if (!e.inv) continue; const { sx, sy, ex, ey } = edgeXY(e); if (!edgeVisible(sx, sy, ex, ey)) continue; addSeg(sx, sy + off, ex, ey + off, hb) }
-          for (const n of rib.nodes) { if (!n.inv || !nodeVisible(n)) continue; const nb = n.r * scale; const dx = Math.cos(n.a) * nb, dy = Math.sin(n.a) * nb; addSeg(n.x - dx, n.y - dy + off, n.x + dx, n.y + dy + off, hb) }
+          for (const e of rib.edges) { if (!e.inv) continue; const { sx, sy, ex, ey } = edgeXY(e); if (!edgeVisible(sx, sy, ex, ey)) continue; const a = ooA(e.su), b = ooB(e.tv); addSeg(sx + a[0], sy + a[1], ex + b[0], ey + b[1], hb) }
+          for (const n of rib.nodes) { if (!n.inv || !nodeVisible(n)) continue; const nb = n.r * scale; const dx = Math.cos(n.a) * nb, dy = Math.sin(n.a) * nb; const o = ooA(n.id); addSeg(n.x - dx + o[0], n.y - dy + o[1], n.x + dx + o[0], n.y + dy + o[1], hb) }
           rl.endFill()
         }
         // 本体色(全セグメント。off は縦方向ステガー=複数リボンを隙間付きで平行に上下配置。順序は ri で固定
@@ -2350,14 +2364,14 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         for (const e of rib.edges) {
           const { sx, sy, ex, ey } = edgeXY(e)
           if (!edgeVisible(sx, sy, ex, ey)) continue
-          addSeg(sx, sy + off, ex, ey + off)
+          const a = ooA(e.su), b = ooB(e.tv); addSeg(sx + a[0], sy + a[1], ex + b[0], ey + b[1])
         }
         for (const n of rib.nodes) {
           if (!nodeVisible(n)) continue
           // ノード本体長も scale 倍（中心 n.x,n.y の周りで拡縮＝ノード矩形の拡大に一致）。
           const nb = n.r * scale
           const dx = Math.cos(n.a) * nb, dy = Math.sin(n.a) * nb
-          addSeg(n.x - dx, n.y - dy + off, n.x + dx, n.y + dy + off)
+          const o = ooA(n.id); addSeg(n.x - dx + o[0], n.y - dy + o[1], n.x + dx + o[0], n.y + dy + o[1])
         }
         rl.endFill()
         // 逆位（11-05）: 黒い上塗りをやめ、リボンの色のまま「暗い縁（本体の下に敷く）＋参照と反対向きの矢羽根」で示す。
@@ -2377,7 +2391,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
             const { sx, sy, ex, ey } = edgeXY(e); if (!edgeVisible(sx, sy, ex, ey)) continue
             const L = Math.hypot(ex - sx, ey - sy); if (L < 1e-12) continue
             const sg = rbv > ra ? -1 : 1; const ux = (ex - sx) / L * sg, uy = (ey - sy) / L * sg
-            const mx = (sx + ex) / 2, my = (sy + ey) / 2 + off; const key = Math.floor(mx / S) + ',' + Math.floor(my / S)
+            const oa = ooA(e.su), ob = ooB(e.tv); const mx = (sx + ex + oa[0] + ob[0]) / 2, my = (sy + ey + oa[1] + ob[1]) / 2; const key = Math.floor(mx / S) + ',' + Math.floor(my / S)
             const c = cells.get(key); if (c) { c[0] += mx * L; c[1] += my * L; c[2] += ux * L; c[3] += uy * L; c[4] += L } else cells.set(key, [mx * L, my * L, ux * L, uy * L, L])
           }
           for (const c of cells.values()) {

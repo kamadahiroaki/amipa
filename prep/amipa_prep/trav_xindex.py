@@ -101,9 +101,9 @@ NEED = 10
 rep = {}; trim = {}
 by_pid = defaultdict(list)
 for r in rows: by_pid[r[ci["pid"]]].append(r)
-nchk = 0; nread = 0; nbytes = 0; XNA = np.iinfo(np.int64).min   # 錨でないトークンの印（どの [a, b] にも入らない）
-# 11-20 seqio §3.4: pid の昇順に、判定に使う通過のスライスを通過ごとに 1 回だけ pread で読み、「錨なら X、でなければ印」の配列を
-# そのパスの間だけ持って使い回す。数え方（[a, b] に入る錨の数）は以前と同じ。
+nchk = 0; nread = 0; nbytes = 0
+# 11-20 seqio §3.4: pid の昇順に、判定に使う通過のスライスを通過ごとに 1 回だけ pread で読み、錨のトークンとその x を
+# そのパスの間だけ持って使い回す。
 # 実測（全ゲノム）: 以前も pid・i0 の順に mmap でスライスを読んでおり、触る量は和集合 2.18 GB・延べ 2.36 GB（読み直しは 8%）。
 # パスの区間を丸ごと読むと 13.0 GB になり、p_tok が 1 台の OST に載る（stripe 1）ので混雑時はかえって遅い。
 for pid in sorted(by_pid):
@@ -113,24 +113,28 @@ for pid in sorted(by_pid):
     off = int(p_off[pid]); cache = {}
     def anchors_in(r, a, b):
         global nchk, nread, nbytes
-        xa = cache.get(r[ci["id"]])
-        if xa is None:
+        ent = cache.get(r[ci["id"]])
+        if ent is None:
             tk = p_tok_seq[off + r[ci["i0"]]: off + r[ci["i1"]] + 1]; nread += 1; nbytes += tk.nbytes; tk = tk.astype(np.int64)
-            xa = cache[r[ci["id"]]] = np.where(is_anchor[tk], X[tk], XNA)
+            tka = tk[is_anchor[tk]]; ent = cache[r[ci["id"]]] = (tka, X[tka])
         nchk += 1
-        return int(((xa >= a) & (xa <= b)).sum())
+        tka, xa = ent
+        return tka[(xa >= a) & (xa <= b)]   # 重なりの中の錨のノード
+    # 11-23: 反復（同じ場所をもう一度通る）は、重なりの中で同じ錨のノードを両方が通るときだけ。以前は「両方が重なりの中に錨を持つ」で判定していて、
+    #   合意座標が隣り合う 2 つの区間の列を交互に並べた所（MAPT chr17:46.24 Mb など）で、続きの区間を「同じ場所を 2 回」にしていた（sv-validate の L_MULTI 0/9）
+    # release-2612: seqio の読み方（通過ごとに 1 回 pread してパスの間だけ持つ）と合わせ、持つのは錨のトークンとその x だけ
     gx0, gx1 = trs[0][ci["x0"]], trs[0][ci["x1"]]; members = [trs[0]]
     for r in trs[1:]:
         rx0, rx1 = r[ci["x0"]], r[ci["x1"]]
         ov = min(gx1, rx1) - max(gx0, rx0) + 1
         if ov >= 0.5 * min(gx1 - gx0 + 1, rx1 - rx0 + 1):
             a, b = max(gx0, rx0), min(gx1, rx1)
-            nr = anchors_in(r, a, b); ng = 0
+            rn = anchors_in(r, a, b); nr = int(rn.size); ng = 0; nsh = 0
             if nr >= NEED:
                 for m in members:
-                    ng += anchors_in(m, a, b)
-                    if ng >= NEED: break
-            isrep = nr >= NEED and ng >= NEED; rep[r[ci["id"]]] = 1 if isrep else 0
+                    gn = anchors_in(m, a, b); ng += int(gn.size); nsh += int(np.isin(rn, gn).sum())
+                    if nsh >= NEED: break
+            isrep = nr >= NEED and nsh >= NEED; rep[r[ci["id"]]] = 1 if isrep else 0
             if isrep: gx0, gx1 = min(gx0, rx0), max(gx1, rx1); members.append(r); continue
             if nr < NEED: trim[r[ci["id"]]] = (a, b)
             elif ng < NEED: trim[members[-1][ci["id"]]] = (a, b)
