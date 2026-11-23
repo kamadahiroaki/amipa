@@ -19,6 +19,7 @@ AMIPA_WITH_BILLI=${AMIPA_WITH_BILLI:-0}
 AMIPA_WITH_INSANN=${AMIPA_WITH_INSANN:-0}            # 1 なら insann 段の道具（RepeatMasker・minimap2）と Dfam の curated 版を入れる
 REPEATMASKER_VERSION=${REPEATMASKER_VERSION:-4.1.6}
 MINIMAP2_VERSION=${MINIMAP2_VERSION:-2.28}
+RMBLAST_VERSION=${RMBLAST_VERSION:-2.14.1}            # モジュールの RepeatMasker 4.1.6 と同じ
 DFAM_CURATED_MD5=${DFAM_CURATED_MD5:-6733238e45c8e77c6bd49359b1d87637}   # Dfam 3.8 Dfam_curatedonly.embl.gz
 BILLI_REPO=${BILLI_REPO:-https://github.com/at-cg/billi.git}
 BILLI_COMMIT=${BILLI_COMMIT:-75e203f}      # 検証に使っている版に固定
@@ -39,11 +40,19 @@ if [ "$AMIPA_WITH_INSANN" = 1 ]; then
   #   ★famdb の区画（Libraries/famdb/*.h5）は入れない（大きい。Dfam の版も利用者が選ぶ）。反復ライブラリは --insann-lib の FASTA だけを使う。
   #   同梱するのは Dfam 3.8 の curated 版（EMBL、CC0 1.0、23 MB）だけで、insann_lib.py で系統を絞った FASTA を作る元にする
   echo "[build-prep]   insann: RepeatMasker ${REPEATMASKER_VERSION}・minimap2 ${MINIMAP2_VERSION}"
+  # bioconda に RepeatMasker 4.1.6 は無い（4.1.5・4.1.7p1…）ので、本体は配布元の tarball、依存（perl・rmblast・TRF・h5py）と minimap2 は bioconda から
   MAMBA_ROOT_PREFIX=/tmp/mamba /tmp/micromamba create -y -q -p /opt/insann \
-    -c conda-forge -c bioconda "repeatmasker=${REPEATMASKER_VERSION}" "minimap2=${MINIMAP2_VERSION}"
+    -c conda-forge -c bioconda perl python h5py "rmblast=${RMBLAST_VERSION}" trf "minimap2=${MINIMAP2_VERSION}"
   rm -rf /opt/insann/pkgs
-  RMDIR=$(dirname "$(readlink -f /opt/insann/bin/RepeatMasker)")
-  echo "[build-prep]   famdb の区画（入れない）: $(du -sh "$RMDIR/Libraries/famdb" 2>/dev/null | cut -f1)"
+  mkdir -p /opt/insann/share
+  curl -sSfL "https://www.repeatmasker.org/RepeatMasker/RepeatMasker-${REPEATMASKER_VERSION}.tar.gz" | tar -xz -C /opt/insann/share
+  RMDIR=/opt/insann/share/RepeatMasker
+  ( cd "$RMDIR" && PATH=/opt/insann/bin:$PATH perl ./configure -perlbin /opt/insann/bin/perl \
+      -trf_prgm /opt/insann/bin/trf -rmblast_dir /opt/insann/bin -default_search_engine rmblast ) > /tmp/rmconfig.log 2>&1 \
+    || { tail -40 /tmp/rmconfig.log; exit 1; }
+  tail -5 /tmp/rmconfig.log
+  ln -sf "$RMDIR/RepeatMasker" /opt/insann/bin/RepeatMasker
+  echo "[build-prep]   famdb の区画（入れない）: $(ls "$RMDIR/Libraries/famdb" 2>/dev/null | tr '\n' ' ') $(du -sh "$RMDIR/Libraries/famdb" 2>/dev/null | cut -f1)"
   rm -f "$RMDIR"/Libraries/famdb/*.h5 "$RMDIR"/Libraries/Dfam.h5 "$RMDIR"/Libraries/RepeatMaskerLib.h5
   mkdir -p /opt/dfam
   curl -sSfL -o /opt/dfam/Dfam_curatedonly.embl.gz "https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz"
