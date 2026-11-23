@@ -1062,8 +1062,9 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
         #   染色体 1 本のグラフに全ゲノムの注釈を渡すなら、実際はその染色体の分だけになる
         "genes":     dict(slots=1, total=clamp(0.3 * g + 8 + 9 * gff_bytes / 1e9, 8, 400), hours=0.1 + g / 100 + gff_bytes / 1e9 / 30),
         "ann":       dict(slots=1, total=8, hours=0.1),
-        # insann（11-24 実測で較正、下の数字は全ゲノム v1 の値を目安に）: 検出は全トークンを 2 回読む（1 slot）、分類は RepeatMasker が時間の大半
-        "insann":    dict(slots=max(4, threads), total=clamp(0.5 * g + 8, 8, 64), hours=0.2 + g / 4),
+        # insann（11-24 実測）: 全ゲノム MC v1（GFA 48GB）48 slots で 55 分、最大 RSS 47GB（検出 27GB、minimap2 の参照 3.1 Gbp の索引 45GB）。
+        #   時間の大半は RepeatMasker（代表のアレル 232 Mbp で 44 分）
+        "insann":    dict(slots=max(8, t), total=clamp(1.0 * g + 8, 8, 96), hours=0.2 + g / 50),
         "xdepth":    dict(slots=1, total=clamp(0.3 * g + 8, 8, 48), hours=0.1 + g / 50),
         "rlabel":    dict(slots=1, total=8, hours=0.1),
         "bundle":    dict(slots=1, total=8, hours=0.1),
