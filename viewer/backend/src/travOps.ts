@@ -8,7 +8,7 @@ import { TravCancelled } from './travCancel'
 import { dataAvail } from './availability'
 import { insannPathOf } from './insann'
 import { travContigPair } from './contigPair'
-import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travPathBp, type Trav } from './trav'
+import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav } from './trav'
 
 export interface OpResult { status: number; json: any }
 type Q = Record<string, any>
@@ -36,6 +36,8 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   atoms: q => withT(q, t => travAtomStats(t, minanch(q))),
   pathbp: q => { const it = Array.isArray(q.items) ? (q.items as unknown[]).filter((v): v is [number, number] => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)) : []; return withT(q, t => ({ items: travPathBp(t, it, Number(q.x0) || 0, Number(q.x1) || 0) })) },
   refx: q => { const a = Number(q.start), b = Number(q.end); if (!Number.isFinite(a) || !Number.isFinite(b)) return bad('bad start/end'); return withT(q, t => travRefX(t, { ref: q.ref ? String(q.ref) : undefined, chrom: q.chrom ? String(q.chrom) : undefined, path: q.path ? String(q.path) : undefined, start: a, end: b })) },
+  // rel-fixes: 参照の行の (x, bp) の点（Linear の見出しの参照位置）。ids＝.trav の行 id（カンマ区切り）、x0/x1、n＝1 行あたりの点の上限
+  refpts: q => { const r = range(q); if (!r) return bad('bad x0/x1'); const ids = String(q.ids || '').split(',').map(Number).filter(Number.isInteger); return withT(q, t => travRefPts(t, ids, r[0], r[1], Math.max(16, Math.min(8192, Number(q.n) || 2048)))) },
   chroms: q => withT(q, t => { const t0 = Date.now(); const bands = travChroms(t); return { bands, ms: Date.now() - t0 } }),
   nodes: q => withT(q, t => ({ names: nodeNamesForRange(t, Math.floor(Number(q.x0)), Math.floor(Number(q.x1)), Number(q.max) || 5000) })),
   cols: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => { const o: any = travCols(t, r[0], r[1], Number(q.ncol) || 1000, minanch(q)); if (o.nleaf == null) o.nleaf = travNLeaf(t, r[0], r[1]); return o }) },

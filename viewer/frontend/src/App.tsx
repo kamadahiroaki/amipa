@@ -154,6 +154,8 @@ const EMPTY_NODE_COLORS: Map<string, number> = new Map()
 const HANDLE_SIZE = 2   // px, resize handle thickness（見た目は縁取り 1 px と合わせて 3 px。11-10 に 5→2 で半分に。掴める幅は GRIP_PAD で据え置き）
 const MIN_SIDE   = 0    // px, minimum surrounding panel size
 const MIN_GRAPH  = 120  // px, minimum graph canvas dimension
+// rel-fixes: 右パネル（ノードの詳細）の幅の下限。以前は既定が画面幅の 9%（1280 px で 120 px）で、値が 1 文字ずつ折り返して縦に並んだ
+const RIGHT_MIN  = 240
 
 const handleStyle: React.CSSProperties = {
   flexShrink: 0,
@@ -482,7 +484,7 @@ export default function App() {
     const step = Math.max(1, Math.floor(names.length / 200)); const smp = names.filter((_, i) => i % step === 0 || i === names.length - 1)
     void fetchBlockAncestors(selectedDb, mapLayer, smp).then(up => { if (readHiLeaf.current === names) setReadHi(new Set([...names, ...up])) })
   }, [mapLayer, selectedDb])   // eslint-disable-line react-hooks/exhaustive-deps
-  function openRight() { setRightW(w => w > 80 ? w : RIGHT_W0) }
+  function openRight() { setRightW(w => w >= RIGHT_MIN ? w : RIGHT_W0) }
   useEffect(() => { if (selectedNode) openRight() }, [selectedNode])   // eslint-disable-line react-hooks/exhaustive-deps
   // ボードでのクリック由来。aln_id から詳細を引いて選択（null=解除）。
   async function selectAln(alnId: number | null) {
@@ -924,7 +926,7 @@ export default function App() {
     if (Array.isArray(s.paths)) setSelectedPaths(new Map(s.paths))
     const pn = s.panels ?? {}
     if (typeof pn.leftW === 'number') setLeftW(pn.leftW)
-    if (typeof pn.rightW === 'number') setRightW(pn.rightW)
+    if (typeof pn.rightW === 'number') setRightW(pn.rightW > 0 ? Math.max(RIGHT_MIN, pn.rightW) : 0)   // 古い保存値（120 px など）は下限まで広げる
     if (typeof pn.topH === 'number') setTopH(pn.topH)
     if (typeof pn.bottomH === 'number') setBottomH(pn.bottomH)
     if (typeof pn.showPaths === 'boolean') setShowPaths(pn.showPaths)
@@ -1023,7 +1025,7 @@ export default function App() {
   // Surrounding panel sizes (px). Start collapsed so graph fills most of the area.
   const [topH,    setTopH]    = useState(0)
   const [bottomH, setBottomH] = useState(0)
-  const RIGHT_W0 = Math.max(120, Math.round(window.innerWidth * 0.09))
+  const RIGHT_W0 = Math.max(RIGHT_MIN, Math.min(380, Math.round(window.innerWidth * 0.22)))   // 1280 px で 282 px、広い画面でも 380 px まで
   const [rightW,  setRightW]  = useState(0)   // 11-17: 既定で閉じる。ノードのクリック・リードの検索で開く（openRight）   // 11-11: 初期幅を半分に（0.18 → 0.09）
   const [trvH, setTrvH] = useState(() => (new URLSearchParams(window.location.search).get('trav') ? 360 : 0))   // 通過（Traversals）パネルの高さ(0=閉)。?trav=1 で開いて始める
   const pendingHapRef = useRef<string | null>(null)                          // パス群の一覧が届いてから切り替える行
@@ -1263,7 +1265,7 @@ export default function App() {
   function onRightHandleDown(e: React.MouseEvent) {
     const start = rightW
     makeDragHandler(delta =>
-      setRightW(Math.max(MIN_SIDE, Math.min(window.innerWidth - MIN_GRAPH, start - delta)))
+      setRightW(() => { const v = Math.min(window.innerWidth - MIN_GRAPH, start - delta); return v < RIGHT_MIN / 2 ? 0 : Math.max(RIGHT_MIN, v) })   // 下限より狭めると閉じる（細い列にはしない）
     )(e)
   }
   function onLeftHandleDown(e: React.MouseEvent) {

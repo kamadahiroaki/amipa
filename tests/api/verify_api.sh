@@ -162,6 +162,13 @@ print(" ".join(seen[:20]))' 2>/dev/null)
       if [ -n "$GACC" ]; then PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "/trav/gff" "$GACC の 1 行目が ##gff-version 3"; else FAIL=$((FAIL+1)); FAILED+=("/trav/gff"); echo "  NG   /trav/gff                      検索結果の株（$GACCS）のどれも GFF を返さない: ${GFF1:0:80}"; fi
     fi
   fi
+  # rel-fixes: Linear の見出しの参照位置（x → 参照の bp、/trav/refpts）が参照座標と合うか。直線の補いは長い行で 0.8〜1.9 Mb ずれていた
+  RPV=$("$PY" refpos.py "$API" "$DB")
+  case "$RPV" in
+    OK*)   PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "Linear の参照位置" "${RPV#OK }" ;;
+    SKIP*) echo "  SKIP Linear の参照位置（${RPV#SKIP }）" ;;
+    *)     FAIL=$((FAIL+1)); FAILED+=("Linear の参照位置"); printf "  NG   %-30s %s\n" "Linear の参照位置" "${RPV#NG }" ;;
+  esac
   if [ "$THR" = 1 ]; then
     hit "/trav/reads (広い窓・深さ)" "trav/reads?db=$DB&x0=$WX0&x1=$WX1"
     hit "/trav/reads (狭い窓)"       "trav/reads?db=$DB&x0=$TX0&x1=$TX1"
@@ -181,6 +188,20 @@ fi
 echo "-- アノテ / その他（データが無ければ空が正常 = allow-empty）"
 hit "/annot_dicts"         "annot_dicts?db=$DB" allow-empty
 hit "/gene_features"       "gene_features?db=$DB&layer=$L&$R" allow-empty
+# rel-fixes: グラフ側の遺伝子（.annot の gene、上部の Find → Gene）。あれば名前の一覧と移動先（cx/cy）・エキソンが引けるか。
+#   Linear にだけ遺伝子があって（.genes）グラフ側に無いときは、作り方の指定漏れ（--gene）の疑いとして知らせる
+GAV=$(get "stats?db=$DB" | "$PY" -c 'import sys,json; print(1 if json.load(sys.stdin).get("geneAvail") else 0)' 2>/dev/null || echo 0)
+if [ "$GAV" = 1 ]; then
+  GV=$(get "gene_features?db=$DB" | "$PY" -c 'import sys,json; g=json.load(sys.stdin).get("genes") or []; ok=[x for x in g if x.get("cx") is not None and x.get("cy") is not None]
+pc=[x for x in ok if x.get("gtype")=="protein_coding"] or ok
+print(len(g), len(ok), pc[0]["name"] if pc else "")' 2>/dev/null)
+  read -r GN GOK GNM <<<"$GV"
+  if [ "${GOK:-0}" -gt 0 ] && [ -n "$GNM" ]; then PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "Find → Gene（遺伝子の一覧）" "$GN 個・移動先あり $GOK 個"
+    hit "/gene_exons"  "gene_exons?db=$DB&gene=$GNM"
+  else FAIL=$((FAIL+1)); FAILED+=("Find → Gene"); echo "  NG   Find → Gene                    geneAvail なのに移動先のある遺伝子が無い（$GV）"; fi
+elif [ "${TRN:-0}" -gt 0 ] && get "trav/findgene?db=$DB&q=a" | grep -qE '"(hits|genes)":\[\{'; then
+  echo "  WARN Find → Gene                    Linear には遺伝子（.genes）があるが、グラフ側の遺伝子（.annot の gene）が無い。作るときに --gene（参照の GTF/GFF3）を付けたか確かめる"
+fi
 hit "/databases"           "databases"
 hit "/version"             "version"
 

@@ -40,7 +40,11 @@ function sideDb(t: Trav, sfx: string): Database.Database | null {
     const f = cands.find(p => { try { return fs.existsSync(p) } catch { return false } }); if (f) d = new Database(f, { readonly: true, fileMustExist: true }) } catch { d = null }
   ;(t as any)[key] = d; return d
 }
-const tail = (p: string) => p.includes('#') ? p.slice(p.lastIndexOf('#') + 1) : p
+// コンティグの短い名前。PanSN の「株#hap#コンティグ」の後に vg の部分パスの印「#0[始まり-終わり]」が付くもの（chrY の MC: HG02055#1#JAHEPK010000106.1#0[0-3985781]）は
+//   コンティグ名＋範囲に（以前は最後の # の後だけで「0[0-3985781]」になっていた）
+export const tail = (p: string) => { const a = p.split('#'); const z = a[a.length - 1]
+  if (a.length >= 4 && /^\d+(\[\d+-\d+\])?$/.test(z)) { const m = z.match(/\[\d+-\d+\]$/); return a[a.length - 2] + (m ? m[0] : '') }
+  return z }
 
 export type PairSide = { kind: 'path' | 'hap' | 'ref' | 'cons'; label: string; hid: number; pids: number[] }
 function sideOf(t: Trav, spec: string | undefined, dflt: string): PairSide | { error: string } {

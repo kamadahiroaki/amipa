@@ -26,7 +26,7 @@ const u8 = (b: string) => Uint8Array.from(atob(b), ch => ch.charCodeAt(0)); cons
 import { contigOf, sampleOf } from '../pathNames'
 import { segName, segSetDb, onSegNames, segIds } from '../segNames'
 import { fetchBubbleMsaRanges, BubbleMsaResp, MsaCol, MsaRow } from '../api/client'
-import { renderPair, diffEvents, type PResp } from './contigRouteView'
+import { renderPair, diffEvents, DIFF_MAX_BP, type PResp } from './contigRouteView'
 import { matchHapToKey } from './hapKey'
 import { SvgContext } from './svgCtx'
 import { parseTarget, parseWorklist, targetText, toJsonl, type Target, type WorkRecord, type Status } from './worklist'
@@ -333,7 +333,28 @@ function xOfPx(px: number) { const b0 = bpOfX(view[0]), b1 = bpOfX(view[1] + 1);
 const cdirOf = (pid: number): number | undefined => { const c = (root as any)?.cdir as number[] | undefined; return c ? c[pid] : undefined }
 function refBpAt(x: number): number | null {
   const t = refTrav.find(t => t.x0 <= x && t.x1 >= x); if (!t || t.bp0 == null) return null
+  const P = refPts.get(t.id)
+  if (P && P.x.length && x >= P.x[0] && x <= P.x[P.x.length - 1]) {   // .refx の点（rel-fixes）: 行の両端からの直線の補いは長い行で最大 0.8 Mb ずれた
+    let lo = 0, hi = P.x.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (P.x[m] <= x) lo = m; else hi = m - 1 }
+    const a = lo, b = Math.min(P.x.length - 1, lo + 1); if (a === b || P.x[b] === P.x[a]) return P.bp[a]
+    const bpx = t.bp / Math.max(1, t.x1 - t.x0), dx = P.x[b] - P.x[a], db = P.bp[b] - P.bp[a]
+    if (Math.abs(db) <= Math.max(2048, 8 * dx * bpx)) return P.bp[a] + (x - P.x[a]) / dx * db   // 点の間が素直につながる
+    return x - P.x[a] <= P.x[b] - x ? P.bp[a] : P.bp[b]   // 再編成をまたぐ: 近い方の点
+  }
   const f = (x - t.x0) / Math.max(1, t.x1 - t.x0); return t.dir >= 0 ? t.bp0 + f * t.bp : t.bp0 + (1 - f) * t.bp
+}
+// 参照の行の (x, bp) の点（/api/trav/refpts、.refx）。表示範囲に掛かる参照の行を長い順に、読む点の合計が予算に収まる分だけ（残りは直線の補い）
+let refPts = new Map<number, { x: number[]; bp: number[] }>(), refPtsKey = ''
+async function loadRefPts() {
+  if (!root || !refTrav.length) return
+  const v0 = Math.floor(view[0]), v1 = Math.ceil(view[1])
+  const cand = refTrav.filter(t => t.x1 >= v0 && t.x0 <= v1).sort((a, b) => b.bp - a.bp); const ids: number[] = []; let bud = 512e6
+  for (const t of cand) { if (ids.length >= 64) break; if (t.bp > bud) continue; bud -= t.bp; ids.push(t.id) }
+  const key = `${db}|${v0}|${v1}|${ids.join(',')}`; if (key === refPtsKey) return; refPtsKey = key
+  if (!ids.length) { refPts = new Map(); return }
+  try { const r = await getJson(`/api/trav/refpts?db=${encodeURIComponent(db)}&x0=${v0}&x1=${v1}&n=2048&ids=${ids.join(',')}`); if (!r.ok || key !== refPtsKey) return
+    const j = await r.json(); if (!j.rows) return; const m = new Map<number, { x: number[]; bp: number[] }>(); for (const o of j.rows) m.set(o.id, { x: o.x, bp: o.bp }); refPts = m; draw()
+  } catch { /* 無ければ直線の補いのまま */ }
 }
 function refPos(x: number): string {   // 参照（種）の株・染色体・位置（11-05: 染色体名を足し、参照を決め打ちしない）
   const bp = refBpAt(x); if (bp == null || !root) return ''
@@ -421,8 +442,8 @@ async function loadAtoms() {
 }
 async function loadRefTrav() {
   if (!root) return
-  const rh = (root as any).refHid as number | undefined; const refH = rh != null && rh >= 0 ? root.haps[rh] : root.haps.find(h => /^(GRCh38|CHM13)/.test(h.hap)); refTrav = []
-  if (refH) { const rr = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=0&x1=${root.R}&minanch=1000&hid=${refH.hid}`); if (rr.ok) { refTrav = ((await rr.json()).trav as Trav[]).filter(t => t.hid === refH.hid); draw() } }
+  const rh = (root as any).refHid as number | undefined; const refH = rh != null && rh >= 0 ? root.haps[rh] : root.haps.find(h => /^(GRCh38|CHM13)/.test(h.hap)); refTrav = []; refPts = new Map(); refPtsKey = ''
+  if (refH) { const rr = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=0&x1=${root.R}&minanch=1000&hid=${refH.hid}`); if (rr.ok) { refTrav = ((await rr.json()).trav as Trav[]).filter(t => t.hid === refH.hid); refPtsKey = ''; draw(); void loadRefPts() } }
 }
 let rangeTimer: any = null
 function scheduleRange(ms = 120) { if (rangeTimer) clearTimeout(rangeTimer); $('busy').style.display = 'inline'; rangeTimer = setTimeout(() => { rangeTimer = null; loadRange() }, ms) }
@@ -458,6 +479,7 @@ async function loadRange() {
     lastOvwView = [view[0], view[1]] }
   navAC.abort(); navAC = new AbortController()   // 前の範囲の要求を取り消す
   if (!root) return
+  void loadRefPts()
   if (navKey && navKey !== viewKey()) { navKey = ''; navNoAuto = false; ($('rung') as HTMLSelectElement).value = 'auto' }   // 範囲が変わった: 段の選択を自動に戻す
   if (restoreRung === 'blocks' || restoreRung === 'cols') { ($('rung') as HTMLSelectElement).value = restoreRung; navKey = viewKey(); navNoAuto = true; restoreRung = null }   // 戻る: 浅い段だったなら自動で降りない
   const my = ++loading; $('busy').style.display = 'inline'
@@ -659,9 +681,11 @@ function refPosCols(m: BubbleMsaResp, rs: string): Float64Array {
   return pos
 }
 /** 差分（11-23）: 相手＝参照（参照の行）・ほかの株（その株の行。位置はその株のコンティグ上の位置）・合意座標（窓の全株の行の列ごとの多数派をつないだ配列） */
+/** 差分の範囲の広さ（合意座標の bp）。表のボタンの可否（contigRouteView の diffSpan）と同じ式 */
+const diffSpanBp = (x0: number, x1: number) => bpOfX(x1 + 1) - bpOfX(x0)
 async function routeDiff(x0: number, x1: number, pids: number[], axis: { kind: string; hid: number; label: string }) {
   if (!root) return { error: '読み込み中' }
-  const bp = bpOfX(x1 + 1) - bpOfX(x0); if (bp > 50_000) return { error: `範囲 ${fmtbp(bp)} は広すぎます（50 kb 以下）` }
+  const bp = diffSpanBp(x0, x1); if (bp > DIFF_MAX_BP) return { error: `範囲 ${fmtbp(bp)} は広すぎます（${fmtbp(DIFF_MAX_BP)} 以下）` }
   const rc = await getJson(`/api/trav/cols?db=${encodeURIComponent(db)}&x0=${Math.floor(x0)}&x1=${Math.ceil(x1)}&ncol=200&minanch=10`); const jc = await rc.json()
   if (jc.tooBig || jc.error) return { error: jc.error || '範囲が広すぎます' }
   const okRows = (jc.rows as any[]).filter(r => r.tw0 >= 0)
@@ -717,6 +741,7 @@ function routeCtx() {
     refLabel: (x: number) => refPos(x),
     goX: (x0: number, x1: number) => { if (!root) return; const pad = Math.max(2, Math.round((x1 - x0) * 0.05)); pushHist(); view = [Math.max(0, x0 - pad), Math.min(root.R - 1, x1 + pad)]; userMoved = true; draw(); loadRange() },
     diff: (x0: number, x1: number, pids: number[], axis: any) => routeDiff(x0, x1, pids, axis),
+    diffSpan: diffSpanBp,
   }
 }
 // 道筋の参照の窓（11-23）: go で参照の座標へ移ったまま範囲を動かしていなければ、その参照の区間（chr8:6,000,000-12,500,000）を渡す。
