@@ -702,9 +702,10 @@ def build_stages(b: Bundle, a) -> dict:
                 "--lib", str(a.insann_lib), "--ref-key", ref, "--min-bp", str(a.insann_min_bp), "--threads", str(a.threads), "--work", str(b.work / "insann"),
                 "--tmp", str(tmp)]   # RepeatMasker の一時ファイル（数千個）はノードローカルに（release-2612: コンテナでは TMPDIR が渡らず Lustre に作っていた）
         if getattr(a, "insann_ref_fasta", None): icmd += ["--ref-fasta", str(a.insann_ref_fasta)]
-        # v2-speed: RepeatMasker を塊に分けて同時に走らせる（既定は --threads/4 塊。1 塊ずつ -pa 1。結果はアレルごとに 1 本で走らせたものと同じ）。
+        # v2-speed: RepeatMasker を塊に分けて同時に走らせる（既定は 2×--threads 塊を --threads 本ずつ、1 本 -pa 1。塊の切れ目を RepeatMasker の
+        #   バッチの境に合わせるので、当たりは 1 本で走らせたものと同じ。v2 chr20 で 534 → 180 s）。
         #   ノードを越えて分けるときは insann_build.py の --step rm-split / rm-chunk（アレイジョブ）/ rm-merge を先に流しておく
-        icmd += ["--chunks", str(getattr(a, "insann_rm_chunks", 0) or max(1, a.threads // 4))]
+        icmd += ["--chunks", str(getattr(a, "insann_rm_chunks", 0) or max(1, 2 * a.threads))]
         st["insann"] = Stage("insann", [icmd], inputs=[b.distill, Path(a.insann_lib)] + ([b.trav] if "trav" in st else []), outputs=[b.insann],
                              env=thread_env(a.threads), key_exclude=["--threads", "--work", "--tmp", "--chunks"], note="株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、手元で）")
 
@@ -1275,7 +1276,7 @@ def add_common(p, need_gfa=False):
     p.add_argument("--ann-bed", action="append", default=None, metavar="SAMPLE=BED", help="サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可")
     p.add_argument("--insann-lib", default=None, help="株の側の挿入配列を分類する反復ライブラリ（FASTA。Dfam の curated 版から insann_lib.py で作る。RepBase は使わない）。"
                    "指定したときだけ <name>.db.insann を作る（RepeatMasker と minimap2 が PATH に要る）")
-    p.add_argument("--insann-rm-chunks", type=int, default=0, help="RepeatMasker の入力を分ける塊の数（0 = --threads/4。1 = 分けない）。結果は変わらない")
+    p.add_argument("--insann-rm-chunks", type=int, default=0, help="RepeatMasker の入力を分ける塊の数（0 = 2×--threads。1 = 分けない）。結果は変わらない（塊の切れ目は RepeatMasker のバッチの境）")
     p.add_argument("--insann-min-bp", type=int, default=50, help="分類する挿入の最小の長さ（bp、既定 50）")
     p.add_argument("--insann-ref-fasta", default=None, help="minimap2 の参照（既定はグラフの参照パスを綴ったもの）")
     p.add_argument("--no-trav", action="store_true",
