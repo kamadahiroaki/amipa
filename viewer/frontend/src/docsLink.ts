@@ -10,9 +10,9 @@ const REPO = 'https://github.com/kamadahiroaki/amipa'
 
 // リンク先はここだけに書く。docs 側のファイル名や見出しを変えたらここを直す
 // （見出しを変えるとアンカーが黙って切れるため、散らかすと追えなくなる）。
-// パスは docs/<言語>/ からの相対。viewer は使い方ガイドが揃うまで目次を指す。
+// パスは docs/<言語>/ からの相対。viewer（画面の「?」）は使い方ガイドの最初のページを指す。
 export const DOC = {
-  viewer: 'README.md',
+  viewer: 'guide/01-first-look.md',
   prep: 'setup/03-your-data.md',
   format: 'reference/db-format.md',
   trouble: 'setup/troubleshooting.md',
