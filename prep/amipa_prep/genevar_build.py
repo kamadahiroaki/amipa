@@ -50,6 +50,7 @@ ap.add_argument("--gcol", default="", help="遺伝子の列ファイル（genes_
 ap.add_argument("--seq-mem-gb", type=float, default=48.0, help="s_seq をメモリに読む上限（超えるなら mmap のまま。結果は同じ）")
 ap.add_argument("--max-cells", type=float, default=2e8, help="整列の格子の上限（超える写しは状態 5）")
 ap.add_argument("--py", action="store_true", help="CDS の組み立て・整列・分類を Python（numpy/numba）で（11-21 以前の経路。既定は Rust の cds_core。出力は同じ）")
+ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "1") or 1), help="Rust の組み立て・整列のスレッド数（パスごとに並列。出力は変わらない）")
 a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 
@@ -621,10 +622,10 @@ else:
             fdt, fdo = _fd["p_tok"], _fd["p_ori"]
             r = cds_core.var_run(seqst.s_seq, s_off, inv, _bp, f"{a.distill}/p_tok.npy", int(fdt[2]), f"{a.distill}/p_ori.npy", int(fdo[2]), int(fdt[3]), p_off.astype(np.int64),
                                  SP[0], SP[1], SP[2], C, u8(self.k), i8(self.pid), ro, ridx, u8(self.mi), u8(self.se), u8(self.t11), i8(self.ref), u8(self.ext),
-                                 u8(self.s4), u8(self.ns), i8(self.bn), i8(self.pair), rseq, rsoff, rnaa, int(a.band), float(a.max_cells))
+                                 u8(self.s4), u8(self.ns), i8(self.bn), i8(self.pair), rseq, rsoff, rnaa, int(a.band), float(a.max_cells), int(a.threads))
             if r[10]: sys.exit(f"[genevar] cds_core の例外 {len(r[10])} 件（最初: 仕事 {r[10][0][0]} {r[10][0][1]}）")
             nopen[0] += r[9][0]; nfull[0] += r[9][1]
-            log(f"  Rust {len(self.k):,} 仕事 {r[9][2]:.1f}s（パスの読み {r[9][3]:.1f}s・整列 {r[9][4]:.1f}s・分類 {r[9][5]:.1f}s）")
+            log(f"  Rust {len(self.k):,} 仕事 {r[9][2]:.1f}s（{a.threads} スレッドの和: パスの読み {r[9][3]:.1f}s・整列 {r[9][4]:.1f}s・分類 {r[9][5]:.1f}s）")
             return r
     # 1) 参照の CDS（ref_cds と同じ）
     J1 = Jobs(); ref_meta = {}   # key → (仕事の番号, 親, rows の数, skip, sec)

@@ -104,11 +104,53 @@ class Store:
         return None
 
     def attrs_of(self, fids):
-        """{fid: 第 9 列}（行に TAB を含む第 9 列以降もそのまま）"""
-        out = {}
-        for fid in sorted(set(int(x) for x in fids)):
-            ln = self.line_of(fid)
-            if ln is not None: out[fid] = ln.split("\t", 8)[8] if ln.count("\t") >= 8 else ""
+        """{fid: 第 9 列}（行に TAB を含む第 9 列以降もそのまま）。
+        11-25 genes-down: 多くの fid をまとめて引く。行番号は feat を 900 件ずつ、塊の行番号の範囲は gffblk を 1 回なめて引き、
+        fid を最初の候補の塊の順に並べて各塊を 1 回だけ伸長する（以前は fid ごとに 2 回の問い合わせ。全ゲノム v1 の gsearch で 8.6 万件に約 90 秒）。
+        どの塊のどの行を返すかは line_of と同じ（行番号の入る塊を b の順に見て、最初に fid のある塊の行）"""
+        import bisect
+        fl = sorted(set(int(x) for x in fids)); out = {}
+        if not fl: return out
+        if not hasattr(self, "_acc"):
+            self._acc = sorted((f0, f1, b0, b1) for f0, f1, b0, b1 in self.con.execute("SELECT f0, f1, b0, b1 FROM facc WHERE f0 IS NOT NULL AND b0 IS NOT NULL"))
+            self._acc_f0 = [x[0] for x in self._acc]; self._bisect = bisect.bisect_right
+        lnof = {}
+        for i in range(0, len(fl), 900):
+            ch = fl[i:i + 900]
+            for fid, ln in self.con.execute(f"SELECT fid, lineno FROM feat WHERE fid IN ({','.join('?' * len(ch))})", ch): lnof[fid] = ln
+        blk = [x for x in self.con.execute("SELECT b, l0, l1 FROM gffblk ORDER BY b") if x[1] is not None and x[2] is not None]
+        bb = [x[0] for x in blk]
+        per = {}   # 注釈ファイル（_acc の番号）→ (塊の範囲 j0, j1, 行番号が塊の順に並ぶか)
+        def acc_blocks(i):
+            v = per.get(i)
+            if v is None:
+                _, _, b0, b1 = self._acc[i]
+                j0 = bisect.bisect_left(bb, b0); j1 = bisect.bisect_right(bb, b1)
+                mono = all(blk[j][1] <= blk[j + 1][1] and blk[j][2] <= blk[j + 1][2] for j in range(j0, j1 - 1))
+                v = per[i] = (j0, j1, mono, [blk[j][2] for j in range(j0, j1)])
+            return v
+        cand = []   # (最初の候補の塊, fid, 候補の塊の並び)
+        for fid in fl:
+            i = self._bisect(self._acc_f0, fid) - 1
+            if i < 0 or fid > self._acc[i][1]: continue
+            ln = lnof.get(fid)
+            if ln is None: continue
+            j0, j1, mono, l1s = acc_blocks(i)
+            if mono:   # 塊は行番号の順（l0・l1 とも増えない）: l1 >= ln の最初の塊から、l0 <= ln の間
+                cs = []; j = j0 + bisect.bisect_left(l1s, ln)
+                while j < j1 and blk[j][1] <= ln:
+                    if blk[j][2] >= ln: cs.append(blk[j][0])
+                    j += 1
+            else:
+                cs = [blk[j][0] for j in range(j0, j1) if blk[j][1] <= ln <= blk[j][2]]
+            if cs: cand.append((cs[0], fid, cs))
+        cand.sort()
+        for _, fid, cs in cand:
+            for b in cs:
+                lines, idx = self._block(b)
+                i = idx.get(fid)
+                if i is not None:
+                    ln = lines[i]; out[fid] = ln.split("\t", 8)[8] if ln.count("\t") >= 8 else ""; break
         return out
 
     def iter_acc(self, a):

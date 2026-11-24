@@ -278,17 +278,49 @@ def check(d, genes):
     return m
 
 
-def load(genes, path=None, log=print):
-    """gcol を読む（path が無ければ .genes から作る）。戻り値 (配列の dict, meta)"""
+def load(genes, path=None, log=print, keys=None):
+    """gcol を読む（path が無ければ .genes から作る）。戻り値 (配列の dict, meta)。
+    11-25 genes-down: keys（名前の並び）を渡すと、その配列（と meta）だけを読む（全ゲノム v1 で 18 GB を毎回全部読んでいた）"""
     t0 = time.time()
     if path and os.path.exists(path):
-        with np.load(path) as z: d = {k: z[k] for k in z.files}
+        with np.load(path) as z:
+            want = z.files if keys is None else [k for k in z.files if k in set(keys) or k == "meta"]
+            d = {k: z[k] for k in want}
         m = check(d, genes)
-        log(f"[gcol] {path} を読んだ（{os.path.getsize(path) / 1e9:.2f} GB、{time.time() - t0:.1f}s）")
+        log(f"[gcol] {path} を読んだ（{os.path.getsize(path) / 1e9:.2f} GB のうち {sum(v.nbytes for v in d.values()) / 1e9:.2f} GB、{time.time() - t0:.1f}s）")
     else:
         if path: log(f"[gcol] {path} が無い → .genes から作る")
         d = build(genes, log); m = json.loads(str(d["meta"]))
     return d, m
+
+
+def flag_lookup(d, gid, par):
+    """Flags.m を配列でまとめて引く（11-25 genes-down）。gid・par は同じ長さの int64 の配列。
+    戻り値 (見つかったか, excl, pr, apseudo, partial, sec, t11)（bool・int の配列）。同じ (gid, par) が 2 行あれば後の行（dict と同じ）"""
+    ag = d["a_gid"].astype(np.int64); ap_ = d["a_par"].astype(np.int64)
+    gid = np.asarray(gid, np.int64); par = np.asarray(par, np.int64)
+    n = len(gid); found = np.zeros(n, bool); idx = np.zeros(n, np.int64)
+    if len(ag) and n:
+        M = int(max(ap_.max(), par.max(), 0)) + 2
+        if (int(max(ag.max(), gid.max())) + 1) * M >= (1 << 62) or min(int(ap_.min()), int(par.min())) < -1: raise ValueError("flag_lookup: 鍵が int64 に収まらない")
+        ka = ag * M + (ap_ + 1); o = np.argsort(ka, kind="stable"); ks = ka[o]
+        last = np.r_[ks[1:] != ks[:-1], True]; ks = ks[last]; oi = o[last]
+        q = gid * M + (par + 1); j = np.searchsorted(ks, q); j = np.minimum(j, len(ks) - 1)
+        found = ks[j] == q; idx = oi[j]
+    def col(k):
+        v = d[k][idx] if len(ag) else np.zeros(n, np.int64)
+        return np.where(found, v, 0)
+    return found, col("a_excl") != 0, col("a_pr").astype(np.int64), col("a_pseudo") != 0, col("a_partial") != 0, col("a_sec") != 0, col("a_t11") != 0
+
+
+def pair_in(sg, sp, gid, par):
+    """(gid, par) が (sg, sp) の組に入るか（set の in をまとめて）"""
+    sg = np.asarray(sg, np.int64); sp = np.asarray(sp, np.int64); gid = np.asarray(gid, np.int64); par = np.asarray(par, np.int64)
+    if not len(sg) or not len(gid): return np.zeros(len(gid), bool)
+    M = int(max(sp.max(), par.max(), 0)) + 2
+    ks = np.unique(sg * M + (sp + 1)); q = gid * M + (par + 1)
+    j = np.minimum(np.searchsorted(ks, q), len(ks) - 1)
+    return ks[j] == q
 
 
 class Flags:

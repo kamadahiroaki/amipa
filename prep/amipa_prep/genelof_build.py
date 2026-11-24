@@ -34,15 +34,18 @@ ap.add_argument("--seq-mem-gb", type=float, default=48.0, help="s_seq をメモ�
 ap.add_argument("--gcol", default="", help="遺伝子の列ファイル（genes_project.py --gcol-out）。無ければ .genes から作る")
 ap.add_argument("--cds-out", default="", help="組み立てた CDS を <prefix>.bin と <prefix>_idx.npy（gid, par, 位置, 長さ）にも書く")
 ap.add_argument("--py", action="store_true", help="CDS の組み立て・翻訳を Python（numpy）で（11-21 以前の経路。既定は Rust の cds_core。出力は同じ）")
+ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "1") or 1), help="Rust の組み立てのスレッド数（パスごとに並列。出力は変わらない）")
 a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 
 # 11-20 seqio §3.2: .genes を SQL で結合して読む代わりに、遺伝子の列ファイル（gcol.py）を順に読む（--gcol が無ければ .genes から作る）
-D, M = gcol.load(a.genes, a.gcol or None, log)
+D, M = gcol.load(a.genes, a.gcol or None, log, keys=("f_ty", "f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end", "g_gid", "g_strand", "g_proj", "g_pseudo", "g_unanch",
+                                                    "s_gid", "s_par", "a_gid", "a_par", "a_excl", "a_pr", "a_pseudo", "a_partial", "a_sec", "a_t11"))
 # CDS の片（gid, parent, pid, s0, e0, so, eo, start, end）。fid の順（viewer の問い合わせと同じ並び＝同点の親は先に出た方）
 # ★11-18: 遺伝子に属さない CDS（gid が NULL。親の gene 行が断片をまたいで捨てられた・親を辿れない等）は判定できないので除く（gcol に入っていない）
 _m = D["f_ty"] == 0
-C = np.stack([D[k][_m].astype(np.int64) for k in ("f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end")], 1) if _m.any() else np.zeros((0, 9), np.int64)
+C = np.stack([D.pop(k)[_m].astype(np.int64) for k in ("f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end")], 1) if _m.any() else np.zeros((0, 9), np.int64)
+del _m; D.pop("f_ty", None)
 C = C[np.argsort(C[:, 0], kind="stable")]
 gids_all = np.unique(C[:, 0])
 lo_g, hi_g = 0, len(gids_all)
@@ -51,6 +54,122 @@ if a.nparts > 1:
 mine = gids_all[lo_g:hi_g]
 sel = (C[:, 0] >= mine[0]) & (C[:, 0] <= mine[-1]) if len(mine) else np.zeros(len(C), bool)
 C = C[sel]
+log(f"CDS の片 {len(C):,}、遺伝子 {len(mine):,}（全 {len(gids_all):,} の {a.part + 1}/{a.nparts}）")
+st = SeqStore(a.distill, a.seq_mem_gb, log=log)
+pr_off = np.load(f"{a.distill}/p_off.npy").astype(np.int64)
+
+def fast_path():
+    """11-25 genes-down: 仕事の決め方（下の Python の経路の 1)〜3)）を numpy でまとめて、組み立てを Rust でパスごとに並列に。
+    規則・仕事の順・出力（行の順も）は以前と同じ。戻り値 False は Rust が使えない（以前の経路で）"""
+    try:
+        import cds_core
+    except ImportError:
+        log("cds_core（Rust）が無いので Python の経路で（prep コンテナには入っている。手元なら prep/core/cds_core を maturin build して入れる）"); return False
+    _t = np.load(f"{a.distill}/p_tok.npy", mmap_mode="r"); _o = np.load(f"{a.distill}/p_ori.npy", mmap_mode="r")
+    tdt, tof, tn, odt, oof = _t.dtype, _t.offset, _t.shape[0], _o.dtype, _o.offset; del _t, _o
+    if tdt != np.dtype("<i4") or odt != np.dtype("u1"):
+        log(f"p_tok・p_ori の型 {tdt}・{odt} は cds_core が読めないので Python の経路で"); return False
+    gg = D["g_gid"].astype(np.int64)
+    def gidx(x):   # gid → gene 側の添字（無ければ -1）
+        x = np.asarray(x, np.int64)
+        if not len(gg): return np.full(len(x), -1, np.int64)
+        j = np.minimum(np.searchsorted(gg, x), len(gg) - 1)
+        return np.where(gg[j] == x, j, -1)
+    def gval(x, k, dflt):
+        j = gidx(x)
+        if not len(gg): return np.full(len(j), dflt)
+        return np.where(j >= 0, D[k][np.maximum(j, 0)], dflt)
+    n = len(C)
+    gid = C[:, 0]; par = C[:, 1]
+    # (gid, 親) の組: 遺伝子の中で親が最初に出た行、CDS の bp の和、行の数。組は最初の行の順（＝遺伝子の順、その中は親の出た順）
+    o = np.lexsort((np.arange(n), par, gid)) if n else np.zeros(0, np.int64)
+    gs = np.flatnonzero(np.r_[True, (gid[o][1:] != gid[o][:-1]) | (par[o][1:] != par[o][:-1])]) if n else np.zeros(0, np.int64)
+    ge = np.r_[gs[1:], n] if n else gs
+    first = o[gs]
+    bp = (C[o, 8] - C[o, 7] + 1)
+    cbp = np.add.reduceat(bp, gs) if n else np.zeros(0, np.int64)
+    k_ = np.argsort(first, kind="stable"); gs, ge, first, cbp = gs[k_], ge[k_], first[k_], cbp[k_]
+    q_gid = gid[first]; q_par = par[first]; ng = len(first)
+    has_proj = M["has_proj"]
+    pj = gval(q_gid, "g_proj", -1).astype(np.int64) if has_proj else np.full(ng, -1, np.int64)
+    own = pj < 0
+    src = np.where(own, q_gid, pj)
+    fnd, excl, prk, apseudo, apart, asec, at11 = gcol.flag_lookup(D, src, q_par)
+    # 選ぶ親（cds_rules.pick_parent_rk）: 除外でない親があればその中で、(優先度, CDS の bp) の最大、同点は先に出た親
+    gb = np.flatnonzero(np.r_[True, q_gid[1:] != q_gid[:-1]]) if ng else np.zeros(0, np.int64)
+    gsz = np.diff(np.r_[gb, ng]); gene_of = np.repeat(np.arange(len(gb)), gsz)
+    anyok = np.zeros(len(gb), bool); np.logical_or.at(anyok, gene_of, ~excl)
+    elig = (~excl) | ~anyok[gene_of]
+    rk = np.lexsort((np.arange(ng), -cbp, -prk, ~elig, gene_of))
+    best_q = rk[np.r_[True, gene_of[rk][1:] != gene_of[rk][:-1]]] if ng else np.zeros(0, np.int64)
+    isbest = np.zeros(ng, bool); isbest[best_q] = True
+    best_par = q_par[best_q][gene_of]
+    # 仕事: 元の遺伝子（写しでない）は親ごとに（写しがあるとき）、他は選んだ親だけ。仕事の番号は組の順
+    tsel = np.flatnonzero((own & bool(has_proj)) | isbest)
+    nt = len(tsel)
+    t_gid = q_gid[tsel]; t_par = q_par[tsel]; t_best = best_par[tsel]
+    t_pid = C[first[tsel], 2]
+    t_len = (ge - gs)[tsel]
+    log(f"仕事（写し × 親）{nt:,}、パス {len(np.unique(t_pid)):,}")
+    # 仕事の行（組の中は行の順）と、パスごとに読む区間（その pid の仕事の全部の行の s0 の最小、max(e0, s0+1) の最大）
+    ordr = np.argsort(t_pid, kind="stable")   # pid の順（同じ pid は仕事の番号の順）
+    ln = t_len[ordr]; ro = np.zeros(nt + 1, np.int64); ro[1:] = np.cumsum(ln)
+    st0 = gs[tsel][ordr]
+    ridx = o[np.repeat(st0 - ro[:-1], ln) + np.arange(int(ro[-1]))] if nt else np.zeros(0, np.int64)
+    rows4 = C[ridx][:, 3:7].copy() if nt else np.zeros((0, 4), np.int64)
+    rpid = np.repeat(t_pid[ordr], ln)
+    rp, rfirst = np.unique(rpid, return_index=True)
+    if len(rpid):
+        lo_r = np.minimum.reduceat(rows4[:, 0], rfirst); hi_r = np.maximum.reduceat(np.maximum(rows4[:, 1], rows4[:, 0] + 1), rfirst)
+    else: lo_r = hi_r = np.zeros(0, np.int64)
+    # 印（flags）: 写しは元の遺伝子の同じ親で。Sec は (元, 親) が Sec の行にあるか
+    fsrc = src[tsel]
+    gps = gval(fsrc, "g_pseudo", 0) == 1
+    sk = np.where(fnd[tsel], (gps | apseudo[tsel]).astype(np.int64) | np.where(apart[tsel], 4, 0), gps.astype(np.int64))
+    se = (asec[tsel] & fnd[tsel]) | gcol.pair_in(D["s_gid"], D["s_par"], fsrc, t_par)
+    t11 = at11[tsel] & fnd[tsel]
+    qc = sk | np.where(gval(t_gid, "g_unanch", 0) > 0, 2, 0)
+    minus = gval(t_gid, "g_strand", 0) == -1
+    log(f"仕事を決めた（行 {len(rows4):,}、読むパス {len(rp):,}）→ Rust {a.threads} スレッド")
+    rs, L_, aa_, stop_, start_, npc_, cdsb, cdsl, errs = cds_core.lof_run(
+        st.s_seq, st.s_off, st.inv, f"{a.distill}/p_tok.npy", int(tof), f"{a.distill}/p_ori.npy", int(oof), int(tn), pr_off,
+        rp.astype(np.int64), lo_r.astype(np.int64), hi_r.astype(np.int64), t_pid[ordr].astype(np.int64), ro, np.ascontiguousarray(rows4, np.int64),
+        minus[ordr].astype(np.uint8), se[ordr].astype(np.uint8), t11[ordr].astype(np.uint8), bool(a.cds_out), int(a.threads))
+    log(f"組み立て {nt:,}、パスの読み {len(rp):,} 回")
+    # 仕事の順に戻す
+    inv_o = np.empty(nt, np.int64); inv_o[ordr] = np.arange(nt)
+    R_ = np.asarray(rs)[inv_o]
+    keep = R_ == 0
+    if len(errs):   # 例外の出た仕事から後ろ（同じ遺伝子の中）は以前と同じく捨て、メッセージを出す
+        em = dict(errs); bad = np.zeros(nt, bool)
+        tg = gene_of[tsel]
+        done = set()
+        for i in sorted(int(ordr[k]) for k, _ in errs):   # 仕事の番号（Rust の並びの k → ordr[k]）の順
+            g_ = int(tg[i])
+            if g_ in done: continue
+            done.add(g_); print(f"  gid {int(t_gid[i])}: {em[int(inv_o[i])]}", file=sys.stderr)
+            bad |= (tg == g_) & (np.arange(nt) >= i)
+        keep &= ~bad
+    w = np.flatnonzero(keep); wo = inv_o[w]
+    out = dict(gid=t_gid[w].astype(np.int64), par=t_par[w].astype(np.int64), L=np.asarray(L_)[wo].astype(np.int64), aa=np.asarray(aa_)[wo].astype(np.int64),
+               stop=np.asarray(stop_)[wo].astype(bool), start=np.asarray(start_)[wo].astype(bool), npiece=np.asarray(npc_)[wo].astype(np.int64), qc=qc[w].astype(np.int64),
+               chosen=(t_par[w] == t_best[w]))
+    if a.cds_out:
+        co = np.zeros(nt + 1, np.int64); co[1:] = np.cumsum(cdsl)
+        lens = np.asarray(cdsl)[wo].astype(np.int64); offs = np.concatenate([[0], np.cumsum(lens)[:-1]]) if len(lens) else lens
+        with open(a.cds_out + ".bin.tmp", "wb") as f:
+            for k in wo.tolist(): f.write(np.ascontiguousarray(cdsb[co[k]:co[k + 1]]).tobytes())
+        os.replace(a.cds_out + ".bin.tmp", a.cds_out + ".bin")
+        np.save(a.cds_out + "_idx.npy", np.stack([out["gid"], out["par"], offs, lens], 1) if len(w) else np.zeros((0, 4), np.int64))
+        log(f"→ {a.cds_out}.bin（{int(lens.sum()):,} 塩基）・{a.cds_out}_idx.npy")
+    np.savez(a.out, **out)
+    log(f"→ {a.out}（{len(w):,} 行）")
+    return True
+
+if not a.py and fast_path(): sys.exit(0)
+
+# ---- 以下は以前の経路（--py、または Rust が使えないとき） ----
+pr = PathReader(a.distill)
 gminus = set(D["g_gid"][D["g_strand"] == -1].tolist())
 has_proj = M["has_proj"]
 proj_of = dict(zip(D["g_gid"][D["g_proj"] >= 0].tolist(), D["g_proj"][D["g_proj"] >= 0].tolist())) if has_proj else {}
@@ -61,10 +180,7 @@ unanch = dict(zip(D["g_gid"][D["g_unanch"] != 0].tolist(), D["g_unanch"][D["g_un
 def flags(gid, par):   # (qc のビット 1 pseudo・4 partial, Sec か, transl_table 11 か)。写しは元の遺伝子の同じ親で
     src = proj_of.get(gid, gid); sk, se, t11 = FL.ann(src, par, src in gpseudo)
     return sk, se or (src, par) in sec, t11
-log(f"CDS の片 {len(C):,}、遺伝子 {len(mine):,}（全 {len(gids_all):,} の {a.part + 1}/{a.nparts}）")
 
-st = SeqStore(a.distill, a.seq_mem_gb, log=log)
-pr = PathReader(a.distill)
 CODE = np.full(256, 4, np.int64)
 for i, c in enumerate(b"TCAG"): CODE[c] = i
 AAS = np.frombuffer(b"FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG", np.uint8)

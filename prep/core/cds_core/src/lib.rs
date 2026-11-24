@@ -91,6 +91,7 @@ impl Paths {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Seqs<'a> {
     s_seq: &'a [u8],
     s_off: &'a [i64],
@@ -177,17 +178,51 @@ fn assemble(sq: &Seqs, rows: &[[i64; 4]], tok: &[i64], ori: &[u8], lo: i64, minu
     Ok((Some(cds), np_))
 }
 
+/// 仕事の塊（groups の番号）を threads 本のスレッドで。塊は大きい順に配り（weight）、結果は塊の番号の順に返す。
+/// 11-25 genes-down: genelof・genevar の仕事はパスごとに独立（同じパスの中は順に）なので、パスの塊ごとに並列にしてよい（出力は 1 本のときと同じ）
+fn par_groups<T: Send, F: Fn(usize) -> T + Sync>(ng: usize, weight: &[usize], threads: usize, f: F) -> Vec<T> {
+    let threads = threads.max(1).min(ng.max(1));
+    if threads <= 1 {
+        return (0..ng).map(&f).collect();
+    }
+    let mut order: Vec<usize> = (0..ng).collect();
+    order.sort_by(|&a, &b| weight[b].cmp(&weight[a]).then(a.cmp(&b)));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut parts: Vec<Vec<(usize, T)>> = Vec::new();
+    std::thread::scope(|sc| {
+        let hs: Vec<_> = (0..threads).map(|_| sc.spawn(|| {
+            let mut mine = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= ng { break; }
+                let g = order[i];
+                mine.push((g, f(g)));
+            }
+            mine
+        })).collect();
+        for h in hs { parts.push(h.join().expect("スレッドが落ちた")); }
+    });
+    let mut out: Vec<Option<T>> = (0..ng).map(|_| None).collect();
+    for p in parts { for (g, t) in p { out[g] = Some(t); } }
+    out.into_iter().map(|x| x.unwrap()).collect()
+}
+
+/// genelof の 1 仕事の結果
+#[derive(Default)]
+struct LofRes { st: u8, l: i64, aa: i64, stop: u8, start: u8, npc: i64, cds: Vec<u8>, err: Option<String> }
+
 /// genelof_build の組み立てと要約。仕事は pid の昇順に並べて渡す（reqs も pid の昇順）。
 /// 戻り値: (状態 0 結果あり・1 CDS が組み立たない・2 例外, L, aa, stop, start, npiece, CDS の塩基（want_cds のとき）, その長さ, 例外のメッセージ)
+/// 11-25: パス（reqs の 1 行）ごとに threads 本で並列に（パスの区間を読むのも各スレッドで。出力は 1 本のときと同じ）
 #[pyfunction]
-#[pyo3(signature = (s_seq, s_off, inv, ptok, ptok_off, pori, pori_off, ntok, p_off, req_pid, req_lo, req_hi, t_pid, t_roff, rows, t_minus, t_sec, t_t11, want_cds))]
+#[pyo3(signature = (s_seq, s_off, inv, ptok, ptok_off, pori, pori_off, ntok, p_off, req_pid, req_lo, req_hi, t_pid, t_roff, rows, t_minus, t_sec, t_t11, want_cds, threads=1))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn lof_run<'py>(
     py: Python<'py>, s_seq: PyReadonlyArray1<u8>, s_off: PyReadonlyArray1<i64>, inv: PyReadonlyArray1<i64>,
     ptok: &str, ptok_off: u64, pori: &str, pori_off: u64, ntok: i64, p_off: PyReadonlyArray1<i64>,
     req_pid: PyReadonlyArray1<i64>, req_lo: PyReadonlyArray1<i64>, req_hi: PyReadonlyArray1<i64>,
     t_pid: PyReadonlyArray1<i64>, t_roff: PyReadonlyArray1<i64>, rows: PyReadonlyArray2<i64>,
-    t_minus: PyReadonlyArray1<u8>, t_sec: PyReadonlyArray1<u8>, t_t11: PyReadonlyArray1<u8>, want_cds: bool,
+    t_minus: PyReadonlyArray1<u8>, t_sec: PyReadonlyArray1<u8>, t_t11: PyReadonlyArray1<u8>, want_cds: bool, threads: usize,
 ) -> PyResult<(Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<i64>>, Vec<(usize, String)>)> {
     let sq = Seqs { s_seq: s_seq.as_slice()?, s_off: s_off.as_slice()?, inv: inv.as_slice()? };
     let paths = Paths::open(ptok, ptok_off, pori, pori_off, ntok)?;
@@ -198,6 +233,61 @@ fn lof_run<'py>(
     if rows.ncols() != 4 { return Err(err("rows", "列は 4（s0, e0, so, eo）")); }
     let (tm, tsec, t11) = (t_minus.as_slice()?, t_sec.as_slice()?, t_t11.as_slice()?);
     let nt = tp.len();
+    // reqs の行ごとの仕事の範囲（t_pid は昇順。以前の逐次の版と同じく、reqs に無い pid の仕事は状態 1 のまま）
+    let ranges: Vec<(usize, usize)> = rp.iter().map(|&pid| (tp.partition_point(|&x| x < pid), tp.partition_point(|&x| x <= pid))).collect();
+    // 仕事の単位: パスの仕事を最大 chunk 個ずつに分ける（参照のパスに仕事が偏ると 1 本のスレッドが残る）。同じパスの単位は区間を 1 回だけ読んで共有する
+    let total: usize = ranges.iter().map(|r| r.1 - r.0).sum();
+    let chunk = (total / (threads.max(1) * 8)).max(256);
+    let mut units: Vec<(usize, usize, usize)> = Vec::new();   // (reqs の行, k0, k1)
+    let mut nunit = vec![0usize; rp.len()];
+    for (ri, &(k0, k1)) in ranges.iter().enumerate() {
+        let mut k = k0;
+        loop {
+            let e = (k + chunk).min(k1);
+            units.push((ri, k, e)); nunit[ri] += 1;
+            if e >= k1 { break; }
+            k = e;
+        }
+    }
+    type Span = std::sync::Arc<(Vec<i64>, Vec<u8>)>;
+    let spans: Vec<std::sync::Mutex<(Option<Span>, usize)>> = nunit.iter().map(|&n| std::sync::Mutex::new((None, n))).collect();
+    let weight: Vec<usize> = units.iter().map(|u| (u.2 - u.1) + 1).collect();
+    let res: Vec<Result<Vec<LofRes>, String>> = py.allow_threads(|| par_groups(units.len(), &weight, threads, |ui| {
+        let (ri, k0, k1) = units[ui];
+        let pid = rp[ri];
+        let (lo, hi) = (rl[ri], rh[ri]);
+        let sp: Span = {
+            let mut g = spans[ri].lock().unwrap();
+            if g.0.is_none() {
+                let off = p_off[pid as usize];
+                let r = paths.read(off + lo, off + hi).map_err(|e| e.to_string())?;
+                g.0 = Some(std::sync::Arc::new(r));
+            }
+            let x = g.0.clone().unwrap();
+            g.1 -= 1;
+            if g.1 == 0 { g.0 = None; }   // このパスの最後の単位（読んだ区間はこの単位が持つ分だけ残る）
+            x
+        };
+        let (tok, ori) = (&sp.0, &sp.1);
+        let mut out = Vec::with_capacity(k1 - k0);
+        for k in k0..k1 {
+            let r: Vec<[i64; 4]> = (tro[k] as usize..tro[k + 1] as usize).map(|i| [rows[[i, 0]], rows[[i, 1]], rows[[i, 2]], rows[[i, 3]]]).collect();
+            let mut o = LofRes { st: 1, ..Default::default() };
+            match assemble(&sq, &r, tok, ori, lo, tm[k] != 0) {
+                Err(e) => { o.st = 2; o.err = Some(e); }
+                Ok((None, _)) => {}
+                Ok((Some(cds), np_)) => {
+                    o.st = 0; o.l = cds.len() as i64; o.npc = np_;
+                    let pr = translate(&cds, tsec[k] != 0);
+                    match pr.iter().position(|&c| c == STOP) { Some(i) => { o.stop = 1; o.aa = i as i64; } None => { o.aa = pr.len() as i64; } }
+                    o.start = is_start(&cds, t11[k] != 0) as u8;
+                    if want_cds { o.cds = cds; }
+                }
+            }
+            out.push(o);
+        }
+        Ok(out)
+    }));
     let mut st = vec![1u8; nt];
     let mut l_ = vec![0i64; nt];
     let mut aa = vec![0i64; nt];
@@ -207,27 +297,14 @@ fn lof_run<'py>(
     let mut cdsb: Vec<u8> = Vec::new();
     let mut cdsl = vec![0i64; if want_cds { nt } else { 0 }];
     let mut errs: Vec<(usize, String)> = Vec::new();
-    // 仕事を pid ごとに（t_pid は昇順）
-    let mut k = 0usize;
-    for (ri, &pid) in rp.iter().enumerate() {
-        let (lo, hi) = (rl[ri], rh[ri]);
-        let off = p_off[pid as usize];
-        let (tok, ori) = py.allow_threads(|| paths.read(off + lo, off + hi))?;
-        while k < nt && tp[k] < pid { k += 1; }
-        while k < nt && tp[k] == pid {
-            let r: Vec<[i64; 4]> = (tro[k] as usize..tro[k + 1] as usize).map(|i| [rows[[i, 0]], rows[[i, 1]], rows[[i, 2]], rows[[i, 3]]]).collect();
-            match assemble(&sq, &r, &tok, &ori, lo, tm[k] != 0) {
-                Err(e) => { st[k] = 2; errs.push((k, e)); }
-                Ok((None, _)) => { st[k] = 1; }
-                Ok((Some(cds), np_)) => {
-                    st[k] = 0; l_[k] = cds.len() as i64; npc[k] = np_;
-                    let pr = translate(&cds, tsec[k] != 0);
-                    match pr.iter().position(|&c| c == STOP) { Some(i) => { stop[k] = 1; aa[k] = i as i64; } None => { aa[k] = pr.len() as i64; } }
-                    start[k] = is_start(&cds, t11[k] != 0) as u8;
-                    if want_cds { cdsl[k] = cds.len() as i64; cdsb.extend_from_slice(&cds); }
-                }
-            }
-            k += 1;
+    for (ui, r) in res.into_iter().enumerate() {
+        let r = r.map_err(|e| err("pread", e))?;
+        let k0 = units[ui].1;
+        for (i, o) in r.into_iter().enumerate() {
+            let k = k0 + i;
+            st[k] = o.st; l_[k] = o.l; aa[k] = o.aa; stop[k] = o.stop; start[k] = o.start; npc[k] = o.npc;
+            if let Some(e) = o.err { errs.push((k, e)); }
+            if want_cds && o.st == 0 { cdsl[k] = o.cds.len() as i64; cdsb.extend_from_slice(&o.cds); }
         }
     }
     Ok((st.into_pyarray_bound(py), l_.into_pyarray_bound(py), aa.into_pyarray_bound(py), stop.into_pyarray_bound(py), start.into_pyarray_bound(py),
@@ -249,7 +326,7 @@ struct Ctx {
 struct Var<'a> {
     sq: Seqs<'a>,
     s_bp: &'a [i64],
-    paths: Paths,
+    paths: &'a Paths,
     p_off: &'a [i64],
     span_pid: &'a [i64],
     span_lo: &'a [i64],
@@ -651,14 +728,21 @@ fn classify(v: &Var, c: &Ctx, r: &[u8], h: &[u8], ops: &[u8], iv: &[(i64, i64)],
     (ev.into_iter().map(|e| e.e).collect(), lof)
 }
 
+/// genevar の 1 つの塊（連続した仕事 [j0, j1)）の結果。添字は塊の中
+#[derive(Default)]
+struct VarPart { st: Vec<i8>, tag: Vec<i8>, a_aa: Vec<i64>, a_ty: Vec<i64>, naa: Vec<i64>, ext: Vec<u8>, oseq: Vec<u8>, olen: Vec<i64>,
+                 evs: Vec<[i64; 7]>, errs: Vec<(usize, String)>, nopen: i64, nfull: i64, t_read: f64, t_align: f64, t_cls: f64 }
+
 /// genevar の仕事を順に。種類: 1 参照の CDS（ref_cds）、2 写しの A（do_A の Rust の部分）、3 注釈の B（do_B）、4 注釈自身の A（do_Aown）。
 /// Python が判定しない・対象外と決めた仕事は渡さない。仕事は Python と同じ順（パスの順）に並べる。
 /// 参照の CDS（種類 2・4 が比べる相手）は ref_seq（つないだもの）・ref_soff・ref_naa・ref_ext で渡す（種類 1 の結果を Python が並べ直したもの）。
 /// 戻り値（仕事ごと）: st（1 参照: 0 組み立たない・1 できた / A: 3 配列が取れない・1・2・5・6 / B: 8 配列が取れない・1〜6）, tag（A: 0 same・1 subst・2 aligned・3 noseq・4 toolarge）,
 ///   a_aa, a_ty, naa（参照: タンパク質の長さ / B: 株の注釈の長さ）, ext（参照: 3' を延ばしたか）,
 ///   参照の CDS の塩基（つないだもの）と長さ, 事象 [k, 7]（仕事の番号, 種類, 位置, ref, alt, tok, fl）, (パスを開いた回数, 全体を読み直した回数), 例外 [(仕事, メッセージ)]
+/// 11-25 genes-down: 同じパスの連続した仕事を 1 つの塊にし、塊ごとに threads 本で並列に（塊の中は以前と同じ順。B が見る対の A（pair）は
+///   同じパスなので同じ塊にある。万一別の塊なら、その間の塊を 1 つにまとめて順に処理する）。時間は各スレッドの和（全体の壁時間は別）
 #[pyfunction]
-#[pyo3(signature = (s_seq, s_off, inv, s_bp, ptok, ptok_off, pori, pori_off, ntok, p_off, span_pid, span_lo, span_hi, crows, j_kind, j_pid, j_roff, j_ridx, j_minus, j_sec, j_t11, j_ref, j_ext, j_skip4, j_nosrc, j_bnaa, j_pair, ref_seq, ref_soff, ref_naa, band, max_cells))]
+#[pyo3(signature = (s_seq, s_off, inv, s_bp, ptok, ptok_off, pori, pori_off, ntok, p_off, span_pid, span_lo, span_hi, crows, j_kind, j_pid, j_roff, j_ridx, j_minus, j_sec, j_t11, j_ref, j_ext, j_skip4, j_nosrc, j_bnaa, j_pair, ref_seq, ref_soff, ref_naa, band, max_cells, threads=1))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn var_run<'py>(
     py: Python<'py>, s_seq: PyReadonlyArray1<u8>, s_off: PyReadonlyArray1<i64>, inv: PyReadonlyArray1<i64>, s_bp: PyReadonlyArray1<i64>,
@@ -668,21 +752,161 @@ fn var_run<'py>(
     j_kind: PyReadonlyArray1<u8>, j_pid: PyReadonlyArray1<i64>, j_roff: PyReadonlyArray1<i64>, j_ridx: PyReadonlyArray1<i64>,
     j_minus: PyReadonlyArray1<u8>, j_sec: PyReadonlyArray1<u8>, j_t11: PyReadonlyArray1<u8>, j_ref: PyReadonlyArray1<i64>, j_ext: PyReadonlyArray1<u8>,
     j_skip4: PyReadonlyArray1<u8>, j_nosrc: PyReadonlyArray1<u8>, j_bnaa: PyReadonlyArray1<i64>, j_pair: PyReadonlyArray1<i64>,
-    ref_seq: PyReadonlyArray1<u8>, ref_soff: PyReadonlyArray1<i64>, ref_naa: PyReadonlyArray1<i64>, band: i64, max_cells: f64,
+    ref_seq: PyReadonlyArray1<u8>, ref_soff: PyReadonlyArray1<i64>, ref_naa: PyReadonlyArray1<i64>, band: i64, max_cells: f64, threads: usize,
 ) -> PyResult<(Bound<'py, PyArray1<i8>>, Bound<'py, PyArray1<i8>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<u8>>,
                Bound<'py, PyArray1<u8>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray2<i64>>, (i64, i64, f64, f64, f64, f64), Vec<(usize, String)>)> {
     let crows = crows.as_array();
     if crows.ncols() < 7 { return Err(err("crows", "列は 9（gid, parent, pid, s0, e0, so, eo, start, end）")); }
-    let mut v = Var {
-        sq: Seqs { s_seq: s_seq.as_slice()?, s_off: s_off.as_slice()?, inv: inv.as_slice()? }, s_bp: s_bp.as_slice()?,
-        paths: Paths::open(ptok, ptok_off, pori, pori_off, ntok)?, p_off: p_off.as_slice()?,
-        span_pid: span_pid.as_slice()?, span_lo: span_lo.as_slice()?, span_hi: span_hi.as_slice()?, nopen: 0, nfull: 0, t_read: 0.0,
-    };
+    let paths = Paths::open(ptok, ptok_off, pori, pori_off, ntok)?;
+    let sq = Seqs { s_seq: s_seq.as_slice()?, s_off: s_off.as_slice()?, inv: inv.as_slice()? };
+    let s_bp = s_bp.as_slice()?;
+    let p_off = p_off.as_slice()?;
+    let (span_pid, span_lo, span_hi) = (span_pid.as_slice()?, span_lo.as_slice()?, span_hi.as_slice()?);
     let (kind, pid, roff, ridx) = (j_kind.as_slice()?, j_pid.as_slice()?, j_roff.as_slice()?, j_ridx.as_slice()?);
     let (minus, sec, t11, jref, jext, skip4, nosrc, bnaa, pair) = (j_minus.as_slice()?, j_sec.as_slice()?, j_t11.as_slice()?, j_ref.as_slice()?, j_ext.as_slice()?,
         j_skip4.as_slice()?, j_nosrc.as_slice()?, j_bnaa.as_slice()?, j_pair.as_slice()?);
     let (rseq, rsoff, rnaa) = (ref_seq.as_slice()?, ref_soff.as_slice()?, ref_naa.as_slice()?);
     let nj = kind.len();
+    // 塊: 同じ pid の連続した仕事。B の対（pair）が別の塊にあれば、その間の塊をまとめる
+    let mut gstart: Vec<usize> = Vec::new();
+    for j in 0..nj { if j == 0 || pid[j] != pid[j - 1] { gstart.push(j); } }
+    let ng0 = gstart.len();
+    let gof = |j: usize| gstart.partition_point(|&s| s <= j) - 1;
+    let mut join_prev = vec![false; ng0];
+    for j in 0..nj {
+        if kind[j] == 3 && pair[j] >= 0 && (pair[j] as usize) < nj {
+            let (gj, gy) = (gof(j), gof(pair[j] as usize));
+            for g in gj.min(gy) + 1..=gj.max(gy) { join_prev[g] = true; }
+        }
+    }
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for g in 0..ng0 {
+        let e = if g + 1 < ng0 { gstart[g + 1] } else { nj };
+        if g > 0 && join_prev[g] { ranges.last_mut().unwrap().1 = e; } else { ranges.push((gstart[g], e)); }
+    }
+    // 大きな塊は、B と対の A の間を切らない位置で、最大 chunk 個ずつに分ける（パスの区間はそれぞれが読む。結果は同じ、開いた回数だけ増える）
+    let mut blocked = vec![0i64; nj + 2];
+    for j in 0..nj {
+        if kind[j] == 3 && pair[j] >= 0 && (pair[j] as usize) < nj {
+            let (lo, hi) = (j.min(pair[j] as usize), j.max(pair[j] as usize));
+            blocked[lo + 1] += 1; blocked[hi + 1] -= 1;
+        }
+    }
+    for i in 1..blocked.len() { blocked[i] += blocked[i - 1]; }
+    let chunk = (nj / (threads.max(1) * 8)).max(256);
+    let mut r2: Vec<(usize, usize)> = Vec::new();
+    for &(a0, a1) in &ranges {
+        let mut s0 = a0;
+        for c in a0 + 1..a1 {
+            if c - s0 >= chunk && blocked[c] == 0 { r2.push((s0, c)); s0 = c; }
+        }
+        r2.push((s0, a1));
+    }
+    let ranges = r2;
+    let weight: Vec<usize> = ranges.iter().map(|r| r.1 - r.0).collect();
+    let rows_of = |j: usize| -> Vec<[i64; 4]> {
+        (roff[j] as usize..roff[j + 1] as usize).map(|i| { let r = ridx[i] as usize; [crows[[r, 3]], crows[[r, 4]], crows[[r, 5]], crows[[r, 6]]] }).collect()
+    };
+    let t_all = Instant::now();
+    let parts: Vec<VarPart> = py.allow_threads(|| par_groups(ranges.len(), &weight, threads, |gi| {
+        let (j0, j1) = ranges[gi];
+        let n = j1 - j0;
+        let mut v = Var { sq, s_bp, paths: &paths, p_off, span_pid, span_lo, span_hi, nopen: 0, nfull: 0, t_read: 0.0 };
+        let mut o = VarPart { st: vec![0i8; n], tag: vec![0i8; n], a_aa: vec![0i64; n], a_ty: vec![-1i64; n], naa: vec![0i64; n], ext: vec![0u8; n], olen: vec![0i64; n], ..Default::default() };
+        let mut cur: Option<Ctx> = None;
+        for j in j0..j1 {
+            let q = j - j0;
+            let p = pid[j];
+            if cur.as_ref().map(|c| c.pid) != Some(p) {
+                cur = None;
+                match v.ctx(p) { Ok(c) => cur = Some(c), Err(e) => { o.errs.push((j, e)); continue; } }
+            }
+            let mut c = cur.take().unwrap();
+            let rows = rows_of(j);
+            let res: Result<(), String> = (|| {
+                let mi = minus[j] != 0;
+                let se = sec[j] != 0;
+                match kind[j] {
+                    1 => {   // 参照の CDS（ref_cds）
+                        let b = v.build(&mut c, &rows, mi)?;
+                        let Some((mut sq_, iv)) = b else { o.st[q] = 0; return Ok(()); };
+                        let mut pr = translate(&sq_, se);
+                        if sq_.len() % 3 == 0 && !pr.is_empty() && pr[pr.len() - 1] != STOP {
+                            if let Some(e3) = v.extend3(&mut c, &iv, mi)? {
+                                if translate(&e3, se).first() == Some(&STOP) { sq_.extend_from_slice(&e3); o.ext[q] = 1; pr = translate(&sq_, se); }
+                            }
+                        }
+                        o.naa[q] = pr.iter().position(|&x| x == STOP).map(|i| i as i64).unwrap_or(pr.len() as i64);
+                        o.st[q] = 1; o.olen[q] = sq_.len() as i64; o.oseq.extend_from_slice(&sq_);
+                    }
+                    2 | 4 => {   // A（写し・注釈自身）
+                        let b = v.build(&mut c, &rows, mi)?;
+                        let Some((mut h, iv)) = b else { o.st[q] = 3; o.tag[q] = 3; return Ok(()); };
+                        if jext[j] != 0 { if let Some(e3) = v.extend3(&mut c, &iv, mi)? { h.extend_from_slice(&e3); } }
+                        let ri = jref[j] as usize;
+                        let rs = &rseq[rsoff[ri] as usize..rsoff[ri + 1] as usize];
+                        let ns = nosrc[j] != 0;
+                        if h.len() == rs.len() && h == rs { o.st[q] = if ns { 6 } else { 1 }; o.tag[q] = 0; return Ok(()); }
+                        let ta = Instant::now();
+                        let al = align(rs, &h, band, max_cells);
+                        o.t_align += ta.elapsed().as_secs_f64();
+                        let Some(ops) = al else { o.st[q] = 5; o.tag[q] = 4; return Ok(()); };
+                        let tc = Instant::now();
+                        let (mut ev, mut lof) = classify(&v, &c, rs, &h, &ops, &iv, mi, se, rnaa[ri]);
+                        o.t_cls += tc.elapsed().as_secs_f64();
+                        if skip4[j] != 0 {
+                            ev.retain(|e| e[0] != STL);
+                            if let Some((ty, _)) = lof { if ty == STL { lof = None; } }
+                        }
+                        for e in &ev { o.evs.push([j as i64, e[0], e[1], e[2], e[3], e[4], e[5]]); }
+                        if let Some((ty, pos)) = lof { o.st[q] = 2; o.a_aa[q] = pos; o.a_ty[q] = ty; } else { o.st[q] = 1; }
+                        if ns { o.st[q] = 6; }
+                        o.tag[q] = if ops.len() != rs.len() || ops.iter().any(|&x| x != 0) { 2 } else { 1 };
+                    }
+                    3 => {   // B（株自身の注釈）
+                        let b = v.build(&mut c, &rows, mi)?;
+                        let Some((mut h, iv)) = b else { o.st[q] = 8; o.tag[q] = 3; return Ok(()); };
+                        let mut pr = translate(&h, se);
+                        if h.len() % 3 == 0 && !pr.is_empty() && pr[pr.len() - 1] != STOP {
+                            if let Some(e3) = v.extend3(&mut c, &iv, mi)? {
+                                if translate(&e3, se).first() == Some(&STOP) { h.extend_from_slice(&e3); pr = translate(&h, se); }
+                            }
+                        }
+                        let stp = pr.iter().position(|&x| x == STOP);
+                        let na = stp.map(|i| i as i64).unwrap_or(pr.len() as i64);
+                        o.naa[q] = na;
+                        let rn = bnaa[j];
+                        let s = if h.len() % 3 != 0 { 6 }
+                            else if !is_start(&h, t11[j] != 0) { 4 }
+                            else if stp.is_some() && (stp.unwrap() as i64) < pr.len() as i64 - 1 && (rn < 0 || (na as f64) < TRUNC * rn as f64) { 3 }
+                            else if stp.is_none() { 5 }
+                            else {
+                                let mut s = 1;
+                                let y = pair[j];
+                                // 対の A の状態（同じ塊の中。以前の逐次の版で、まだ処理していない仕事・範囲外は 0 と同じ）
+                                let sy = if y >= 0 && (y as usize) >= j0 && (y as usize) < j1 { o.st[y as usize - j0] } else { 0 };
+                                if y >= 0 && matches!(sy, 1 | 2) {
+                                    let ry = rows_of(y as usize);
+                                    if !ry.is_empty() {
+                                        let ivy = v.ivs(&c, &ry)?;
+                                        if ivy != iv { s = 2; }
+                                    }
+                                }
+                                s
+                            };
+                        o.st[q] = s;
+                    }
+                    k => return Err(format!("仕事の種類 {k} は知らない")),
+                }
+                Ok(())
+            })();
+            if let Err(e) = res { o.errs.push((j, e)); }
+            cur = Some(c);
+        }
+        o.nopen = v.nopen; o.nfull = v.nfull; o.t_read = v.t_read;
+        o
+    }));
+    let t_wall = t_all.elapsed().as_secs_f64();
     let mut st = vec![0i8; nj];
     let mut tag = vec![0i8; nj];
     let mut a_aa = vec![0i64; nj];
@@ -693,104 +917,20 @@ fn var_run<'py>(
     let mut olen = vec![0i64; nj];
     let mut evs: Vec<[i64; 7]> = Vec::new();
     let mut errs: Vec<(usize, String)> = Vec::new();
-    let rows_of = |j: usize| -> Vec<[i64; 4]> {
-        (roff[j] as usize..roff[j + 1] as usize).map(|i| { let r = j_ridx_get(ridx, i); [crows[[r, 3]], crows[[r, 4]], crows[[r, 5]], crows[[r, 6]]] }).collect()
-    };
-    fn j_ridx_get(ridx: &[i64], i: usize) -> usize { ridx[i] as usize }
-    let mut cur: Option<Ctx> = None;
-    let (mut t_align, mut t_cls) = (0.0f64, 0.0f64);
-    let t_all = Instant::now();
-    for j in 0..nj {
-        let p = pid[j];
-        if cur.as_ref().map(|c| c.pid) != Some(p) {
-            cur = None;
-            match v.ctx(p) { Ok(c) => cur = Some(c), Err(e) => { errs.push((j, e)); continue; } }
-        }
-        let mut c = cur.take().unwrap();
-        let rows = rows_of(j);
-        let res: Result<(), String> = (|| {
-            let mi = minus[j] != 0;
-            let se = sec[j] != 0;
-            match kind[j] {
-                1 => {   // 参照の CDS（ref_cds）
-                    let b = v.build(&mut c, &rows, mi)?;
-                    let Some((mut sq, iv)) = b else { st[j] = 0; return Ok(()); };
-                    let mut pr = translate(&sq, se);
-                    if sq.len() % 3 == 0 && !pr.is_empty() && pr[pr.len() - 1] != STOP {
-                        if let Some(e3) = v.extend3(&mut c, &iv, mi)? {
-                            if translate(&e3, se).first() == Some(&STOP) { sq.extend_from_slice(&e3); ext[j] = 1; pr = translate(&sq, se); }
-                        }
-                    }
-                    naa[j] = pr.iter().position(|&x| x == STOP).map(|i| i as i64).unwrap_or(pr.len() as i64);
-                    st[j] = 1; olen[j] = sq.len() as i64; oseq.extend_from_slice(&sq);
-                }
-                2 | 4 => {   // A（写し・注釈自身）
-                    let b = v.build(&mut c, &rows, mi)?;
-                    let Some((mut h, iv)) = b else { st[j] = 3; tag[j] = 3; return Ok(()); };
-                    if jext[j] != 0 { if let Some(e3) = v.extend3(&mut c, &iv, mi)? { h.extend_from_slice(&e3); } }
-                    let ri = jref[j] as usize;
-                    let rs = &rseq[rsoff[ri] as usize..rsoff[ri + 1] as usize];
-                    let ns = nosrc[j] != 0;
-                    if h.len() == rs.len() && h == rs { st[j] = if ns { 6 } else { 1 }; tag[j] = 0; return Ok(()); }
-                    let ta = Instant::now();
-                    let al = align(rs, &h, band, max_cells);
-                    t_align += ta.elapsed().as_secs_f64();
-                    let Some(ops) = al else { st[j] = 5; tag[j] = 4; return Ok(()); };
-                    let tc = Instant::now();
-                    let (mut ev, mut lof) = classify(&v, &c, rs, &h, &ops, &iv, mi, se, rnaa[ri]);
-                    t_cls += tc.elapsed().as_secs_f64();
-                    if skip4[j] != 0 {
-                        ev.retain(|e| e[0] != STL);
-                        if let Some((ty, _)) = lof { if ty == STL { lof = None; } }
-                    }
-                    for e in &ev { evs.push([j as i64, e[0], e[1], e[2], e[3], e[4], e[5]]); }
-                    if let Some((ty, pos)) = lof { st[j] = 2; a_aa[j] = pos; a_ty[j] = ty; } else { st[j] = 1; }
-                    if ns { st[j] = 6; }
-                    tag[j] = if ops.len() != rs.len() || ops.iter().any(|&o| o != 0) { 2 } else { 1 };
-                }
-                3 => {   // B（株自身の注釈）
-                    let b = v.build(&mut c, &rows, mi)?;
-                    let Some((mut h, iv)) = b else { st[j] = 8; tag[j] = 3; return Ok(()); };
-                    let mut pr = translate(&h, se);
-                    if h.len() % 3 == 0 && !pr.is_empty() && pr[pr.len() - 1] != STOP {
-                        if let Some(e3) = v.extend3(&mut c, &iv, mi)? {
-                            if translate(&e3, se).first() == Some(&STOP) { h.extend_from_slice(&e3); pr = translate(&h, se); }
-                        }
-                    }
-                    let stp = pr.iter().position(|&x| x == STOP);
-                    let na = stp.map(|i| i as i64).unwrap_or(pr.len() as i64);
-                    naa[j] = na;
-                    let rn = bnaa[j];
-                    let s = if h.len() % 3 != 0 { 6 }
-                        else if !is_start(&h, t11[j] != 0) { 4 }
-                        else if stp.is_some() && (stp.unwrap() as i64) < pr.len() as i64 - 1 && (rn < 0 || (na as f64) < TRUNC * rn as f64) { 3 }
-                        else if stp.is_none() { 5 }
-                        else {
-                            let mut s = 1;
-                            let y = pair[j];
-                            if y >= 0 && matches!(st[y as usize], 1 | 2) {
-                                let ry = rows_of(y as usize);
-                                if !ry.is_empty() {
-                                    let ivy = v.ivs(&c, &ry)?;
-                                    if ivy != iv { s = 2; }
-                                }
-                            }
-                            s
-                        };
-                    st[j] = s;
-                }
-                k => return Err(format!("仕事の種類 {k} は知らない")),
-            }
-            Ok(())
-        })();
-        if let Err(e) = res { errs.push((j, e)); }
-        cur = Some(c);
+    let (mut nopen, mut nfull, mut t_read, mut t_align, mut t_cls) = (0i64, 0i64, 0.0f64, 0.0f64, 0.0f64);
+    for (gi, o) in parts.into_iter().enumerate() {
+        let j0 = ranges[gi].0;
+        let n = o.st.len();
+        st[j0..j0 + n].copy_from_slice(&o.st); tag[j0..j0 + n].copy_from_slice(&o.tag); a_aa[j0..j0 + n].copy_from_slice(&o.a_aa);
+        a_ty[j0..j0 + n].copy_from_slice(&o.a_ty); naa[j0..j0 + n].copy_from_slice(&o.naa); ext[j0..j0 + n].copy_from_slice(&o.ext);
+        olen[j0..j0 + n].copy_from_slice(&o.olen); oseq.extend_from_slice(&o.oseq); evs.extend_from_slice(&o.evs); errs.extend(o.errs);
+        nopen += o.nopen; nfull += o.nfull; t_read += o.t_read; t_align += o.t_align; t_cls += o.t_cls;
     }
     let ne = evs.len();
     let mut ea = Array2::<i64>::zeros((ne, 7));
     for (i, e) in evs.iter().enumerate() { for q in 0..7 { ea[[i, q]] = e[q]; } }
     Ok((st.into_pyarray_bound(py), tag.into_pyarray_bound(py), a_aa.into_pyarray_bound(py), a_ty.into_pyarray_bound(py), naa.into_pyarray_bound(py), ext.into_pyarray_bound(py),
-        oseq.into_pyarray_bound(py), olen.into_pyarray_bound(py), ea.into_pyarray_bound(py), (v.nopen, v.nfull, t_all.elapsed().as_secs_f64(), v.t_read, t_align, t_cls), errs))
+        oseq.into_pyarray_bound(py), olen.into_pyarray_bound(py), ea.into_pyarray_bound(py), (nopen, nfull, t_wall, t_read, t_align, t_cls), errs))
 }
 
 /// 試験用: 帯つき Gotoh 1 回（genevar_build._nw と比べる）。(ops, 帯の端に触れたか)
