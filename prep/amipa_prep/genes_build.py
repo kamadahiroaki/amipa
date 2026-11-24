@@ -76,11 +76,32 @@ def say(m):
     if MSGS is None: print(m, file=sys.stderr)
     else: MSGS.append(m)
 syn = sqlite3.connect(f"file:{A.synteny}?mode=ro", uri=True) if A.synteny else None
-dist = A.distill; p_off = np.load(f"{dist}/p_off.npy"); p_tok = np.load(f"{dist}/p_tok.npy", mmap_mode="r")
+class NpySlice:
+    """.npy の 1 次元配列を、切り出しのたびに os.pread で読む（11-24）。mmap にしない: 並列の読み手（fork）が全ゲノムの p_tok（数十 GB）を
+    それぞれ仮想メモリに数え、s_vmem（ジョブの仮想メモリの合計）を 24 秒で超えて kill された（maxvmem 382 GB）"""
+    def __init__(self, path):
+        self.path = path
+        with open(path, "rb") as fh:
+            ver = np.lib.format.read_magic(fh)
+            shape, fortran, dt = np.lib.format._read_array_header(fh, ver)
+            self.off = fh.tell()
+        self.n = int(shape[0]); self.dt = np.dtype(dt); self.fd = None; self.pid = None
+    def __len__(self): return self.n
+    def __getitem__(self, sl):
+        a, b, _ = sl.indices(self.n)
+        if b <= a: return np.zeros(0, self.dt)
+        if self.pid != os.getpid(): self.fd = os.open(self.path, os.O_RDONLY); self.pid = os.getpid()
+        nb = (b - a) * self.dt.itemsize; buf = bytearray(nb); mv = memoryview(buf); got = 0
+        while got < nb:
+            k = os.preadv(self.fd, [mv[got:]], self.off + a * self.dt.itemsize + got)
+            if k <= 0: raise IOError(f"{self.path}: 読み切れない")
+            got += k
+        return np.frombuffer(buf, self.dt)
+dist = A.distill; p_off = np.load(f"{dist}/p_off.npy"); p_tok = NpySlice(f"{dist}/p_tok.npy")
 p_names = open(f"{dist}/p_names.txt").read().splitlines(); pidx = {nm: i for i, nm in enumerate(p_names)}
 _sid = np.load(f"{dist}/s_id.npy"); _sbp = np.load(f"{dist}/s_bp.npy"); s_bp = np.zeros(len(_sid), np.int64); s_bp[_sid - 1] = _sbp   # ★ s_bp.npy は S 行のファイル順。s_id（dense id）で並べ直してから s_bp[tok-1]（2026-10-22: ヒトでここが違い、遺伝子のトークン範囲が全部ずれていた）
 del _sid, _sbp
-p_ori = np.load(f"{dist}/p_ori.npy", mmap_mode="r")   # トークンの向き（1=格納向き）
+p_ori = NpySlice(f"{dist}/p_ori.npy")   # トークンの向き（1=格納向き）
 # パスの一覧: pid は distill の順（.trav・.synteny の pid と同じ。ecoli50・chr202122v2 で全数一致を確認）。長さ L は古い木があればその値（検算用）
 paths = {pid: (path, int(bp)) for pid, path, bp in syn.execute("SELECT pid, path, bp FROM paths")} if syn else {i: (nm, None) for i, nm in enumerate(p_names)}
 out = A.out; tmp = out + ".tmp"
