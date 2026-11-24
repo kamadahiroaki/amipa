@@ -102,7 +102,8 @@ def sig(p: Path) -> str:
         #   mtime だとイメージを焼き直すたびに変わり、emit とその後の全段がやり直しになっていた（fly16 で実測）
         try:
             if p.is_file() and PKG in p.resolve().parents:
-                return "pkg" + hashlib.sha1(p.read_bytes()).hexdigest()[:16]
+                import hashlib as _hl   # この関数の後ろの `import hashlib` が名前を局所にするので別名で
+                return "pkg" + _hl.sha1(p.read_bytes()).hexdigest()[:16]
         except OSError:
             pass
         if str(p).endswith(".db") and p.is_file():
