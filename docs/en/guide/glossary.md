@@ -1,17 +1,65 @@
-# Terms on the screen
+# Glossary
 
 [日本語](../../ja/guide/glossary.md)
 
-Meaning of words shown on screen.
+Words that appear on screen and in this documentation.
 
-## Terms
+## Allele
 
-| Term | Meaning |
-|---|---|
-| Layer | |
-| Consensus coordinate | |
-| Anchor | |
-| Block | |
-| Haplotype | |
-| Ribbon | |
-| Projected copy (gene) | |
+At the Anchors stage of Linear, the sequence of nodes a haplotype passes within one column. The one carried by most haplotypes is the majority allele; the others are minority alleles, whether unique to one haplotype or shared.
+
+## Haplotype, sample, contig
+
+Units of paths in the graph. A sample is one individual (for example `HG00438`), a haplotype is one of its sets (for example `HG00438#1`), and a contig is one assembled sequence of a haplotype. Each Linear row is one haplotype. The Japanese labels call haplotypes 株.
+
+## Layer
+
+A level of detail for drawing the graph. The finest layer is the nodes of the original graph; coarser layers merge more nodes into one circle. Zooming in switches to finer layers automatically, and Detail at the top left steps one layer at a time.
+
+## Consensus coordinate
+
+The horizontal axis of Linear (合意座標 in the Japanese labels): the landmarks shared by all haplotypes (anchors), ordered as most haplotypes pass them. It is not the coordinate of any one reference genome, so sequence absent from the reference and haplotypes ordered differently from the reference sit on the same axis. The bar shows where the current range falls on the reference.
+
+## Anchor
+
+A landmark node used to build the consensus coordinate (錨): one that each haplotype passes only once and most haplotypes pass in the same order. Anchors align positions across haplotypes. The Anchors stage of Linear shows columns of anchors.
+
+## Traversal
+
+A stretch where one contig moves continuously along the consensus coordinate. A contig that passes the same stretch twice (a duplication) has two traversals. `(n)` after a row name is the number of traversals in range.
+
+## Block
+
+At the Blocks stage of Linear, a segment of the current range. The same color means the same place across haplotypes. The number of blocks is set under settings (gear) › Linear › ブロックの数.
+
+## Redundant contig (+n冗長)
+
+A contig at least 90% contained in another contig of the same haplotype. It is not shown as a row; the row name says `+n冗長` with the count. The route panel adds it in purple where it overlaps.
+
+## Consensus misplacement (置き違い（全株共通）)
+
+The grey dotted frame at the Blocks stage: at least 80% of the haplotypes through the range carry the same piece displaced to the same place. It only looks displaced because of how the consensus is ordered; on the haplotypes' contigs it is continuous with its neighbors, so it is not counted as a translocation.
+
+## Contig jump (コンティグの跳び)
+
+The brown double line in Per row and the orange dashed line in the route panel: a place where the reference position jumps by a large amount within the same contig.
+
+## Duplicate copy (重複の写し)
+
+In the route panel, a correspondence overlapping the main one horizontally or vertically, such as a copy of a segmental duplication. Not counted as an inversion.
+
+## Projection (genes)
+
+The reference gene annotation carried over to each haplotype through shared nodes (Projection), as opposed to the haplotype's own annotation (Annotation).
+
+## Ribbon
+
+A band over the graph showing the route of a selected path. Chosen in Paths.
+
+## Display budget
+
+The maximum number of nodes drawn on one screen of the graph. Where it would be exceeded, a coarser layer is drawn. Set under settings (gear) › Graph › 表示予算.
+
+## Loss-of-function flag
+
+A gene that, read in the haplotype's sequence, loses its start codon, stops before 90% of the reference protein length, or has a frameshift that does not recover. Shown with a red frame. See [Genes and variants](04-genes-variants.md#what-the-frames-mean).

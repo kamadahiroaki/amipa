@@ -1,7 +1,7 @@
 # 開発の約束ごと
 
 このリポジトリで作業するときの決まり。全体像は [README.md](README.md)、
-使い方は [docs/](docs/README.md)、まず通す例は [examples/chrY/](examples/chrY/)。
+使い方は [docs/ja/README.md](docs/ja/README.md)（英語は [docs/en/README.md](docs/en/README.md)）、まず通す例は [examples/chrY/](examples/chrY/)。
 
 ## 直したら通すもの
 
@@ -54,13 +54,13 @@ git push origin v0.1.0
 イメージに付くタグは `0.1.0` / `0.1` / `latest` の 3 つ（git のタグは `v` 付き、
 コンテナのタグは慣例どおり `v` 無し）。`main` への push では `main` タグだけが動き、
 `latest` は触らない。DB の形式を変えたときは MINOR を上げ、
-`docs/db-format.md` に何が変わったかを書く。
+`docs/ja/reference/db-format.md` と `docs/en/reference/db-format.md` に何が変わったかを書く。
 
 出す前に確かめること。
 
 - `amipa licenses` で同梱物の表示が出る（イメージの自己テストにも入れてあるので、
   NOTICE が入っていなければビルドが落ちる）
-- `docs/citation.md` と `CITATION.cff` の版が合っている
+- `docs/ja/reference/citation.md`・`docs/en/reference/citation.md` と `CITATION.cff` の版が合っている
 - `manifest.json` に必要なサイドカーが載る
 - 最初の公開時は、GHCR のパッケージをリポジトリと同じ公開範囲に切り替える
   （private リポジトリで焼いたパッケージは private のまま）
