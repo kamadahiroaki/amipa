@@ -19,6 +19,7 @@ g_b(bin, x0, gid, ...) WITHOUT ROWID … 遺伝子（写しを含む全行）。
 """
 import json, os, shutil, sqlite3, sys, tempfile, time, zlib
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gcol
@@ -28,6 +29,7 @@ ap = argparse.ArgumentParser(); ap.add_argument("genes"); ap.add_argument("trav"
 ap.add_argument("--gcol", default="", help="遺伝子の列ファイル（genes_project.py --gcol-out）。無ければ .genes から作る")
 ap.add_argument("--tmp", default=os.environ.get("TMPDIR", ""), help="出力を書く場所（ノードローカル。書き終えてから写す）")
 ap.add_argument("--vfx", nargs="*", default=[], help="genevar_build.py の npz（配列の違いの効果。分割したときは全部）")
+ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "1") or 1), help="子の塊の zlib 圧縮のスレッド数（出力は変わらない）")
 A_ = ap.parse_args(); genes, trav, out = A_.genes, A_.trav, A_.out
 t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
@@ -54,14 +56,33 @@ _gmeta = dict(g.execute("SELECT key, value FROM meta")); REFS = (_gmeta.get("ref
 ref_pids = {r[0] for r in tr.execute("SELECT pid, path FROM paths") if REFS and (r[1].split("#")[0].lower() == REFS or r[1].split(".")[0].lower() == REFS)}
 # 子（全ゲノムで約 4,900 万行）: 11-20 seqio §3.2 遺伝子の列ファイル（gcol.py）から。gid・s0 の順に並べる
 #   （以前は feature ⋈ feature_tok を SQL で結合して読んでいた。値は同じ: 種類 0 CDS・1 exon・2 UTR、phase は数字で始まれば CAST・他は -1、鎖 1/-1/0、無い値は -1・0）
-D, M = gcol.load(genes, A_.gcol or None, log)
+_FK = ("f_gid", "f_ty", "f_phase", "f_strand", "f_par", "f_start", "f_end", "f_s0", "f_e0", "f_so", "f_eo")
+D, M = gcol.load(genes, A_.gcol or None, log, keys=_FK + ("g_gid", "g_proj", "g_orth", "g_gset", "g_has_tok", "g_s0", "g_e0"))
+# 11-25 genes-down: 子の表は列ごとに（以前は 11 列の int64 の行列＝全ゲノムで 18 GB を作ってから並べ替えた）。並び・値は同じ (gid, s0)、同点は fid の順
 _m = D["f_ty"] <= 2
-CH = np.stack([D[k][_m].astype(np.int64) for k in ("f_gid", "f_ty", "f_phase", "f_strand", "f_par", "f_start", "f_end", "f_s0", "f_e0", "f_so", "f_eo")], 1) if _m.any() else np.zeros((0, 11), np.int64)
-CH = CH[np.lexsort((CH[:, 7], CH[:, 0]))]; nch = len(CH)
-cg = CH[:, 0]; CHV = CH[:, 1:].astype(np.int32); del CH
-def children(gid):
-    a_ = np.searchsorted(cg, gid, "left"); b_ = np.searchsorted(cg, gid, "right")
-    return CHV[a_:b_] if b_ > a_ else None
+_cg = D.pop("f_gid")[_m].astype(np.int64); _s0 = D["f_s0"][_m].astype(np.int64); nch = len(_cg)
+if nch and _cg.min() >= 0 and _s0.min() >= 0 and int(_cg.max()) < (1 << 29) and int(_s0.max()) < (1 << 34):
+    _o = np.argsort((_cg << 34) | _s0, kind="stable")   # lexsort((s0, gid)) と同じ（安定）。fid の順はほぼ gid の順なので速い
+else:
+    _o = np.lexsort((_s0, _cg)) if nch else np.zeros(0, np.int64)
+del _s0
+cg = _cg[_o]; del _cg
+CHV = np.empty((nch, 10), np.int32)
+for i, k in enumerate(_FK[1:]):
+    CHV[:, i] = D.pop(k)[_m][_o].astype(np.int64).astype(np.int32)
+del _o, _m
+def children_bounds(gids):
+    """遺伝子ごとの子の行の範囲 [a, b)（gids は int64 の配列）"""
+    return np.searchsorted(cg, gids, "left"), np.searchsorted(cg, gids, "right")
+def compress_many(parts, level=6):
+    """[(a, b)] の子の行を zlib で（スレッドで並列。zlib は GIL を外す）。子の無い遺伝子（a == b）は None"""
+    def one(ch):
+        return [zlib.compress(np.ascontiguousarray(CHV[a_:b_]).tobytes(), level) if b_ > a_ else None for a_, b_ in ch]
+    step_ = 4096; chunks = [parts[i:i + step_] for i in range(0, len(parts), step_)]
+    out = []
+    with ThreadPoolExecutor(max(1, A_.threads)) as ex:
+        for r in ex.map(one, chunks): out.extend(r)
+    return out
 log(f"子 {nch:,}")
 
 # 機能喪失の目安（genelof_build.py の要約）: 状態 0 ok・1 fs・2 trunc・3 nostart・4 nocds・5 partial・6 refdiff（viewer の trav.ts の LOF_ST と同じ並び）。
@@ -131,7 +152,11 @@ for f in A_.vfx:
     if len(eg):
         o_ = np.argsort(eg, kind="stable"); M_ = np.stack([z["ev_ty"], z["ev_pos"], z["ev_ref"], z["ev_alt"], z["ev_tok"], z["ev_fl"]], 1).astype(np.int32)[o_]; eg = eg[o_]
         st_ = np.flatnonzero(np.r_[True, eg[1:] != eg[:-1]]); en_ = np.r_[st_[1:], len(eg)]
-        for s_, e_ in zip(st_, en_): VEV[int(eg[s_])] = zlib.compress(np.ascontiguousarray(M_[s_:e_]).tobytes(), 6)
+        def _vev(ch): return [zlib.compress(np.ascontiguousarray(M_[s_:e_]).tobytes(), 6) for s_, e_ in ch]   # 11-25: スレッドで並列に（値は同じ）
+        _pp = list(zip(st_.tolist(), en_.tolist())); _ch = [_pp[i:i + 4096] for i in range(0, len(_pp), 4096)]
+        with ThreadPoolExecutor(max(1, A_.threads)) as ex:
+            _bl = [b for r in ex.map(_vev, _ch) for b in r]
+        for g_, b in zip(eg[st_].tolist(), _bl): VEV[g_] = b
 if A_.vfx: log(f"配列の違いの効果 {len(VFX):,}（事象のある遺伝子 {len(VEV):,}）")
 def vfx_of(gid):
     v = VFX.get(gid)
@@ -168,7 +193,19 @@ def gs_of(pid, proj, orth, gset):
     if gset == 1: return 3
     if gset == 0: return 3 if (pid in ref_pids or not ref_pids) and orth is None else 1
     return 3 if proj is not None or orth is None else 1   # gset 列の無い古い .genes
-for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, orth, gset, s0, e0, x0, x1 in gene_rows():
+def gene_rows_blobs(chunk=200000):
+    """gene_rows に子の塊（zlib）を添える。11-25 genes-down: 圧縮は塊ごとにスレッドで並列に（以前は遺伝子ごとに 1 つずつ。全ゲノム v1 で約 2 分）"""
+    it = gene_rows()
+    while True:
+        rs = []
+        for r in it:
+            rs.append(r)
+            if len(rs) >= chunk: break
+        if not rs: return
+        ga, gb = children_bounds(np.fromiter((r[0] for r in rs), np.int64, len(rs)))
+        bl = compress_many(list(zip(ga.tolist(), gb.tolist())))
+        for r, b in zip(rs, bl): yield r, b
+for (gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, orth, gset, s0, e0, x0, x1), blob in gene_rows_blobs():
     anchored = 1
     if x0 is None or x0 < 0 or x1 < 0:
         best = None; bo = 0
@@ -180,8 +217,6 @@ for gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, ort
         a_ = max(ri0, s0); b_ = min(ri1 + 1, e0); f0 = (a_ - ri0) / Lt; f1 = (b_ - ri0) / Lt
         u0, u1 = (f0, f1) if d >= 0 else (1 - f1, 1 - f0)
         x0 = int(np.floor(rx0 + u0 * span + 0.5)); x1 = int(np.floor(rx0 + u1 * span + 0.5)); anchored = 0; ninterp += 1
-    c = children(gid)
-    blob = zlib.compress(np.ascontiguousarray(c).tobytes(), 6) if c is not None else None
     out_rows.append((bin_of(min(x0, x1), max(x0, x1)), min(x0, x1), gid, max(x0, x1), pid, hid_of.get(pid, -1), s0, e0, st, en, strand, typ, name, locus, product, pseudo, proj, frac, anchored, blob, *lof_of(gid, proj), orth, gs_of(pid, proj, orth, gset), *vfx_of(gid)))
 log(f"遺伝子 {len(out_rows):,}（錨が無く補間 {ninterp:,}）")
 out_rows.sort(key=lambda r: (r[0], r[1], r[2]))
