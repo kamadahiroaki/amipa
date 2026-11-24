@@ -1,63 +1,76 @@
-# AMIPA — Annotated Multi-resolution Interactive Pangenome Architecture
+# AMIPA: Annotated Multi-resolution Interactive Pangenome Architecture
 
-パンゲノムグラフをインタラクティブに閲覧するためのツール。
+[日本語](README.ja.md)
 
-数千万から億のノードを持つ GFA はそのままでは可視化できない。
-AMIPA はグラフを前処理してDB形式に変換し、全ゲノムの俯瞰から塩基レベルまで
-高速なロードを可能にする。
+AMIPA is a browser-based viewer for pangenome graphs. A GFA with tens of millions of nodes cannot be drawn as is, so AMIPA first converts the graph into a multi-resolution database, then lets you move continuously from a whole-genome overview down to single bases.
 
-## 特徴
+<!-- TODO(demo server): add the demo URL here once the Azure server is up, e.g. "Try the demo: https://..." -->
+Demo server: to be announced.
 
-- 全ゲノムの俯瞰から塩基レベルまでの連続的ズーム
-- ハプロタイプごとに色を分け、見たいサンプルだけに絞り込む
-- 参照座標、遺伝子、染色体バンドを重ねる
-- リード整列（GAF）を重ね、どの分岐を何本のリードが通ったかを見る
-- 選んだ領域のアレルを並べて比較し、FASTA / CLUSTAL / TSV / GFA / BED で書き出す
+## Features
 
-## 試す
+- Continuous zoom on the graph, from whole chromosomes to individual nodes and bases
+- Linear: all haplotypes on one shared coordinate, one row each, to compare order, orientation, deletions, duplications and inversions; down to a base-level alignment
+- A contig's route against the reference, the consensus or another haplotype, as a dot plot and a segment table with per-segment differences
+- Per-haplotype genes, with loss-of-function flags and differences in gene presence and copy number
+- Classes of haplotype-side insertions (repeat family, copy of the reference, tandem duplication), and lookups in Dfam, Ensembl VEP, BLAST and BLAT sent directly from your browser
+- Aligned reads (GAF) under each haplotype, grouped by sample and label
+- Lists of sites (BED, VCF, gene names) to visit one by one with marks and notes
+- Figures (SVG, PNG) and data (GFA, BED, TSV, Newick, FASTA) for papers, with a list of external resources to cite
+
+## Quick start
+
+View a database (Docker):
 
 ```bash
-# 閲覧だけ（手元にある DB を開く）
 docker run --rm -p 3001:3001 -v /path/to/graph.amipa:/data:ro ghcr.io/kamadahiroaki/amipa-viewer serve
-# → http://localhost:3001
+# open http://localhost:3001
+```
 
-# 自分の GFA から DB を作る
+Build a database from your own GFA (Docker):
+
+```bash
 docker run --rm -v "$PWD:/work" -w /work -u "$(id -u):$(id -g)" \
   ghcr.io/kamadahiroaki/amipa-prep prep run --gfa /work/graph.gfa --out /work/graph.amipa --threads 8
 ```
 
-ヒト chrY を一通り通す例 [examples/chrY/](examples/chrY/) 
+With Apptainer (for HPC clusters without Docker):
 
-## ドキュメント
+```bash
+apptainer pull amipa-viewer.sif docker://ghcr.io/kamadahiroaki/amipa-viewer
+apptainer pull amipa-prep.sif   docker://ghcr.io/kamadahiroaki/amipa-prep
+apptainer exec --cleanenv -B "$PWD:/work" amipa-prep.sif \
+  amipa prep run --gfa /work/graph.gfa --out /work/graph.amipa --threads 8
+apptainer exec --cleanenv -B /path/to/graph.amipa:/data:ro amipa-viewer.sif amipa serve
+```
 
-| | |
+A complete small example with human chrY (a few minutes) is in [examples/chrY/](examples/chrY/).
+
+## Documentation
+
+English: [docs/en/](docs/en/README.md) / 日本語: [docs/ja/](docs/ja/README.md)
+
+- [User guide](docs/en/guide/01-first-look.md): using the viewer, starting from the demo
+- [Install](docs/en/setup/01-install.md) and [your first database](docs/en/setup/02-first-db.md)
+- [Preparing your data](docs/en/setup/03-your-data.md), [large graphs](docs/en/setup/04-large-graphs.md), [serving](docs/en/setup/05-serve.md), [troubleshooting](docs/en/setup/troubleshooting.md)
+- Reference: [commands](docs/en/reference/cli.md), [viewer settings](docs/en/reference/viewer-config.md), [database format](docs/en/reference/db-format.md), [preprocessing stages](docs/en/reference/pipeline.md)
+
+## Repository layout
+
+| Directory | Contents |
 |---|---|
-| [docs/install.md](docs/install.md) | 導入（Docker / Apptainer / ソースからビルド） |
-| [docs/usage-prep.md](docs/usage-prep.md) | DB の作り方 |
-| [docs/usage-viewer.md](docs/usage-viewer.md) | 画面の使い方 |
-| [docs/db-format.md](docs/db-format.md) | DB の中身（自分で読み書きしたいとき） |
-| [docs/pipeline.md](docs/pipeline.md) | 前処理が何をしているか |
-| [docs/deploy.md](docs/deploy.md) | 公開サーバとして配信するとき |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | うまくいかないとき |
+| `prep/` | Preprocessing: `amipa_prep/` (Python) and `core/` (Rust) |
+| `viewer/` | Viewer: `backend/` (Express and SQLite) and `frontend/` (React and PixiJS) |
+| `docker/` | The two image definitions (shared by Docker and Apptainer) |
+| `deploy/` | Instructions for serving in the cloud |
+| `docs/` | Documentation in English and Japanese |
+| `examples/` | A first example (`chrY/`) and job-scheduler templates (`hpc/`) |
+| `tests/` | Regression tests |
 
-## 構成
+Contributing: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-| ディレクトリ | 中身 |
-|---|---|
-| `prep/` | 前処理。`amipa_prep/`（Python）と `core/`（Rust） |
-| `viewer/` | 閲覧。`backend/`（Express + SQLite）`frontend/`（React + PixiJS） |
-| `docker/` | 2 つのイメージ定義（Docker と Apptainer で同じビルド手順を共用） |
-| `deploy/` | クラウドで配信するときの手順一式 |
-| `docs/` | 使い方と仕様 |
-| `examples/` | まず通す例（`chrY/`）と、ジョブスケジューラの雛形（`hpc/`） |
-| `tests/` | 回帰試験 |
+## License and citation
 
-開発に参加するときの決まりは [CONTRIBUTING.md](CONTRIBUTING.md) にある。
+`prep/` is GPL-3.0-or-later (it uses Infomap in the same process); `viewer/` is MIT. Bundled components are listed in [NOTICE](NOTICE), and the reasoning is in [Licensing](docs/en/reference/licensing.md). Inside the containers, `amipa licenses` prints the same.
 
-## ライセンスと引用
-
-`prep/` は GPL-3.0-or-later（Infomap を同一プロセスで利用するため）、`viewer/` は MIT。
-同梱物の一覧は [NOTICE](NOTICE)、考え方は [docs/licensing.md](docs/licensing.md) を参照。
-コンテナの中では `amipa licenses` でも確認できる。
-
-引用のしかたは [docs/citation.md](docs/citation.md)（AMIPA 本体と、実際に使った工程の外部ツール）。
+To cite AMIPA, see [CITATION.cff](CITATION.cff) (also "Cite this repository" on GitHub). Also cite the external tools of the steps you used; see [Citation](docs/en/reference/citation.md). The viewer's Export › External resources + citations lists the external resources used in a view.
