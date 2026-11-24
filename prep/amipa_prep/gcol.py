@@ -278,19 +278,32 @@ def check(d, genes):
     return m
 
 
-def load(genes, path=None, log=print, keys=None):
+def load(genes, path=None, log=print, keys=None, fsel=None):
     """gcol を読む（path が無ければ .genes から作る）。戻り値 (配列の dict, meta)。
-    11-25 genes-down: keys（名前の並び）を渡すと、その配列（と meta）だけを読む（全ゲノム v1 で 18 GB を毎回全部読んでいた）"""
+    11-25 genes-down: keys（名前の並び）を渡すと、その配列（と meta）だけを読む（全ゲノム v1 で 18 GB を毎回全部読んでいた）。
+    fsel（get(名前) → feature 側の行の bool の配列）を渡すと、feature 側の配列（f_*）はその行だけを 1 列ずつ読んで残す
+    （全部の列を丸ごと持たない。全ゲノム v2 では f_* が 1 列 12 GB 前後）"""
     t0 = time.time()
     if path and os.path.exists(path):
         with np.load(path) as z:
             want = z.files if keys is None else [k for k in z.files if k in set(keys) or k == "meta"]
-            d = {k: z[k] for k in want}
+            if fsel is None:
+                d = {k: z[k] for k in want}
+            else:
+                d = {k: z[k] for k in want if not k.startswith("f_")}
+                msk = fsel(lambda k: z[k])
+                for k in want:
+                    if k.startswith("f_"): d[k] = z[k][msk]
+                del msk
         m = check(d, genes)
         log(f"[gcol] {path} を読んだ（{os.path.getsize(path) / 1e9:.2f} GB のうち {sum(v.nbytes for v in d.values()) / 1e9:.2f} GB、{time.time() - t0:.1f}s）")
     else:
         if path: log(f"[gcol] {path} が無い → .genes から作る")
         d = build(genes, log); m = json.loads(str(d["meta"]))
+        if fsel is not None:
+            msk = fsel(lambda k: d[k])
+            for k in list(d):
+                if k.startswith("f_"): d[k] = d[k][msk]
     return d, m
 
 

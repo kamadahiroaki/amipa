@@ -57,7 +57,7 @@ ref_pids = {r[0] for r in tr.execute("SELECT pid, path FROM paths") if REFS and 
 # 子（全ゲノムで約 4,900 万行）: 11-20 seqio §3.2 遺伝子の列ファイル（gcol.py）から。gid・s0 の順に並べる
 #   （以前は feature ⋈ feature_tok を SQL で結合して読んでいた。値は同じ: 種類 0 CDS・1 exon・2 UTR、phase は数字で始まれば CAST・他は -1、鎖 1/-1/0、無い値は -1・0）
 _FK = ("f_gid", "f_ty", "f_phase", "f_strand", "f_par", "f_start", "f_end", "f_s0", "f_e0", "f_so", "f_eo")
-D, M = gcol.load(genes, A_.gcol or None, log, keys=_FK + ("g_gid", "g_proj", "g_orth", "g_gset", "g_has_tok", "g_s0", "g_e0"))
+D, M = gcol.load(genes, A_.gcol or None, log, keys=_FK + ("g_gid", "g_proj", "g_orth", "g_gset", "g_has_tok", "g_s0", "g_e0"), fsel=lambda get: get("f_ty") <= 2)
 # 11-25 genes-down: 子の表は列ごとに（以前は 11 列の int64 の行列＝全ゲノムで 18 GB を作ってから並べ替えた）。並び・値は同じ (gid, s0)、同点は fid の順
 _m = D["f_ty"] <= 2
 _cg = D.pop("f_gid")[_m].astype(np.int64); _s0 = D["f_s0"][_m].astype(np.int64); nch = len(_cg)

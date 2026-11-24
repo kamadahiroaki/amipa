@@ -40,7 +40,7 @@ def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 
 # 11-20 seqio §3.2: .genes を SQL で結合して読む代わりに、遺伝子の列ファイル（gcol.py）を順に読む（--gcol が無ければ .genes から作る）
 D, M = gcol.load(a.genes, a.gcol or None, log, keys=("f_ty", "f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end", "g_gid", "g_strand", "g_proj", "g_pseudo", "g_unanch",
-                                                    "s_gid", "s_par", "a_gid", "a_par", "a_excl", "a_pr", "a_pseudo", "a_partial", "a_sec", "a_t11"))
+                                                    "s_gid", "s_par", "a_gid", "a_par", "a_excl", "a_pr", "a_pseudo", "a_partial", "a_sec", "a_t11"), fsel=lambda get: get("f_ty") == 0)
 # CDS の片（gid, parent, pid, s0, e0, so, eo, start, end）。fid の順（viewer の問い合わせと同じ並び＝同点の親は先に出た方）
 # ★11-18: 遺伝子に属さない CDS（gid が NULL。親の gene 行が断片をまたいで捨てられた・親を辿れない等）は判定できないので除く（gcol に入っていない）
 _m = D["f_ty"] == 0

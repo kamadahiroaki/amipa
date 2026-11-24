@@ -63,7 +63,7 @@ TRUNC = 0.9          # 参照のタンパク質のこの割合より前の終止
 D, M = gcol.load(a.genes, a.gcol or None, log, keys=("f_ty", "f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end",
                                                     "g_gid", "g_pid", "g_strand", "g_proj", "g_orth", "g_pseudo", "g_unanch", "g_has_tok", "g_s0", "g_e0",
                                                     "s_gid", "s_par", "a_gid", "a_par", "a_excl", "a_pr", "a_pseudo", "a_partial", "a_sec", "a_t11",
-                                                    "t_fid", "t_ioff", "t_itxt", "t_soff", "t_stxt", "c_fid", "c_off", "c_txt"))
+                                                    "t_fid", "t_ioff", "t_itxt", "t_soff", "t_stxt", "c_fid", "c_off", "c_txt"), fsel=lambda get: get("f_ty") == 0)
 has_proj = M["has_proj"]; has_orth = M["has_orth"]
 if not (has_proj or has_orth): sys.exit("[genevar] gene に proj も orth も無い（参照に対応づいた遺伝子が無い）→ 何もしない")
 g = sqlite3.connect(f"file:{a.genes}?mode=ro", uri=True)
