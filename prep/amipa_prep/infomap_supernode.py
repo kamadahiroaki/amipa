@@ -491,15 +491,19 @@ def _hapw_fork(P, distill, ranges):
     if bad:
         _sh.rmtree(tmpd, ignore_errors=True)
         raise RuntimeError(f"hap 重みの子が失敗（exit {bad}）")
-    out = []
-    for i in range(len(ranges)):
-        with open(os.path.join(tmpd, f"{i:03d}.pkl"), "rb") as fi:
-            out.append(pickle.load(fi))
-    _sh.rmtree(tmpd, ignore_errors=True)
-    mm = [r.pop("mem") for r in out]
-    log(f"hap 重み: {len(ranges)} 本の子（spawn。GB、最大の子 / 合計）: 最大 RSS {max(m['hwm'] for m in mm):.1f} / "
-        f"{sum(m['hwm'] for m in mm):.1f}、仮想の最大 {max(m['vmpeak'] for m in mm):.1f} / {sum(m['vmpeak'] for m in mm):.1f}")
-    return out
+    def gen():                                   # 1 つずつ読んでつなぐ側へ渡す（全部の結果を同時に持たない）
+        mm = []
+        try:
+            for i in range(len(ranges)):
+                with open(os.path.join(tmpd, f"{i:03d}.pkl"), "rb") as fi:
+                    r = pickle.load(fi)
+                mm.append(r.pop("mem"))
+                yield r
+        finally:
+            _sh.rmtree(tmpd, ignore_errors=True)
+        log(f"hap 重み: {len(ranges)} 本の子（spawn。GB、最大の子 / 合計）: 最大 RSS {max(m['hwm'] for m in mm):.1f} / "
+            f"{sum(m['hwm'] for m in mm):.1f}、仮想の最大 {max(m['vmpeak'] for m in mm):.1f} / {sum(m['vmpeak'] for m in mm):.1f}")
+    return gen()
 
 
 def _proc_mem_gb():
