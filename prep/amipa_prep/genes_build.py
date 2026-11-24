@@ -156,6 +156,7 @@ class Rec:
     @a.setter
     def a(self, v): self._a = v
 ATTRS_FROZEN = False
+_I = sys.intern
 def rget(r, k):
     """ID・Parent・gene_id（辞書があれば辞書から。GTF の行は辞書で補ってある）"""
     if r._a is not None: return r._a.get(k)
@@ -300,7 +301,7 @@ def load_gff(key):
             if p[2] in skip_types: n_type += 1; continue
             if p[0] not in want: p[0] = alias[p[0]]; n_alias += 1   # 別名の表で読み替える（11-18。feature.seqid も読み替えた名前）
             r = Rec(); fid_next += 1; r.fid = fid_next; r.lineno = ln
-            r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs = p[0], p[1], p[2], int(p[3]), int(p[4]), p[5], p[6], p[7], "\t".join(p[8:])
+            r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs = _I(p[0]), _I(p[1]), _I(p[2]), int(p[3]), int(p[4]), _I(p[5]), _I(p[6]), _I(p[7]), "\t".join(p[8:])   # 11-24: 短い繰り返しの文字列は 1 つに（メモリ）
             r.parent = None; r.gid = None
             raw = r.attrs; gtf = '"' in raw and "=" not in raw.split('"', 1)[0]   # _attrs と同じ判定
             if not gtf: r.ida, r.par, r.gnid = _id_par(raw)
@@ -423,7 +424,8 @@ def work(job):
     idx, key = job
     MSGS = []; fid_next = 0; tw = time.time()
     recs, feats_all, hdr = load_gff(key); acc = source_label(key); is_ref = key[0].lower() == REF.lower()
-    fid2gid = {}; fid2pid = {}; feat_by_pid = collections.defaultdict(list); genes_by_pid = {}
+    nf = len(recs); assert all(r.fid == i + 1 for i, r in enumerate(recs))   # recs は fid の順（1, 2, …）
+    fid2gid = {}; f2p = np.full(nf + 1, -1, np.int64); genes_by_pid = {}   # 11-24: fid → pid は配列で（以前は dict。WG の 1 ファイル 300 万行でメモリが効いた）
     gid = 0; n_cds = 0; n_cross = 0; n_badlen = 0; grows = []
     for pid in pids_of[key]:
         path = paths[pid][0]; seqid = ppart[pid][2]
@@ -439,7 +441,7 @@ def work(job):
             n_cross += sum(1 for r in allf if not (a0 <= r.start - 1 < a1))
         elif pid == fr[0][2]:
             n_cross += sum(1 for r in allf if not any(s_ <= r.start - 1 and r.end <= e_ for s_, e_, _ in fr))
-        for r in feats: fid2pid[r.fid] = pid
+        for r in feats: f2p[r.fid] = pid
         cds = collections.defaultdict(list); rows = []
         byid = {}
         for r in feats:
@@ -478,24 +480,26 @@ def work(job):
             gid += 1; lst.append((gid,) + tuple(r[:10])); n_cds += (r[4] == "cds"); fid2gid[r[9]] = gid
             grows.append((gid,) + tuple(r[:11]) + r[11])
         genes_by_pid[pid] = lst
-    # feature: このファイルの全データ行。gid は自分か祖先の gene 行
-    byfid = {r.fid: r for r in recs}; rows_f = []
+    # feature: このファイルの全データ行。gid は自分か祖先の gene 行（行ごとの値は配列に。以前は行の組のリストと dict）
+    g_of = np.full(nf + 1, -1, np.int64)
     for r in recs:
         q = r; g = None; hops = 0
         while q is not None and hops < 8:
             g = fid2gid.get(q.fid)
             if g is not None: break
-            q = byfid.get(q.parent) if q.parent is not None else None; hops += 1
-        pid = fid2pid.get(r.fid)
-        rows_f.append((r.fid, pid, acc, r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs, rget(r, "ID"), r.parent, g, r.lineno))
-        if pid is not None: feat_by_pid[pid].append((r.fid, r.start, r.end))
-    del recs, feats_all, byfid, fid2gid, fid2pid
-    # トークン範囲と原子（gene と feature の両方）。パスごとにまとめて
-    rows_tok = []; rows_atom = []; ftok = {}
+            q = recs[q.parent - 1] if q.parent is not None else None; hops += 1
+        if g is not None: g_of[r.fid] = g
+    del fid2gid, feats_all
+    # トークン範囲と原子（gene と feature の両方）。パスごとにまとめて（feature はパスごとに fid の順。以前の feat_by_pid と同じ並び）
+    rows_tok = []; rows_atom = []
+    T = np.zeros((nf + 1, 4), np.int64); has = np.zeros(nf + 1, bool)
+    fids = np.flatnonzero(f2p >= 0); fids = fids[np.argsort(f2p[fids], kind="stable")]
+    fst = np.array([0] + [r.start for r in recs], np.int64); fen = np.array([0] + [r.end for r in recs], np.int64)
+    gp = f2p[fids]; cut = np.flatnonzero(np.diff(gp)) + 1; grp = {int(gp[a_]): fids[a_:b_] for a_, b_ in zip(np.r_[0, cut], np.r_[cut, len(fids)])} if len(fids) else {}
     for pid in pids_of[key]:
         path, L = paths[pid]
-        i = dpid(pid, path); lst = genes_by_pid.get(pid, []); fl = feat_by_pid.get(pid, []); a0 = pstart.get(pid, 0)
-        if i is None or not (lst or fl): continue
+        i = dpid(pid, path); lst = genes_by_pid.get(pid, []); fl = grp.get(pid); a0 = pstart.get(pid, 0)
+        if i is None or not (lst or fl is not None): continue
         off = int(p_off[i]); n_ = int(p_off[i + 1] - p_off[i]) if i + 1 < len(p_off) else int(len(p_tok) - off)
         toks = np.asarray(p_tok[off:off + n_], dtype=np.int64); bp = s_bp[toks - 1]; ori = np.asarray(p_ori[off:off + n_])
         cum = np.concatenate(([0], np.cumsum(bp)))                      # cum[k] = トークン k の 0-based 開始（ノード長は distill の s_bp。列の無いトークンも数える）
@@ -508,27 +512,35 @@ def work(job):
                 for g, a_, b_ in zip(lst, k0.tolist(), k1.tolist()):
                     sel = np.flatnonzero((its_s < b_) & (its_e > a_))
                     if sel.size: rows_atom.append((g[0], int(its_a[sel].min()), int(its_a[sel].max())))
-        if fl:
-            k0, k1, so, eo = tok_ranges(cum, n_, [x[1] - 1 - a0 for x in fl], [x[2] - a0 for x in fl], toks, ori)
-            for fid, a_, b_, c_, d_ in zip([x[0] for x in fl], k0.tolist(), k1.tolist(), so.tolist(), eo.tolist()): ftok[fid] = (a_, b_, c_, d_)
-    rows_tok.sort(); rows_atom.sort()
-    # 塊を書く（ノードローカル、主キーの順）
+        if fl is not None:
+            k0, k1, so, eo = tok_ranges(cum, n_, fst[fl] - 1 - a0, fen[fl] - a0, toks, ori)
+            T[fl, 0] = k0; T[fl, 1] = k1; T[fl, 2] = so; T[fl, 3] = eo; has[fl] = True
+    rows_tok.sort(); rows_atom.sort(); del fst, fen
+    # 塊を書く（ノードローカル、主キーの順。feature は行を作りながら流す）
     path_c = os.path.join(CHUNK, f"c{idx:05d}.sqlite")
     c = sqlite3.connect(path_c); c.execute("PRAGMA journal_mode=OFF"); c.execute("PRAGMA synchronous=OFF")
     c.executescript(CHUNK_SQL)
     c.executemany("INSERT INTO gene VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", grows)
     c.executemany("INSERT INTO gene_tok VALUES (?,?,?,?,?)", rows_tok)
     c.executemany("INSERT INTO gene_atom VALUES (?,?,?)", rows_atom)
-    c.executemany("INSERT INTO feature VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows_f)
-    c.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", sorted((f,) + v for f, v in ftok.items()))
+    f2p_l = f2p.tolist(); g_l = g_of.tolist(); has_l = has.tolist()
+    def frow(r):
+        f = r.fid; p_ = f2p_l[f]; g = g_l[f]
+        return (f, None if p_ < 0 else p_, acc, r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs, rget(r, "ID"), r.parent, None if g < 0 else g, r.lineno)
+    c.executemany("INSERT INTO feature VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (frow(r) for r in recs))
+    hf = np.flatnonzero(has)
+    c.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", zip(hf.tolist(), *(T[hf, j].tolist() for j in range(4))))
     c.executemany("INSERT INTO gff_header VALUES (?,?,?)", hdr)
     c.commit(); c.close()
     path_n = ""
     if A.gcol_out:   # gcol の feature 側（fid の順。以前は .genes を作った後に全行を SQL で読み直していた）
-        fa = GC.FeatAcc()
-        for (fid, pid, _acc, _sq, _src, typ, st, en, _sc, sd, ph, at, id_, par, g, _ln) in rows_f:
-            fa.add(fid, g, typ, par, pid, st, en, ph, sd, at, id_, ftok.get(fid))
+        fa = GC.FeatAcc(); Tl = T.tolist()
+        for r in recs:
+            f = r.fid; p_ = f2p_l[f]; g = g_l[f]
+            fa.add(f, None if g < 0 else g, r.type, r.parent, None if p_ < 0 else p_, r.start, r.end, r.phase, r.strand, r.attrs, rget(r, "ID"), Tl[f] if has_l[f] else None)
         path_n = os.path.join(CHUNK, f"c{idx:05d}.npz"); np.savez(path_n, **fa.finish())
+    import resource
+    MSGS.append(f"  {acc}: 読み・塊 {time.time() - tw:.0f}s、このプロセスの最大 RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB")
     return dict(idx=idx, key=key, chunk=path_c, npz=path_n, n_fid=fid_next, n_gid=gid, n_cds=n_cds, n_cross=n_cross, n_badlen=n_badlen,
                 msgs=MSGS, sec=time.time() - tw)
 
