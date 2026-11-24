@@ -667,7 +667,9 @@ def build_stages(b: Bundle, a) -> dict:
              [py, str(PKG / "genex_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.genex) + ".tmp", "--lof", str(b.work / "genelof.npz"), "--vfx", str(b.work / "genevar.npz"), "--gcol", str(b.work / "genes.gcol"), "--tmp", str(tmp)],
              ["mv", "-f", str(b.genes) + ".tmp", str(b.genes)],
              ["mv", "-f", str(b.gsearch) + ".tmp", str(b.gsearch)],
-             ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)]],
+             ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)]]
+            # 11-24: gcol（遺伝子の列ファイル）はこの段の中でしか読まない（全ゲノム v1 で 18 GB）。--genes-keep-gcol なら残す（調べもの用）
+            + ([] if getattr(a, "genes_keep_gcol", False) else [["rm", "-f", str(b.work / "genes.gcol")]]),
             inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex], env=thread_env(1),
             cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz", b.work / "genes.gcol"],
             key_exclude=["--tmp", "--threads"],   # 一時領域の場所と読むプロセスの数は出力を変えない
@@ -1264,6 +1266,8 @@ def add_common(p, need_gfa=False):
     p.add_argument("--gff-attrs", choices=["full", "compact"], default="full",
                    help="compact: 子の行（exon・CDS など）の属性から親と同じものを落とす（HPRC の CAT で 4 分の 1。GFF の書き出しは元どおりにならない）")
     p.add_argument("--gff-skip-types", default=None, help="読まない GFF の型（カンマ区切り。例 intron,start_codon,stop_codon）")
+    p.add_argument("--genes-keep-gcol", action="store_true",
+                   help="genes 段の作業ファイル work/genes.gcol（遺伝子の列。genelof・genevar・genex がこの段の中で読む）を消さずに残す（調べもの用）")
     p.add_argument("--gene-sets", choices=["annot", "annot,proj"], default="annot",
                    help="遺伝子の組。annot（既定）: 株の注釈、注釈の無い株には参照の注釈を写す。annot,proj: 注釈のある株にも参照の注釈を写し、"
                         "viewer の Genes で Annotation／Projection／Both を切り替えられる（写しとの比べで、株の注釈の妥当性も出す）")

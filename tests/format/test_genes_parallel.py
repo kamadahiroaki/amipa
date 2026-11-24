@@ -73,7 +73,7 @@ def make_inputs(d):
            "{c}\tCAT\tstart_codon\t{s}\t{s2}\t.\t+\t0\tParent={h}_T1\n"
            "{c}\tCAT\tCDS\t{s}\t34\t.\t+\t0\tsource_transcript=ENST01.1;tag=MANE_Select;frameshift=False;gene_id={h}_G1;Parent={h}_T1;ID=CDS:{h}_T1:0;Name=GENEA\n"
            "{c}\tCAT\tgene\t41\t56\t.\t-\t.\tsource_gene=ENSG02;gene_biotype=lncRNA;ID={h}_G2;Name=LNCB\n"
-           "{c}\tCAT\tgene\t57\t59\t.\t+\t.\tsource_gene=ENSG99.1;ID={h}_G3;Name=NOVEL\n"
+           "{c}\tCAT\tgene\t57\t59\t.\t+\t.\tsource_gene=ENSG99.1;ID={h}_G3;Name=NOVEL%CE%B2;note=β\textra column\n"
            "{c}\tCAT\tintron\t44\t45\n"
            "ctgZ\tCAT\tgene\t1\t9\t.\t+\t.\tID=other;Name=NOTINGRAPH\n")
     for (smp, hap, c, s) in (("S1", 1, "ctgA", 5), ("S1", 2, "ctgA", 7), ("S3", 1, "ctgC", 6), ("S3", 2, "ctgC", 5), ("S5", 1, "ctgE", 8)):
@@ -116,6 +116,55 @@ def same_arrays(a, b):
     return True, ""
 
 
+def export_v4(path, acc):
+    """viewer の GET /api/trav/gff（format 4）と同じ並び・同じ文字（null は空、数は 10 進）"""
+    c = sqlite3.connect(path); hdr = c.execute("SELECT lineno, line FROM gff_header WHERE acc=? ORDER BY lineno", (acc,)).fetchall(); out = []; hi = 0
+    for r in c.execute("SELECT lineno, seqid, source, type, start, end, score, strand, phase, attrs FROM feature WHERE acc=? ORDER BY lineno, fid", (acc,)):
+        while hi < len(hdr) and hdr[hi][0] < r[0]: out.append(hdr[hi][1]); hi += 1
+        out.append("\t".join("" if x is None else str(x) for x in r[1:]))
+    out += [h[1] for h in hdr[hi:]]
+    return "".join(x + "\n" for x in out).encode()
+
+
+def same_v5(v4, v5, gc4, gc5):
+    import gffstore, zstandard
+    a, b = sqlite3.connect(v4), sqlite3.connect(v5)
+    check(b.execute("SELECT value FROM meta WHERE key='format'").fetchone()[0] == "5" and gffstore.is_v5(b), "format 5 の印（meta・gffblk）")
+    for t in ("gene", "gene_tok", "gene_atom", "junc_gene", "feature_tok", "gff_header", "path_gff", "gene_qc"):
+        x = a.execute(f"SELECT rowid, * FROM {t} ORDER BY rowid").fetchall(); y = b.execute(f"SELECT rowid, * FROM {t} ORDER BY rowid").fetchall()
+        check(x == y, f"format 5: {t} が format 4 と同じ", (x[:2], y[:2]))
+    cols = "fid, pid, seqid, source, type, start, end, score, strand, phase, parent, gid, lineno"
+    x = a.execute(f"SELECT {cols} FROM feature ORDER BY fid").fetchall(); y = b.execute(f"SELECT {cols} FROM feature ORDER BY fid").fetchall()
+    check(x == y, "format 5: VIEW feature の列が format 4 の feature と同じ（seqid・source・type・score・strand・phase は番号から戻す）", [(p, q) for p, q in zip(x, y) if p != q][:2])
+    st = gffstore.Store(b)
+    old = a.execute("SELECT fid, attrs, id, acc FROM feature ORDER BY fid").fetchall()
+    got = st.attrs_of([f for f, *_ in old])
+    bad = [(f, at, got.get(f)) for f, at, i, ac in old if (at if ac is not None else None) != got.get(f)]
+    check(not bad, "format 5: 1 行の属性（塊を 1 つ伸長）が format 4 の attrs と同じ", bad[:3])
+    ids = dict(b.execute("SELECT fid, id FROM feat_id"))
+    bad = [(f, i) for f, at, i, ac in old if ac is not None and (ids[f] if f in ids else gffstore.id_from_attrs(got.get(f))) != i]
+    check(not bad, "format 5: id（attrs の ID= か feat_id）が format 4 と同じ", bad[:3])
+    acc_of = {}
+    for acc, f0, f1 in b.execute("SELECT acc, f0, f1 FROM facc WHERE f0 IS NOT NULL"):
+        for f in range(f0, f1 + 1): acc_of[f] = acc
+    bad = [(f, ac, acc_of.get(f)) for f, at, i, ac in old if ac != acc_of.get(f)]
+    check(not bad, "format 5: acc（facc の fid の範囲）が format 4 と同じ", bad[:3])
+    zd = zstandard.ZstdDecompressor(); nb = 0; bad = []
+    for (acc,) in a.execute("SELECT DISTINCT acc FROM gff_header UNION SELECT DISTINCT acc FROM feature WHERE acc IS NOT NULL"):
+        r = b.execute("SELECT b0, b1 FROM facc WHERE acc = ?", (acc,)).fetchone()
+        t5 = b"".join(zd.decompress(b.execute("SELECT txt FROM gffblk WHERE b = ?", (k,)).fetchone()[0]) for k in range(r[0], r[1] + 1)) if r and r[0] is not None else b""
+        nb += (r[1] - r[0] + 1) if r and r[0] is not None else 0
+        if t5 != export_v4(v4, acc): bad.append(acc)
+    check(not bad and nb > 7, f"format 5: 株ごとの GFF の書き出し（塊をつないだもの）が format 4 の書き出しと 1 バイトも違わない（塊 {nb}）", bad)
+    ok, why = same_arrays(arrays(gc4), arrays(gc5))
+    check(ok, "format 5: gcol の全配列が format 4 と同じ", why)
+    built = gcol.build(v5, log=lambda m: None); mb = json.loads(str(built.pop("meta"))); mb.pop("built", None)
+    ok, why = same_arrays(arrays(gc5), (built, mb))
+    check(ok, "format 5: gcol.build（.genes から）が同じ", why)
+    n_cat = b.execute("SELECT count(*) FROM feat_cat WHERE proper_orf = 1 AND frameshift = 0").fetchone()[0]
+    check(n_cat >= 5, "format 5: CAT の数値の属性（feat_cat）", n_cat)
+
+
 def main():
     with tempfile.TemporaryDirectory() as d:
         dd, g = make_inputs(d)
@@ -125,7 +174,7 @@ def main():
             print(f"-- --gene-sets {tag}")
             xi = ["--into-annotated"] if into else []
             raw, old, ogc = (os.path.join(d, f"{n}.{int(into)}") for n in ("raw", "old.genes", "old.gcol.npz"))
-            rc, msg = run([f"{PREP}/genes_build.py"] + common + ["--threads", "1", "--out", raw])
+            rc, msg = run([f"{PREP}/genes_build.py"] + common + ["--threads", "1", "--format", "4", "--out", raw])
             check(rc == 0, "以前の 2 段: genes_build.py（genes.raw）", msg)
             rc, msg = run([f"{PREP}/genes_project.py", raw, dd, old, "--ref-key", "GRCh38", "--gcol-out", ogc, "--tmp", d] + xi)
             check(rc == 0, "以前の 2 段: genes_project.py --gcol-out", msg)
@@ -133,7 +182,7 @@ def main():
             A = dump(old); GA = arrays(ogc)
             for thr in (1, 3):
                 new, ngc = os.path.join(d, f"new{thr}.{int(into)}.genes"), os.path.join(d, f"new{thr}.{int(into)}.gcol.npz")
-                rc, msg = run([f"{PREP}/genes_build.py"] + common + ["--threads", str(thr), "--project", "--gcol-out", ngc, "--tmp", d, "--out", new] + xi)
+                rc, msg = run([f"{PREP}/genes_build.py"] + common + ["--threads", str(thr), "--format", "4", "--project", "--gcol-out", ngc, "--tmp", d, "--out", new] + xi)
                 check(rc == 0, f"1 段（--project --threads {thr}）が通る", msg)
                 if rc: continue
                 B = dump(new)
@@ -144,6 +193,11 @@ def main():
                 built = gcol.build(new, log=lambda m: None); mb = json.loads(str(built.pop("meta"))); mb.pop("built", None)
                 ok, why = same_arrays(arrays(ngc), (built, mb))
                 check(ok, f"--threads {thr}: gcol（つないだもの）が gcol.build（.genes から SQL）と同じ", why)
+            # format 5（GFF の行は zstd の塊）: 中身は format 4 と同じ（表・VIEW feature・塊から引く attrs・id・acc・書き出し）
+            v5, v5gc = os.path.join(d, f"v5.{int(into)}.genes"), os.path.join(d, f"v5.{int(into)}.gcol.npz")
+            rc, msg = run([f"{PREP}/genes_build.py"] + common + ["--threads", "3", "--project", "--gcol-out", v5gc, "--tmp", d, "--gff-block-bytes", "300", "--out", v5] + xi)
+            check(rc == 0, "format 5（--gff-block-bytes 300 で塊を多く）が通る", msg)
+            if not rc: same_v5(old, v5, ogc, v5gc)
             c = sqlite3.connect(old)
             n_orth = c.execute("SELECT count(*) FROM gene WHERE orth IS NOT NULL").fetchone()[0]
             n_proj = c.execute("SELECT count(*) FROM gene WHERE proj IS NOT NULL").fetchone()[0]

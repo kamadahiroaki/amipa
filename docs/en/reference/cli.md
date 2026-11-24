@@ -55,6 +55,7 @@ All subcommands except `status` accept the same set of options; options unrelate
 | `--gff-attrs {full,compact}` | `full` | `compact`: drop attributes equal to the parent's on child lines (smaller DB; the GFF written back differs from the input) |
 | `--gff-skip-types LIST` | — | GFF feature types not to read (comma-separated, e.g. `intron,start_codon,stop_codon`) |
 | `--gene-sets {annot,annot,proj}` | `annot` | `annot`: each haplotype's own annotation; haplotypes without one get the reference annotation projected. `annot,proj`: also project the reference onto annotated haplotypes (the viewer's Genes Source can then show Annotation, Projection or Both, so the two can be compared) |
+| `--genes-keep-gcol` | off | Keep the genes-stage working file `work/genes.gcol` (gene columns, read only within the stage) instead of deleting it at the end of the stage (for debugging) |
 | `--band FILE` | — | Chromosome bands (UCSC cytoBand, reference coordinates) |
 | `--gene FILE` | — | Reference genes (GTF/GFF3, reference coordinates; gene lines required) |
 | `--gene-ref-path SAMPLE` | the reference | Sample of the path followed when mapping `--gene` |

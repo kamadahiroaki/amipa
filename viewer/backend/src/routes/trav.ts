@@ -4,6 +4,7 @@ import { getDbDir } from '../db'
 import { Router } from 'express'
 import fs from 'fs'
 import Database from 'better-sqlite3'
+import { GffStore } from '../gffStore'
 import { sendTrav } from '../travClient'
 import { annPathOf } from '../travOps'
 import { searchGenes, geneCopies } from '../geneSearch'
@@ -89,6 +90,20 @@ travRouter.get('/trav/gff', async (req, res) => {
   const d = new Database(gp, { readonly: true })
   let closed = false; res.on('close', () => { closed = true })
   try {
+    // 11-24 format 5: GFF の行は zstd の塊（gffStore.ts）。株の塊を伸長してそのまま流す（format 4 の書き出しと同じバイト列）
+    if (GffStore.isV5(d)) {
+      const st = new GffStore(d)
+      let acc = q.acc; if (!st.hasFeatures(acc)) { const f = acc.split('#'); const cands = acc.includes('#') ? (f.length >= 3 ? [f[0] + '#' + f[1], f[0]] : [f[0]]) : [acc.split('.')[0]]; for (const a2 of cands) if (st.hasFeatures(a2)) { acc = a2; break } }
+      if (!st.hasHeaderOnly(acc)) { res.status(404).json({ error: 'その株の GFF がありません: ' + q.acc }); return }
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8'); res.setHeader('Content-Disposition', 'attachment; filename="' + acc.replace(/[^A-Za-z0-9._-]/g, '_') + '.gff"')
+      for (const chunk of st.exportChunks(acc)) {
+        const ok = res.write(chunk)
+        if (closed) return
+        await new Promise<void>(resolve => { if (ok) setImmediate(resolve); else { res.once('drain', () => resolve()); res.once('close', () => resolve()) } })
+        if (closed) return
+      }
+      res.end(); return
+    }
     if (!d.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feature'").get()) { res.status(404).json({ error: 'この遺伝子サイドカーは GFF の行を持っていません（format 1）' }); return }
     // 株の名前は genes_build.py と同じ規則（# の前。# の無い GRCh38.chr1 は最初の . の前）。パス名をそのまま渡されても引けるように直す（11-03）
     //   11-18: ハプロタイプ別の注釈（genes_build.py）は acc = sample#hap。パス名 sample#hap#contig なら先に sample#hap を試す
@@ -116,6 +131,20 @@ travRouter.get('/trav/gff', async (req, res) => {
     while (hi < hdr.length) put(hdr[hi++].line)
     if (buf.length) res.write(buf.join('')); res.end()
   } catch (err) { if (res.headersSent) res.end(); else res.status(500).json({ error: String(err) }) } finally { d.close() }
+})
+
+// 11-24: GFF の 1 行（fid）。format 5 は fid の入る塊を 1 つ伸長、format 4 は feature の行から（写しの行など元の GFF に無い行は null）
+//   GET /api/trav/gffline?db&fid → { fid, line, attrs }
+travRouter.get('/trav/gffline', (req, res) => {
+  const q = req.query as Record<string, string>; const fid = Number(q.fid)
+  if (!q.db || !Number.isInteger(fid)) { res.status(400).json({ error: 'db, fid が要ります' }); return }
+  const gp = genesFileOf(q.db); if (!gp) { res.status(404).json({ error: 'この DB には遺伝子サイドカーがありません' }); return }
+  const d = new Database(gp, { readonly: true })
+  try {
+    if (GffStore.isV5(d)) { const st = new GffStore(d); res.json({ fid, line: st.lineOf(fid), attrs: st.attrsOf(fid) }); return }
+    const v = d.prepare('SELECT seqid, source, type, start, end, score, strand, phase, attrs, acc FROM feature WHERE fid = ?').get(fid) as any
+    res.json({ fid, line: v && v.acc != null ? [v.seqid, v.source, v.type, v.start, v.end, v.score, v.strand, v.phase, v.attrs].join('\t') : null, attrs: v && v.acc != null ? (v.attrs ?? '') : null })
+  } catch (err) { res.status(500).json({ error: String(err) }) } finally { d.close() }
 })
 
 // 機能喪失の目安（5）: 遺伝子（写しを含む）ごとに CDS を株の配列から組み立てて翻訳し、参照と比べる。11-04 に常駐の python（gene_lof.py）から Traversals の worker（trav.ts travGeneLof）へ

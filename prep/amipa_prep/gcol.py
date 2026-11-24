@@ -185,10 +185,26 @@ def build(genes, log=print):
             if not tbuf: return None
         r = tbuf[ti]; ti += 1; return r
     tcur = next_tok()
-    cur = g.execute("SELECT fid, gid, type, parent, pid, start, end, phase, strand, attrs, id FROM feature ORDER BY fid")
+    v5 = g.execute("SELECT 1 FROM sqlite_master WHERE name = 'gffblk'").fetchone() is not None
+    if v5:   # 11-24 .genes format 5: attrs・id は GFF の行の塊（注釈ファイルごとに伸長）と feat_id から
+        import gffstore, bisect
+        st_ = gffstore.Store(g); accs = sorted(g.execute("SELECT f0, f1, a FROM facc WHERE f0 IS NOT NULL").fetchall()); af0 = [x[0] for x in accs]
+        ids = dict(g.execute("SELECT fid, id FROM feat_id"))
+        cur_a = [None, {}]
+        def at_id(fid):
+            i = bisect.bisect_right(af0, fid) - 1
+            if i < 0 or fid > accs[i][1]: return None, None
+            if cur_a[0] != accs[i][2]:
+                cur_a[0] = accs[i][2]; cur_a[1] = {f: (ln.split("\t", 8)[8] if ln.count("\t") >= 8 else "") for f, ln in st_.iter_acc(accs[i][2]) if f}
+            at = cur_a[1].get(fid)
+            return at, (ids[fid] if fid in ids else gffstore.id_from_attrs(at))
+        cur = g.execute("SELECT fid, gid, type, parent, pid, start, end, phase, strand FROM feature ORDER BY fid")
+    else:
+        cur = g.execute("SELECT fid, gid, type, parent, pid, start, end, phase, strand, attrs, id FROM feature ORDER BY fid")
     while True:
         rs = cur.fetchmany(200000)
         if not rs: break
+        if v5: rs = [r + at_id(r[0]) for r in rs]
         for fid, gid_, typ, par, pid, st, en, ph, sd, at, fid_s in rs:
             while tcur is not None and tcur[0] < fid: tcur = next_tok()
             tok = tcur[1:] if (tcur is not None and tcur[0] == fid) else None
@@ -196,7 +212,7 @@ def build(genes, log=print):
     fd = acc.finish(); fd.pop("cds_par")
     log(f"[gcol] feature の対象 {len(fd['f_fid']):,}、親の印 {len(fd['a_gid']):,}、CAT の属性 {len(fd['c_fid']):,} {time.time() - t0:.1f}s")
     meta = dict(format=FORMAT, has_proj=has_proj, has_orth=has_orth, has_gset=has_gset,
-                max_gid=int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0), max_fid=int(g.execute("SELECT max(fid) FROM feature").fetchone()[0] or 0),
+                max_gid=int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0), max_fid=int(g.execute(f"SELECT max(fid) FROM {'feat' if v5 else 'feature'}").fetchone()[0] or 0),
                 n_gene=int(len(G)), n_feat=int(len(fd["f_fid"])), built=time.strftime("%Y-%m-%d %H:%M"))
     g.close()
     d = {**fd, **gd}
@@ -255,7 +271,7 @@ def check(d, genes):
     """gcol が .genes と食い違っていないか（最大の gid・fid）。食い違えば例外"""
     m = json.loads(str(d["meta"]))
     g = sqlite3.connect(f"file:{genes}?mode=ro", uri=True)
-    mg = int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0); mf = int(g.execute("SELECT max(fid) FROM feature").fetchone()[0] or 0)
+    mg = int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0); mf = int(g.execute("SELECT max(fid) FROM " + ("feat" if g.execute("SELECT 1 FROM sqlite_master WHERE name = 'feat'").fetchone() else "feature")).fetchone()[0] or 0)
     g.close()
     if (mg, mf) != (m["max_gid"], m["max_fid"]):
         raise SystemExit(f"[gcol] .genes と合わない（gcol: gid {m['max_gid']} fid {m['max_fid']}、.genes: gid {mg} fid {mf}）。gcol.py で作り直す")

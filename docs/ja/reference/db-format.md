@@ -101,6 +101,18 @@ graph.amipa/
 
 `meta.format` が 2 以上なら `feature` 以下がある。4 以上なら `orth` と `path_gff` がある。1 のサイドカーでも遺伝子単位の表示は動く。
 
+`meta.format` が 5 のサイドカー（2026-12〜）は、GFF の行の文字を zstd の塊で持ち、行ごとの表には数値だけを置く。閲覧側は 4 と 5 のどちらも読む。
+
+| 表 | 内容（format 5） |
+|---|---|
+| `gffblk` | 株ごとの書き出しの行（`#` の行を含む、`GET /api/trav/gff` と同じ並び）を約 4 MiB ごとに zstd にしたもの（`txt`）と、各行の `fid`（`fids`、注釈ファイルの中の番号で int32、`#` の行は 0。`fo` を足すと `fid`）。`f0`・`f1` は塊の中の `fid` の最小・最大。1 株の書き出しは、その株の塊をつないだもの。1 行の属性は、`fid` の入る塊を 1 つ伸長して取る |
+| `facc` | 注釈ファイル（`acc`）ごとの `fid` の範囲 `f0`〜`f1`、行の数 `nfeat`、塊の範囲 `b0`〜`b1` |
+| `feat` | 行ごとの数値: `pid`、`start`、`end`、`parent`、`gid`、`lineno`、文字の列の番号（`src`・`ty`・`sc`・`st`・`ph`・`sq`。値は `fdict(col, code, val)`、0 は空）。`sq` が空なら seqid はパスのコンティグ（`pcontig`）。`sup` は CAT の `rna_support`・`reference_support`（1 rna True、2 rna False、4 reference True、8 reference False の和） |
+| `feature` | `feat` を format 4 と同じ列名に戻す VIEW（`fid, pid, seqid, source, type, start, end, score, strand, phase, parent, gid, lineno`）。`attrs`・`id`・`acc` は無い |
+| `feat_id` | 属性の `ID=` と違う `id`（GTF から補った ID など）。他の行の `id` は属性の最後の `ID=` |
+| `feat_cat` | CAT の属性を数で: `frameshift`・`valid_start`・`valid_stop`・`proper_orf`（1/0）、`paralogy`・`unfiltered_paralogy`（並んだ転写産物の数）、`tsl`（transcript_support_level）、`transcript_score`。その行の第 9 列にあるときだけ（`--gff-attrs compact` では子の行は親から引き継ぐので、多くは転写産物の行にある） |
+
+
 写しには `gene_qc(gid, unanch)` が付く（CDS の端を元に揃えられなかった数。1 以上なら機能喪失の目安は判定しない）。
 
 ### 遺伝子の帯の索引と機能喪失の目安

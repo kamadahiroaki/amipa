@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cds_rules import pick_parent
 from pathnames import resolve_ref_distill, sample_of
 
-def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_frac=0.5, log=print, range_of=None):
+def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_frac=0.5, log=print, range_of=None, attrs_fn=None):
     """写しを計算する（.genes は読むだけ）。range_of(写す元の pid の list) → (gid の範囲, fid の範囲)（両端含む）を渡すと、
     写す元の遺伝子・子をその範囲の行からだけ読む（11-24 genes_build.py: 写す元のパスの注釈ファイルの行の範囲。索引の無い新しい .genes を全部読まない）。
     戻り値 dict: out_g, out_gt, out_f, out_ft（足す行）, unanch, ref_pids, nproj, ncopy2, next_ext, next_gid, next_fid"""
@@ -64,7 +64,15 @@ def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_fr
     # 11-17: CDS のある遺伝子は cds_rules.pick_parent（MANE_Select ＞ Ensembl_canonical ＞ CDS の bp、LoF・NMD・_NF の転写産物を除く）で選ぶ。
     #   genelof_build.py・trav.ts の travGeneLof と同じ規則（写しと元の遺伝子で同じ転写産物を比べる）
     cds_attrs = {}
-    for gid_, par_, at_ in cur.execute(f"SELECT gid, parent, attrs FROM feature WHERE pid IN ({_rin}){_fr2} AND type IN ('CDS','cds') ORDER BY fid"):
+    if attrs_fn is None:
+        cq = cur.execute(f"SELECT gid, parent, attrs FROM feature WHERE pid IN ({_rin}){_fr2} AND type IN ('CDS','cds') ORDER BY fid").fetchall()
+    else:   # 11-24 .genes format 5: attrs は GFF の行の塊（gffstore）から。最初の行だけ使うので、(gid, parent) ごとの最初の fid だけ引く
+        first = {}
+        for fid_, gid_, par_ in cur.execute(f"SELECT fid, gid, parent FROM feature WHERE pid IN ({_rin}){_fr2} AND type IN ('CDS','cds') ORDER BY fid"):
+            first.setdefault((gid_, par_), fid_)
+        am = attrs_fn(first.values())
+        cq = [(g_, p_, am.get(f_)) for (g_, p_), f_ in first.items()]
+    for gid_, par_, at_ in cq:
         cds_attrs.setdefault((gid_, par_), at_ or "")
     byg = {}
     for f in feats: byg.setdefault(f[1], []).append(f)
@@ -258,6 +266,8 @@ def main():
     def log(m): print(f"[{time.time()-T0:7.1f}s] {m}", flush=True)
 
     con = sqlite3.connect(f"file:{a.genes}?mode=ro", uri=True); cur = con.cursor()
+    if cur.execute("SELECT 1 FROM sqlite_master WHERE name = 'gffblk'").fetchone():
+        sys.exit("genes_project.py の CLI は format 4 の .genes（genes_build.py --format 4）を入力にする。format 5 は genes_build.py --project で写しまで作る")
     R = compute(cur, a.distill, a.ref_key, a.into_annotated, a.min_frac, a.gap, log)
     out_g, out_gt, out_f, out_ft, unanch, ref_pids, nproj, ncopy2, next_ext = (R[k] for k in ("out_g", "out_gt", "out_f", "out_ft", "unanch", "ref_pids", "nproj", "ncopy2", "next_ext"))
 

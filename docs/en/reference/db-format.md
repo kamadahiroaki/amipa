@@ -101,6 +101,18 @@ The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are
 
 `meta.format` 2 or higher means `feature` and the tables after it exist; 4 or higher adds `orth` and `path_gff`. With format 1, gene-level display still works.
 
+Sidecars with `meta.format` 5 (from 2026-12) keep the text of the GFF lines in zstd blocks and only numbers in the per-line table. The viewer reads both 4 and 5.
+
+| Table | Content (format 5) |
+|---|---|
+| `gffblk` | Each strain's export lines (including `#` lines, in the order of `GET /api/trav/gff`), zstd-compressed about every 4 MiB (`txt`), and the `fid` of each line (`fids`: int32 numbers within the annotation file, 0 for `#` lines; add `fo` to get the `fid`). `f0` and `f1` are the smallest and largest `fid` in the block. A strain's export is the concatenation of its blocks; one line's attributes come from decompressing the one block that holds the `fid` |
+| `facc` | For each annotation file (`acc`): the `fid` range `f0`–`f1`, line count `nfeat` and block range `b0`–`b1` |
+| `feat` | Per-line numbers: `pid`, `start`, `end`, `parent`, `gid`, `lineno`, and codes of the text columns (`src`, `ty`, `sc`, `st`, `ph`, `sq`; values in `fdict(col, code, val)`, 0 is empty). Empty `sq` means the seqid is the path contig (`pcontig`). `sup` holds the CAT `rna_support` and `reference_support` (sum of 1 rna True, 2 rna False, 4 reference True, 8 reference False) |
+| `feature` | A VIEW giving `feat` the column names of format 4 (`fid, pid, seqid, source, type, start, end, score, strand, phase, parent, gid, lineno`); no `attrs`, `id` or `acc` |
+| `feat_id` | `id` values that differ from the `ID=` attribute (IDs filled in from GTF, for example). Other lines' `id` is the last `ID=` attribute |
+| `feat_cat` | CAT attributes as numbers: `frameshift`, `valid_start`, `valid_stop`, `proper_orf` (1/0), `paralogy`, `unfiltered_paralogy` (number of listed transcripts), `tsl` (transcript_support_level), `transcript_score`. Only where the line's column 9 has them (with `--gff-attrs compact`, child lines inherit from the parent, so most are on transcript lines) |
+
+
 Projected genes have `gene_qc(gid, unanch)` (number of CDS ends that could not be aligned to the source; if 1 or more, no loss-of-function call is made).
 
 ### Gene lane index and loss-of-function indications

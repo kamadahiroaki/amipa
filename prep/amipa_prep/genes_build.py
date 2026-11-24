@@ -51,6 +51,7 @@ from gff_sources import resolve as gff_resolve, source_of as gff_source_of, sour
 # 11-17: パス名の解釈は pathnames に 1 つ（`GRCh38#chr20`・`GCF#1#NZ_…`・4 項目の `HG00438#2#MT#0`・`GRCh38.chr1`・部分範囲 [a-b]）
 from textio import open_text
 import gcol as GC
+import gffstore
 ap = argparse.ArgumentParser(); ap.add_argument("--distill", required=True); ap.add_argument("--gff-dir", default=""); ap.add_argument("--out", required=True)
 ap.add_argument("--gfa", default="", help="W 行の開始位置（SeqStart）を読む GFA（distill に p_start.npy が無いとき。既定は distill の meta.json の gfa）"); ap.add_argument("--synteny", default="", help="古い木 <db>.synteny（任意）。あれば gene_atom と junc_gene も作る")
 ap.add_argument("--gff-index", default="", help="注釈ファイルの索引（HPRC の配布の索引をそのまま。sample・haplotype・reference・場所の列。gff_sources.py）")
@@ -64,10 +65,13 @@ ap.add_argument("--project", action="store_true", help="続けて注釈の無い
 ap.add_argument("--into-annotated", action="store_true", help="--project のとき、注釈のあるパスにも写す（gene.gset = 2。cli の --gene-sets annot,proj）")
 ap.add_argument("--min-frac", type=float, default=0.3); ap.add_argument("--gap", type=float, default=0.5)
 ap.add_argument("--gcol-out", default="", help="遺伝子の列ファイル（gcol.py）も書く（--project のとき）")
+ap.add_argument("--format", type=int, choices=[4, 5], default=5, help="5（11-24〜）: GFF の行は zstd の塊（gffblk）、feature は数値の表 feat と見る表（VIEW）feature。4: 以前の形（attrs・id・acc を行ごとに持つ）")
+ap.add_argument("--gff-zstd-level", type=int, default=9, help="format 5 の GFF の塊の zstd のレベル")
+ap.add_argument("--gff-block-bytes", type=int, default=4 << 20, help="format 5 の GFF の塊の大きさ（伸長後のバイト。試験で小さくする）")
 ap.add_argument("--db-local", choices=["auto", "yes", "no"], default="auto",
                 help="出力の .genes をいったん --tmp（ノードローカル）に作り、索引を張ってから --out へ写す。auto: --tmp の空きが見積もりの 1.5 倍以上なら"
                      "（見積もり = 注釈ファイルの合計 × 13。全ゲノム v1 の CAT 7.9 GB → 100 GB）")
-A = ap.parse_args(); G = A.gff_dir; NEAR = 1000
+A = ap.parse_args(); G = A.gff_dir; NEAR = 1000; FMT = A.format
 if A.gcol_out and not A.project: sys.exit("--gcol-out は --project と一緒に使う")
 t0 = time.time()
 CHUNK = tempfile.mkdtemp(prefix="genes_build.", dir=A.tmp or None)   # 塊と SQLite の一時ファイル（索引の並べ替え）。SQLite が最初に一時ファイルを作る前に決める
@@ -417,7 +421,12 @@ CREATE TABLE gene_atom(gid INTEGER PRIMARY KEY, a0 INTEGER, a1 INTEGER);
 CREATE TABLE feature(fid INTEGER PRIMARY KEY, pid INTEGER, acc TEXT, seqid TEXT, source TEXT, type TEXT, start INTEGER, end INTEGER, score TEXT, strand TEXT, phase TEXT, attrs TEXT, id TEXT, parent INTEGER, gid INTEGER, lineno INTEGER);
 CREATE TABLE feature_tok(fid INTEGER PRIMARY KEY, s0 INTEGER, e0 INTEGER, so INTEGER, eo INTEGER);
 CREATE TABLE gff_header(acc TEXT, lineno INTEGER, line TEXT);
+CREATE TABLE fsup(fid INTEGER PRIMARY KEY, sup INTEGER);
+CREATE TABLE fid_id(fid INTEGER PRIMARY KEY, id TEXT);
+CREATE TABLE fcat(fid INTEGER PRIMARY KEY, frameshift INTEGER, valid_start INTEGER, valid_stop INTEGER, proper_orf INTEGER, paralogy INTEGER, unfiltered_paralogy INTEGER, tsl INTEGER, transcript_score REAL);
+CREATE TABLE blk(b INTEGER PRIMARY KEY, f0 INTEGER, f1 INTEGER, n INTEGER, txt BLOB, fids BLOB);
 """
+DICT_COLS = ("seqid", "source", "type", "score", "strand", "phase")   # format 5 で番号にする列（fdict）
 
 
 def work(job):
@@ -534,6 +543,20 @@ def work(job):
     hf = np.flatnonzero(has)
     c.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", zip(hf.tolist(), *(T[hf, j].tolist() for j in range(4))))
     c.executemany("INSERT INTO gff_header VALUES (?,?,?)", hdr)
+    dvals = {}
+    if FMT >= 5:
+        # 11-24 format 5: 書き出しの行の塊（gffstore）、attrs から導けない id、CAT の数値の属性、rna・reference の支持のビット
+        def cols_of(r): return r.fid, r.lineno, [r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs]
+        lines = gffstore.export_lines(sorted(recs, key=lambda r: (r.lineno, r.fid)), [(h[1], h[2]) for h in hdr], cols_of)
+        c.executemany("INSERT INTO blk(f0, f1, n, txt, fids) VALUES (?,?,?,?,?)", gffstore.make_blocks(lines, A.gff_zstd_level, A.gff_block_bytes))
+        c.executemany("INSERT INTO fid_id VALUES (?,?)", ((r.fid, i) for r in recs if (i := rget(r, "ID")) != gffstore.id_from_attrs(r.attrs)))
+        cats = []; sups = []
+        for r in recs:
+            cv, sp = gffstore.cat_values(r.attrs)
+            if cv: cats.append((r.fid,) + cv)
+            if sp: sups.append((r.fid, sp))
+        c.executemany("INSERT INTO fcat VALUES (?,?,?,?,?,?,?,?,?)", cats); c.executemany("INSERT INTO fsup VALUES (?,?)", sups)
+        for k in DICT_COLS: dvals[k] = sorted({getattr(r, k) for r in recs} - {None})
     c.commit(); c.close()
     path_n = ""
     if A.gcol_out:   # gcol の feature 側（fid の順。以前は .genes を作った後に全行を SQL で読み直していた）
@@ -545,7 +568,7 @@ def work(job):
     import resource
     MSGS.append(f"  {acc}: 読み・塊 {time.time() - tw:.0f}s、このプロセスの最大 RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB")
     return dict(idx=idx, key=key, chunk=path_c, npz=path_n, n_fid=fid_next, n_gid=gid, n_cds=n_cds, n_cross=n_cross, n_badlen=n_badlen,
-                msgs=MSGS, sec=time.time() - tw)
+                msgs=MSGS, sec=time.time() - tw, dvals=dvals, acc=acc, n_hdr=len(hdr))
 
 
 def results_in_order(jobs, W):
@@ -583,10 +606,42 @@ CREATE TABLE gene(gid INTEGER PRIMARY KEY, pid INTEGER, start INTEGER, end INTEG
 CREATE TABLE gene_tok(gid INTEGER PRIMARY KEY, s0 INTEGER, e0 INTEGER, so INTEGER, eo INTEGER);
 CREATE TABLE gene_atom(gid INTEGER PRIMARY KEY, a0 INTEGER, a1 INTEGER);
 CREATE TABLE junc_gene(jid INTEGER, pid INTEGER, gid INTEGER, cls TEXT, left INTEGER, right INTEGER, mid INTEGER, dist INTEGER);
-CREATE TABLE feature(fid INTEGER PRIMARY KEY, pid INTEGER, acc TEXT, seqid TEXT, source TEXT, type TEXT, start INTEGER, end INTEGER, score TEXT, strand TEXT, phase TEXT, attrs TEXT, id TEXT, parent INTEGER, gid INTEGER, lineno INTEGER);
 CREATE TABLE feature_tok(fid INTEGER PRIMARY KEY, s0 INTEGER, e0 INTEGER, so INTEGER, eo INTEGER);
 CREATE TABLE gff_header(acc TEXT, lineno INTEGER, line TEXT);
 """)
+if FMT == 4:
+    cur.execute("CREATE TABLE feature(fid INTEGER PRIMARY KEY, pid INTEGER, acc TEXT, seqid TEXT, source TEXT, type TEXT, start INTEGER, end INTEGER, score TEXT, strand TEXT, phase TEXT, attrs TEXT, id TEXT, parent INTEGER, gid INTEGER, lineno INTEGER)")
+else:
+    # 11-24 format 5: GFF の行（attrs を含む）は gffblk の zstd の塊（gffstore.py）。feature は数値の表 feat を読みやすく戻す VIEW（列の名前は format 4 と同じ。attrs・id・acc は無い）
+    #   seqid: sq が NULL ならパスのコンティグ（pcontig）、0 なら NULL、他は fdict の番号。source・type・score・strand・phase も fdict の番号（0 = NULL）
+    #   id は attrs の ID= と違う行だけ feat_id に。acc は facc の fid の範囲。CAT の数値の属性は feat_cat（その行の第 9 列から）、sup は rna・reference の支持
+    cur.executescript("""
+CREATE TABLE feat(fid INTEGER PRIMARY KEY, pid INTEGER, sq INTEGER, src INTEGER, ty INTEGER, start INTEGER, end INTEGER, sc INTEGER, st INTEGER, ph INTEGER, parent INTEGER, gid INTEGER, lineno INTEGER, sup INTEGER);
+CREATE TABLE fdict(col TEXT, code INTEGER, val TEXT, PRIMARY KEY(col, code), UNIQUE(col, val)) WITHOUT ROWID;
+CREATE TABLE pcontig(pid INTEGER PRIMARY KEY, contig TEXT);
+CREATE TABLE facc(a INTEGER PRIMARY KEY, acc TEXT UNIQUE, f0 INTEGER, f1 INTEGER, nfeat INTEGER, b0 INTEGER, b1 INTEGER);
+CREATE TABLE gffblk(b INTEGER PRIMARY KEY, a INTEGER, f0 INTEGER, f1 INTEGER, fo INTEGER, n INTEGER, txt BLOB, fids BLOB);
+CREATE TABLE feat_id(fid INTEGER PRIMARY KEY, id TEXT);
+CREATE TABLE feat_cat(fid INTEGER PRIMARY KEY, frameshift INTEGER, valid_start INTEGER, valid_stop INTEGER, proper_orf INTEGER, paralogy INTEGER, unfiltered_paralogy INTEGER, tsl INTEGER, transcript_score REAL);
+CREATE VIEW feature AS SELECT f.fid AS fid, f.pid AS pid,
+  CASE WHEN f.sq IS NULL THEN (SELECT contig FROM pcontig p WHERE p.pid = f.pid) WHEN f.sq = 0 THEN NULL ELSE (SELECT val FROM fdict d WHERE d.col = 'seqid' AND d.code = f.sq) END AS seqid,
+  (SELECT val FROM fdict d WHERE d.col = 'source' AND d.code = f.src) AS source,
+  (SELECT val FROM fdict d WHERE d.col = 'type' AND d.code = f.ty) AS type,
+  f.start AS start, f.end AS end,
+  (SELECT val FROM fdict d WHERE d.col = 'score' AND d.code = f.sc) AS score,
+  (SELECT val FROM fdict d WHERE d.col = 'strand' AND d.code = f.st) AS strand,
+  (SELECT val FROM fdict d WHERE d.col = 'phase' AND d.code = f.ph) AS phase,
+  f.parent AS parent, f.gid AS gid, f.lineno AS lineno, f.sup AS sup
+FROM feat f;
+""")
+    cur.executemany("INSERT INTO pcontig VALUES (?,?)", sorted((pid, ppart[pid][2]) for pid in annotated if pid in pstart))
+DCODE = {k: {} for k in DICT_COLS}   # 列 → 値 → 番号（1 から。0 は NULL）
+def dcode(col, v):
+    if v is None: return 0
+    m = DCODE[col]; c_ = m.get(v)
+    if c_ is None:
+        c_ = m[v] = len(m) + 1; cur.execute("INSERT INTO fdict VALUES (?,?,?)", (col, c_, v))
+    return c_
 if A.project:
     # 以前の genes_project.py と同じ ALTER（sqlite_master の sql が同じになる）。gset … 0 = 元の注釈、1 = 注釈の無いパスへの写し、2 = 注釈のあるパスへの写し
     cur.execute("ALTER TABLE gene ADD COLUMN proj INTEGER"); cur.execute("ALTER TABLE gene ADD COLUMN frac REAL"); cur.execute("ALTER TABLE gene ADD COLUMN gset INTEGER")
@@ -628,7 +683,23 @@ try:
         cur.execute("INSERT INTO main.gene_tok SELECT gid + ?, s0, e0, so, eo FROM c.gene_tok ORDER BY gid", (goff,))
         if gw: GT.extend(cur.execute("SELECT gid + ?, s0, e0 FROM c.gene_tok ORDER BY gid", (goff,)).fetchall())
         cur.execute("INSERT INTO main.gene_atom SELECT gid + ?, a0, a1 FROM c.gene_atom ORDER BY gid", (goff,))
-        cur.execute("INSERT INTO main.feature SELECT fid + ?1, pid, acc, seqid, source, type, start, end, score, strand, phase, attrs, id, parent + ?1, gid + ?2, lineno FROM c.feature ORDER BY fid", (foff, goff))
+        if FMT == 4:
+            cur.execute("INSERT INTO main.feature SELECT fid + ?1, pid, acc, seqid, source, type, start, end, score, strand, phase, attrs, id, parent + ?1, gid + ?2, lineno FROM c.feature ORDER BY fid", (foff, goff))
+        else:
+            for k_, vs in r["dvals"].items():
+                for v in vs: dcode(k_, v)
+            dq = {k_: f"coalesce((SELECT code FROM main.fdict WHERE col = '{k_}' AND val = c.{k_}), 0)" for k_ in DICT_COLS}
+            cur.execute(f"""INSERT INTO main.feat SELECT c.fid + ?1, c.pid,
+                CASE WHEN c.pid IS NOT NULL AND c.seqid = (SELECT contig FROM main.pcontig p WHERE p.pid = c.pid) THEN NULL ELSE {dq['seqid']} END,
+                {dq['source']}, {dq['type']}, c.start, c.end, {dq['score']}, {dq['strand']}, {dq['phase']}, c.parent + ?1, c.gid + ?2, c.lineno, s.sup
+                FROM c.feature c LEFT JOIN c.fsup s ON s.fid = c.fid ORDER BY c.fid""", (foff, goff))
+            cur.execute("INSERT INTO main.feat_id SELECT fid + ?, id FROM c.fid_id ORDER BY fid", (foff,))
+            cur.execute("INSERT INTO main.feat_cat SELECT fid + ?, frameshift, valid_start, valid_stop, proper_orf, paralogy, unfiltered_paralogy, tsl, transcript_score FROM c.fcat ORDER BY fid", (foff,))
+            bmax = cur.execute("SELECT coalesce(max(b), 0) FROM main.gffblk").fetchone()[0]
+            cur.execute("INSERT INTO main.gffblk(a, f0, f1, fo, n, txt, fids) SELECT ?1, f0 + ?2, f1 + ?2, ?2, n, txt, fids FROM c.blk ORDER BY b", (r["idx"] + 1, foff))
+            b1 = cur.execute("SELECT coalesce(max(b), 0) FROM main.gffblk").fetchone()[0]
+            cur.execute("INSERT INTO main.facc VALUES (?,?,?,?,?,?,?)", (r["idx"] + 1, r["acc"], foff + 1 if r["n_fid"] else None, foff + r["n_fid"] if r["n_fid"] else None, r["n_fid"],
+                                                                         bmax + 1 if b1 > bmax else None, b1 if b1 > bmax else None))
         cur.execute("INSERT INTO main.feature_tok SELECT fid + ?, s0, e0, so, eo FROM c.feature_tok ORDER BY fid", (foff,))
         cur.execute("INSERT INTO main.gff_header SELECT acc, lineno, line FROM c.gff_header ORDER BY rowid")
         con.commit(); cur.execute("DETACH DATABASE c"); os.remove(r["chunk"])
@@ -665,7 +736,8 @@ try:
                         if dist > NEAR: continue
                     rows_jg.append((jid, pid, g[0], cls, left, right, mid, dist)); cnt[(typ, cls)] += 1
     cur.executemany("INSERT INTO junc_gene VALUES (?,?,?,?,?,?,?,?)", rows_jg)
-    for k, v in [("format", 4), ("gff_attrs", A.gff_attrs), ("gff_skip_types", ",".join(sorted(SKIP_TYPES))), ("ref", REF), ("n_orth", n_orth), ("near_bp", NEAR), ("split_bp", 1), ("n_gene", gid), ("n_cds", n_cds), ("n_feature", n_feat), ("n_junc_gene", len(rows_jg)), ("gff_dir", os.path.abspath(G) if G else ""), ("gff_index", os.path.abspath(A.gff_index) if A.gff_index else ""), ("built", time.strftime("%Y-%m-%d %H:%M"))]: cur.execute("INSERT INTO meta VALUES (?,?)", (k, str(v)))
+    for k, v in [("format", FMT)] + ([("gff_zstd_level", A.gff_zstd_level), ("gff_block_bytes", A.gff_block_bytes)] if FMT >= 5 else []) + [("gff_attrs", A.gff_attrs), ("gff_skip_types", ",".join(sorted(SKIP_TYPES))), ("ref", REF), ("n_orth", n_orth), ("near_bp", NEAR), ("split_bp", 1), ("n_gene", gid), ("n_cds", n_cds), ("n_feature", n_feat), ("n_junc_gene", len(rows_jg)), ("gff_dir", os.path.abspath(G) if G else ""), ("gff_index", os.path.abspath(A.gff_index) if A.gff_index else ""), ("built", time.strftime("%Y-%m-%d %H:%M"))]: cur.execute("INSERT INTO meta VALUES (?,?)", (k, str(v)))
+    if FMT >= 5: cur.execute("CREATE INDEX gffblk_f0 ON gffblk(f0)")   # 1 行の読み出し（fid → 塊）
     con.commit()
     if syn: print(f"junc_gene {len(rows_jg):,}: " + ", ".join(f"{t}/{c} {n}" for (t, c), n in sorted(cnt.items())), file=sys.stderr)
     # ---- 写し（--project）: 注釈の無いパスへ参照の遺伝子を。足す行の id は最大より大きいので、表の後ろに付く ----
@@ -675,11 +747,16 @@ try:
             ks = {pid_key[p] for p in pids if p in pid_key and pid_key[p] in rng}
             if not ks: return None, None
             return (min(rng[k][0] for k in ks), max(rng[k][1] for k in ks)), (min(rng[k][2] for k in ks), max(rng[k][3] for k in ks))
-        R = genes_project.compute(cur, dist, A.ref_key, A.into_annotated, A.min_frac, A.gap, log, range_of)
+        attrs_fn = gffstore.Store(con).attrs_of if FMT >= 5 else None   # format 5: CDS の attrs は塊から
+        R = genes_project.compute(cur, dist, A.ref_key, A.into_annotated, A.min_frac, A.gap, log, range_of, attrs_fn)
         out_g, out_gt, out_f, out_ft, unanch = R["out_g"], R["out_gt"], R["out_f"], R["out_ft"], R["unanch"]
         cur.executemany("INSERT INTO gene(gid, pid, start, end, strand, type, name, locus, product, pseudo, fid, proj, frac, gset) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", out_g)
         cur.executemany("INSERT INTO gene_tok VALUES (?,?,?,?,?)", out_gt)
-        cur.executemany("INSERT INTO feature(fid, pid, type, parent, phase, strand, start, end, gid) VALUES (?,?,?,?,?,?,?,?,?)", out_f)
+        if FMT == 4:
+            cur.executemany("INSERT INTO feature(fid, pid, type, parent, phase, strand, start, end, gid) VALUES (?,?,?,?,?,?,?,?,?)", out_f)
+        else:   # 写しの行は seqid・source・score・lineno が NULL（format 4 と同じ）。sq = 0 は NULL
+            cur.executemany("INSERT INTO feat(fid, pid, sq, src, ty, start, end, sc, st, ph, parent, gid) VALUES (?,?,0,0,?,?,?,0,?,?,?,?)",
+                            [(f, pi, dcode("type", ty), st, en, dcode("strand", sd), dcode("phase", ph), par, g) for f, pi, ty, par, ph, sd, st, en, g in out_f])
         cur.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", out_ft)
         # 11-17: 写しの点検（genelof_build.py・trav.ts が読む）。unanch … 端を決められなかった CDS の端の数（> 0 なら機能喪失の目安は partial）
         cur.execute("CREATE TABLE gene_qc(gid INTEGER PRIMARY KEY, unanch INT)")
@@ -704,10 +781,12 @@ try:
     # 二次索引は最後に張る（以前の raw と同じ組）
     t_ix = time.time()
     cur.executescript("CREATE INDEX idx_gene_pid ON gene(pid, start); CREATE INDEX idx_jg_pid ON junc_gene(pid, jid); CREATE INDEX idx_jg_gid ON junc_gene(gid); CREATE INDEX idx_jg_jid ON junc_gene(jid);"
-                      "CREATE INDEX idx_feat_pid ON feature(pid, start); CREATE INDEX idx_feat_gid ON feature(gid); CREATE INDEX idx_feat_parent ON feature(parent); CREATE INDEX idx_feat_acc ON feature(acc, lineno); CREATE INDEX idx_hdr_acc ON gff_header(acc, lineno);")   # jid: 接合カード・接合一覧・genes の接
+                      + ("CREATE INDEX idx_feat_pid ON feature(pid, start); CREATE INDEX idx_feat_gid ON feature(gid); CREATE INDEX idx_feat_parent ON feature(parent); CREATE INDEX idx_feat_acc ON feature(acc, lineno);" if FMT == 4 else
+                         "CREATE INDEX idx_feat_pid ON feat(pid, start); CREATE INDEX idx_feat_gid ON feat(gid); CREATE INDEX idx_feat_parent ON feat(parent);")   # 11-24 format 5: acc は facc の範囲なので索引は要らない
+                      + "CREATE INDEX idx_hdr_acc ON gff_header(acc, lineno);")   # jid: 接合カード・接合一覧・genes の接
     con.commit()
     log(f"索引を張った（{time.time() - t_ix:.0f}s）")
-    max_fid = int(cur.execute("SELECT max(fid) FROM feature").fetchone()[0] or 0); max_gid = int(cur.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0)
+    max_fid = int(cur.execute(f"SELECT max(fid) FROM {'feature' if FMT == 4 else 'feat'}").fetchone()[0] or 0); max_gid = int(cur.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0)
     con.close()
     if DBLOCAL:
         t_cp = time.time(); shutil.copyfile(work_db, tmp); os.remove(work_db)

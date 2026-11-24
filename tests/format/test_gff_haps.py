@@ -120,7 +120,7 @@ def pipeline(d):
     idx = os.path.join(other, "idx.csv"); touch(idx, "sample_id,haplotype,location\nS1,mat,S1.2.hg38.gff3\n")
     raw = os.path.join(d, "x.genes.raw"); out = os.path.join(d, "x.genes")
     p = subprocess.run([sys.executable, f"{PREP}/genes_build.py", "--distill", dd, "--gff-dir", g, "--gff-index", idx, "--gff-attrs", "compact",
-                        "--gff-skip-types", "intron", "--out", raw], capture_output=True, text=True)
+                        "--gff-skip-types", "intron", "--format", "4", "--out", raw], capture_output=True, text=True)   # 2 段（raw → genes_project.py）は format 4 の入力で
     check(p.returncode == 0, "genes_build.py が通る", p.stderr[-1500:])
     if p.returncode: return
     p2 = subprocess.run([sys.executable, f"{PREP}/genes_project.py", raw, dd, out], capture_output=True, text=True)

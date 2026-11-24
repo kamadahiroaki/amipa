@@ -55,6 +55,7 @@
 | `--gff-attrs {full,compact}` | `full` | `compact`: 親のある行から親と同じ属性を落とす（DB が小さくなる。書き出す GFF は入力と同じにならない） |
 | `--gff-skip-types LIST` | — | 読まない GFF の型（カンマ区切り。例 `intron,start_codon,stop_codon`） |
 | `--gene-sets {annot,annot,proj}` | `annot` | `annot`: 株の注釈、注釈の無い株には参照の注釈を写す。`annot,proj`: 注釈のある株にも参照の注釈を写す（viewer の Genes の Source で Annotation・Projection・Both を切り替えられ、株の注釈と写しを比べられる） |
+| `--genes-keep-gcol` | なし | genes 段の作業ファイル `work/genes.gcol`（遺伝子の列。段の中でだけ読む）を、段の終わりに消さずに残す（調べもの用） |
 | `--band FILE` | — | 染色体バンド（UCSC の cytoBand 形式、参照の座標） |
 | `--gene FILE` | — | 参照の遺伝子（GTF・GFF3、参照の座標。gene 行が要る） |
 | `--gene-ref-path SAMPLE` | 参照 | `--gene` を写すときにたどるパスのサンプル |
