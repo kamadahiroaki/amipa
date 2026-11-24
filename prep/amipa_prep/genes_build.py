@@ -424,7 +424,7 @@ CREATE TABLE gff_header(acc TEXT, lineno INTEGER, line TEXT);
 CREATE TABLE fsup(fid INTEGER PRIMARY KEY, sup INTEGER);
 CREATE TABLE fid_id(fid INTEGER PRIMARY KEY, id TEXT);
 CREATE TABLE fcat(fid INTEGER PRIMARY KEY, frameshift INTEGER, valid_start INTEGER, valid_stop INTEGER, proper_orf INTEGER, paralogy INTEGER, unfiltered_paralogy INTEGER, tsl INTEGER, transcript_score REAL);
-CREATE TABLE blk(b INTEGER PRIMARY KEY, f0 INTEGER, f1 INTEGER, n INTEGER, txt BLOB, fids BLOB);
+CREATE TABLE blk(b INTEGER PRIMARY KEY, f0 INTEGER, f1 INTEGER, n INTEGER, l0 INTEGER, l1 INTEGER, txt BLOB, fids BLOB);
 """
 DICT_COLS = ("seqid", "source", "type", "score", "strand", "phase")   # format 5 で番号にする列（fdict）
 
@@ -548,7 +548,7 @@ def work(job):
         # 11-24 format 5: 書き出しの行の塊（gffstore）、attrs から導けない id、CAT の数値の属性、rna・reference の支持のビット
         def cols_of(r): return r.fid, r.lineno, [r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs]
         lines = gffstore.export_lines(sorted(recs, key=lambda r: (r.lineno, r.fid)), [(h[1], h[2]) for h in hdr], cols_of)
-        c.executemany("INSERT INTO blk(f0, f1, n, txt, fids) VALUES (?,?,?,?,?)", gffstore.make_blocks(lines, A.gff_zstd_level, A.gff_block_bytes))
+        c.executemany("INSERT INTO blk(f0, f1, n, l0, l1, txt, fids) VALUES (?,?,?,?,?,?,?)", gffstore.make_blocks(lines, A.gff_zstd_level, A.gff_block_bytes))
         c.executemany("INSERT INTO fid_id VALUES (?,?)", ((r.fid, i) for r in recs if (i := rget(r, "ID")) != gffstore.id_from_attrs(r.attrs)))
         cats = []; sups = []
         for r in recs:
@@ -620,7 +620,7 @@ CREATE TABLE feat(fid INTEGER PRIMARY KEY, pid INTEGER, sq INTEGER, src INTEGER,
 CREATE TABLE fdict(col TEXT, code INTEGER, val TEXT, PRIMARY KEY(col, code), UNIQUE(col, val)) WITHOUT ROWID;
 CREATE TABLE pcontig(pid INTEGER PRIMARY KEY, contig TEXT);
 CREATE TABLE facc(a INTEGER PRIMARY KEY, acc TEXT UNIQUE, f0 INTEGER, f1 INTEGER, nfeat INTEGER, b0 INTEGER, b1 INTEGER);
-CREATE TABLE gffblk(b INTEGER PRIMARY KEY, a INTEGER, f0 INTEGER, f1 INTEGER, fo INTEGER, n INTEGER, txt BLOB, fids BLOB);
+CREATE TABLE gffblk(b INTEGER PRIMARY KEY, a INTEGER, f0 INTEGER, f1 INTEGER, fo INTEGER, n INTEGER, l0 INTEGER, l1 INTEGER, txt BLOB, fids BLOB);
 CREATE TABLE feat_id(fid INTEGER PRIMARY KEY, id TEXT);
 CREATE TABLE feat_cat(fid INTEGER PRIMARY KEY, frameshift INTEGER, valid_start INTEGER, valid_stop INTEGER, proper_orf INTEGER, paralogy INTEGER, unfiltered_paralogy INTEGER, tsl INTEGER, transcript_score REAL);
 CREATE VIEW feature AS SELECT f.fid AS fid, f.pid AS pid,
@@ -696,7 +696,7 @@ try:
             cur.execute("INSERT INTO main.feat_id SELECT fid + ?, id FROM c.fid_id ORDER BY fid", (foff,))
             cur.execute("INSERT INTO main.feat_cat SELECT fid + ?, frameshift, valid_start, valid_stop, proper_orf, paralogy, unfiltered_paralogy, tsl, transcript_score FROM c.fcat ORDER BY fid", (foff,))
             bmax = cur.execute("SELECT coalesce(max(b), 0) FROM main.gffblk").fetchone()[0]
-            cur.execute("INSERT INTO main.gffblk(a, f0, f1, fo, n, txt, fids) SELECT ?1, f0 + ?2, f1 + ?2, ?2, n, txt, fids FROM c.blk ORDER BY b", (r["idx"] + 1, foff))
+            cur.execute("INSERT INTO main.gffblk(a, f0, f1, fo, n, l0, l1, txt, fids) SELECT ?1, f0 + ?2, f1 + ?2, ?2, n, l0, l1, txt, fids FROM c.blk ORDER BY b", (r["idx"] + 1, foff))
             b1 = cur.execute("SELECT coalesce(max(b), 0) FROM main.gffblk").fetchone()[0]
             cur.execute("INSERT INTO main.facc VALUES (?,?,?,?,?,?,?)", (r["idx"] + 1, r["acc"], foff + 1 if r["n_fid"] else None, foff + r["n_fid"] if r["n_fid"] else None, r["n_fid"],
                                                                          bmax + 1 if b1 > bmax else None, b1 if b1 > bmax else None))
@@ -737,7 +737,6 @@ try:
                     rows_jg.append((jid, pid, g[0], cls, left, right, mid, dist)); cnt[(typ, cls)] += 1
     cur.executemany("INSERT INTO junc_gene VALUES (?,?,?,?,?,?,?,?)", rows_jg)
     for k, v in [("format", FMT)] + ([("gff_zstd_level", A.gff_zstd_level), ("gff_block_bytes", A.gff_block_bytes)] if FMT >= 5 else []) + [("gff_attrs", A.gff_attrs), ("gff_skip_types", ",".join(sorted(SKIP_TYPES))), ("ref", REF), ("n_orth", n_orth), ("near_bp", NEAR), ("split_bp", 1), ("n_gene", gid), ("n_cds", n_cds), ("n_feature", n_feat), ("n_junc_gene", len(rows_jg)), ("gff_dir", os.path.abspath(G) if G else ""), ("gff_index", os.path.abspath(A.gff_index) if A.gff_index else ""), ("built", time.strftime("%Y-%m-%d %H:%M"))]: cur.execute("INSERT INTO meta VALUES (?,?)", (k, str(v)))
-    if FMT >= 5: cur.execute("CREATE INDEX gffblk_f0 ON gffblk(f0)")   # 1 行の読み出し（fid → 塊）
     con.commit()
     if syn: print(f"junc_gene {len(rows_jg):,}: " + ", ".join(f"{t}/{c} {n}" for (t, c), n in sorted(cnt.items())), file=sys.stderr)
     # ---- 写し（--project）: 注釈の無いパスへ参照の遺伝子を。足す行の id は最大より大きいので、表の後ろに付く ----

@@ -105,7 +105,7 @@ graph.amipa/
 
 | 表 | 内容（format 5） |
 |---|---|
-| `gffblk` | 株ごとの書き出しの行（`#` の行を含む、`GET /api/trav/gff` と同じ並び）を約 4 MiB ごとに zstd にしたもの（`txt`）と、各行の `fid`（`fids`、注釈ファイルの中の番号で int32、`#` の行は 0。`fo` を足すと `fid`）。`f0`・`f1` は塊の中の `fid` の最小・最大。1 株の書き出しは、その株の塊をつないだもの。1 行の属性は、`fid` の入る塊を 1 つ伸長して取る |
+| `gffblk` | 株ごとの書き出しの行（`#` の行を含む、`GET /api/trav/gff` と同じ並び）を約 4 MiB ごとに zstd にしたもの（`txt`）と、各行の `fid`（`fids`、注釈ファイルの中の番号で int32、`#` の行は 0。`fo` を足すと `fid`）。`f0`・`f1`・`l0`・`l1` は塊の中の `fid`・行番号の最小・最大。1 株の書き出しは、その株の塊をつないだもの。1 行の属性は、その行の行番号（`feat.lineno`）の入る塊を 1 つ（境界で同じ行番号が分かれるときは 2 つ）伸長して取る |
 | `facc` | 注釈ファイル（`acc`）ごとの `fid` の範囲 `f0`〜`f1`、行の数 `nfeat`、塊の範囲 `b0`〜`b1` |
 | `feat` | 行ごとの数値: `pid`、`start`、`end`、`parent`、`gid`、`lineno`、文字の列の番号（`src`・`ty`・`sc`・`st`・`ph`・`sq`。値は `fdict(col, code, val)`、0 は空）。`sq` が空なら seqid はパスのコンティグ（`pcontig`）。`sup` は CAT の `rna_support`・`reference_support`（1 rna True、2 rna False、4 reference True、8 reference False の和） |
 | `feature` | `feat` を format 4 と同じ列名に戻す VIEW（`fid, pid, seqid, source, type, start, end, score, strand, phase, parent, gid, lineno`）。`attrs`・`id`・`acc` は無い |

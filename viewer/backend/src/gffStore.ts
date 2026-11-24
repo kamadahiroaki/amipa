@@ -1,7 +1,7 @@
 // .genes format 5（2026-11-24）の GFF の行の塊を読む。書く側は prep/amipa_prep/gffstore.py（形の説明もそちら）。
-//   facc(a, acc, f0, f1, nfeat, b0, b1) … 注釈ファイル 1 つ。gffblk(b, a, f0, f1, fo, n, txt, fids) … 書き出しの行を約 4 MiB ごとに zstd
+//   facc(a, acc, f0, f1, nfeat, b0, b1) … 注釈ファイル 1 つ。gffblk(b, a, f0, f1, fo, n, l0, l1, txt, fids) … 書き出しの行を約 4 MiB ごとに zstd（l0・l1 は行番号の範囲）
 //   1 株の GFF の書き出しは、その株の塊を b の順に伸長してつなぐだけ（format 4 の書き出しと 1 バイトも違わない）。
-//   1 行（属性）の読み出しは、fid の入る塊を 1 つ伸長する（lineOf・attrsOf）。
+//   1 行（属性）の読み出しは、fid の行番号の入る塊を 1 つ（境界なら 2 つ）伸長する（lineOf・attrsOf）。
 import type Database from 'better-sqlite3'
 import { decompress } from 'fzstd'
 
@@ -41,7 +41,9 @@ export class GffStore {
     let lo = 0, hi = this.accs.length - 1, k = -1
     while (lo <= hi) { const m = (lo + hi) >> 1; if (this.accs[m].f0 <= fid) { k = m; lo = m + 1 } else hi = m - 1 }
     if (k < 0 || fid > this.accs[k].f1 || this.accs[k].b0 == null) return []
-    return (this.db.prepare('SELECT b FROM gffblk WHERE b BETWEEN ? AND ? AND f0 <= ? AND f1 >= ? ORDER BY b').all(this.accs[k].b0, this.accs[k].b1, fid, fid) as any[]).map(x => x.b)
+    // 塊は行番号の順（GTF で補った gene の行は fid が後ろでも行番号は前）なので、fid の行番号で引く。境界で同じ行番号が分かれれば 2 つ
+    const r = this.db.prepare('SELECT lineno FROM feat WHERE fid = ?').get(fid) as any; if (!r || r.lineno == null) return []
+    return (this.db.prepare('SELECT b FROM gffblk WHERE b BETWEEN ? AND ? AND l0 <= ? AND l1 >= ? ORDER BY b').all(this.accs[k].b0, this.accs[k].b1, r.lineno, r.lineno) as any[]).map(x => x.b)
   }
   /** fid の GFF の 1 行（書き出しのとおり）。写しの行など、元の GFF に無い行は null */
   lineOf(fid: number): string | null {

@@ -5,11 +5,12 @@ viewer の backend は gffStore.ts が同じ形を読む。
 表（.genes の中）:
   facc(a INTEGER PRIMARY KEY, acc TEXT UNIQUE, f0, f1, nfeat, b0, b1)
       … 注釈ファイル 1 つ（acc = sample か sample#hap）。feature の fid は [f0, f1] の連続した範囲、塊は b の [b0, b1]
-  gffblk(b INTEGER PRIMARY KEY, a, f0, f1, fo, n, txt, fids)
+  gffblk(b INTEGER PRIMARY KEY, a, f0, f1, fo, n, l0, l1, txt, fids)
       … 書き出しの行（GET /api/trav/gff と同じ: '#' の行と、9 列を TAB でつないだ行。行番号の順、同じ行番号は fid の順）を
         約 4 MiB ごとに zstd にしたもの。txt を伸長して acc の塊を b の順につなげば、その株の GFF の書き出しと 1 バイトも違わない。
-        fids … 各行の fid（'#' の行は 0）を、ファイルの中の番号（fid - fo）で int32 にして zstd。f0・f1 はこの塊にある fid の最小・最大
-1 行の属性（第 9 列）は、fid の入る塊を 1 つ伸長すれば取れる（attrs_of・line_of）。
+        fids … 各行の fid（'#' の行は 0）を、ファイルの中の番号（fid - fo）で int32 にして zstd。f0・f1 はこの塊にある fid の最小・最大、
+        l0・l1 は行番号（feat.lineno）の最小・最大。塊は行番号の順なので、fid の塊は行番号で引く（GTF で補った gene の行は fid が後ろでも行番号は前）
+1 行の属性（第 9 列）は、fid の行番号の入る塊（ふつう 1 つ、境界で同じ行番号が分かれれば 2 つ）を伸長すれば取れる（attrs_of・line_of）。
 """
 import sqlite3
 import numpy as np
@@ -29,17 +30,19 @@ def _zd():
 
 
 def make_blocks(lines, level=LEVEL, block_bytes=BLOCK_BYTES):
-    """lines: (fid（ファイルの中の番号、'#' の行は 0）, 行の文字列（改行なし）) を書き出しの順に。
-    戻り値: [(f0, f1, n, txt, fids)]（f0・f1 は塊の fid の最小・最大、'#' の行だけなら None）"""
-    zc = _zc(level); out = []; buf = []; fl = []; size = 0
+    """lines: (fid（ファイルの中の番号、'#' の行は 0）, 行番号, 行の文字列（改行なし）) を書き出しの順に。
+    戻り値: [(f0, f1, n, l0, l1, txt, fids)]（f0・f1・l0・l1 は塊の fid・行番号の最小・最大。'#' の行は数えない。'#' の行だけなら None）"""
+    zc = _zc(level); out = []; buf = []; fl = []; ll = []; size = 0
     def flush():
-        nonlocal buf, fl, size
+        nonlocal buf, fl, ll, size
         if not buf: return
         b = "".join(buf).encode("utf-8"); a = np.array(fl, np.int32); nz = a[a > 0]
-        out.append((int(nz.min()) if nz.size else None, int(nz.max()) if nz.size else None, len(fl), zc.compress(b), zc.compress(a.tobytes())))
-        buf = []; fl = []; size = 0
-    for fid, line in lines:
+        out.append((int(nz.min()) if nz.size else None, int(nz.max()) if nz.size else None, len(fl), min(ll) if ll else None, max(ll) if ll else None,
+                    zc.compress(b), zc.compress(a.tobytes())))
+        buf = []; fl = []; ll = []; size = 0
+    for fid, ln, line in lines:
         buf.append(line); buf.append("\n"); fl.append(fid); size += len(line) + 1
+        if fid: ll.append(ln)
         if size >= block_bytes: flush()
     flush()
     return out
@@ -52,10 +55,10 @@ def export_lines(recs_sorted, hdr, cols_of):
     for r in recs_sorted:
         fid, ln, cols = cols_of(r)
         while hi < len(hdr) and hdr[hi][0] < ln:
-            yield 0, hdr[hi][1]; hi += 1
-        yield fid, "\t".join("" if x is None else str(x) for x in cols)
+            yield 0, hdr[hi][0], hdr[hi][1]; hi += 1
+        yield fid, ln, "\t".join("" if x is None else str(x) for x in cols)
     while hi < len(hdr):
-        yield 0, hdr[hi][1]; hi += 1
+        yield 0, hdr[hi][0], hdr[hi][1]; hi += 1
 
 
 def is_v5(con):
@@ -88,7 +91,9 @@ class Store:
         i = self._bisect(self._acc_f0, fid) - 1
         if i < 0 or fid > self._acc[i][1]: return []
         _, _, b0, b1 = self._acc[i]
-        return [r[0] for r in self.con.execute("SELECT b FROM gffblk WHERE b BETWEEN ? AND ? AND f0 <= ? AND f1 >= ? ORDER BY b", (b0, b1, fid, fid))]
+        r = self.con.execute("SELECT lineno FROM feat WHERE fid = ?", (fid,)).fetchone()
+        if not r or r[0] is None: return []
+        return [x[0] for x in self.con.execute("SELECT b FROM gffblk WHERE b BETWEEN ? AND ? AND l0 <= ? AND l1 >= ? ORDER BY b", (b0, b1, r[0], r[0]))]
 
     def line_of(self, fid):
         """fid の行（書き出しのとおりの 1 行）。無ければ None（写しの行など）"""

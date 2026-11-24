@@ -30,24 +30,26 @@ def main():
     rnd = random.Random(7)
     con = sqlite3.connect(":memory:")
     con.executescript("""CREATE TABLE facc(a INTEGER PRIMARY KEY, acc TEXT UNIQUE, f0 INTEGER, f1 INTEGER, nfeat INTEGER, b0 INTEGER, b1 INTEGER);
-CREATE TABLE gffblk(b INTEGER PRIMARY KEY, a INTEGER, f0 INTEGER, f1 INTEGER, fo INTEGER, n INTEGER, txt BLOB, fids BLOB);""")
+CREATE TABLE gffblk(b INTEGER PRIMARY KEY, a INTEGER, f0 INTEGER, f1 INTEGER, fo INTEGER, n INTEGER, l0 INTEGER, l1 INTEGER, txt BLOB, fids BLOB);
+CREATE TABLE feat(fid INTEGER PRIMARY KEY, lineno INTEGER);""")
     expect = {}; lines_of = {}; foff = 0
     for a, (acc, n) in enumerate((("GRCh38", 500), ("S1#1", 0), ("S2#2", 300)), 1):
         rows = []
         for i in range(1, n + 1):
             attrs = f"ID=t{i};Name=β遺伝子{i}" + ("\textra\tcols" if i % 50 == 0 else "") + (";note=" if i % 7 == 0 else "")
-            rows.append((i, i + (0 if i % 97 else -3), ["chr1", "src", "exon", i, i + 10, "" if i % 3 else ".", "+", "0", attrs]))
+            rows.append((i, i + (0 if i % 97 else -3 - i), ["chr1", "src", "exon", i, i + 10, "" if i % 3 else ".", "+", "0", attrs]))
         hdr = [(0, "##gff-version 3"), (150, "#comment mid"), (10 ** 6, "###")]
         rows.sort(key=lambda r: (r[1], r[0]))
         ls = list(gffstore.export_lines(rows, hdr, lambda r: (r[0], r[1], r[2])))
         blocks = gffstore.make_blocks(ls, level=3, block_bytes=rnd.choice((200, 1000, 5000)))
         bmax = con.execute("SELECT coalesce(max(b), 0) FROM gffblk").fetchone()[0]
-        con.executemany("INSERT INTO gffblk(a, f0, f1, fo, n, txt, fids) VALUES (?,?,?,?,?,?,?)",
-                        [(a, None if f0 is None else f0 + foff, None if f1 is None else f1 + foff, foff, nn, t, fi) for f0, f1, nn, t, fi in blocks])
+        con.executemany("INSERT INTO gffblk(a, f0, f1, fo, n, l0, l1, txt, fids) VALUES (?,?,?,?,?,?,?,?,?)",
+                        [(a, None if f0 is None else f0 + foff, None if f1 is None else f1 + foff, foff, nn, l0, l1, t, fi) for f0, f1, nn, l0, l1, t, fi in blocks])
+        con.executemany("INSERT INTO feat VALUES (?,?)", [(r[0] + foff, r[1]) for r in rows])
         b1 = con.execute("SELECT max(b) FROM gffblk").fetchone()[0]
         con.execute("INSERT INTO facc VALUES (?,?,?,?,?,?,?)", (a, acc, foff + 1 if n else None, foff + n if n else None, n, bmax + 1, b1))
-        expect[acc] = "".join(l + "\n" for _, l in ls).encode("utf-8")
-        for f, l in ls:
+        expect[acc] = "".join(l + "\n" for _, _, l in ls).encode("utf-8")
+        for f, _, l in ls:
             if f: lines_of[f + foff] = l
         foff += n
     zd = zstandard.ZstdDecompressor()
