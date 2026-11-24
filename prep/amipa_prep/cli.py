@@ -415,13 +415,13 @@ class Stage:
         return [str(p) for p in self.inputs if sig(Path(p)) == "missing"]
 
 
-def _par_workers(a, threads) -> int:
+def _par_workers(a, threads, default_cap: int = 8) -> int:
     """トークンを流す段（lod の hap 重み・emit の帯の走査）の子プロセスの本数（v2-speed）。
     子は spawn（fork しない。AGE はジョブの全プロセスの仮想メモリを足すので、大きな親の fork は本数倍に数えられる）。
-    1 本あたり全ゲノム v2 で仮想 約 6 GB（hap 重み）・約 5 GB（帯の走査）。既定は min(スロット, 8)。--par-workers で変える"""
+    1 本あたり全ゲノム v2 で仮想 約 6 GB（hap 重み）・約 5 GB（帯の走査）。既定は emit が min(スロット, 8)、lod が min(スロット, 4)（lod がジョブのメモリの山のため）。--par-workers で変える"""
     n = getattr(a, "par_workers", None)
     if n is None or int(n) <= 0:
-        n = min(int(threads), 8)
+        n = min(int(threads), default_cap)
     return max(1, int(n))
 
 
@@ -538,7 +538,7 @@ def build_stages(b: Bundle, a) -> dict:
           "--B", "10", "--threads", "1", "--min-comp", str(a.min_comp),
           "--edge-weight", "hap", "--chain-ratio", "0", "--flood", getattr(a, "flood", "through"),
           "--out", str(b.tree), "--dump-typed", str(b.typed),
-          "--hapw-workers", str(_par_workers(a, threads))]],
+          "--hapw-workers", str(_par_workers(a, threads, default_cap=4))]],   # release-2612: lod は既定 4 本（lod がジョブのメモリの山。v2 で親 150〜200 GB＋子 8 本 約 45 GB。L1 は遅くない）
         inputs=[b.distill, bubble_dir],
         outputs=[b.typed],
         env=thread_env(1),
@@ -1315,7 +1315,7 @@ def add_common(p, need_gfa=False):
     p.add_argument("--threads", type=int, default=len(os.sched_getaffinity(0)),
                    help="並列度。バブル分解とレイアウトに効く（lod は再現性のため常に 1）")
     p.add_argument("--par-workers", type=int, default=int(os.environ.get("AMIPA_PAR_WORKERS", "0") or 0),
-                   help="トークンを流す段（lod の hap 重み・emit の帯の走査）の子プロセスの本数（既定 0 = min(--threads, 8)）。"
+                   help="トークンを流す段（lod の hap 重み・emit の帯の走査）の子プロセスの本数（既定 0 = lod は min(--threads, 4)、emit は min(--threads, 8)）。"
                         "出力は本数に依らない。子 1 本あたりの仮想メモリは全ゲノム v2 で約 5〜6 GB（s_vmem はジョブの全プロセスの和で効く）")
     p.add_argument("--spill", default=os.environ.get("AMIPA_SPILL"),
                    help="ハプロタイプの帯などをディスクに逃がす場所（既定は --tmp と同じ、環境変数 AMIPA_SPILL）。"

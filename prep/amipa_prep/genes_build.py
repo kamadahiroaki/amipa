@@ -649,6 +649,20 @@ cur.execute("CREATE TABLE path_gff(pid INTEGER PRIMARY KEY, src TEXT, file TEXT)
 cur.executemany("INSERT INTO path_gff VALUES (?,?,?)", path_gff_rows)
 con.commit()   # ATTACH はトランザクションの外で
 W = max(1, min(A.threads, len(order)))
+# release-2612: 読む子は fork なので、AGE はジョブの全プロセスの仮想メモリを足す（子 1 本 約 15 GB。v2 全ゲノムで 16 本 ≒ 240 GB）。
+#   ジョブの仮想メモリの上限（RLIMIT_AS = s_vmem × スロット）の 6 割に収まる本数に抑える。AMIPA_GENES_READERS で直に、AMIPA_GENES_READER_VMEM_GB で 1 本の見積りを変える
+_rd = os.environ.get("AMIPA_GENES_READERS")
+if _rd:
+    W = max(1, min(int(_rd), len(order)))
+else:
+    import resource
+    _lim = resource.getrlimit(resource.RLIMIT_AS)[0]
+    _per = float(os.environ.get("AMIPA_GENES_READER_VMEM_GB", "15")) * (1 << 30)
+    if _lim not in (resource.RLIM_INFINITY, -1) and _lim > 0:
+        _cap = max(1, int(0.6 * _lim / _per))
+        if _cap < W:
+            log(f"読む子の本数 {W} → {_cap}（仮想メモリの上限 {_lim / (1 << 30):.0f} GB の 6 割 ÷ 1 本 {_per / (1 << 30):.0f} GB）")
+            W = _cap
 log(f"注釈ファイル {len(order)} を {W} プロセスで読む（塊の置き場 {CHUNK}）")
 ref_gid = {}; n_orth = 0; n_orth_miss = 0
 foff = 0; goff = 0; n_cds = 0; n_cross = 0; n_badlen = 0

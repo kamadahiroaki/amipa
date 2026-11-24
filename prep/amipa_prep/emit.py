@@ -3945,7 +3945,7 @@ def main():
     ap.add_argument("--ribbon-disk-min-tokens", type=int, default=5_000_000,
                     help="--ribbon-disk の自動選択の閾値（distill のトークン数。既定 500 万）")
     ap.add_argument("--ribbon-workers", type=int, default=None,
-                    help="帯の走査（全トークン）を contig ごとに分ける fork の子の本数（出力は 1 本と同じ。"
+                    help="帯の走査（全トークン）を contig ごとに分ける spawn の子（fork しない）の本数（出力は 1 本と同じ。"
                          "既定は AMIPA_RIBBON_WORKERS か 1）")
     ap.add_argument("--ribbon-spill-dir", dest="ribbon_spill_dir", default=None,
                     help="disk 経路の run・一時ファイルの置き場(既定=DB を作る場所＝--build-tmp か out-db の隣)。"

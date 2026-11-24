@@ -342,7 +342,7 @@ def main():
                          "mult=L行多重度(旧・比較用)")
     ap.add_argument("--hapw-workers", type=int,
                     default=int(os.environ.get("AMIPA_HAPW_WORKERS", "1") or 1),
-                    help="hap の辺の重みをパスの区間ごとに fork の子で数える本数（結果は 1 本と同じ。既定 1）")
+                    help="hap の辺の重みをパスの区間ごとに spawn の子（fork しない）で数える本数（結果は 1 本と同じ。既定 1。amipa prep run からは --par-workers、無ければ 4）")
     ap.add_argument("--py-hapw", action="store_true",
                     help="hap の辺の重みを以前の Python のトークンごとのループで数える(比較用。既定は numpy)")
     ap.add_argument("--out", default=None, help="葉(path<TAB>node)出力先(省略で書かない)")
