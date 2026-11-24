@@ -22,6 +22,7 @@ ap.add_argument("--support-strong", type=float, default=0.5); ap.add_argument("-
 ap.add_argument("--eps", type=int, default=10); ap.add_argument("--J", type=int, default=2000); ap.add_argument("--min-anchors", type=int, default=10); ap.add_argument("--floor-bp", type=int, default=500)
 ap.add_argument("--contained", type=float, default=0.9, help="他コンティグとこの割合以上を共有するコンティグは冗長として一意性の計算から除く")
 ap.add_argument("--consist", type=float, default=0.1, help="順序一貫の選別: 後ろ向き・跳びがこの割合を超える株で起きる錨を外す"); ap.add_argument("--rounds", type=int, default=3); ap.add_argument("--reloc-rounds", type=int, default=10, help="挿入片の置き直しの最大回数（0 で無効）"); ap.add_argument("--seg-multi", type=int, default=1, help="通過の切り出しに、そのハプロタイプが 2 回以上通る錨も使う（11-02。0 で旧来の 1 回だけ。座標を作る段は常に 1 回だけ）。2 回通るハプロタイプの区間が通過として残らず、行が出なかった")
+ap.add_argument("--workers", type=int, default=0, help="トークンの走査を並べる子プロセスの数（0 = 環境変数 AMIPA_TRAV_WORKERS、無ければ 1）。出力は数に依らず同じ（v2-speed）")
 ap.add_argument("--seg-anchors", default="strong", help="通過の切り出しに使う錨: strong（強い錨だけ）| all（補間で置いた錨も）"); ap.add_argument("--rep-gap", type=int, default=20); ap.add_argument("--rep-gap-bp", type=int, default=500); ap.add_argument("--rep-min-bp", type=int, default=500)
 a = ap.parse_args(); T0 = time.time()
 OVF_BATCH = 5_000_000; ADJ_BATCH = OVF_BATCH   # 隣接の組を足し込む単位（int64 で 40 MB）。11-02: 5,000 万（400 MB）だと混んだ計算ノードで一時配列の確保（np.unique の複製）が遅く、1 回の集計が 13 秒〜245 秒とばらついた
@@ -63,6 +64,46 @@ haps = sorted({hap_of(n) for n in names}); hidx = {h: i for i, h in enumerate(ha
 paths_of = collections.defaultdict(list)
 for pi, h in enumerate(phap): paths_of[int(h)].append(pi)
 tok = lambda pi: np.asarray(p_tok[p_off[pi]:p_off[pi + 1]])
+# ---- トークンの走査の並列（v2-speed, 11-24） ----
+# パスごとの計算（トークンの読み・強い錨の抜き出し・補間の位置など）をスレッドで並べ、結果をパスの順に受け取って、親（呼び出し側）が
+# 以前と同じ順に足し込む（浮動小数の和の順も、隣接の組の数え方も以前のまま）ので、出力は並びの数に依らず同じ。
+# プロセス（fork）にしないのは、AGE がジョブの全プロセスの仮想メモリを足して s_vmem×スロットと比べるため（fork の子は親の大きさ × 子の数に
+# 数えられ、全ゲノムでは落ちる。v2-speed memtest、job 133344932）。numpy の大きな配列の処理と pread は GIL を放すので、スレッドで並ぶ。
+# 先に出す塊は「並びの数 + 2」まで（受け取り待ちの結果のメモリは塊の大きさ CHUNK_TOK × その数で決まる）
+import itertools as _itl, concurrent.futures as _cf
+NW = a.workers or int(os.environ.get("AMIPA_TRAV_WORKERS") or 1)
+CHUNK_TOK = int(os.environ.get("AMIPA_TRAV_CHUNK_TOK") or 20_000_000)   # 1 つの塊のトークン数の目安
+def _pm_mem():
+    st = {}
+    try:
+        for l in open("/proc/self/status"):
+            if l.startswith(("VmHWM", "VmPeak")): st[l.split(":")[0]] = int(l.split()[1]) / 1048576
+    except OSError: pass
+    return st
+def _pm_chunks(items, weight, nmin):
+    items = list(items); w = [max(1, int(weight(i))) for i in items] if weight else [1] * len(items)
+    tot = sum(w); tgt = max(1, min(CHUNK_TOK, -(-tot // max(1, nmin))))
+    out = []; cur = []; cw = 0
+    for i, wi in zip(items, w):
+        cur.append(i); cw += wi
+        if cw >= tgt: out.append(cur); cur = []; cw = 0
+    if cur: out.append(cur)
+    return out
+def pmap(fn, items, weight=None, label=""):
+    """fn(項目) をスレッドで計算し、items の順に結果を 1 つずつ返す（生成子）。並び 1 なら以前と同じくその場で 1 つずつ"""
+    items = list(items)
+    if NW <= 1 or len(items) < 2:
+        for i in items: yield fn(i)
+        return
+    run1 = lambda c: [fn(i) for i in c]
+    with _cf.ThreadPoolExecutor(NW) as ex:
+        it = iter(_pm_chunks(items, weight, 4 * NW)); pend = collections.deque(ex.submit(run1, c) for c in _itl.islice(it, NW + 2))
+        while pend:
+            r = pend.popleft().result()
+            nx = next(it, None)
+            if nx is not None: pend.append(ex.submit(run1, nx))
+            yield from r
+ptok_w = lambda pi: int(p_off[pi + 1] - p_off[pi])
 def seed_from_ref(prefix):
     """種（11-02）: 参照パスのトークンの順位。参照に無いノードは、各パスで直前に通った順位のあるノードの値（先頭は次の値）を前に埋め、パスをまたいだ平均 + 0.5。
     最後に順位へ直す（同点はノード番号順）。古い木の dcol（参照の骨格＋補間の合意列）と同じ考え方を distill だけで作る"""
@@ -77,12 +118,15 @@ def seed_from_ref(prefix):
         t = tok(pi).astype(np.int64); new_ = np.isnan(seed[t]); u, first = np.unique(t[new_], return_index=True); o = np.argsort(first)
         seed[u[o]] = r0 + np.arange(u.size); r0 += u.size
     ssum = np.zeros(N + 1); scnt = np.zeros(N + 1)
-    for pi in range(NP):
+    def _seed_path(pi):
         t = tok(pi).astype(np.int64); v = seed[t]; k = ~np.isnan(v)
-        if not k.any() or k.all(): continue
+        if not k.any() or k.all(): return None
         idx = np.where(k, np.arange(t.size), -1); last = np.maximum.accumulate(idx); fst = int(np.flatnonzero(k)[0])
         fill = np.where(last >= 0, v[np.maximum(last, 0)], v[fst]); m = ~k
-        tm = t[m].astype(np.int64); _add_at(ssum, tm, fill[m]); _add1_at(scnt, tm)   # 11-02: パスごとにノード数の長さの bincount を足していた（パス数 × ノード数。全ゲノムで 80 分）
+        return t[m].astype(np.int64), fill[m]
+    for r_ in pmap(_seed_path, range(NP), ptok_w, "種"):
+        if r_ is None: continue
+        tm, fm = r_; _add_at(ssum, tm, fm); _add1_at(scnt, tm)   # 11-02: パスごとにノード数の長さの bincount を足していた（パス数 × ノード数。全ゲノムで 80 分）
     un = np.isnan(seed) & (scnt > 0); seed[un] = ssum[un] / scnt[un] + 0.5
     seed[np.isnan(seed)] = r0 + 1
     rank = np.empty(N + 1, np.int64); rank[np.lexsort((np.arange(N + 1), seed))] = np.arange(N + 1)
@@ -101,30 +145,40 @@ log(f"ノード {N:,} パス {NP} ハプロタイプ {H}")
 
 # ---- 1. コンティグの関係と出現回数 ----
 relation = np.zeros(NP, np.int8)        # 0 普通, 1 丸ごと含まれる（冗長）, 2 端の重なり, 3 内部共有
-for h in range(H):
-    ps = paths_of[h]
-    if len(ps) < 2: continue
+def _rel_hap(h):
+    ps = paths_of[h]; out = []
+    if len(ps) < 2: return out
     cntc = np.zeros(N + 1, np.int16)
     for pi in ps: cntc[np.unique(tok(pi))] += 1
     for pi in ps:
         t = tok(pi); sh = cntc[t] >= 2
         if not sh.any(): continue
         w = bp[t]; frac = w[sh].sum() / max(1, w.sum()); idx = np.flatnonzero(sh); n = t.size
-        if frac >= a.contained: relation[pi] = 1
-        elif ((idx < 0.05 * n) | (idx >= 0.95 * n)).all(): relation[pi] = 2
-        else: relation[pi] = 3
+        if frac >= a.contained: out.append((pi, 1))
+        elif ((idx < 0.05 * n) | (idx >= 0.95 * n)).all(): out.append((pi, 2))
+        else: out.append((pi, 3))
+    return out
+_hap_w = lambda h: sum(ptok_w(pi) for pi in paths_of[h])
+for r_ in pmap(_rel_hap, [h for h in range(H) if len(paths_of[h]) >= 2], _hap_w, "関係"):
+    for pi, rv in r_: relation[pi] = rv
 excl = relation == 1
 # 出現回数はハプロタイプごとの「2 回以上出るノード」の一覧（整列済み）だけを持つ（11-02）。以前はノード × ハプロタイプの表 C（uint8）で、
 # 全ゲノム 8,142 万ノード × 92 で 7.5 GB、ハプロタイプ数に比例して増えた。使うのは「そのハプロタイプで 1 回だけか / 2 回以上か」と
 # ノードごとの数（cnt1: 1 回だけ通るハプロタイプ数、cntm: 2 回以上）だけ。除外したコンティグ（冗長）は数えない
 MULTI = [np.zeros(0, np.int64)] * H
 cnt1 = np.zeros(N + 1, np.int32); cntm = np.zeros(N + 1, np.int32)
-for h in range(H):
+import threading as _th
+_mlock = _th.Lock()
+def _multi_hap(h):
+    # ハプロタイプごとの数え上げをスレッドで。cnt1・cntm への足し込みは整数なので順に依らず同じ（足す所だけ鍵をかける）
     ps = [pi for pi in paths_of[h] if not excl[pi]]
-    if not ps: continue
+    if not ps: return
     c_ = np.bincount(np.concatenate([tok(pi) for pi in ps]), minlength=N + 1)
-    cnt1 += (c_ == 1); m_ = c_ >= 2; cntm += m_; MULTI[h] = np.flatnonzero(m_)
-    del c_, m_
+    o1 = c_ == 1; m_ = c_ >= 2; del c_; mh = np.flatnonzero(m_)
+    global cnt1, cntm
+    with _mlock:
+        cnt1 += o1; cntm += m_; MULTI[h] = mh
+for _ in pmap(_multi_hap, range(H), _hap_w, "出現回数"): pass
 cnt1[0] = cntm[0] = 0
 ANYMULTI = cntm > 0   # どれかのハプロタイプで 2 回以上出るノード（ほとんどのトークンはここで落ちるので、二分探索はその分だけ）
 def multi(t, h):
@@ -242,11 +296,16 @@ def build_order(strong):
         if acc[0].size: k2 = np.concatenate((acc[0], u_)); c2 = np.concatenate((acc[1], c_)); o_ = np.argsort(k2, kind="stable"); k2 = k2[o_]; c2 = c2[o_]
         else: k2, c2 = u_, c_
         st_ = np.flatnonzero(np.concatenate(([True], k2[1:] != k2[:-1]))); acc[0] = k2[st_]; acc[1] = np.add.reduceat(c2, st_)
-    for pi in range(NP):
-        if excl[pi]: continue
+    def _ord_path(pi):   # パスの強い錨の並び（向きを揃えたもの）。数え上げ（_pair_count）は親がパスの順に
+        if excl[pi]: return None
         t = tok(pi); h = phap[pi]; m = strong[t] & once(t, h); s_ = t[m].astype(np.int64)
-        if s_.size < 2: continue
-        if np.mean(np.diff(dcol[s_]) > 0) < 0.5: orient[pi] = -1; s_ = s_[::-1]
+        if s_.size < 2: return None
+        flip = np.mean(np.diff(dcol[s_]) > 0) < 0.5
+        return flip, (s_[::-1] if flip else s_)
+    for pi, r_ in zip(range(NP), pmap(_ord_path, range(NP), ptok_w, "順序")):
+        if r_ is None: continue
+        flip, s_ = r_
+        if flip: orient[pi] = -1
         while True:
             k = _pair_count(s_, succ, cntp, ovf, novf, N + 1)
             if k < 0: break
@@ -281,13 +340,15 @@ def build_order(strong):
         # 11-02: パスの強い錨を Python で 1 つずつ見ていた所を numba（_comp_ins）に、成分ごとの集計を並べ替え 1 回に（ヒトで 1 回 30 秒超、全ゲノムで成分の数にも比例）
         size_ = np.bincount(comp[snodes]); main = int(np.argmax(size_))
         ic, iv = [], []
-        for pi in range(NP):
-            if excl[pi]: continue
+        def _ci_path(pi):
+            if excl[pi]: return None
             t = tok(pi); h = phap[pi]; m = strong[t] & once(t, h); s_ = t[m]
-            if s_.size < 2: continue
+            if s_.size < 2: return None
             if orient[pi] < 0: s_ = s_[::-1]
             c_, v_ = _comp_ins(comp[s_].astype(np.int64), rank[s_], main)
-            if c_.size: ic.append(c_); iv.append(v_)
+            return (c_, v_) if c_.size else None
+        for r_ in pmap(_ci_path, range(NP), ptok_w, "成分の挿入"):
+            if r_ is not None: ic.append(r_[0]); iv.append(r_[1])
         pos_c = {}
         if ic:
             ic = np.concatenate(ic); iv = np.concatenate(iv); o_ = np.lexsort((iv, ic)); ic = ic[o_]; iv = iv[o_]
@@ -316,13 +377,16 @@ log(f"強い錨（1 回目）{int(strong.sum()):,} 辺 {nedge:,} 閉路の詰ま
 wormhole = np.zeros(N + 1, bool)
 for it in range(a.rounds):
     njump = np.zeros(N + 1, np.int32); nseen = np.zeros(N + 1, np.int32)
-    for pi in range(NP):
-        if excl[pi]: continue
+    def _worm_path(pi):
+        if excl[pi]: return None
         t = tok(pi); h = phap[pi]; m = strong[t] & once(t, h); s_ = t[m]
-        if s_.size < 3: continue
+        if s_.size < 3: return None
         if orient[pi] < 0: s_ = s_[::-1]
         rr = rank[s_]; d = np.diff(rr); bad = (d < -a.eps) | (np.abs(d) > a.J); jp = np.zeros(s_.size, bool); jp[1:] |= bad; jp[:-1] |= bad
-        _add_at(njump, s_, jp.astype(np.int32)); _add1_at(nseen, s_)
+        return s_, jp
+    for r_ in pmap(_worm_path, range(NP), ptok_w, "順序一貫"):
+        if r_ is None: continue
+        s_, jp = r_; _add_at(njump, s_, jp.astype(np.int32)); _add1_at(nseen, s_)
     drop = strong & (nseen > 0) & (njump > np.maximum(2, a.consist * nseen))
     if not drop.any(): break
     wormhole |= drop; strong &= ~drop
@@ -332,17 +396,20 @@ for it in range(a.rounds):
 # ---- 3. 残りの候補を補間で置く（順序一貫の選別） ----
 cand = (cnt1 >= 2) & ~strong & (cnt1 >= cntm); cand[0] = False
 sum_pos = np.zeros(N + 1); sum_sq = np.zeros(N + 1); npos = np.zeros(N + 1, np.int32); mn = np.full(N + 1, np.inf); mx = np.full(N + 1, -np.inf)
-for pi in range(NP):
-    if excl[pi]: continue
+def _interp_path(pi):
+    if excl[pi]: return None
     t = tok(pi); h = phap[pi]; u = once(t, h); si = np.flatnonzero(strong[t] & u)
-    if si.size < 2: continue
+    if si.size < 2: return None
     ci = np.flatnonzero(cand[t] & u)
-    if ci.size == 0: continue
+    if ci.size == 0: return None
     j = np.searchsorted(si, ci); j0 = np.clip(j - 1, 0, si.size - 1); j1 = np.clip(j, 0, si.size - 1)
     i0, i1 = si[j0], si[j1]; r0, r1 = rank[t[i0]], rank[t[i1]]
     f = np.where(i1 > i0, (ci - i0) / np.maximum(1, i1 - i0), 0.5); pos = r0 + f * (r1 - r0)
     inside = (ci > si[0]) & (ci < si[-1]); ci, pos = ci[inside], pos[inside]
-    nodes = t[ci]; _add_at(sum_pos, nodes, pos); _add_at(sum_sq, nodes, pos * pos); _add1_at(npos, nodes); _min_at(mn, nodes, pos); _max_at(mx, nodes, pos)
+    return t[ci], pos
+for r_ in pmap(_interp_path, range(NP), ptok_w, "補間"):   # 浮動小数の和はパスの順に親で足す（以前と同じ順）
+    if r_ is None: continue
+    nodes, pos = r_; _add_at(sum_pos, nodes, pos); _add_at(sum_sq, nodes, pos * pos); _add1_at(npos, nodes); _min_at(mn, nodes, pos); _max_at(mx, nodes, pos)
 placed = npos >= 1; spread = np.where(placed, mx - mn, 0.0); consistent = placed & (spread <= a.tol)
 rank[consistent] = sum_pos[consistent] / npos[consistent]
 kind = np.zeros(N + 1, np.int8)                 # 0 無, 1 強い錨, 2 補間で置いた錨, 3 場所が株で違う, 4 多重（座標なし）, 5 私有
@@ -412,15 +479,14 @@ def _reloc_path(pi, X_, minB):
 def _reloc_once(X_, minB=RELOC_MIN):
     ent = _RELOC_CACHE.get(minB)
     if ent is None or os.environ.get('RELOC_NOCACHE'):
-        res = [None if excl[pi] else _reloc_path(pi, X_, minB) for pi in range(NP)]; nre = NP
+        res = list(pmap(lambda pi: None if excl[pi] else _reloc_path(pi, X_, minB), range(NP), ptok_w, "置き直し")); nre = NP
     else:
         gen, res = ent; wins = _X_WIN[gen:]; nre = 0
         if wins:
             wa = np.array([w_[0] for w_ in wins]); wb = np.array([w_[1] for w_ in wins])
-            for pi in range(NP):
-                r_ = res[pi]
-                if r_ is None: continue
-                if np.any((wa <= r_[5]) & (wb >= r_[4])): res[pi] = _reloc_path(pi, X_, minB); nre += 1
+            redo = [pi for pi in range(NP) if res[pi] is not None and np.any((wa <= res[pi][5]) & (wb >= res[pi][4]))]
+            for pi, r_ in zip(redo, pmap(lambda pi: _reloc_path(pi, X_, minB), redo, ptok_w, "置き直し（読み直し）")): res[pi] = r_
+            nre = len(redo)
     _RELOC_CACHE[minB] = [len(_X_WIN), res]
     recs = []; segs_by_hap = {}; nseg = 0
     for r_ in res:
@@ -556,21 +622,25 @@ if a.reorder_blocks and seed_bounds is not None and len(seed_bounds) > 2:
                 c_ += [px, ok]; cid[order[c_[0]:c_[1]]] = i_
             # 株の通過での隣（片の外の直前・直後の強い錨）: いまの場所の両端の近く（5J）なら「いまの隣」、そうでなく種が片の範囲から JUMP 以内なら「参照の順の隣」
             curS = [set() for _ in cands3]; refS = [set() for _ in cands3]; carS = [set() for _ in cands3]
-            for pi in range(NP):
-                if excl[pi]: continue
+            def _mis_path(pi):
+                ev = []   # (集合の種類 0 car・1 cur・2 ref, 候補, 株)
+                if excl[pi]: return ev
                 t = tok(pi); h = int(phap[pi]); m = strong[t] & once(t, h); s_ = t[m]
-                if s_.size < 2: continue
+                if s_.size < 2: return ev
                 cc = cid[s_]
-                if not (cc >= 0).any(): continue
+                if not (cc >= 0).any(): return ev
                 xs_ = X[s_]; ch = np.flatnonzero(np.diff(cc) != 0) + 1; bs = np.concatenate(([0], ch)); be = np.concatenate((ch, [cc.size]))
                 for b0, b1 in zip(bs, be):
                     c = int(cc[b0])
                     if c < 0 or b1 - b0 < 10: continue
-                    c_ = cands3[c]; carS[c].add(h)
+                    c_ = cands3[c]; ev.append((0, c, h))
                     for nb in ([b0 - 1] if b0 > 0 else []) + ([b1] if b1 < cc.size else []):
                         xn = int(xs_[nb]); dn = int(dcol[s_[nb]])
-                        if abs(xn - (c_[0] - 1)) <= W5 or abs(xn - c_[1]) <= W5: curS[c].add(h)
-                        elif c_[2] - JUMP <= dn <= c_[3] + JUMP: refS[c].add(h)
+                        if abs(xn - (c_[0] - 1)) <= W5 or abs(xn - c_[1]) <= W5: ev.append((1, c, h))
+                        elif c_[2] - JUMP <= dn <= c_[3] + JUMP: ev.append((2, c, h))
+                return ev
+            for ev in pmap(_mis_path, range(NP), ptok_w, "置き違い"):
+                for k_, c, h in ev: (carS, curS, refS)[k_][c].add(h)
             moves = []
             for i_, c_ in enumerate(cands3):
                 segn = order[c_[0]:c_[1]]; nst = int(np.isin(segn, KAHN_STALL[0]).sum()); nfar = int(np.isin(segn, KAHN_STALL[1]).sum())
@@ -597,15 +667,18 @@ if a.reorder_blocks and seed_bounds is not None and len(seed_bounds) > 2:
 xbp = np.zeros(R + 1, np.int64); xbp[1:] = np.cumsum(bp[order])
 # 1 パス目: 単調性の違反の着地点を数え、その座標を通る株の半分以上が同じ所で跳ぶなら座標軸の「折り目」とする（2 パス目では切らない）
 fold_cnt = np.zeros(R // FOLDBIN + 2, np.int32); cov1 = np.zeros(R + 2, np.int32); seen_fold = {}
-for pi in range(NP):
+def _fold_path(pi):
     t = tok(pi); h = phap[pi]; use = (strong[t] if a.seg_anchors == 'strong' else hasx[t]) & (True if a.seg_multi else once(t, h)) & (not excl[pi]); xs = np.where(use, X[t], -1); vi = np.flatnonzero(xs >= 0)
-    if vi.size < a.min_anchors: continue
+    if vi.size < a.min_anchors: return None
     xv = xs[vi]; cuts, kinds = segment(xv, a.eps, a.J, np.zeros(0, np.bool_))
-    cov1[xv.min()] += 1; cov1[xv.max() + 1] -= 1
-    for c_, k_ in zip(cuts, kinds):
-        if k_ == 1:
-            key = (int(h), int(xv[c_]) // FOLDBIN)
-            if key not in seen_fold: seen_fold[key] = 1; fold_cnt[key[1]] += 1
+    return int(h), int(xv.min()), int(xv.max()), [int(xv[c_]) for c_, k_ in zip(cuts, kinds) if k_ == 1]
+for r_ in pmap(_fold_path, range(NP), ptok_w, "折り目"):
+    if r_ is None: continue
+    h, xmn, xmx, lands = r_
+    cov1[xmn] += 1; cov1[xmx + 1] -= 1
+    for xl in lands:
+        key = (h, xl // FOLDBIN)
+        if key not in seen_fold: seen_fold[key] = 1; fold_cnt[key[1]] += 1
 cov1 = np.cumsum(cov1)[:R]
 fold = np.zeros(R // FOLDBIN + 2, np.bool_)
 for b_ in np.flatnonzero(fold_cnt > 0):
@@ -617,7 +690,8 @@ copies = []  # (pid, hap, x0, x1, i0_a, i1_a, i0_b, i1_b) 同じコンティグ�
 ends = collections.Counter()   # 座標 → 通過の端の支持（ハプロタイプ数）
 breaks_rev = []                # (x, hap) 単調性の違反（後ろ向き）による切断の着地点。多くの株が同じ所で跳ぶ＝順序が線形にならない硬い領域
 cov = np.zeros(R + 2, np.int32)
-for pi in range(NP):
+def _trav_path(pi):
+    brk = []; cps = []
     t = tok(pi); h = phap[pi]; mult_ok = (True if a.seg_multi else once(t, h)) & (not excl[pi])
     use = (strong[t] if a.seg_anchors == 'strong' else hasx[t]) & mult_ok; xs = np.where(use, X[t], -1); vi = np.flatnonzero(xs >= 0)
     cum = np.concatenate(([0], np.cumsum(bp[t]))); segs = []
@@ -630,7 +704,7 @@ for pi in range(NP):
     if vi.size >= a.min_anchors:
         xv = xs[vi]; cuts, kinds = segment(xv, a.eps, a.J, fold)
         for c_, k_ in zip(cuts, kinds):
-            if k_ == 1: breaks_rev.append((int(xv[c_]), int(h)))
+            if k_ == 1: brk.append((int(xv[c_]), int(h)))
         add_segs(vi, xv, cuts)
     # 隙間の穴埋め（11-02）: 強い錨の片で覆われないトークンの区間を、補間で置いた錨も使って切り直して片を足す。強い錨の無い区間（両隣の片が座標の跳びで
     #   切れる所）がどの片にも入らず、Traversals の行が抜けた（ecoli50 x 828,098 付近の 9 株、ヒト x 1.64–1.68 M の GRCh38 chr21 など。
@@ -669,7 +743,10 @@ for pi in range(NP):
                     def span(seg):     # 重なりの座標区間に入る錨のトークン範囲
                         ii = np.arange(seg[2], seg[3] + 1); xx = xs[ii]; sel = ii[(xx >= xo0) & (xx <= xo1)]
                         return (int(sel.min()), int(sel.max())) if sel.size else (seg[2], seg[2])
-                    sa, sb = span(A_), span(B_); copies.append((pi, int(h), int(xo0), int(xo1), sa[0], sa[1], sb[0], sb[1], int(cum[sa[1] + 1] - cum[sa[0]]), int(cum[sb[1] + 1] - cum[sb[0]])))
+                    sa, sb = span(A_), span(B_); cps.append((pi, int(h), int(xo0), int(xo1), sa[0], sa[1], sb[0], sb[1], int(cum[sa[1] + 1] - cum[sa[0]]), int(cum[sb[1] + 1] - cum[sb[0]])))
+    return segs, cps, brk
+for segs, cps, brk in pmap(_trav_path, range(NP), ptok_w, "通過"):
+    breaks_rev.extend(brk); copies.extend(cps)
     for sg in segs:
         trav.append(tuple(sg))
         if not sg[11]: ends[sg[4]] += 1; ends[sg[5] + 1] += 1; cov[sg[4]] += 1; cov[sg[5] + 1] -= 1
@@ -715,17 +792,20 @@ log(f"原子（持続度 >= {a.floor_bp} bp）{len(atoms):,}")
 
 # ---- 6. 反復（出現単位） ----
 reps = []
-for pi in range(NP):
-    if excl[pi]: continue
+def _rep_path(pi):
+    out = []
+    if excl[pi]: return out
     t = tok(pi); h = phap[pi]; m = multi(t, h)
-    if not m.any(): continue
+    if not m.any(): return out
     e = np.diff(np.concatenate(([0], m.view(np.int8), [0]))); st = np.flatnonzero(e == 1); en = np.flatnonzero(e == -1); cum = np.concatenate(([0], np.cumsum(bp[t])))
     ms, me = [int(st[0])], [int(en[0])]
     for s_, e_ in zip(st[1:], en[1:]):
         if s_ - me[-1] <= a.rep_gap and cum[s_] - cum[me[-1]] <= a.rep_gap_bp: me[-1] = int(e_)
         else: ms.append(int(s_)); me.append(int(e_))
     for s_, e_ in zip(ms, me):
-        if cum[e_] - cum[s_] >= a.rep_min_bp: reps.append((pi, int(h), s_, e_, int(cum[e_] - cum[s_])))
+        if cum[e_] - cum[s_] >= a.rep_min_bp: out.append((pi, int(h), s_, e_, int(cum[e_] - cum[s_])))
+    return out
+for r_ in pmap(_rep_path, range(NP), ptok_w, "反復"): reps.extend(r_)
 log(f"反復の連なり {len(reps):,}")
 
 # ---- 出力 ----
@@ -745,13 +825,15 @@ CREATE TABLE atoms(id INTEGER PRIMARY KEY, x0 INTEGER, x1 INTEGER, bp INTEGER, n
 CREATE TABLE arrays(name TEXT PRIMARY KEY, dtype TEXT, n INTEGER, blob BLOB);
 """)
 cur.executemany("INSERT INTO haps VALUES (?,?)", list(enumerate(haps)))
-cur.executemany("INSERT INTO paths VALUES (?,?,?,?,?,?,?,?)", [(pi, names[pi], int(phap[pi]), int(orient[pi]), int(relation[pi]), int(excl[pi]), int(p_off[pi + 1] - p_off[pi]), int(bp[tok(pi)].sum())) for pi in range(NP)])
+pbp = list(pmap(lambda pi: int(bp[tok(pi)].sum()), range(NP), ptok_w, "パスの bp"))
+cur.executemany("INSERT INTO paths VALUES (?,?,?,?,?,?,?,?)", [(pi, names[pi], int(phap[pi]), int(orient[pi]), int(relation[pi]), int(excl[pi]), int(p_off[pi + 1] - p_off[pi]), pbp[pi]) for pi in range(NP)])
 nz = np.flatnonzero((kind > 0)); cur.executemany("INSERT INTO nodes VALUES (?,?,?,?,?,?)", [(int(n), int(X[n]), int(kind[n]), int(cnt1[n]), int(cntm[n]), float(spread[n])) for n in nz])
 cur.executemany("INSERT INTO trav VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?)", trav)
 cur.executemany("INSERT INTO bounds VALUES (?,?,?)", [(int(edges[q]), int(sup[q]) if sup[q] < 10**9 else 0, float(persist[q])) for q in range(edges.size)])
 cur.executemany("INSERT INTO reps VALUES (NULL,?,?,?,?,?)", reps); cur.executemany("INSERT INTO copies VALUES (NULL,?,?,?,?,?,?,?,?,?,?)", copies); cur.executemany("INSERT INTO atoms VALUES (NULL,?,?,?,?,?)", atoms)
 for nm, arr in (("x_of_dense", X.astype(np.int32)), ("dense_of_x", order.astype(np.int32)), ("xbp", xbp), ("cov", cov.astype(np.int32)), ("kind", kind), ("id_map", id_map), ("bp", np.minimum(bp, np.iinfo(np.int32).max).astype(np.int32))):   # bp: dense → ノードの bp（11-04。viewer が distill の s_id/s_bp から毎回作り直していた）
     put_array(cur, nm, arr)   # 256 MiB ごとの行に分ける（trav_arrays.py。viewer は 1 値 537 MB までしか読めない）
-meta = dict(version=4, id_identity=bool(id_map.size == N and np.array_equal(id_map, np.arange(1, N + 1))), nfold=int(fold.sum()), N=N, H=H, NP=NP, R=R, params=vars(a), strong=int(strong.sum()), interp=int(consistent.sum()), inconsistent=int((kind == 3).sum()), ntrav=len(trav), nbounds=int(bx.size), nreps=len(reps), ncopies=len(copies), natoms=len(atoms), built=time.strftime("%Y-%m-%d %H:%M"))
+meta = dict(version=4, id_identity=bool(id_map.size == N and np.array_equal(id_map, np.arange(1, N + 1))), nfold=int(fold.sum()), N=N, H=H, NP=NP, R=R, params={k_: v_ for k_, v_ in vars(a).items() if k_ != "workers"}, strong=int(strong.sum()), interp=int(consistent.sum()), inconsistent=int((kind == 3).sum()), ntrav=len(trav), nbounds=int(bx.size), nreps=len(reps), ncopies=len(copies), natoms=len(atoms), built=time.strftime("%Y-%m-%d %H:%M"))
 cur.executemany("INSERT INTO meta VALUES (?,?)", [(k_, json.dumps(v_, ensure_ascii=False)) for k_, v_ in meta.items()]); con.commit(); con.close()
 log(f"→ {a.out} ({os.path.getsize(a.out)/1e6:.0f} MB)")
+_pm = _pm_mem(); log(f"メモリ（GB）: 最大 RSS {_pm.get('VmHWM', 0):.2f}・仮想の最大 {_pm.get('VmPeak', 0):.2f}（走査の並び {NW}）")

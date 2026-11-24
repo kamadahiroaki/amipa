@@ -415,6 +415,15 @@ class Stage:
         return [str(p) for p in self.inputs if sig(Path(p)) == "missing"]
 
 
+TRAV_WORKERS_MAX = 8   # v2-speed: trav_build の走査の子の数の上限（子 1 本あたり約 1〜2 GB。v2 全ゲノムで測った値は amipa-lab notes）
+
+
+def trav_workers(threads: int) -> int:
+    """trav_build の --workers。環境変数 AMIPA_TRAV_WORKERS があればそれ、無ければ min(--threads, TRAV_WORKERS_MAX)"""
+    v = os.environ.get("AMIPA_TRAV_WORKERS")
+    return max(1, int(v)) if v else max(1, min(int(threads), TRAV_WORKERS_MAX))
+
+
 def thread_env(n: int) -> dict:
     """BLAS 系のスレッド数を明示的に縛る。
 
@@ -603,7 +612,8 @@ def build_stages(b: Bundle, a) -> dict:
         st["trav"] = Stage(
             "trav",
             [["rm", "-f", str(tmp_trav)],
-             [py, str(PKG / "trav_build.py"), "--distill", str(b.distill), "--seed-ref", ref, "--out", str(tmp_trav)],
+             [py, str(PKG / "trav_build.py"), "--distill", str(b.distill), "--seed-ref", ref, "--out", str(tmp_trav),
+              "--workers", str(trav_workers(threads))],
              [py, str(PKG / "trav_xfill.py"), str(tmp_trav), str(b.distill)],
              [py, str(PKG / "trav_super.py"), str(b.db), str(tmp_trav), str(b.distill)],
              # 11-12: 葉 → 各層の祖先の配列（/route が本体の親をたどらない）。trav_super.py が work/ に残した本体の nodes の表を使う
@@ -624,7 +634,7 @@ def build_stages(b: Bundle, a) -> dict:
             cleanup=[tmp_trav, str(b.travx) + ".tmp", str(b.travx) + ".tmp.arr", str(b.xtiles) + ".tmp", str(b.anc) + ".tmp"],
             inputs=[b.distill, b.db], outputs=[b.trav, b.travx, b.xtiles, b.anc, b.refx, b.excl],
             env={**thread_env(1), "NUMBA_NUM_THREADS": "1"},
-            key_exclude=["--threads"],   # xtiles の圧縮のスレッド数は出力を変えない
+            key_exclude=["--threads", "--workers"],   # xtiles の圧縮のスレッド数・trav_build の子の数は出力を変えない
             note="Traversals の錨・座標・通過（種は参照パス）",
         )
 
@@ -692,8 +702,11 @@ def build_stages(b: Bundle, a) -> dict:
                 "--lib", str(a.insann_lib), "--ref-key", ref, "--min-bp", str(a.insann_min_bp), "--threads", str(a.threads), "--work", str(b.work / "insann"),
                 "--tmp", str(tmp)]   # RepeatMasker の一時ファイル（数千個）はノードローカルに（release-2612: コンテナでは TMPDIR が渡らず Lustre に作っていた）
         if getattr(a, "insann_ref_fasta", None): icmd += ["--ref-fasta", str(a.insann_ref_fasta)]
+        # v2-speed: RepeatMasker を塊に分けて同時に走らせる（既定は --threads/4 塊。1 塊ずつ -pa 1。結果はアレルごとに 1 本で走らせたものと同じ）。
+        #   ノードを越えて分けるときは insann_build.py の --step rm-split / rm-chunk（アレイジョブ）/ rm-merge を先に流しておく
+        icmd += ["--chunks", str(getattr(a, "insann_rm_chunks", 0) or max(1, a.threads // 4))]
         st["insann"] = Stage("insann", [icmd], inputs=[b.distill, Path(a.insann_lib)] + ([b.trav] if "trav" in st else []), outputs=[b.insann],
-                             env=thread_env(a.threads), key_exclude=["--threads", "--work", "--tmp"], note="株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、手元で）")
+                             env=thread_env(a.threads), key_exclude=["--threads", "--work", "--tmp", "--chunks"], note="株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、手元で）")
 
     # アノテ（任意）: <db>.annot サイドカーへ書き、被覆索引を張る。DB 本体は不変。
     #   11-17: 参照のパスに写すので、パスの無いグラフ（minigraph の rGFA・de Bruijn）では作らない（rGFA の SN/SO の参照座標は未対応）
@@ -1262,6 +1275,7 @@ def add_common(p, need_gfa=False):
     p.add_argument("--ann-bed", action="append", default=None, metavar="SAMPLE=BED", help="サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可")
     p.add_argument("--insann-lib", default=None, help="株の側の挿入配列を分類する反復ライブラリ（FASTA。Dfam の curated 版から insann_lib.py で作る。RepBase は使わない）。"
                    "指定したときだけ <name>.db.insann を作る（RepeatMasker と minimap2 が PATH に要る）")
+    p.add_argument("--insann-rm-chunks", type=int, default=0, help="RepeatMasker の入力を分ける塊の数（0 = --threads/4。1 = 分けない）。結果は変わらない")
     p.add_argument("--insann-min-bp", type=int, default=50, help="分類する挿入の最小の長さ（bp、既定 50）")
     p.add_argument("--insann-ref-fasta", default=None, help="minimap2 の参照（既定はグラフの参照パスを綴ったもの）")
     p.add_argument("--no-trav", action="store_true",
