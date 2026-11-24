@@ -294,6 +294,17 @@ def load(genes, path=None, log=print, keys=None):
     return d, m
 
 
+def order_gid_par(gid, par):
+    """np.lexsort((np.arange(n), par, gid)) と同じ並び（(gid, par) の順、同点は元の順）。11-25 genes-down: 1 つの鍵の安定な並べ替えで
+    （行はふつう gid の順に並んでいて親もほぼ出た順なので、timsort はほぼ 1 回なめるだけ。全ゲノムの CDS 7,300 万行で lexsort は数十秒）"""
+    gid = np.asarray(gid, np.int64); par = np.asarray(par, np.int64); n = len(gid)
+    if not n: return np.zeros(0, np.int64)
+    pm = int(par.max()) + 2
+    if int(par.min()) >= -1 and int(gid.min()) >= 0 and (int(gid.max()) + 1) * pm < (1 << 62):
+        return np.argsort(gid * pm + (par + 1), kind="stable")
+    return np.lexsort((np.arange(n), par, gid))
+
+
 class FlagIndex:
     """Flags.m を配列でまとめて引く索引（11-25 genes-down）。並べ替えは 1 回だけ"""
     def __init__(self, d):

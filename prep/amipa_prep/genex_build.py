@@ -71,13 +71,14 @@ CHV = np.empty((nch, 10), np.int32)
 for i, k in enumerate(_FK[1:]):
     CHV[:, i] = D.pop(k)[_m][_o].astype(np.int64).astype(np.int32)
 del _o, _m
+CHV = np.ascontiguousarray(CHV); CHB = memoryview(CHV).cast("B"); RB = CHV.shape[1] * CHV.itemsize
 def children_bounds(gids):
     """遺伝子ごとの子の行の範囲 [a, b)（gids は int64 の配列）"""
     return np.searchsorted(cg, gids, "left"), np.searchsorted(cg, gids, "right")
 def compress_many(parts, level=6):
     """[(a, b)] の子の行を zlib で（スレッドで並列。zlib は GIL を外す）。子の無い遺伝子（a == b）は None"""
-    def one(ch):
-        return [zlib.compress(np.ascontiguousarray(CHV[a_:b_]).tobytes(), level) if b_ > a_ else None for a_, b_ in ch]
+    def one(ch):   # 行 [a, b) のバイト列は CHV（C の順の int32 × 10 列）の [40a, 40b)。np.ascontiguousarray(CHV[a:b]).tobytes() と同じ
+        return [zlib.compress(CHB[a_ * RB:b_ * RB], level) if b_ > a_ else None for a_, b_ in ch]
     step_ = 4096; chunks = [parts[i:i + step_] for i in range(0, len(parts), step_)]
     out = []
     with ThreadPoolExecutor(max(1, A_.threads)) as ex:

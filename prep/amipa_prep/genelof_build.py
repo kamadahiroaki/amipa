@@ -82,7 +82,7 @@ def fast_path():
     n = len(C)
     gid = C[:, 0]; par = C[:, 1]
     # (gid, 親) の組: 遺伝子の中で親が最初に出た行、CDS の bp の和、行の数。組は最初の行の順（＝遺伝子の順、その中は親の出た順）
-    o = np.lexsort((np.arange(n), par, gid)) if n else np.zeros(0, np.int64)
+    o = gcol.order_gid_par(gid, par) if n else np.zeros(0, np.int64)
     gs = np.flatnonzero(np.r_[True, (gid[o][1:] != gid[o][:-1]) | (par[o][1:] != par[o][:-1])]) if n else np.zeros(0, np.int64)
     ge = np.r_[gs[1:], n] if n else gs
     first = o[gs]

@@ -141,7 +141,7 @@ def _pieces_all():
     n = len(C)
     if not n: return
     gid = C[:, 0]; par = C[:, 1]
-    o = np.lexsort((np.arange(n), par, gid))
+    o = gcol.order_gid_par(gid, par)
     gs = np.flatnonzero(np.r_[True, (gid[o][1:] != gid[o][:-1]) | (par[o][1:] != par[o][:-1])]); ge = np.r_[gs[1:], n]
     first = o[gs]; cbp = np.add.reduceat(C[o, 8] - C[o, 7] + 1, gs)
     k_ = np.argsort(first, kind="stable"); gs, ge, first, cbp = gs[k_], ge[k_], first[k_], cbp[k_]
