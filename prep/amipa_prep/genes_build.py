@@ -64,6 +64,9 @@ ap.add_argument("--project", action="store_true", help="続けて注釈の無い
 ap.add_argument("--into-annotated", action="store_true", help="--project のとき、注釈のあるパスにも写す（gene.gset = 2。cli の --gene-sets annot,proj）")
 ap.add_argument("--min-frac", type=float, default=0.3); ap.add_argument("--gap", type=float, default=0.5)
 ap.add_argument("--gcol-out", default="", help="遺伝子の列ファイル（gcol.py）も書く（--project のとき）")
+ap.add_argument("--db-local", choices=["auto", "yes", "no"], default="auto",
+                help="出力の .genes をいったん --tmp（ノードローカル）に作り、索引を張ってから --out へ写す。auto: --tmp の空きが見積もりの 1.5 倍以上なら"
+                     "（見積もり = 注釈ファイルの合計 × 13。全ゲノム v1 の CAT 7.9 GB → 100 GB）")
 A = ap.parse_args(); G = A.gff_dir; NEAR = 1000
 if A.gcol_out and not A.project: sys.exit("--gcol-out は --project と一緒に使う")
 t0 = time.time()
@@ -563,7 +566,14 @@ def results_in_order(jobs, W):
 
 # ---- 書き手: 新しいファイルに、表を主キーの順に 1 回だけ書く ----
 if os.path.exists(tmp): os.remove(tmp)
-con = sqlite3.connect(tmp); cur = con.cursor()
+# 11-24: 索引を張るとき SQLite は表を索引の数だけ読み直す（全ゲノムの feature 95 GB × 4）。Lustre の上だと 20 分かかったので、
+#   ノードローカルに空きがあればそこで作って索引を張り、最後に 1 回だけ順に写す
+_est = 13 * sum(os.path.getsize(files[k]) for k in order)
+_free = shutil.disk_usage(CHUNK).free
+DBLOCAL = A.db_local == "yes" or (A.db_local == "auto" and _free >= 1.5 * _est + (20 << 30))
+work_db = os.path.join(CHUNK, "out.genes") if DBLOCAL else tmp
+log(f".genes を{'ノードローカルで作って写す' if DBLOCAL else ' --out の場所で直接作る'}（見積もり {_est/1e9:.0f} GB、{CHUNK} の空き {_free/1e9:.0f} GB）")
+con = sqlite3.connect(work_db); cur = con.cursor()
 cur.execute("PRAGMA journal_mode=OFF"); cur.execute("PRAGMA synchronous=OFF"); cur.execute("PRAGMA cache_size=-1048576")   # 1 GiB
 try: cur.execute(f"PRAGMA temp_store_directory = '{CHUNK}'")   # 索引の並べ替えの一時ファイル（SQLITE_TMPDIR が効かない版のため）
 except sqlite3.Error: pass
@@ -698,7 +708,11 @@ try:
     con.commit()
     log(f"索引を張った（{time.time() - t_ix:.0f}s）")
     max_fid = int(cur.execute("SELECT max(fid) FROM feature").fetchone()[0] or 0); max_gid = int(cur.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0)
-    con.close(); os.replace(tmp, out)
+    con.close()
+    if DBLOCAL:
+        t_cp = time.time(); shutil.copyfile(work_db, tmp); os.remove(work_db)
+        log(f"ノードローカルから写した（{os.path.getsize(tmp)/1e9:.1f} GB、{time.time() - t_cp:.0f}s）")
+    os.replace(tmp, out)
     if gw:
         GR = np.array(GR, np.int64).reshape(-1, 7); GT = np.array(GT, np.int64).reshape(-1, 3)
         if not A.project: Q = np.zeros((0, 2), np.int64)
