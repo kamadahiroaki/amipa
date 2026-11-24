@@ -231,10 +231,25 @@ def main():
     identity = bool(M == N and np.array_equal(uniq, np.arange(1, N + 1)))
     log(f"densify: {'identity (dense==original, 1..N 連番)' if identity else f'remap {M} 個の元idを 1..{M} へ密詰め'}")
 
+    # 元 id → dense id の表（v2-speed）。np.searchsorted(uniq, x)+1 と同じ値を全ての x で返す
+    # （uniq に無い id も「uniq の中で x より小さいものの数＋1」）。v2WG でトークン 1 個 32 → 2.5 ns。
+    # id の最大が大きすぎる（表が uniq の 4 倍超）ときは以前の二分探索。
+    _lut = None
+    if not identity and M and int(uniq[-1]) < max(4 * M, 1 << 20) and int(uniq[0]) >= 0:
+        _top = int(uniq[-1]) + 1
+        _ind = np.zeros(_top + 1, np.int32); _ind[uniq + 1] = 1     # _ind[v] = [v-1 が uniq にある]
+        _lut = np.cumsum(_ind, dtype=np.int32); _lut += 1             # _lut[v] = #(uniq < v) + 1
+        del _ind
+
+    def remap(a):
+        if _lut is None:
+            return np.searchsorted(uniq, a) + 1
+        return _lut[np.minimum(a, _lut.size - 1)]
+
     def to_dense(a):
         if identity:
             return a
-        return (np.searchsorted(uniq, a) + 1).astype(np.int64)
+        return remap(a).astype(np.int64)
 
     s_id_d = to_dense(s_id_o)
     la_d = to_dense(la_o); lb_d = to_dense(lb_o)
@@ -299,7 +314,7 @@ def main():
                 else:
                     tok = parse_p_ids(parts[2]); ori = parse_p_ori(parts[2])
                 n = tok.size
-                w[pos:pos + n] = tok if identity else (np.searchsorted(uniq, tok) + 1)
+                w[pos:pos + n] = tok if identity else remap(tok)
                 wo[pos:pos + n] = ori
                 pos += n
             elif c == "W":
@@ -312,7 +327,7 @@ def main():
                 else:
                     tok = parse_w_ids(parts[6]); ori = parse_w_ori(parts[6])
                 n = tok.size
-                w[pos:pos + n] = tok if identity else (np.searchsorted(uniq, tok) + 1)
+                w[pos:pos + n] = tok if identity else remap(tok)
                 wo[pos:pos + n] = ori
                 pos += n
             else:
