@@ -295,7 +295,7 @@ class Bundle:
         self.xdepth = Path(str(self.db) + ".xdepth")   # 座標ごとのリードの深さ（reads_xdepth.py）
         self.segnames = Path(str(self.db) + ".segnames")   # 内部名 n<整数> ↔ 元のセグメント名（segnames_build.py。整数でない id のグラフだけ）
         self.rlabel = Path(str(self.db) + ".rlabel")   # リードのラベル（reads_labels.py。例: 父由来・母由来）
-        self.genes = Path(str(self.db) + ".genes")     # 株ごとの遺伝子（genes_build.py → genes_project.py）
+        self.genes = Path(str(self.db) + ".genes")     # 株ごとの遺伝子（genes_build.py --project）
         self.gsearch = Path(str(self.db) + ".gsearch") # 遺伝子検索の索引（gsearch_build.py、11-12）
         self.genex = Path(str(self.db) + ".genex")     # 遺伝子レーンの索引（genex_build.py、11-12）
         self.insann = Path(str(self.db) + ".insann")   # 株の側の挿入配列の分類（insann_build.py、11-24）
@@ -650,9 +650,11 @@ def build_stages(b: Bundle, a) -> dict:
         gene_sets = {x.strip() for x in (getattr(a, "gene_sets", None) or "annot").split(",") if x.strip()}
         st["genes"] = Stage(
             "genes",
-            [["rm", "-f", str(raw)],
-             [py, str(PKG / "genes_build.py"), "--distill", str(b.distill)] + gopt + ["--out", str(raw)],
-             [py, str(PKG / "genes_project.py"), str(raw), str(b.distill), str(b.genes) + ".tmp", "--ref-key", ref, "--gcol-out", str(b.work / "genes.gcol"), "--tmp", str(tmp)] + (["--into-annotated"] if "proj" in gene_sets else []),
+            [["rm", "-f", str(raw)],   # 11-24 以前の中間物（genes.raw）が残っていれば消す
+             # 11-24 genes-fast: 注釈ファイルを --threads のプロセスで並列に読み、書き手 1 つが最終の .genes と gcol を主キーの順に 1 回で書く
+             #   （以前は genes_build.py → genes.raw → genes_project.py が表を丸ごと写し直し、gcol のために全行を読み直していた。中身は同じ）
+             [py, str(PKG / "genes_build.py"), "--distill", str(b.distill)] + gopt + ["--out", str(b.genes) + ".tmp", "--project", "--gcol-out", str(b.work / "genes.gcol"),
+              "--tmp", str(tmp), "--threads", str(a.threads)] + (["--into-annotated"] if "proj" in gene_sets else []),
              # 11-04: viewer が初回に計算していた遺伝子の座標・密度の印・名前の表を前計算（genes_index.py）。.trav の座標を使うので trav を入力に
              [py, str(PKG / "genes_index.py"), str(b.genes) + ".tmp", str(b.trav), str(b.distill)],
              # 11-12: 遺伝子検索の索引（1 遺伝子 1 行の要約・検索語・写しの座標）。viewer は検索で .genes を読まない
@@ -665,10 +667,12 @@ def build_stages(b: Bundle, a) -> dict:
              [py, str(PKG / "genex_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.genex) + ".tmp", "--lof", str(b.work / "genelof.npz"), "--vfx", str(b.work / "genevar.npz"), "--gcol", str(b.work / "genes.gcol"), "--tmp", str(tmp)],
              ["mv", "-f", str(b.genes) + ".tmp", str(b.genes)],
              ["mv", "-f", str(b.gsearch) + ".tmp", str(b.gsearch)],
-             ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)]],
+             ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)]]
+            # 11-24: gcol（遺伝子の列ファイル）はこの段の中でしか読まない（全ゲノム v1 で 18 GB）。--genes-keep-gcol なら残す（調べもの用）
+            + ([] if getattr(a, "genes_keep_gcol", False) else [["rm", "-f", str(b.work / "genes.gcol")]]),
             inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex], env=thread_env(1),
             cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz", b.work / "genes.gcol"],
-            key_exclude=["--tmp"],   # 一時領域の場所は出力を変えない
+            key_exclude=["--tmp", "--threads"],   # 一時領域の場所と読むプロセスの数は出力を変えない
             note="株ごとの遺伝子（GFF → パスのトークン範囲、参照の注釈を写す）",
         )
 
@@ -1057,9 +1061,13 @@ def gfa_has_paths(gfa, limit_bytes: float = 4e9) -> bool:
 
 
 def gff_plain_bytes(gff_dir, gff_index=None, gff_index_ref=None) -> int:
-    """--gff-dir のファイルの伸長後の大きさの目安（圧縮は 25 倍とみなす。GENCODE v50 の GFF3 は gz で 29 倍）。
+    return gff_plain_stats(gff_dir, gff_index, gff_index_ref)[0]
+
+
+def gff_plain_stats(gff_dir, gff_index=None, gff_index_ref=None):
+    """--gff-dir のファイルの伸長後の大きさの目安（圧縮は 25 倍とみなす。GENCODE v50 の GFF3 は gz で 29 倍）と、ファイルの数。
     11-18: 索引があれば索引の（--gff-index-ref で絞った）ファイルと、置き場の索引に無いファイル"""
-    tot = 0
+    tot = 0; n = 0
     if gff_index:
         from gff_sources import read_index
         try:
@@ -1069,7 +1077,7 @@ def gff_plain_bytes(gff_dir, gff_index=None, gff_index_ref=None) -> int:
         seen = set()
         for _s, _h, f, _l in rows:
             if f and f not in seen:
-                seen.add(f); tot += Path(f).stat().st_size * (25 if f.endswith((".gz", ".zst")) else 1)
+                seen.add(f); n += 1; tot += Path(f).stat().st_size * (25 if f.endswith((".gz", ".zst")) else 1)
         if gff_dir and Path(gff_dir).is_dir():   # 索引に無い sample 全体用のファイル（参照の GENCODE など）。ハプロタイプ別（2 語目が整数）は索引に任せる
             for f in Path(gff_dir).iterdir():
                 stem = f.name.split(".")
@@ -1077,14 +1085,14 @@ def gff_plain_bytes(gff_dir, gff_index=None, gff_index_ref=None) -> int:
                     continue
                 if len(stem) > 2 and stem[1].isdigit():
                     continue
-                tot += f.stat().st_size * (25 if f.name.endswith((".gz", ".zst")) else 1)
-        return tot
+                n += 1; tot += f.stat().st_size * (25 if f.name.endswith((".gz", ".zst")) else 1)
+        return tot, n
     if gff_dir and Path(gff_dir).is_dir():
         for f in Path(gff_dir).iterdir():
-            n = f.name
-            if any(n.endswith(e + z) for e in (".gff", ".gff3", ".gtf") for z in ("", ".gz", ".zst")):
-                tot += f.stat().st_size * (25 if n.endswith((".gz", ".zst")) else 1)
-    return tot
+            n_ = f.name
+            if any(n_.endswith(e + z) for e in (".gff", ".gff3", ".gtf") for z in ("", ".gz", ".zst")):
+                n += 1; tot += f.stat().st_size * (25 if n_.endswith((".gz", ".zst")) else 1)
+    return tot, n
 
 
 # ノード数あたりの目安（11-18。distill が済んでいればこちらも使い、GFA の大きさからの値と大きい方を採る）。
@@ -1098,7 +1106,7 @@ PER_MNODE = {"decompose": (0.5, 0.004), "lod": (1.8, 0.04), "layout": (0.75, 0.0
 
 
 def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "bubblefinder", gff_bytes: int = 0,
-           annot_ncol: bool = True, n_nodes: int = 0) -> dict:
+           annot_ncol: bool = True, n_nodes: int = 0, gff_files: int = 1) -> dict:
     """段ごとの資源の目安。**HPRC MC-GRCh38 v1.0（GFA 48.3GB）の実測に合わせて較正**してある。
 
     実測 maxvmem / 実時間（= スケジューラのメモリ上限が縛る量。RSS ではない。2026-08-18 の通し）:
@@ -1119,7 +1127,7 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
     g = gfa_bytes / 1e9
     q = gaf_bytes / 1e9          # リード整列(GAF.gz)の合計。reads 段だけはこちらに比例する
     t = max(1, threads)
-    out = _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol)
+    out = _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol, gff_files)
     if n_nodes:
         m = n_nodes / 1e6
         for k, (gb, h) in PER_MNODE.items():
@@ -1128,7 +1136,8 @@ def sizing(gfa_bytes: int, threads: int, gaf_bytes: int = 0, decomposer: str = "
     return out
 
 
-def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True):
+def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
+    gw = max(1, min(t, gff_files))   # genes: 注釈ファイルを読む並列の数
     return {
         "distill":   dict(slots=1, total=clamp(1.0 * g, 8, 320), hours=0.2 + g / 140),
         # collapse は distill 中間をメモリに載せて全パスを 1 周する。
@@ -1162,7 +1171,10 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True):
         # genes（11-17）: GFF のうちグラフのパスにある seqid の行だけを載せる。上限は「全行がグラフにある」とき:
         #   実測 GENCODE v50 GFF3（伸長 4.7 GB・1,124 万行）を全部載せて 40.6 GB → 伸長 1 GB あたり約 9 GB。
         #   染色体 1 本のグラフに全ゲノムの注釈を渡すなら、実際はその染色体の分だけになる
-        "genes":     dict(slots=1, total=clamp(0.3 * g + 8 + 9 * gff_bytes / 1e9, 8, 400), hours=0.1 + g / 100 + gff_bytes / 1e9 / 30),
+        #   11-24 genes-fast: 注釈ファイルを gw プロセスで並列に読む。メモリは同時に読むファイルの分（全ゲノム MC v1 の CAT 1 ファイル
+        #   gz 95 MB・260 万行で 1 プロセス最大 RSS 10.3 GB ≒ 伸長 1 GB あたり 4.5 GB）＋書き手。時間は読みが並列になり、書き手の 1 回書き（v1 全ゲノム 90 ファイルで 14 分）
+        "genes":     dict(slots=gw, total=clamp(0.3 * g + 8 + 5 * gff_bytes / 1e9 * gw / max(1, gff_files), 8, 400),
+                          hours=0.1 + g / 100 + gff_bytes / 1e9 / 30 * 1.5 / gw),
         "ann":       dict(slots=1, total=8, hours=0.1),
         # insann（11-24 実測）: 全ゲノム MC v1（GFA 48GB）48 slots で 55 分、最大 RSS 47GB（検出 27GB、minimap2 の参照 3.1 Gbp の索引 45GB）。
         #   時間の大半は RepeatMasker（代表のアレル 232 Mbp で 44 分）
@@ -1193,7 +1205,7 @@ def show_plan(b: Bundle, a) -> None:
         for pth in ([Path(g) for g in spec.split("=", 1)[1].split(",") if g] if "=" in spec else []):
             if pth.exists():
                 gaf_bytes += pth.stat().st_size
-    gff_bytes = gff_plain_bytes(getattr(a, "gff_dir", None), getattr(a, "gff_index", None), getattr(a, "gff_index_ref", None))
+    gff_bytes, gff_files = gff_plain_stats(getattr(a, "gff_dir", None), getattr(a, "gff_index", None), getattr(a, "gff_index_ref", None))
     # annot の見積りは <db>.ncol の有無で変わる（emit がこれから走るなら書かれる。既にある DB に無ければ本体を順読みする）
     annot_ncol = not (b.db.exists() and not Path(str(b.db) + ".ncol").exists())
     n_nodes = 0
@@ -1201,7 +1213,7 @@ def show_plan(b: Bundle, a) -> None:
         n_nodes = int(json.loads((b.distill / "meta.json").read_text()).get("N", 0))
     except (OSError, ValueError):
         pass
-    size = sizing(gfa_bytes, a.threads, gaf_bytes, getattr(a, "decomposer", DEFAULT_DECOMPOSER), gff_bytes, annot_ncol, n_nodes)
+    size = sizing(gfa_bytes, a.threads, gaf_bytes, getattr(a, "decomposer", DEFAULT_DECOMPOSER), gff_bytes, annot_ncol, n_nodes, max(1, gff_files))
     if not (b.distill / "p_names.txt").exists():
         a._assume_paths = gfa_has_paths(a.gfa)   # パスの無い GFA では trav・genes・annot を見積らない（11-17）
     stages = [n for n in STAGES if n in build_stages(b, a)]
@@ -1254,6 +1266,8 @@ def add_common(p, need_gfa=False):
     p.add_argument("--gff-attrs", choices=["full", "compact"], default="full",
                    help="compact: 子の行（exon・CDS など）の属性から親と同じものを落とす（HPRC の CAT で 4 分の 1。GFF の書き出しは元どおりにならない）")
     p.add_argument("--gff-skip-types", default=None, help="読まない GFF の型（カンマ区切り。例 intron,start_codon,stop_codon）")
+    p.add_argument("--genes-keep-gcol", action="store_true",
+                   help="genes 段の作業ファイル work/genes.gcol（遺伝子の列。genelof・genevar・genex がこの段の中で読む）を消さずに残す（調べもの用）")
     p.add_argument("--gene-sets", choices=["annot", "annot,proj"], default="annot",
                    help="遺伝子の組。annot（既定）: 株の注釈、注釈の無い株には参照の注釈を写す。annot,proj: 注釈のある株にも参照の注釈を写し、"
                         "viewer の Genes で Annotation／Projection／Both を切り替えられる（写しとの比べで、株の注釈の妥当性も出す）")

@@ -17,6 +17,7 @@ import { openXTiles, readTiles, rowTokens, forEachRowToken, type XTiles, type Ro
 import { openGeneX, genexCount, genexRows, genexChildren } from './genex'
 import { bubbleMsaRanges } from './msa'
 import { readsSourceFor } from './msaReads'
+import { GffStore } from './gffStore'
 
 export const TRAV_SUFFIX = '.trav'
 
@@ -1241,7 +1242,9 @@ export function travGeneLof(t: Trav, gids: number[]): any {
   const hasProj = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'proj')
   const hasQc = !!gdb.prepare("SELECT 1 FROM sqlite_master WHERE name = 'gene_qc'").get()
   const qParts = gdb.prepare("SELECT f.parent, f.pid, t.s0, t.e0, t.so, t.eo, f.start, f.end FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.gid = ? AND f.type IN ('CDS','cds') ORDER BY f.fid")
-  const qAttrs = gdb.prepare("SELECT parent, attrs FROM feature WHERE gid = ? AND type IN ('CDS','cds') ORDER BY fid")
+  // 11-24 .genes format 5: attrs は GFF の行の塊（gffStore.ts）。親ごとに最初の CDS の行だけ伸長して引く
+  const gst = GffStore.isV5(gdb) ? new GffStore(gdb) : null
+  const qAttrs = gst ? gdb.prepare("SELECT parent, fid FROM feature WHERE gid = ? AND type IN ('CDS','cds') ORDER BY fid") : gdb.prepare("SELECT parent, attrs FROM feature WHERE gid = ? AND type IN ('CDS','cds') ORDER BY fid")
   const qSec = gdb.prepare("SELECT 1 FROM feature WHERE gid = ? AND coalesce(parent, -1) = ? AND type = 'stop_codon_redefined_as_selenocysteine' LIMIT 1")
   const hasOrth = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'orth')
   const qGene = gdb.prepare(`SELECT gid, strand, pseudo${hasProj ? ', proj' : ', NULL AS proj'}${hasOrth ? ', orth' : ', NULL AS orth'} FROM gene WHERE gid = ?`)
@@ -1250,7 +1253,7 @@ export function travGeneLof(t: Trav, gids: number[]): any {
   const ginfo = new Map<number, { strand: string; pseudo: boolean; proj: number | null; orth: number | null }>()
   const gi = (gid: number) => { let v = ginfo.get(gid); if (!v) { const r = qGene.get(gid) as any; if (!r) return null; v = { strand: r.strand, pseudo: !!r.pseudo, proj: r.proj ?? null, orth: r.orth ?? null }; ginfo.set(gid, v) } return v }
   const attrCache = new Map<number, Map<string, string>>()
-  const attrsOf = (gid: number) => { let m = attrCache.get(gid); if (!m) { m = new Map(); for (const r of qAttrs.all(gid) as any[]) { const k = String(r.parent); if (!m.has(k)) m.set(k, r.attrs || '') } attrCache.set(gid, m) } return m }
+  const attrsOf = (gid: number) => { let m = attrCache.get(gid); if (!m) { m = new Map(); for (const r of qAttrs.all(gid) as any[]) { const k = String(r.parent); if (!m.has(k)) m.set(k, (gst ? gst.attrsOf(r.fid) : r.attrs) || '') } attrCache.set(gid, m) } return m }
   const flagsOf = (src: number, par: string): [number, boolean, boolean] => { const f = annFlags(attrsOf(src).get(par) ?? '', !!gi(src)?.pseudo); return [f[0], f[1] || !!qSec.get(src, par === 'null' ? -1 : Number(par)), f[2]] }
   // CDS を組み立てる（parent を指定しなければ規則で選ぶ）
   const assemble = (gid: number, strand: string, wantPar: string | null): { cds: string; npiece: number; par: string } | null => {

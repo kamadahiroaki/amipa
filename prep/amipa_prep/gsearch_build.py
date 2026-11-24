@@ -51,9 +51,13 @@ def parse_attrs(t):
         if "=" in kv: k, v = kv.split("=", 1); d[k.strip()] = v.strip()
     return d
 fids = sorted({r[7] for r in canon if r[7] is not None}); attrs = {}
-for i in range(0, len(fids), 900):
-    ch = fids[i:i + 900]
-    for fid, t in g.execute(f"SELECT fid, attrs FROM feature WHERE fid IN ({','.join('?' * len(ch))}) ORDER BY fid", ch): attrs[fid] = t
+import gffstore
+if gffstore.is_v5(g):   # 11-24 .genes format 5: GFF の行は zstd の塊（fid の順に引けば塊を 1 回ずつ伸長する）
+    attrs = gffstore.Store(g).attrs_of(fids)
+else:
+    for i in range(0, len(fids), 900):
+        ch = fids[i:i + 900]
+        for fid, t in g.execute(f"SELECT fid, attrs FROM feature WHERE fid IN ({','.join('?' * len(ch))}) ORDER BY fid", ch): attrs[fid] = t
 log(f"別名の行 {len(attrs):,}")
 def attrs_of(fid): return parse_attrs(attrs.get(fid)) if fid is not None else {}
 
