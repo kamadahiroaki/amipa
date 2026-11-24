@@ -50,7 +50,7 @@ Choose the kind in the top Find, type, and press Enter.
 |---|---|---|
 | Node | Segment name in the original GFA | `80957609` |
 | Locus | Reference position | `chrY:12,300,000` |
-| Gene | Gene name (only databases with gene annotations on the graph) | `UTY` |
+| Gene | Gene name (only databases with gene annotations on the graph) | `MAPT` |
 | Read | Read name (only databases with reads) | |
 
 The view moves there and marks the node with an orange circle. Kinds the database does not support are not offered.

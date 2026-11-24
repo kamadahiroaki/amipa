@@ -17,8 +17,9 @@ Databases in the demo:
 | chrY | Human chromosome Y (19 samples). A good place to start |
 | chr202122v2 | Human chromosomes 20, 21 and 22 (90 haplotypes), with per-haplotype genes, repeats and reads (HG002, HG003, HG004) |
 | ecoli50 | 50 E. coli strains, with many inversions and rearrangements |
+| mc-grch38-v1 | Human whole genome (HPRC release 1 Minigraph-Cactus graph, GRCh38-based, 90 haplotypes), with genes (GENCODE v46), repeats and reads |
+| hprc-v2-grch38 | Human whole genome (HPRC release 2, 464 haplotypes). Being prepared |
 
-<!-- TODO(whole genome): add mc-grch38-v1 and hprc-v2-grch38 to the table when they are ready -->
 
 ## Parts of the screen
 
@@ -50,10 +51,11 @@ Type a gene name in the Gene box of the Linear bar and press Enter. Suggestions 
 
 Linear and the graph move to the gene together. Below each row, that haplotype's genes are drawn as bands.
 
-- In databases whose graph carries gene annotations, you can also choose Gene in the top Find.
 - To go to a position, choose Locus in the top Find and type e.g. `chr22:42,126,000`.
 
-<!-- TODO(whole genome): add a screenshot of top Find › Gene (e.g. MAPT) on a whole-genome database -->
+In databases whose graph carries gene annotations (mc-grch38-v1 in the demo), you can also choose Gene in the top Find. The graph moves to the gene and outlines it (the legend at the bottom left gives the exon and intron colors; × removes it).
+
+![Top Find › Gene with MAPT on mc-grch38-v1](../../images/guide/find-gene-graph.png)
 
 ## What to read next
 
