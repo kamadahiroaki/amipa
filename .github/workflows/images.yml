@@ -6,7 +6,7 @@
 #
 # ここで焼くのは Docker イメージだけ。Apptainer で使う場合は利用者が
 #   apptainer pull amipa-viewer.sif docker://ghcr.io/<owner>/amipa-viewer:<tag>
-# で引く（docs/install.md）。
+# で引く（docs/en/setup/01-install.md、日本語は docs/ja/setup/01-install.md）。
 #
 # ★ローカルの docker で焼いたものと同じにするため、ビルドは docker/Dockerfile.* を
 #   そのまま使い、context もリポジトリのルートのままにしてある（.dockerignore が効く）。
@@ -75,7 +75,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          # 版の刻印。渡さないと amipa version が unknown になる（docs/install.md）
+          # 版の刻印。渡さないと amipa version が unknown になる（docs/en/setup/01-install.md）
           build-args: |
             AMIPA_REV=${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.image }}

@@ -771,6 +771,7 @@ def load_gtf(path, name2cid, gene_types=None):
     genes, exons = {}, {}
     keep = set(gene_types) if gene_types else None
     tx2gene = {}            # GFF3: 転写産物の ID → 親（gene の ID）
+    tx_span = {}            # GTF: gene_id → transcript/exon の範囲（gene 行が無いときに gene を作る。最初に出た染色体のものだけ）
     gff3_exons = []         # GFF3: (Parent の ID 群, start0, end)
     with _open_text(path) as fh:
         for line in fh:
@@ -786,14 +787,24 @@ def load_gtf(path, name2cid, gene_types=None):
                 continue
             feat = c[2]
             if '="' not in c[8] and '"' in c[8]:                       # GTF: key "value";
-                if feat not in ("gene", "exon"):
+                if feat not in ("gene", "exon", "transcript"):
                     continue
                 a = dict(_ATTR.findall(c[8]))
                 gid = a.get("gene_id")
                 if not gid:
                     continue
-                if keep is not None and a.get("gene_type", "") not in keep:
+                if keep is not None and (a.get("gene_type") or a.get("gene_biotype") or "") not in keep:
                     continue
+                if feat in ("transcript", "exon"):                     # gene 行の無い GTF（UCSC の dm6.gtf など）では gene をここから作る
+                    s0, e0 = int(c[3]) - 1, int(c[4])
+                    g = tx_span.get(gid)
+                    if g is None:
+                        tx_span[gid] = dict(cid=cid, start=s0, end=e0, strand=c[6], name=a.get("gene_name", gid),
+                                            gtype=a.get("gene_type") or a.get("gene_biotype") or "")
+                    elif g["cid"] == cid:
+                        g["start"] = min(g["start"], s0); g["end"] = max(g["end"], e0)
+                    if feat == "transcript":
+                        continue
                 if feat == "gene":
                     genes[gid] = dict(cid=cid, start=int(c[3]) - 1, end=int(c[4]),
                                       strand=c[6], name=a.get("gene_name", gid),
@@ -816,6 +827,13 @@ def load_gtf(path, name2cid, gene_types=None):
                     gff3_exons.append((a["Parent"].split(","), int(c[3]) - 1, int(c[4])))
             elif a.get("ID") and a.get("Parent"):
                 tx2gene[a["ID"]] = a["Parent"].split(",")[0]
+    # rel-fixes: GTF に gene 行が無い gene_id は transcript/exon の範囲から gene を作る（以前は 0 件になり、グラフの遺伝子が出なかった）
+    made = 0
+    for gid, g in tx_span.items():
+        if gid not in genes:
+            genes[gid] = g; made += 1
+    if made:
+        print(f"[gene] gene 行の無い {made:,} 個の gene_id を transcript/exon の範囲から作った", file=sys.stderr)
     for parents, s0, e0 in gff3_exons:
         for par in parents:
             g = par if par in genes else tx2gene.get(par)
@@ -1666,7 +1684,7 @@ def main():
     ap.add_argument("--source", default="UCSC hg38 cytoBand")
     ap.add_argument("--gene", metavar="annotation.gtf[.gz]")
     ap.add_argument("--gene-ref", default="GRCh38")
-    ap.add_argument("--gene-source", default="GENCODE GTF")
+    ap.add_argument("--gene-source", default=None, help="出典の表記（既定: ファイル名に gencode を含めば GENCODE GTF、それ以外はファイル名）")
     ap.add_argument("--gene-type", metavar="csv",
                     help="gene_type を絞る(例 protein_coding,lncRNA)。省略で全 type")
     ap.add_argument("--gene-distill", metavar="DIR",
@@ -1754,7 +1772,8 @@ def main():
         annotate_band(con, dcon, args.band, args.band_ref, args.source, acc, cols=cols)
         _lap("band")
     if args.gene:
-        annotate_gene(con, dcon, args.gene, args.gene_ref, args.gene_source, acc, gene_types,
+        gsrc = args.gene_source or ("GENCODE GTF" if "gencode" in os.path.basename(str(args.gene)).lower() else os.path.basename(str(args.gene)))
+        annotate_gene(con, dcon, args.gene, args.gene_ref, gsrc, acc, gene_types,
                       distill_dir=gene_distill, ref_path_key=args.gene_ref_path, cols=cols)
     if args.region:
         annotate_region(con, dcon, args.region, args.region_ref, args.distill,

@@ -211,6 +211,46 @@ export function travPathBp(t: Trav, items: [number, number][], x0: number, x1: n
   return out
 }
 
+/** 参照の通過の行の中の (x, bp) の点（.refx の参照の点、256 bp ごと）。Linear の見出しの参照位置を x から引くのに使う（rel-fixes）。
+ *  以前の画面は行の両端から直線で補っていて、行が長い（GRCh38 chr22 は 1 行 25 Mb）と最大で約 0.8 Mb ずれた（CYP2D6 でグラフ 42.13 Mb・Linear 41.33 Mb）。
+ *  行ごとに点を bp の順（主キー＝ファイルの並び）に読み、x の順に並べてキャッシュ。返すのは [x0, x1] の中を n 個以下に間引いたもの */
+type RowPts = { x: Int32Array; bp: Float64Array }
+const ROWPTS_MAX = 8_000_000   // キャッシュする点の総数の上限（約 100 MB）
+function refRowPts(t: Trav, R: RefX, id: number): RowPts | null {
+  const C: Map<number, RowPts> = (t as any).__rowPts || ((t as any).__rowPts = new Map())
+  const hit = C.get(id); if (hit) { C.delete(id); C.set(id, hit); return hit }
+  const row = t.db.prepare('SELECT pid, i0, i1, hid FROM trav WHERE id = ?').get(id) as { pid: number; i0: number; i1: number; hid: number } | undefined
+  if (!row || row.hid !== refHidOf(t)) return null
+  const S: any = (R as any).__rp || ((R as any).__rp = {
+    first: R.db.prepare('SELECT bp FROM refx WHERE pid = ? AND ti >= ? ORDER BY ti LIMIT 1'),
+    last: R.db.prepare('SELECT bp FROM refx WHERE pid = ? AND ti <= ? ORDER BY ti DESC LIMIT 1'),
+    span: R.db.prepare('SELECT x, bp, ti FROM refx WHERE pid = ? AND bp >= ? AND bp <= ?') })
+  const a = S.first.get(row.pid, row.i0) as { bp: number } | undefined, b = S.last.get(row.pid, row.i1) as { bp: number } | undefined
+  if (!a || !b || b.bp < a.bp) return null
+  const raw = (S.span.raw(true).all(row.pid, a.bp, b.bp) as [number, number, number][]).filter(r => r[2] >= row.i0 && r[2] <= row.i1)
+  raw.sort((u, v) => u[0] - v[0] || u[1] - v[1])
+  const P: RowPts = { x: new Int32Array(raw.length), bp: new Float64Array(raw.length) }; raw.forEach((r, i) => { P.x[i] = r[0]; P.bp[i] = r[1] })
+  C.set(id, P); let tot = 0; for (const v of C.values()) tot += v.x.length
+  for (const k of [...C.keys()]) { if (tot <= ROWPTS_MAX || k === id) break; tot -= C.get(k)!.x.length; C.delete(k) }
+  return P
+}
+export function travRefPts(t: Trav, ids: number[], x0: number, x1: number, n: number): any {
+  const R = refxOf(t); if (!R) return { error: '索引 .refx が無い' }
+  const out: { id: number; x: number[]; bp: number[] }[] = []
+  for (const id of ids.slice(0, 64)) {
+    const P = refRowPts(t, R, id); if (!P || !P.x.length) continue
+    let lo = 0, hi = P.x.length; while (lo < hi) { const m = (lo + hi) >> 1; if (P.x[m] < x0) lo = m + 1; else hi = m }
+    let e = lo, h2 = P.x.length; while (e < h2) { const m = (e + h2) >> 1; if (P.x[m] <= x1) e = m + 1; else h2 = m }
+    const s = Math.max(0, lo - 1), en = Math.min(P.x.length, e + 1)   // 範囲の外の点も 1 つずつ（端の補間用）
+    const step = Math.max(1, Math.ceil((en - s) / n))
+    const xs: number[] = [], bs: number[] = []
+    for (let i = s; i < en; i += step) { xs.push(P.x[i]); bs.push(P.bp[i]) }
+    if (en > s && xs[xs.length - 1] !== P.x[en - 1]) { xs.push(P.x[en - 1]); bs.push(P.bp[en - 1]) }
+    out.push({ id, x: xs, bp: bs })
+  }
+  return { rows: out }
+}
+
 /** 参照（または任意のパス）の座標 → 合意座標（11-16、地点の一覧の go 用）。
  *  start/end は 0 始まり・終端を含まない。そのパスの通過（trav 行: パス上の bp0..bp0+bp ↔ 合意座標 x0..x1、向き dir）のうち区間に掛かるものを線形に写す。
  *  読むのはそのパスの trav 行だけ（索引 idx_trav_pid、1 本のパスで数十〜数千行）。精度は通過の中の挿入・欠失の分だけ粗い（approx）。
