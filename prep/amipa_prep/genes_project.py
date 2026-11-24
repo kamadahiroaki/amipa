@@ -50,12 +50,15 @@ def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_fr
 
     _rin = ",".join(str(int(p)) for p in ref_pids) or "-1"   # 写す元のパスの遺伝子だけ読む（11-18: 全株に注釈があると他の行は数百万）
     gid_range, fid_range = range_of(ref_pids) if (range_of and ref_pids) else (None, None)
-    _gr = f" AND g.gid BETWEEN {int(gid_range[0])} AND {int(gid_range[1])}" if gid_range else ""
-    _fr = f" AND f.fid BETWEEN {int(fid_range[0])} AND {int(fid_range[1])}" if fid_range else ""
+    # 範囲があるとき（索引をまだ張っていない新しい .genes）は、外側を gene・feature に固定して rowid の範囲で読む（CROSS JOIN）。
+    #   普通の JOIN だと SQLite が gene_tok・feature_tok（2 億行）を外側に全部読む計画を選んだ（全ゲノムで 5 分以上、以前は 12 秒）
+    _gr = f" AND g.gid BETWEEN {int(gid_range[0])} AND {int(gid_range[1])} AND k.gid BETWEEN {int(gid_range[0])} AND {int(gid_range[1])}" if gid_range else ""
+    _fr = f" AND f.fid BETWEEN {int(fid_range[0])} AND {int(fid_range[1])} AND t.fid BETWEEN {int(fid_range[0])} AND {int(fid_range[1])}" if fid_range else ""
+    _gj = "CROSS JOIN" if gid_range else "JOIN"; _fj = "CROSS JOIN" if fid_range else "JOIN"
     _fr2 = f" AND fid BETWEEN {int(fid_range[0])} AND {int(fid_range[1])}" if fid_range else ""
-    genes = cur.execute(f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0, k.so, k.eo FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid IN ({_rin}){_gr} ORDER BY g.gid").fetchall()
+    genes = cur.execute(f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0, k.so, k.eo FROM gene g {_gj} gene_tok k ON k.gid = g.gid WHERE g.pid IN ({_rin}){_gr} ORDER BY g.gid").fetchall()
     # 子: 遺伝子ごとに最長の転写産物（CDS があれば CDS の bp、無ければエキソンの bp が最大の親）
-    feats = cur.execute(f"SELECT f.fid, f.gid, f.type, f.parent, f.phase, f.strand, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.pid IN ({_rin}){_fr} AND f.type IN ('CDS','exon','five_prime_UTR','three_prime_UTR') ORDER BY f.fid").fetchall()
+    feats = cur.execute(f"SELECT f.fid, f.gid, f.type, f.parent, f.phase, f.strand, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f {_fj} feature_tok t ON t.fid = f.fid WHERE f.pid IN ({_rin}){_fr} AND f.type IN ('CDS','exon','five_prime_UTR','three_prime_UTR') ORDER BY f.fid").fetchall()
     # 11-17: CDS のある遺伝子は cds_rules.pick_parent（MANE_Select ＞ Ensembl_canonical ＞ CDS の bp、LoF・NMD・_NF の転写産物を除く）で選ぶ。
     #   genelof_build.py・trav.ts の travGeneLof と同じ規則（写しと元の遺伝子で同じ転写産物を比べる）
     cds_attrs = {}
