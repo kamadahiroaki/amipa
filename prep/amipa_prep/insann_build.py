@@ -53,8 +53,13 @@ ap.add_argument("--max-rm-bp", type=int, default=200_000, help="これより長�
 ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "4")))
 ap.add_argument("--work", default="", help="中間物の置き場（既定 <out>.work）")
 ap.add_argument("--tmp", default="", help="RepeatMasker を走らせる一時の置き場（ノードローカル。既定は $TMPDIR、無ければ <work>/rm）")
-ap.add_argument("--step", default="all", choices=["detect", "classify", "rm", "map", "finish", "all"])
-ap.add_argument("--chunks", type=int, default=0, help="RepeatMasker の入力をこの数に分ける（0 = スレッド数から決める）")
+ap.add_argument("--step", default="all", choices=["detect", "classify", "rm", "map", "finish", "all", "rm-split", "rm-chunk", "rm-merge"],
+                help="rm-split / rm-chunk / rm-merge は RepeatMasker を塊に分けてアレイジョブで回すとき（v2-speed）。"
+                     "rm-split で塊を書き、塊ごとに rm-chunk --chunk-id i（i = 0..K-1）、最後に rm-merge で済の印を付ける。その後 --step all で残りを流す")
+ap.add_argument("--chunks", type=int, default=1, help="RepeatMasker の入力をこの数の塊に分け、塊ごとに RepeatMasker を走らせる（同時に走らせる数は --threads/4 まで。"
+                "1 = 分けない。塊ごとの結果はアレルの番号で 1 本の結果と同じになるように合わせる）")
+ap.add_argument("--rm-procs", type=int, default=0, help="塊に分けたとき同時に走らせる RepeatMasker の数（0 = --threads。1 本は -pa 1。rmblast は 4 スレッドを作るが、v2 chr20 で 8 本同時に 8 スロットの CPU 6.8 本分）")
+ap.add_argument("--chunk-id", type=int, default=-1, help="--step rm-chunk で走らせる塊の番号（0 始まり。アレイジョブなら SGE_TASK_ID-1）")
 a = ap.parse_args()
 T0 = time.time()
 def log(m): print(f"[insann {time.time()-T0:7.1f}s] {m}", flush=True)
@@ -246,11 +251,72 @@ def tool_version(cmd):
 
 
 # ───────────────────────── 2. 分類 ─────────────────────────
+def _rm_want(fa):
+    return f"lib {hashlib.md5(open(a.lib, 'rb').read()).hexdigest()} in {hashlib.md5(open(fa, 'rb').read()).hexdigest()}"
+
+
+def _rm_input():
+    return f"{W}/rm.fa" if os.path.exists(f"{W}/rm.fa") else f"{W}/alleles.fa"
+
+
+def _rm_exec(fa, d, pa, tag):
+    """RepeatMasker を 1 回走らせ、結果（.out・.out.gff・.tbl）を d へ写す"""
+    # RepeatMasker は塊ごとの小さな一時ファイルを大量に作るので、ノードローカルの $TMPDIR で走らせて結果（.out・.gff）だけ写す（共有ファイルシステムの負荷を避ける）
+    tmpd = a.tmp or os.environ.get("TMPDIR"); run_d = os.path.join(tmpd, f"insann_rm{tag}") if tmpd and os.path.isdir(tmpd) else d
+    os.makedirs(run_d, exist_ok=True); os.makedirs(d, exist_ok=True)
+    cmd = [RM, "-e", "rmblast", "-lib", os.path.abspath(a.lib), "-pa", str(pa), "-dir", run_d, "-no_is", "-norna", "-xsmall", "-gff", os.path.abspath(fa)]
+    log("$ " + " ".join(cmd))
+    return subprocess.Popen(cmd, stdout=open(f"{d}/rm.log", "w"), stderr=subprocess.STDOUT, cwd=run_d), run_d
+
+
+def _rm_collect(run_d, d):
+    if run_d != d:
+        for fn in os.listdir(run_d):
+            if fn.endswith((".out", ".out.gff", ".tbl")): shutil.copy(os.path.join(run_d, fn), os.path.join(d, fn))
+        shutil.rmtree(run_d, ignore_errors=True)
+
+
+RM_FRAG = 60000; RM_OVL = 2000   # RepeatMasker の既定（-frag を渡さない）。SimpleBatcher._packBatches の詰め方を写す
+
+
+def _rm_split(fa, K, cd):
+    """アレルを最大 K 個の塊に分ける（v2-speed）。RepeatMasker は入力を先頭から順に約 60 kb の「バッチ」に詰め、
+    バッチに 1 本だけの 2 kb を超える配列ではそのバッチの GC から行列を選ぶ（ほかは 43%）。塊の分け目がバッチの分け目とずれると、
+    配列の入るバッチが変わって当たりの点数が変わる（v2 chr20 で 3,851 本中 2〜3 本、ジョブ 133347714）。
+    そこで 1 本で走らせたときの詰め方をなぞり、「新しいバッチが始まる配列の前」（その時点の詰め方の状態が空と同じ）だけで切る。
+    塊は入力の順の連続した区間で、塩基がほぼ等しくなる所で切る。返り値は塊ごとの塩基（空の塊は作らない）"""
+    os.makedirs(cd, exist_ok=True)
+    lens = []
+    for ln in open(fa):
+        if ln.startswith(">"): lens.append(0)
+        else: lens[-1] += len(ln.rstrip("\n"))
+    n = len(lens); safe = [False] * n; ctr = 0
+    for i, L in enumerate(lens):
+        # 配列 i の前で詰め方が空から始まるか（_packBatches: 空 / 足すと 1.25×frag を超えて前のバッチを閉じる / frag より長くて分けられる）
+        safe[i] = ctr == 0 or ctr + L > RM_FRAG * 1.25 or L > RM_FRAG
+        if L > RM_FRAG: ctr = 0                                   # 分けた配列は自分のバッチだけ（最後の片も閉じる）
+        elif ctr > 0 and ctr + L > RM_FRAG * 1.25: ctr = L
+        else: ctr += L
+    tot = sum(lens); cuts = []; acc = 0
+    for i, L in enumerate(lens):
+        if i > 0 and safe[i] and len(cuts) < K - 1 and acc >= tot * (len(cuts) + 1) / K: cuts.append(i)
+        acc += L
+    bounds = [0] + cuts + [n]; owner = [0] * n
+    for k in range(len(bounds) - 1):
+        for i in range(bounds[k], bounds[k + 1]): owner[i] = k
+    nk = len(bounds) - 1; outs = [open(f"{cd}/c{k:03d}.fa", "w") for k in range(nk)]; load = [0] * nk; i = -1
+    for ln in open(fa):
+        if ln.startswith(">"): i += 1; load[owner[i]] += lens[i]
+        outs[owner[i]].write(ln)
+    for f_ in outs: f_.close()
+    return load
+
+
 def run_rm():
     if not a.lib: sys.exit("--lib が要る（insann_lib.py で Dfam のライブラリを作る）")
-    fa = f"{W}/rm.fa" if os.path.exists(f"{W}/rm.fa") else f"{W}/alleles.fa"; d = f"{W}/rm"; os.makedirs(d, exist_ok=True)
+    fa = _rm_input(); d = f"{W}/rm"; os.makedirs(d, exist_ok=True)
     # release-2612: 済の印にライブラリと入力の md5 を書き、違えばやり直す（以前はライブラリを替えても前の結果を使っていた）
-    want = f"lib {hashlib.md5(open(a.lib, 'rb').read()).hexdigest()} in {hashlib.md5(open(fa, 'rb').read()).hexdigest()}"
+    want = _rm_want(fa)
     if os.path.exists(f"{d}/done"):
         have = [ln.strip() for ln in open(f"{d}/done")]
         if want in have: log("RepeatMasker は済"); return
@@ -262,20 +328,55 @@ def run_rm():
         if not any(ln.startswith(">") for ln in f_):
             log(f"ライブラリ {a.lib} に家族が無いので RepeatMasker は飛ばす（minimap2 の写しだけで分類する）")
             open(f"{d}/done", "w").write(f"skip: empty library\n{want}\n"); return
-    pa = max(1, a.threads // 4)
-    # RepeatMasker は塊ごとの小さな一時ファイルを大量に作るので、ノードローカルの $TMPDIR で走らせて結果（.out・.gff）だけ写す（共有ファイルシステムの負荷を避ける）
-    tmpd = a.tmp or os.environ.get("TMPDIR"); run_d = os.path.join(tmpd, "insann_rm") if tmpd and os.path.isdir(tmpd) else d
-    os.makedirs(run_d, exist_ok=True)
-    cmd = [RM, "-e", "rmblast", "-lib", os.path.abspath(a.lib), "-pa", str(pa), "-dir", run_d, "-no_is", "-norna", "-xsmall", "-gff", fa]
-    log("$ " + " ".join(cmd)); t = time.time()
-    r = subprocess.run(cmd, stdout=open(f"{d}/rm.log", "w"), stderr=subprocess.STDOUT, cwd=run_d)
-    if r.returncode != 0: sys.exit(f"RepeatMasker が失敗（{r.returncode}）: {d}/rm.log")
-    if run_d != d:
-        for fn in os.listdir(run_d):
-            if fn.endswith((".out", ".out.gff", ".tbl")): shutil.copy(os.path.join(run_d, fn), os.path.join(d, fn))
-        shutil.rmtree(run_d, ignore_errors=True)
+    t = time.time(); K = max(1, a.chunks)
+    if K == 1:
+        pa = max(1, a.threads // 4)
+        pr, run_d = _rm_exec(fa, d, pa, "")
+        if pr.wait() != 0: sys.exit(f"RepeatMasker が失敗（{pr.returncode}）: {d}/rm.log")
+        _rm_collect(run_d, d)
+    else:
+        # v2-speed: K 個の塊に分け、同時に P = --rm-procs（既定 --threads）本ずつ（1 本 -pa 1）走らせる。
+        #   RepeatMasker の後処理（ProcessRepeats）は 1 本の中では 1 スレッドなので、塊に分けるとそこも並ぶ
+        load = _rm_split(fa, K, f"{d}/chunks"); K = len(load); log(f"RepeatMasker の入力を {K} 塊に（塩基 最大 {max(load)/1e6:.1f} / 計 {sum(load)/1e6:.1f} Mbp、切れ目はバッチの境）")
+        P = a.rm_procs or max(1, a.threads); todo = list(range(K)); run = []
+        while todo or run:
+            while todo and len(run) < P:
+                k = todo.pop(0); cdir = f"{d}/c{k:03d}"
+                if os.path.exists(f"{cdir}/done"): continue
+                pr, run_d = _rm_exec(f"{d}/chunks/c{k:03d}.fa", cdir, 1, f".c{k:03d}"); run.append((k, pr, run_d, cdir))
+            if run:
+                k, pr, run_d, cdir = run.pop(0)
+                if pr.wait() != 0: sys.exit(f"RepeatMasker（塊 {k}）が失敗（{pr.returncode}）: {cdir}/rm.log")
+                _rm_collect(run_d, cdir); open(f"{cdir}/done", "w").write("ok\n")
     with open(f"{d}/done", "w") as f: f.write(f"{time.time()-t:.1f}\n{want}\n")
-    log(f"RepeatMasker 済 {time.time()-t:.0f} s")
+    log(f"RepeatMasker 済 {time.time()-t:.0f} s（塊 {K}）")
+
+
+def rm_split():
+    """アレイジョブ用: 塊を書き、塊の数と入力の印を chunks/manifest に"""
+    fa = _rm_input(); d = f"{W}/rm"; K = max(1, a.chunks)
+    if os.path.exists(f"{d}/done") and _rm_want(fa) in [ln.strip() for ln in open(f"{d}/done")]: log("RepeatMasker は済"); return
+    shutil.rmtree(d, ignore_errors=True); os.makedirs(d, exist_ok=True)
+    load = _rm_split(fa, K, f"{d}/chunks"); K = len(load)
+    open(f"{d}/chunks/manifest", "w").write(f"{K}\n{_rm_want(fa)}\n")
+    log(f"RepeatMasker の入力を {K} 塊に → {d}/chunks（塩基 最大 {max(load)/1e6:.1f} / 計 {sum(load)/1e6:.1f} Mbp）。塊ごとに --step rm-chunk --chunk-id i")
+
+
+def rm_chunk():
+    d = f"{W}/rm"; k = a.chunk_id; cdir = f"{d}/c{k:03d}"
+    if k < 0 or not os.path.exists(f"{d}/chunks/c{k:03d}.fa"): sys.exit(f"塊 {k} が無い（先に --step rm-split）")
+    if os.path.exists(f"{cdir}/done"): log(f"塊 {k} は済"); return
+    t = time.time(); pr, run_d = _rm_exec(f"{d}/chunks/c{k:03d}.fa", cdir, max(1, a.threads // 4), f".c{k:03d}")
+    if pr.wait() != 0: sys.exit(f"RepeatMasker（塊 {k}）が失敗（{pr.returncode}）: {cdir}/rm.log")
+    _rm_collect(run_d, cdir); open(f"{cdir}/done", "w").write(f"{time.time()-t:.1f}\n"); log(f"塊 {k} 済 {time.time()-t:.0f} s")
+
+
+def rm_merge():
+    d = f"{W}/rm"; K, want = open(f"{d}/chunks/manifest").read().split("\n")[:2]; K = int(K)
+    miss = [k for k in range(K) if not os.path.exists(f"{d}/c{k:03d}/done")]
+    if miss: sys.exit(f"済でない塊 {len(miss)}: {miss[:20]}")
+    if want != _rm_want(_rm_input()): sys.exit("塊を作った後に入力かライブラリが変わった（rm-split からやり直す）")
+    open(f"{d}/done", "w").write(f"array {K}\n{want}\n"); log(f"RepeatMasker の塊 {K} がそろった → {d}/done")
 
 
 def run_map():
@@ -322,11 +423,15 @@ def fmt_pos(c, p):
 def finish():
     det = sqlite3.connect(f"{W}/detect.db")
     m = dict(det.execute("SELECT key, value FROM m"))
-    rmout = None
+    rmouts = []
     for root, _, files in os.walk(f"{W}/rm"):
         for fn in files:
-            if fn.endswith(".fa.out"): rmout = os.path.join(root, fn)
-    hits = parse_rm(rmout) if rmout else {}
+            if fn.endswith(".fa.out"): rmouts.append(os.path.join(root, fn))
+    # 塊に分けたときは塊ごとの .out を合わせる（v2-speed）。アレルは 1 つの塊にしか入らないので、アレルごとの当たりの並びは 1 本の結果と同じ
+    hits = {}
+    for rp in sorted(rmouts):
+        for aid, hl in parse_rm(rp).items(): hits.setdefault(aid, []).extend(hl)
+    rmout = sorted(rmouts)[0] if rmouts else None
     # 参照への写し（PAF）: アレルごとに当たりを並べる
     maps = {}
     if os.path.exists(f"{W}/map.paf"):
@@ -446,6 +551,9 @@ def finish():
 
 
 if a.step in ("detect", "all"): detect()
+if a.step == "rm-split": rm_split()
+if a.step == "rm-chunk": rm_chunk()
+if a.step == "rm-merge": rm_merge()
 if a.step in ("classify", "rm", "all"): run_rm()
 if a.step in ("classify", "map", "all"): run_map()
 if a.step in ("finish", "all"): finish()
