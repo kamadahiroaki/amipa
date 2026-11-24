@@ -98,6 +98,13 @@ def sig(p: Path) -> str:
       「リードを足しただけでアノテを作り直す」ような無駄な再実行が起きる。
     """
     try:
+        # release-2612: コードと一緒に配るファイル（emit のスキーマ供給用テンプレート templates/schema.db など）は中身で署名する。
+        #   mtime だとイメージを焼き直すたびに変わり、emit とその後の全段がやり直しになっていた（fly16 で実測）
+        try:
+            if p.is_file() and PKG in p.resolve().parents:
+                return "pkg" + hashlib.sha1(p.read_bytes()).hexdigest()[:16]
+        except OSError:
+            pass
         if str(p).endswith(".db") and p.is_file():
             import sqlite3
             try:

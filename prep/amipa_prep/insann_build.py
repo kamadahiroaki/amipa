@@ -249,14 +249,19 @@ def tool_version(cmd):
 def run_rm():
     if not a.lib: sys.exit("--lib が要る（insann_lib.py で Dfam のライブラリを作る）")
     fa = f"{W}/rm.fa" if os.path.exists(f"{W}/rm.fa") else f"{W}/alleles.fa"; d = f"{W}/rm"; os.makedirs(d, exist_ok=True)
-    if os.path.exists(f"{d}/done"): log("RepeatMasker は済"); return
+    # release-2612: 済の印にライブラリと入力の md5 を書き、違えばやり直す（以前はライブラリを替えても前の結果を使っていた）
+    want = f"lib {hashlib.md5(open(a.lib, 'rb').read()).hexdigest()} in {hashlib.md5(open(fa, 'rb').read()).hexdigest()}"
+    if os.path.exists(f"{d}/done"):
+        have = [ln.strip() for ln in open(f"{d}/done")]
+        if want in have: log("RepeatMasker は済"); return
+        log("RepeatMasker の前の結果はライブラリか入力が違うのでやり直す"); shutil.rmtree(d, ignore_errors=True); os.makedirs(d, exist_ok=True)
     if os.path.getsize(fa) == 0: open(f"{d}/done", "w").close(); return
     # release-2612: ライブラリに家族が 1 つも無い（Dfam は真核生物だけなので、細菌では系統で絞ると 0 家族になる）ときは
     #   RepeatMasker を走らせず（空のライブラリでは失敗する）、minimap2 の写しだけで札を付ける
     with open(a.lib) as f_:
         if not any(ln.startswith(">") for ln in f_):
             log(f"ライブラリ {a.lib} に家族が無いので RepeatMasker は飛ばす（minimap2 の写しだけで分類する）")
-            open(f"{d}/done", "w").write("skip: empty library\n"); return
+            open(f"{d}/done", "w").write(f"skip: empty library\n{want}\n"); return
     pa = max(1, a.threads // 4)
     # RepeatMasker は塊ごとの小さな一時ファイルを大量に作るので、ノードローカルの $TMPDIR で走らせて結果（.out・.gff）だけ写す（共有ファイルシステムの負荷を避ける）
     tmpd = a.tmp or os.environ.get("TMPDIR"); run_d = os.path.join(tmpd, "insann_rm") if tmpd and os.path.isdir(tmpd) else d
@@ -269,7 +274,7 @@ def run_rm():
         for fn in os.listdir(run_d):
             if fn.endswith((".out", ".out.gff", ".tbl")): shutil.copy(os.path.join(run_d, fn), os.path.join(d, fn))
         shutil.rmtree(run_d, ignore_errors=True)
-    with open(f"{d}/done", "w") as f: f.write(f"{time.time()-t:.1f}\n")
+    with open(f"{d}/done", "w") as f: f.write(f"{time.time()-t:.1f}\n{want}\n")
     log(f"RepeatMasker 済 {time.time()-t:.0f} s")
 
 
