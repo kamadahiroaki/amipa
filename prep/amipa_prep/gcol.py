@@ -294,23 +294,34 @@ def load(genes, path=None, log=print, keys=None):
     return d, m
 
 
+class FlagIndex:
+    """Flags.m を配列でまとめて引く索引（11-25 genes-down）。並べ替えは 1 回だけ"""
+    def __init__(self, d):
+        self.d = d; ag = d["a_gid"].astype(np.int64); ap_ = d["a_par"].astype(np.int64); self.n = len(ag)
+        if self.n:
+            self.M = int(max(ap_.max(), 0)) + 2
+            if min(int(ap_.min()), 0) < -1 or (int(ag.max()) + 1) * (self.M + (1 << 32)) >= (1 << 62): raise ValueError("FlagIndex: 鍵が int64 に収まらない")
+            ka = ag * self.M + (ap_ + 1); o = np.argsort(ka, kind="stable"); ks = ka[o]
+            last = np.r_[ks[1:] != ks[:-1], True]; self.ks = ks[last]; self.oi = o[last]   # 同じ (gid, par) が 2 行あれば後の行（dict と同じ）
+
+    def lookup(self, gid, par):
+        """戻り値 (見つかったか, excl, pr, apseudo, partial, sec, t11)（gid・par は同じ長さの配列）"""
+        gid = np.asarray(gid, np.int64); par = np.asarray(par, np.int64); n = len(gid)
+        found = np.zeros(n, bool); idx = np.zeros(n, np.int64)
+        if self.n and n:
+            ok = (par + 1 >= 0) & (par + 1 < self.M)   # 範囲の外の親は無い
+            q = gid * self.M + np.clip(par + 1, 0, self.M - 1); j = np.minimum(np.searchsorted(self.ks, q), len(self.ks) - 1)
+            found = ok & (self.ks[j] == q); idx = self.oi[j]
+        def col(k):
+            v = self.d[k][idx] if self.n else np.zeros(n, np.int64)
+            return np.where(found, v, 0)
+        return found, col("a_excl") != 0, col("a_pr").astype(np.int64), col("a_pseudo") != 0, col("a_partial") != 0, col("a_sec") != 0, col("a_t11") != 0
+
+
 def flag_lookup(d, gid, par):
     """Flags.m を配列でまとめて引く（11-25 genes-down）。gid・par は同じ長さの int64 の配列。
     戻り値 (見つかったか, excl, pr, apseudo, partial, sec, t11)（bool・int の配列）。同じ (gid, par) が 2 行あれば後の行（dict と同じ）"""
-    ag = d["a_gid"].astype(np.int64); ap_ = d["a_par"].astype(np.int64)
-    gid = np.asarray(gid, np.int64); par = np.asarray(par, np.int64)
-    n = len(gid); found = np.zeros(n, bool); idx = np.zeros(n, np.int64)
-    if len(ag) and n:
-        M = int(max(ap_.max(), par.max(), 0)) + 2
-        if (int(max(ag.max(), gid.max())) + 1) * M >= (1 << 62) or min(int(ap_.min()), int(par.min())) < -1: raise ValueError("flag_lookup: 鍵が int64 に収まらない")
-        ka = ag * M + (ap_ + 1); o = np.argsort(ka, kind="stable"); ks = ka[o]
-        last = np.r_[ks[1:] != ks[:-1], True]; ks = ks[last]; oi = o[last]
-        q = gid * M + (par + 1); j = np.searchsorted(ks, q); j = np.minimum(j, len(ks) - 1)
-        found = ks[j] == q; idx = oi[j]
-    def col(k):
-        v = d[k][idx] if len(ag) else np.zeros(n, np.int64)
-        return np.where(found, v, 0)
-    return found, col("a_excl") != 0, col("a_pr").astype(np.int64), col("a_pseudo") != 0, col("a_partial") != 0, col("a_sec") != 0, col("a_t11") != 0
+    return FlagIndex(d).lookup(gid, par)
 
 
 def pair_in(sg, sp, gid, par):

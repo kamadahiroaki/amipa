@@ -60,7 +60,10 @@ FS_RESTORE = 20      # frameshift がこのコドン数以内に戻れば機能�
 TRUNC = 0.9          # 参照のタンパク質のこの割合より前の終止は機能喪失
 
 # 11-20 seqio §3.2: .genes を SQL で結合して読む（feature ⋈ feature_tok、feature を 3 回）代わりに、遺伝子の列ファイル（gcol.py）を順に読む
-D, M = gcol.load(a.genes, a.gcol or None, log)
+D, M = gcol.load(a.genes, a.gcol or None, log, keys=("f_ty", "f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end",
+                                                    "g_gid", "g_pid", "g_strand", "g_proj", "g_orth", "g_pseudo", "g_unanch", "g_has_tok", "g_s0", "g_e0",
+                                                    "s_gid", "s_par", "a_gid", "a_par", "a_excl", "a_pr", "a_pseudo", "a_partial", "a_sec", "a_t11",
+                                                    "t_fid", "t_ioff", "t_itxt", "t_soff", "t_stxt", "c_fid", "c_off", "c_txt"))
 has_proj = M["has_proj"]; has_orth = M["has_orth"]
 if not (has_proj or has_orth): sys.exit("[genevar] gene に proj も orth も無い（参照に対応づいた遺伝子が無い）→ 何もしない")
 g = sqlite3.connect(f"file:{a.genes}?mode=ro", uri=True)
@@ -80,26 +83,81 @@ log(f"遺伝子 {len(G):,}、参照に対応づいた遺伝子 {len(src_of):,}�
 
 # CDS の片（gid, parent, pid, s0, e0, so, eo, start, end）。fid の順
 wa = np.array(sorted(want), np.int64)
-_m = (D["f_ty"] == 0) & np.isin(D["f_gid"], wa)
-C = np.stack([D[k][_m].astype(np.int64) for k in ("f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end")], 1) if _m.any() else np.zeros((0, 9), np.int64)
+_m = D.pop("f_ty") == 0
+_m[_m] = np.isin(D["f_gid"][_m], wa)   # 11-25: CDS の行だけで isin（値は同じ）
+C = np.stack([D.pop(k)[_m].astype(np.int64) for k in ("f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end")], 1) if _m.any() else np.zeros((0, 9), np.int64)
+del _m
 C = C[np.argsort(C[:, 0], kind="stable")]
 cstart = {};
 if len(C):
     st_ = np.flatnonzero(np.r_[True, C[1:, 0] != C[:-1, 0]]); en_ = np.r_[st_[1:], len(C)]
-    for s_, e_ in zip(st_, en_): cstart[int(C[s_, 0])] = (int(s_), int(e_))
+    cstart = dict(zip(C[st_, 0].tolist(), zip(st_.tolist(), en_.tolist())))
 log(f"CDS の片 {len(C):,}（遺伝子 {len(cstart):,}）")
 # 元の注釈（写しでない）の CDS の親ごとの印（attrs の最初の行から）、セレノシステイン、写しの端の点検
-FL = gcol.Flags(D)
+class _FlagsSome:
+    """gcol.Flags と同じ値を、要る (gid, 親) だけ配列でまとめて引いておく（11-25 genes-down: 全ゲノムで 940 万行の辞書を作らない）。
+    prefetch で入れていない鍵は 1 件ずつ配列で引く（値は同じ）"""
+    def __init__(self, d):
+        self.d = {k: d[k] for k in ("a_gid", "a_par", "a_excl", "a_pr", "a_pseudo", "a_partial", "a_sec", "a_t11")}; self.m = {}
+        self.ix = gcol.FlagIndex(self.d)
+    def prefetch(self, gids, pars):
+        gids = np.asarray(gids, np.int64); pars = np.asarray(pars, np.int64)
+        if not len(gids): return
+        f, ex, pr_, ps, pa, se_, t1 = self.ix.lookup(gids, pars)
+        for gk, pk, ok, v in zip(gids.tolist(), pars.tolist(), f.tolist(), zip(ex.tolist(), pr_.tolist(), ps.tolist(), pa.tolist(), se_.tolist(), t1.tolist())):
+            self.m[(gk, pk)] = v if ok else None
+    def _get(self, gid, par):
+        k = (gid, par)
+        if k not in self.m: self.prefetch([gid], [par])
+        return self.m[k]
+    def rank(self, gid, par):
+        v = self._get(gid, par)
+        return (bool(v[0]), v[1]) if v else (False, 0)
+    def ann(self, gid, par, gene_pseudo=False):
+        v = self._get(gid, par)
+        if not v: return (1 if gene_pseudo else 0), False, False
+        return (1 if (gene_pseudo or v[2]) else 0) | (4 if v[3] else 0), bool(v[4]), bool(v[5])
+FL = _FlagsSome(D)
 sec = set(zip(D["s_gid"].tolist(), D["s_par"].tolist()))
 unanch = dict(zip(D["g_gid"][D["g_unanch"] != 0].tolist(), D["g_unanch"][D["g_unanch"] != 0].tolist()))
 gpseudo = {gid for gid, v in G.items() if v[4]}
 _ht = D["g_has_tok"] == 1
 tokr = {gid_: (s0_, e0_) for gid_, s0_, e0_ in zip(D["g_gid"][_ht].tolist(), D["g_s0"][_ht].tolist(), D["g_e0"][_ht].tolist()) if gid_ in want}
-catv = gcol.cat_of(D)
+_cfid, _coff, _ctxt = D["c_fid"], D["c_off"], D["c_txt"].tobytes()   # CAT の属性（11-25: 選んだ親の分だけ最後に引く。gcol.cat_of と同じ値）
+def cat_many(fids):
+    """{fid: 要約}（gcol.cat_of(D) を引くのと同じ。同じ fid が 2 行あれば後の行）"""
+    fids = np.asarray(fids, np.int64); out = {}
+    if not len(_cfid) or not len(fids): return out
+    o_ = np.argsort(_cfid, kind="stable"); ks = _cfid[o_]; j = np.searchsorted(ks, fids, "right") - 1
+    ok = (j >= 0) & (ks[np.maximum(j, 0)] == fids)
+    for f_, i_ in zip(fids[ok].tolist(), o_[j[ok]].tolist()): out[f_] = _ctxt[_coff[i_]:_coff[i_ + 1]].decode()
+    return out
 TX = gcol.tx_of(D)   # 11-21: CDS の親の行 → (id, CAT の source_transcript)。注釈の A で、注釈が写した元の参照の転写産物を選ぶ
 del D
 
 _pidx = {}
+def _pieces_all():
+    """11-25 genes-down: 全遺伝子の pieces_idx をまとめて（genelof_build の fast_path と同じ numpy の手順。規則は pick_parent_rk）"""
+    n = len(C)
+    if not n: return
+    gid = C[:, 0]; par = C[:, 1]
+    o = np.lexsort((np.arange(n), par, gid))
+    gs = np.flatnonzero(np.r_[True, (gid[o][1:] != gid[o][:-1]) | (par[o][1:] != par[o][:-1])]); ge = np.r_[gs[1:], n]
+    first = o[gs]; cbp = np.add.reduceat(C[o, 8] - C[o, 7] + 1, gs)
+    k_ = np.argsort(first, kind="stable"); gs, ge, first, cbp = gs[k_], ge[k_], first[k_], cbp[k_]
+    q_gid = gid[first]; q_par = par[first]; ng = len(first)
+    pj = np.array([G[x][2] if G[x][2] is not None else -1 for x in q_gid.tolist()], np.int64)
+    src = np.where(pj >= 0, pj, q_gid)
+    _, excl, prk, _, _, _, _ = FL.ix.lookup(src, q_par)
+    gb = np.flatnonzero(np.r_[True, q_gid[1:] != q_gid[:-1]]); gene_of = np.repeat(np.arange(len(gb)), np.diff(np.r_[gb, ng]))
+    anyok = np.zeros(len(gb), bool); np.logical_or.at(anyok, gene_of, ~excl)
+    elig = (~excl) | ~anyok[gene_of]
+    rk = np.lexsort((np.arange(ng), -cbp, -prk, ~elig, gene_of))
+    bq = rk[np.r_[True, gene_of[rk][1:] != gene_of[rk][:-1]]]
+    for gk, pk, a_, b_ in zip(q_gid[bq].tolist(), q_par[bq].tolist(), gs[bq].tolist(), ge[bq].tolist()):
+        _pidx[gk] = (pk, o[a_:b_])
+_pieces_all()
+log(f"選んだ転写産物 {len(_pidx):,}")
 def pieces_idx(gid):
     """遺伝子の選んだ転写産物 (parent, C の行の添字)。写しは 1 つの親しか持たない"""
     r = _pidx.get(gid)
@@ -222,7 +280,13 @@ def translate(sq, se):
     return np.where(bad, ord('X'), (AAS_SEC if se else AAS)[np.minimum(cc[:, 0] * 16 + cc[:, 1] * 4 + cc[:, 2], 63)]).astype(np.uint8)
 
 # ---- 整列（帯つき Gotoh、numba） ----
-from numba import njit
+_need_numba = a.py
+if not a.py:
+    try: import cds_core as _cc   # noqa: F401
+    except ImportError: _need_numba = True
+if _need_numba: from numba import njit   # 11-25: Rust の経路では numba を読まない（import に約 1 秒）
+else:
+    def njit(**_k): return lambda f: f
 MISM, GOPEN, GEXT = 3, 5, 1
 @njit(cache=False)
 def _nw(A, B, w, mism, gop, gex):
@@ -627,6 +691,14 @@ else:
             nopen[0] += r[9][0]; nfull[0] += r[9][1]
             log(f"  Rust {len(self.k):,} 仕事 {r[9][2]:.1f}s（{a.threads} スレッドの和: パスの読み {r[9][3]:.1f}s・整列 {r[9][4]:.1f}s・分類 {r[9][5]:.1f}s）")
             return r
+    # 11-25: FL.ann で引く (gid, 親) を先にまとめて（参照の CDS の親、株の注釈の比べる親）
+    _pk = []
+    for R_gid, par in ref_order:
+        b_, ix_ = pieces_idx(R_gid); _pk.append((R_gid, par if par is not None else (b_ if b_ is not None else -1)))
+    for gid in natives:
+        b_, ix_ = pieces_idx(gid)
+        if ix_ is not None: _pk.append((gid, own_pair_c(gid, b_)[0]))
+    if _pk: FL.prefetch([x[0] for x in _pk], [x[1] for x in _pk])
     # 1) 参照の CDS（ref_cds と同じ）
     J1 = Jobs(); ref_meta = {}   # key → (仕事の番号, 親, rows の数, skip, sec)
     for key in ref_order:
@@ -738,6 +810,7 @@ for R_gid, cps in list(bycopy.items()) + list(bycopy_own.items()):   # 写しは
 log(f"9 割以上の写しが同じ事象 {ncommon:,}、機能喪失だが参照が外れ値 {nref:,}")
 
 # CAT の属性（株の注釈の選んだ転写産物の行。gcol に前もって要約してある）
+catv = cat_many(list(chosen_par.values()))
 for gid, p in chosen_par.items():
     if p in catv: rows_g[gid][8] = catv[p]
 BN = {1: "ok", 2: "exondiff", 3: "trunc", 4: "nostart", 5: "nostop", 6: "nomult3", 8: "partial"}
