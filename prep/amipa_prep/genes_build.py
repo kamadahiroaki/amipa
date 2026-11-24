@@ -141,7 +141,36 @@ def path_starts():
     return st
 # ---- GFF: 全行を読む。データ行は 9 列そのまま＋属性の辞書、'#' の行は gff_header へ ----
 class Rec:
-    __slots__ = ("fid", "lineno", "seqid", "source", "type", "start", "end", "score", "strand", "phase", "attrs", "a", "parent", "gid")
+    """GFF の 1 行。11-24: 属性の辞書 a は使うときに作る（全ゲノムの CAT は 1 ファイル 260 万行・属性 40 個で、全行の辞書を持つと
+    1 プロセス 15 GB になり、並列に読めなかった）。ID・Parent だけは読んだときに取り出しておく（ida・par）。
+    辞書が要る行（親になる行・KEEP の型・CDS）は --gff-attrs compact で第 9 列を書き換える前に作る（load_gff）。書き換えた後に
+    作っていない行の辞書を求めたら止める（書き換え後の第 9 列から作ると以前と違う値になるため）"""
+    __slots__ = ("fid", "lineno", "seqid", "source", "type", "start", "end", "score", "strand", "phase", "attrs", "_a", "ida", "par", "gnid", "parent", "gid")
+    def __init__(self): self._a = None; self.ida = None; self.par = None; self.gnid = None
+    @property
+    def a(self):
+        if self._a is None:
+            if ATTRS_FROZEN: raise RuntimeError(f"属性の辞書を第 9 列の書き換え後に求めた（行 {self.lineno}）")
+            self._a = _attrs(self.attrs)[0]
+        return self._a
+    @a.setter
+    def a(self, v): self._a = v
+ATTRS_FROZEN = False
+def rget(r, k):
+    """ID・Parent・gene_id（辞書があれば辞書から。GTF の行は辞書で補ってある）"""
+    if r._a is not None: return r._a.get(k)
+    return r.ida if k == "ID" else r.par if k == "Parent" else r.gnid
+def _id_par(raw):
+    """GFF3 の第 9 列から ID・Parent・gene_id だけ（_attrs の dict と同じく、同じ鍵が 2 度あれば後のもの。ID・Parent は符号のまま、gene_id は %XX を戻す）"""
+    i = p = g = None
+    if "ID=" not in raw and "Parent=" not in raw and "gene_id=" not in raw: return None, None, None
+    for kv in raw.split(";"):
+        k, eq, v = kv.partition("=")
+        if not eq: continue
+        if k == "ID": i = v
+        elif k == "Parent": p = v
+        elif k == "gene_id": g = unquote(v) if "%" in v else v
+    return i, p, g
 fid_next = 0
 SKIP_TYPES = {t.strip() for t in (A.gff_skip_types or "").split(",") if t.strip()}
 # --gff-attrs compact でも子の行に残す属性（cds_rules.py・genes_project.py・viewer が CDS の行から読むもの）
@@ -160,8 +189,8 @@ def _synth_gtf_genes(recs, feats):
     """GTF に gene 行が無い gene_id（UCSC の ncbiRefSeq/refGene/ensGene.gtf は transcript・exon・CDS だけ）に gene 行を補う（11-18）。
     同じ seqid・gene_id・向きの転写産物を重なりでまとめ、まとまりごとに 1 つの gene（2 つ目以降の ID は gene_id#2…）。
     転写産物の行が無ければ transcript_id ごとの範囲を転写産物とみなす。補った行の lineno はまとまりの最初の行と同じ"""
-    gtf_ids = {r.a.get("gene_id") for r in recs if "gene_id" in r.a and r.type != "gene"}
-    have = {r.a.get("gene_id") for r in recs if r.type == "gene"}
+    gtf_ids = {g for r in recs if r.type != "gene" and (g := rget(r, "gene_id")) is not None}   # 11-24: 辞書を作らずに（rget）
+    have = {rget(r, "gene_id") for r in recs if r.type == "gene"}
     lack = gtf_ids - have - {None}
     if not lack: return 0
     tx = {}   # (seqid, transcript_id) → [start, end, strand, gene_id, 転写産物の Rec または None, 最初の行]
@@ -206,7 +235,7 @@ def _compact(recs, id2):
     HPRC の CAT は子（exon・CDS・intron）が転写産物の属性 40 個近くを繰り返し、1 ハプロタイプの染色体 3 本で 190 MB → 45 MB になる"""
     n0 = n1 = 0
     for r in recs:
-        pa = r.a.get("Parent")
+        pa = rget(r, "Parent")
         if not pa or '"' in r.attrs: continue
         q = id2.get(pa.split(",")[0])
         if q is None: continue
@@ -248,7 +277,8 @@ def load_alias(acc, want):   # acc = サンプル名（ハプロタイプ別の�
 def load_gff(key):
     """注釈ファイル 1 つ（鍵 key = (sample, hap)）を流し読みし、グラフにある seqid の行だけ Rec にする。'#' の行は hdr に。
     11-24: --gff-skip-types の行は、行全体を割る前に第 3 列だけ見て捨てる（9 列以上ある行だけ。9 列に満たない行は従来どおり header 側へ）"""
-    global fid_next
+    global fid_next, ATTRS_FROZEN
+    ATTRS_FROZEN = False
     f = files[key]; acc = source_label(key); recs = []; feats = collections.defaultdict(list); hdr = []
     want = want_seqids.get(key, set()); n_skip = 0; n_type = 0; alias = load_alias(key[0], want); n_alias = 0
     skip_types = SKIP_TYPES
@@ -271,7 +301,10 @@ def load_gff(key):
             if p[0] not in want: p[0] = alias[p[0]]; n_alias += 1   # 別名の表で読み替える（11-18。feature.seqid も読み替えた名前）
             r = Rec(); fid_next += 1; r.fid = fid_next; r.lineno = ln
             r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs = p[0], p[1], p[2], int(p[3]), int(p[4]), p[5], p[6], p[7], "\t".join(p[8:])
-            r.a, gtf = _attrs(r.attrs); r.parent = None; r.gid = None
+            r.parent = None; r.gid = None
+            raw = r.attrs; gtf = '"' in raw and "=" not in raw.split('"', 1)[0]   # _attrs と同じ判定
+            if not gtf: r.ida, r.par, r.gnid = _id_par(raw)
+            else: r.a = _attrs(raw)[0]
             if gtf:   # GTF: gene 行 → ID=gene_id、transcript 行 → ID=transcript_id・Parent=gene_id、その他 → Parent=transcript_id（無ければ gene_id）
                 gi, ti = r.a.get("gene_id"), r.a.get("transcript_id")
                 if r.type == "gene" and gi: r.a["ID"] = gi
@@ -282,10 +315,16 @@ def load_gff(key):
             recs.append(r); feats[r.seqid].append(r)
     n_syn = _synth_gtf_genes(recs, feats)
     if n_syn: say(f"GTF {f}: gene 行が無い gene_id {n_syn:,} 個は、転写産物の範囲から gene を補った")
-    id2 = {r.a["ID"]: r for r in recs if "ID" in r.a}
+    id2 = {}
     for r in recs:
-        pa = r.a.get("Parent"); q = id2.get(pa.split(",")[0]) if pa else None
+        i = rget(r, "ID")
+        if i is not None: id2[i] = r
+    for r in recs:
+        pa = rget(r, "Parent"); q = id2.get(pa.split(",")[0]) if pa else None
         r.parent = q.fid if q else None
+        if q is not None: q.a   # 親の辞書は compact の前に作る（compact・gene_of が引く）
+        if r.type in KEEP or r.type == "CDS": r.a   # gene 表の行と CDS（産物・擬似）も
+    ATTRS_FROZEN = True
     cmp_ = _compact(recs, id2) if A.gff_attrs == "compact" else None
     say(f"GFF {f}（{acc}）: 行 {len(recs):,}{f'（うち別名の表で seqid を読み替えた行 {n_alias:,}）' if n_alias else ''}（グラフのパスに無い seqid の行 {n_skip:,}"
         + (f"、--gff-skip-types の行 {n_type:,}" if n_type else "") + " は読み飛ばした"
@@ -402,7 +441,10 @@ def work(job):
             n_cross += sum(1 for r in allf if not any(s_ <= r.start - 1 and r.end <= e_ for s_, e_, _ in fr))
         for r in feats: fid2pid[r.fid] = pid
         cds = collections.defaultdict(list); rows = []
-        byid = {r.a["ID"]: r for r in feats if "ID" in r.a}
+        byid = {}
+        for r in feats:
+            i = rget(r, "ID")
+            if i is not None: byid[i] = r
         def gene_of(r):
             """CDS の属する gene/pseudogene の ID（RefSeq: Parent が gene。GENCODE: Parent が転写産物 → その Parent が gene）"""
             q = r
@@ -414,8 +456,9 @@ def work(job):
         for r in feats:
             if r.type == "CDS": cds[gene_of(r)].append((r.start, r.end, r.a.get("product", ""), r.a.get("pseudo") == "true"))
         for r in feats:
-            t = r.type; a = r.a; s, e, st_ = r.start, r.end, r.strand
+            t = r.type
             if t not in KEEP: continue
+            a = r.a; s, e, st_ = r.start, r.end, r.strand
             if t == "gene":
                 bt = a.get("gene_biotype", "") or a.get("gene_type", ""); cl = cds.get(a.get("ID", ""), [])
                 if "pseudogene" in bt.lower() and a.get("pseudo") != "true": a = dict(a, pseudo="true")   # GENCODE: 擬似は gene_type で分かる
@@ -444,7 +487,7 @@ def work(job):
             if g is not None: break
             q = byfid.get(q.parent) if q.parent is not None else None; hops += 1
         pid = fid2pid.get(r.fid)
-        rows_f.append((r.fid, pid, acc, r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs, r.a.get("ID"), r.parent, g, r.lineno))
+        rows_f.append((r.fid, pid, acc, r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs, rget(r, "ID"), r.parent, g, r.lineno))
         if pid is not None: feat_by_pid[pid].append((r.fid, r.start, r.end))
     del recs, feats_all, byfid, fid2gid, fid2pid
     # トークン範囲と原子（gene と feature の両方）。パスごとにまとめて
