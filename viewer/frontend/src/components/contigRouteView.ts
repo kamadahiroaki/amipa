@@ -5,7 +5,7 @@ export interface CRAxis { kind: 'ref' | 'hap' | 'cons'; hid: number; label: stri
 export interface CREvent { kind: 'SNP' | '挿入' | '欠失'; at: number; len: number; ref: string; alt: string }
 export interface CRCtx {
   goX(x0: number, x1: number): void                                   // Linear（とグラフ）をその合意座標の範囲へ
-  diff(x0: number, x1: number, pids: number[], axis: CRAxis): Promise<{ error?: string; events?: CREvent[]; nsnp?: number; nins?: number; ndel?: number; insBp?: number; delBp?: number; cols?: number; note?: string }>
+  diff(x0: number, x1: number, pids: number[], axis: CRAxis): Promise<{ error?: string; tooMany?: boolean; events?: CREvent[]; nsnp?: number; nins?: number; ndel?: number; insBp?: number; delBp?: number; cols?: number; note?: string }>
   close(): void
   haps: string[]; axis: string                                        // 選べる株（窓の行に出ている株）と今の Y（ref・cons・hap:<株>）
   setAxis(a: string): void; setUnit(hap: string | null): void          // Y を変える・X の株を変える
@@ -163,14 +163,19 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
     if (!sub) for (const c of r.copies) { const cr = byK.get(c); if (!cr) continue; const t2 = document.createElement('tr'); addRun(cr, t2, true); subRows.push(t2) }
     tr.addEventListener('mouseenter', () => lines.get(r.k)?.setAttribute('stroke-width', '5')); tr.addEventListener('mouseleave', () => lines.get(r.k)?.setAttribute('stroke-width', r.primary ? '2' : '1.2'))
     tr.addEventListener('click', e => { const tg = e.target as HTMLElement; const act = tg.dataset?.act; if (act === 'go' && r.xa != null && r.xb != null) ctx.goX(r.xa, r.xb)
-      else if (act === 'diff' && r.xa != null && r.xb != null) diffPair(td.querySelector('.cr-diffbox') as HTMLElement, ctx, d, r)
+      else if (act === 'diff' && r.xa != null && r.xb != null) diffPair(td.querySelector('.cr-diffbox') as HTMLElement, ctx, d, r, tg)
       else if (act === 'cp') { const open = subRows[0]?.style.display === 'none'; for (const x of subRows) x.style.display = open ? '' : 'none'; tg.textContent = `写し ${r.copies.length} ${open ? '▾' : '▸'}` } })
   }
 }
-function diffPair(box: HTMLElement, ctx: PCtx, d: PResp, r: PRun) {
+function diffPair(box: HTMLElement, ctx: PCtx, d: PResp, r: PRun, btn?: HTMLElement) {
   box.innerHTML = `<div class="cr-muted">差分を計算中…</div>`
   const axis = { kind: d.partner.kind === 'ref' ? 'ref' : 'hap', hid: d.partner.hid, label: d.partner.label } as CRAxis
   void ctx.diff(r.xa!, r.xb!, [d.xsegs[r.ts].pid], axis).then(o => {
+    // rel-fixes: グラフの片が多すぎて比べられないときは、ボタンのすぐ下（その行の直下の全幅の枠）に理由と次の手を出し、ボタンにも同じ文を付ける。
+    //   ボタンの右に足すと、表が道筋のパネルより広いときに見えない所に出た
+    if (o.error && o.tooMany) { const pw = (box.closest('.tv-route') as HTMLElement | null)?.clientWidth   // 表がパネルより広いので、パネルの幅に収めて左に留める
+      box.innerHTML = `<div class="cr-note cr-diffmsg" style="color:#9a6700;border-left:3px solid #d4a72c;padding-left:6px;white-space:normal;position:sticky;left:0;${pw ? `max-width:${pw - 28}px` : ''}">#${r.k}: ${esc(o.error)}</div>`
+      if (btn) { btn.title = o.error; btn.style.borderColor = '#d4a72c'; btn.style.color = '#9a6700' } return }
     if (o.error) { box.innerHTML = `<div class="cr-note">差分: ${esc(o.error)}</div>`; return }
     const ev = o.events || []
     box.innerHTML = `<div><b>差分</b> #${r.k}: SNP ${o.nsnp}・挿入 ${o.nins}（${kb(o.insBp || 0)}）・欠失 ${o.ndel}（${kb(o.delBp || 0)}）</div>` +

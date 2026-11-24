@@ -101,7 +101,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   // ---- S と葉 ----
   const Sdense = new Set<number>()
   for (const [pi, rs] of RG) for (const grp of rs) for (const [s0, e0] of grp) { const t = tokRange(pi, s0, e0); for (let i = 0; i < t.length; i++) Sdense.add(t[i]) }
-  if (Sdense.size > MAX_LEAVES) return { error: `この範囲は葉が ${Sdense.size} 個あり、塩基レベル MSA の上限 ${MAX_LEAVES} を超えます。Blocks でさらに内側へ降りてください。` }
+  if (Sdense.size > MAX_LEAVES) return { error: `この範囲は葉が ${Sdense.size} 個あり、塩基レベル MSA の上限 ${MAX_LEAVES} を超えます。Blocks でさらに内側へ降りてください。`, leaves: Sdense.size, maxLeaves: MAX_LEAVES }   // rel-fixes: 数も返す（画面が自分の言葉で言い換える）
   const leaves = [...new Set([...Sdense].map(nname))].sort((a, b) => idn(a) - idn(b))
   if (!Sdense.size) return { error: '葉を distill の dense id に対応づけできません(グラフ不一致?)' }
   // ---- 参照 ----

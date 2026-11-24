@@ -27,6 +27,7 @@ import { contigOf, sampleOf } from '../pathNames'
 import { segName, segSetDb, onSegNames, segIds } from '../segNames'
 import { fetchBubbleMsaRanges, BubbleMsaResp, MsaCol, MsaRow } from '../api/client'
 import { renderPair, diffEvents, DIFF_MAX_BP, type PResp } from './contigRouteView'
+import { docsLang } from '../docsLink'
 import { matchHapToKey } from './hapKey'
 import { SvgContext } from './svgCtx'
 import { parseTarget, parseWorklist, targetText, toJsonl, type Target, type WorkRecord, type Status } from './worklist'
@@ -681,6 +682,14 @@ function refPosCols(m: BubbleMsaResp, rs: string): Float64Array {
   return pos
 }
 /** 差分（11-23）: 相手＝参照（参照の行）・ほかの株（その株の行。位置はその株のコンティグ上の位置）・合意座標（窓の全株の行の列ごとの多数派をつないだ配列） */
+/** 葉（グラフの最小の片）が多すぎて塩基の MSA を作れないときの断り（rel-fixes）。前もって数える要求はしない（ユーザの判断）。断られたら、何が多すぎるかと次の手を短く */
+function tooManyLeaves(m: any): { error: string; tooMany: true } | null {
+  if (!m || m.maxLeaves == null || m.leaves == null) return null
+  const ja = docsLang() === 'ja'
+  return { tooMany: true, error: ja
+    ? `比べられない: この範囲はグラフの片が ${fmt(m.leaves)} 個あり、一度に比べられる ${fmt(m.maxLeaves)} 個を超える。短い区間の行で押すか、Linear で拡大してから押す`
+    : `Cannot compare: this range has ${fmt(m.leaves)} graph pieces, more than the ${fmt(m.maxLeaves)} that can be compared at once. Use a shorter row, or zoom in on Linear and try again` }
+}
 /** 差分の範囲の広さ（合意座標の bp）。表のボタンの可否（contigRouteView の diffSpan）と同じ式 */
 const diffSpanBp = (x0: number, x1: number) => bpOfX(x1 + 1) - bpOfX(x0)
 async function routeDiff(x0: number, x1: number, pids: number[], axis: { kind: string; hid: number; label: string }) {
@@ -698,6 +707,7 @@ async function routeDiff(x0: number, x1: number, pids: number[], axis: { kind: s
     if (byHap.get(alt.hid) !== alt) byHap.set(-999, alt)
     const ranges = [...byHap.values()].map(r => [r.pid, r.tw0, r.tw1 + 1, dirOf(r)])
     const m = await fetchBubbleMsaRanges(db, ranges, '多数派', 0, 0, 3000, undefined, xw)
+    { const tm = tooManyLeaves(m); if (tm) return tm }
     if (m.error || !m.rows || !m.cols) return { error: m.error || '配列が取れない' }
     const ar = m.rows.find(r => (r as any).pi === alt.pid) ?? m.rows.find(r => r.label.startsWith(root!.haps[alt.hid].hap)) ?? m.rows[0]   // pi＝distill のパス番号（＝.trav の pid）
     const n = m.cols.length; let maj = ''; const cnt = new Map<string, number>()
@@ -709,6 +719,7 @@ async function routeDiff(x0: number, x1: number, pids: number[], axis: { kind: s
   }
   const part = pick(r => r.hid === axis.hid); if (!part) return { error: `この範囲を ${axis.label} が通らない` }
   const m = await fetchBubbleMsaRanges(db, [[part.pid, part.tw0, part.tw1 + 1, dirOf(part)], [alt.pid, alt.tw0, alt.tw1 + 1, dirOf(alt)]], '差分', 0, 0, 3000, undefined, xw)
+  { const tm = tooManyLeaves(m); if (tm) return tm }
   if (m.error || !m.rows || m.rows.length < 2) return { error: m.error || '配列が取れない' }
   if (axis.kind === 'ref') { const rr = m.rows.find(r => (r as any).isref) ?? m.rows[0]; const ar = m.rows.find(r => r !== rr)!; return { ...diffEvents(rr.seq, ar.seq, refPosCols(m, rr.seq)), cols: m.cols!.length } }
   // ほかの株: 相手の行の塩基を数えて、相手のコンティグ上の位置にする（窓の端のトークンの位置は /trav/pathbp で bp の精度）
