@@ -415,6 +415,16 @@ class Stage:
         return [str(p) for p in self.inputs if sig(Path(p)) == "missing"]
 
 
+def _par_workers(a, threads) -> int:
+    """トークンを流す段（lod の hap 重み・emit の帯の走査）の子プロセスの本数（v2-speed）。
+    子は spawn（fork しない。AGE はジョブの全プロセスの仮想メモリを足すので、大きな親の fork は本数倍に数えられる）。
+    1 本あたり全ゲノム v2 で仮想 約 6 GB（hap 重み）・約 5 GB（帯の走査）。既定は min(スロット, 8)。--par-workers で変える"""
+    n = getattr(a, "par_workers", None)
+    if n is None or int(n) <= 0:
+        n = min(int(threads), 8)
+    return max(1, int(n))
+
+
 def thread_env(n: int) -> dict:
     """BLAS 系のスレッド数を明示的に縛る。
 
@@ -518,10 +528,12 @@ def build_stages(b: Bundle, a) -> dict:
           "--distill", str(b.distill), "--pvst", *pvsts,
           "--B", "10", "--threads", "1", "--min-comp", str(a.min_comp),
           "--edge-weight", "hap", "--chain-ratio", "0", "--flood", getattr(a, "flood", "through"),
-          "--out", str(b.tree), "--dump-typed", str(b.typed)]],
+          "--out", str(b.tree), "--dump-typed", str(b.typed),
+          "--hapw-workers", str(_par_workers(a, threads))]],
         inputs=[b.distill, bubble_dir],
         outputs=[b.typed],
         env=thread_env(1),
+        key_exclude=["--hapw-workers"],     # hap 重みの子（spawn）の本数は出力を変えない（v2-speed）
         note=f"統一 LOD 木（pvst {len(pvsts)} 本, 単スレ）",
     )
 
@@ -582,6 +594,8 @@ def build_stages(b: Bundle, a) -> dict:
                 "--ref-key", ref]
     if a.ribbon_disk:
         emit_cmd += ["--ribbon-disk", "--ribbon-spill-dir", str(spill)]
+        # 帯の走査の子（spawn）の本数。出力は 1 本と同じなので鍵から外す（v2-speed）
+        emit_cmd += ["--ribbon-workers", str(_par_workers(a, threads))]
     st["emit"] = Stage(
         "emit", [emit_cmd],
         inputs=[b.typed, b.npz, b.distill, a.template],
@@ -589,7 +603,7 @@ def build_stages(b: Bundle, a) -> dict:
         env=thread_env(1),
         # ★一時領域の場所は出力を変えない。鍵に入れると、$TMPDIR が違うノードで再開しただけで
         #   emit(WG で 4.6h)がやり直しになる。上の「鍵に環境で変わる値を入れない」の実装。
-        key_exclude=["--build-tmp", "--ribbon-spill-dir"],
+        key_exclude=["--build-tmp", "--ribbon-spill-dir", "--ribbon-workers"],
         note="多層 DB 化（nametri/配列/リボンを内包。空間索引は tiled 段）",
     )
 
@@ -1285,6 +1299,9 @@ def add_common(p, need_gfa=False):
                         "無いと viewer で開けない。試験目的以外では付けない）")
     p.add_argument("--threads", type=int, default=len(os.sched_getaffinity(0)),
                    help="並列度。バブル分解とレイアウトに効く（lod は再現性のため常に 1）")
+    p.add_argument("--par-workers", type=int, default=int(os.environ.get("AMIPA_PAR_WORKERS", "0") or 0),
+                   help="トークンを流す段（lod の hap 重み・emit の帯の走査）の子プロセスの本数（既定 0 = min(--threads, 8)）。"
+                        "出力は本数に依らない。子 1 本あたりの仮想メモリは全ゲノム v2 で約 5〜6 GB（s_vmem はジョブの全プロセスの和で効く）")
     p.add_argument("--spill", default=os.environ.get("AMIPA_SPILL"),
                    help="ハプロタイプの帯などをディスクに逃がす場所（既定は --tmp と同じ、環境変数 AMIPA_SPILL）。"
                         "順次書きなので共有ファイルシステムでもよいが、必要量が DB より桁違いに大きいことがある。"
