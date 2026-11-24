@@ -181,7 +181,7 @@ def _attrs(raw):
     """第 9 列 → 属性の辞書。GFF3（key=value;）はそのまま、GTF（key "value";）は ID/Parent/Name を補う（11-17）"""
     if '"' in raw and "=" not in raw.split('"', 1)[0]:
         a = dict(_GTF_ATTR.findall(raw)); return a, True
-    d = dict(kv.split("=", 1) for kv in raw.split(";") if "=" in kv)
+    d = {_I(k): v for k, v in (kv.split("=", 1) for kv in raw.split(";") if "=" in kv)}   # 11-24: 鍵は intern（親の行の辞書が全ゲノムで数 GB）
     # 11-20: GFF3 の値は %XX で符号化される（EVM の Name=EVM%20prediction%20…）。画面に出す値は戻す。ID・Parent は照合に使うので符号のまま（両方同じ書き方なので合う）
     for k, v in d.items():
         if "%" in v and k not in ("ID", "Parent", "Derives_from"): d[k] = unquote(v)
