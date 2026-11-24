@@ -14,7 +14,7 @@
 - [地点の一覧で順に見る](guide/06-worklist.md)
 - [図とデータを持ち出す](guide/07-export.md)
 - [小技とキー操作](guide/tips.md)
-- [画面に出る言葉](guide/glossary.md)
+- [用語](guide/glossary.md)
 
 ## 自分のデータで使う（導入と DB 作成）
 

@@ -1,65 +1,181 @@
-# Exploring Linear
+# Viewing Linear
 
 [日本語](../../ja/guide/03-linear.md)
 
-Compare order, orientation, deletions and duplications, one row per haplotype.
+Linear lays all haplotypes on one shared horizontal axis (the [consensus coordinate](glossary.md#consensus-coordinate)) and lets you compare order, orientation, deletions, duplications and insertions row by row. Open it with Linear in the top bar.
 
-## Four levels
+![The whole of chrY at the Blocks stage](../../images/guide/linear-blocks.png)
 
-Blocks › Anchors › Nodes › Bases. Narrow the range to go finer.
-Levels that cannot be opened at the current range are greyed out and cannot be clicked. Narrowing the range below about 25 kb (600 nodes) opens the Nodes level automatically. Hover to see how far to narrow the range.
+- Left: tree and row names. `(n)` after a name is the number of [traversals](glossary.md#traversal) in range; `+n冗長` is the number of redundant contigs of the same haplotype that are contained in another contig and not shown as rows.
+- Top: the consensus scale and the strip of blocks (the overview). The strip's height is the fraction of haplotypes passing; red marks show where some haplotype passes twice or more.
+- Tracks at the right edge chooses the bands drawn under each row (genes, reads, insertion classes and so on).
+- ? at the right end of the bar shows or hides the full legend.
 
-## Colours and marks
+## Move the range
 
-A one-line key above the rows explains the colours and marks of the current level.
+- Drag along the scale (top) to zoom to that range.
+- Double-click a block in the top strip to go to it; double-click elsewhere to see everything.
+- Fit shows everything, Back returns to the previous range and stage, Zoom out widens 3× around the center.
+- Type a gene name in the Gene box and press Enter to go to it.
+- From graph marks, as peaks on the overview, where the nodes currently visible in the graph fall on the consensus coordinate. With a single peak it moves there.
 
-- Blocks: the colour is the block (same colour = same place across haplotypes). A purple frame with a left-pointing arrow marks a piece that runs against the main orientation of its contig (an inversion). Only reversed pieces carry an arrow. White gaps are deletions; black dashed frames are translocations
-- Anchors: an allele is the sequence of nodes a haplotype passes within a column. The allele carried by most haplotypes is the majority allele (pale block colour); all others are minority alleles, including those found in one haplotype only. In narrow ranges minority alleles are orange, blue, green, purple and so on (same colour = same sequence). In wide ranges, an allele found only in that haplotype is grey, and a shared one is orange to red (redder = shared by more haplotypes). White means no anchors (a deletion). A black top edge is an insertion: non-anchor sequence longer than in the majority allele, independent of which allele it is
-- Arrows on graph ribbons depend on the unit. A contig ribbon shows the direction of the contig along its whole route, forward or reverse. Sample and haplotype ribbons show arrows only where they run against the reference (inversions). Clicking a piece in Linear shows that contig's ribbon; clicking again removes it. Where several ribbons pass the same node, they are drawn side by side, whatever the unit; elsewhere they are not shifted
-- Hovering shows, on the first line, what happens in that haplotype at that position (inversion, deletion, insertion, minority allele, or a SNP at the Bases level)
+## Stages (Blocks › Anchors › Nodes › Bases)
 
-## Contig route
+The narrower the range, the finer the stage you can open. Click a stage name in the bar, or use ↑ and ↓. Stages that cannot be opened for the current range are grey; hover to see how far to narrow. When you narrow below about 25 kb (600 nodes), Linear steps down to Nodes automatically.
 
-Clicking a piece in Linear shows that contig's ribbon on the graph and its route in a side panel. Clicking again closes both.
+| Stage | What you see |
+|---|---|
+| Blocks | The range cut into [blocks](glossary.md#block); which blocks each haplotype passes, in what order and orientation |
+| Anchors | Columns of [anchors](glossary.md#anchor) cut to screen width; the [allele](glossary.md#allele) of each column (majority or minority), deletions and insertions |
+| Nodes | The nodes in range as columns |
+| Bases | Base-level alignment. Opens when haplotypes × bp is at most 12 million (about 100 kb for 90 haplotypes) |
 
-- Plot: contig position across, reference position down. Blue is forward, red is reverse. Yellow bands mark reference intervals passed twice
-- Intervals passed twice: the two pieces that pass the interval, drawn as arrows on the reference axis. Excluded (redundant) contigs of the same haplotype that overlap are added in purple (databases with `.excl`)
-- Partner: choose the reference, the consensus coordinate or another haplotype in the panel header. Interval ends are placed at the same node in the partner, to the base (ends without a matching node are filled from the nearest one)
-- Unit: choosing a haplotype shows all of its contigs that pass the current Linear range (contigs stacked in the plot)
-- With the consensus as the diff partner, the comparison is against the "majority sequence" built from the most common character in each column (not a real sequence)
-- URL parameters `route=<contig>`, `rax=ref|cons|hap:<haplotype>` and `rhap=<haplotype>` open the panel directly
-- Table: intervals merged across reference jumps under 50 kb. "Details" splits it at reference jumps of 3 kb or more; "Go" moves Linear and the graph there; "Diff" lists SNPs, insertions and deletions against the reference (ranges up to 50 kb)
+The line above the panel explains the colors and marks of the current stage. The labels there are in Japanese; this page gives their meaning.
 
-## Insertion labels and looking things up elsewhere
+### Blocks: colors and marks
 
-If the DB has `<db>.insann` ([classifying strain-side insertions](../setup/03-your-data.md#classifying-strain-side-insertions-optional)), Tracks › Insertions draws a box and a label (e.g. `L1HS 98%`, `chr9:40.30M の写し` = copy of chr9:40.30M) under each row's pieces. Colours follow the repeat class (LINE, SINE, LTR, DNA, simple repeats) or copy of the reference, adjacent tandem duplication, and no copy in the reference. A dotted black outline marks reference-only sequence. Hovering shows the RepeatMasker and minimap2 details and the sources (tool and library versions). These labels were made locally during preprocessing; viewing sends nothing to outside services.
+- Color: block. The same color means the same place across haplotypes.
+- Purple frame with a left arrow (逆向き（逆位）): a piece traversed opposite to the contig's main direction, i.e. an inversion. Only reversed pieces get arrows.
+- White gap: deletion. Black dashed frame (転座): translocation.
+- Hatching with `×k` (同じ場所を複数回): the same place is traversed k times (duplication).
+- Pale fill with an orange top edge (位置の定まらない片): a piece without a settled position (shared by few haplotypes; its anchors scatter over a wide stretch of the consensus). Not counted as a translocation.
+- Grey dotted frame (置き違い（全株共通）): a consensus misplacement. At least 80% of the haplotypes through the range carry the same piece displaced to the same place. On their own contigs it is continuous with its neighbors, so it is not counted as a translocation. Hover to see how many haplotypes out of how many.
 
-Clicking a box opens a panel that saves or copies the sequence as FASTA. In the bases stage, External… opens the same panel for the visible part of one row (the row of the haplotype selected in the main view, or else the row hovered last).
+![Blocks for ecoli50. Purple frames and arrows are inversions](../../images/guide/linear-inversion.png)
 
-The panel can also query outside services. Requests go straight from your browser; the AMIPA server does not relay them. Each button first shows "N bp を <service> へ送る" (sending N bp to the service) and waits for confirmation. Results stay in that browser's memory only and are appended to the label (blue text).
+### Anchors: colors and marks
+
+![CYP2D6 at the Anchors stage](../../images/guide/linear-anchors.png)
+
+- An allele is the sequence of nodes a haplotype passes in a column. The one carried by most haplotypes is the majority allele (pale block color); the rest are minority alleles.
+- In narrow ranges minority alleles are colored orange, blue, green, purple and so on (same color = same sequence). In wide ranges, alleles unique to one haplotype are grey and shared ones run from orange to red (redder = shared by more haplotypes).
+- White: no anchor (deletion). Black top edge: insertion (non-anchor sequence longer than the majority allele).
+
+### Read the hover text
+
+Hover over a piece to see an explanation. The first line says what happens in that haplotype at that place (inversion, deletion, insertion, minority allele, or SNPs at the Bases stage). Ctrl+C (⌘C on a Mac) copies the text.
+
+## One row at a time (Per row)
+
+Consensus and Per row in the bar switch how rows are laid out.
+
+- Consensus: all haplotypes aligned on the consensus coordinate, so the same place lines up vertically.
+- Per row: each haplotype in its own order (the order along its contigs). Lines join the same place in neighboring rows, so rearrangements and inversions appear as crossings.
+
+![ecoli50 in Per row](../../images/guide/linear-perrow.png)
+
+In Per row, a brown double line (コンティグの跳び, contig jump) marks where the reference position jumps by a large amount within the same contig: a different stretch placed next to it on the consensus, not a translocation. Hover to see the contig name and the positions on either side.
+
+<!-- TODO(whole genome): add a screenshot at MAPT (17q21.31) showing the grey dotted misplacement frames and the brown double lines in Per row (mc-grch38-v1) -->
+<!-- TODO(whole genome): add screenshots of the 8p23.1 inversion in Blocks and Per row -->
+
+## A contig's route (pairwise correspondence)
+
+Click a piece in a row to draw that contig's route on the graph as a ribbon and open the route panel to the right of Linear. Click again to close both.
+
+![The route panel](../../images/guide/route-panel.png)
+
+The panel shows, as a dot plot and a table, how two sequences (X and Y) correspond through the nodes they share, at bp resolution.
+
+- X axis: the haplotype laid out horizontally. Consensus uses the consensus columns of the window themselves.
+- Y axis: what to compare against: Reference, Consensus, or another haplotype.
+- Range: In window uses only the part through the nodes of the Linear range; Whole contigs uses the whole contigs.
+- Merge gaps ≤: insertions and deletions up to this length stay inside one segment (500 bp, 2 kb, 10 kb, 100 kb).
+- Show copies: draw duplicate copies in the plot.
+
+Reading the plot:
+
+- Blue (同じ向き): same orientation. Red (逆向き): opposite. Contigs on both axes are oriented to the consensus (contigs drawn as reverse complements for this are listed above the plot).
+- Faint lines (重複の写し): duplicate copies, i.e. other correspondences overlapping the main one horizontally or vertically (segmental duplications and the like). Not counted as inversions.
+- Grey solid lines are contig ends; orange dashed lines are jumps within the same contig (for example clipped fragments).
+- Grey bars on the bottom and left edges (対応なし): ranges present on one side only.
+- Yellow band: the contig you clicked.
+
+The table below the plot lists segments in horizontal order.
+
+![The segment table](../../images/guide/route-table.png)
+
+- 対象 (target) and 相手 (partner): coordinates on each side. The arrow gives the orientation.
+- Chips: 逆位 (inversion; the same contig also has same-direction segments), 向き逆（コンティグ全体）(whole contig reversed; cannot tell from here whether it is an inversion), 入れ子の逆位 (nested inversion), 重複の写し（順・逆）(duplicate copy, same or opposite direction).
+- 写し n ▸ opens the duplicate copies overlapping this segment.
+- 移動 (go) moves Linear and the graph to the segment.
+- 差分 (diff) lists SNPs, insertions and deletions against the partner's sequence (segments up to 50 kb).
+- 縦だけにある範囲 below the table lists ranges of 10 kb or more present only on the Y side.
+
+URL parameters `route=<contig>`, `rhap=<haplotype>`, `rax=ref|cons|hap:<haplotype>`, `rwin=0` (whole contigs) and `rgap=<bp>` let you share a view with this panel open.
+
+## Insertion classes
+
+When the database includes insertion classification ([how to build it](../setup/03-your-data.md#classifying-strain-side-insertions-optional)), Tracks › Insertions draws boxes and labels under the pieces of each row (for example `LTR12C 83%`, or `chr22:42.14M の写し` = a copy of chr22:42.14M).
+
+![Insertion labels upstream of CYP2D6 in NA21309#1](../../images/guide/insertions.png)
+
+- Covered: sequences of 50 bp or more absent from the reference, and sequences present only in the reference (black dotted frame).
+- Colors: repeat class (LINE, SINE, LTR, DNA, simple repeat/satellite), copy of the reference, adjacent tandem duplication, no copy in the reference, unclassified (short). The legend is on the line above the panel.
+- Hover to see the RepeatMasker (public Dfam library) and minimap2 (copies in the reference) results, with the tool and library versions.
+- These were computed locally when the database was built. Nothing is sent outside while viewing.
+
+## Look things up in external services
+
+Click an insertion box to open a window. You can save or copy the sequence as FASTA, and query external services. At the Bases stage, External… in the bar opens the same window for one visible row (the row of the haplotype selected in the main view, or else the row last hovered).
+
+![The insertion window. Pressing Dfam asks for confirmation before sending](../../images/guide/insertion-window.png)
+
+Queries go directly from your browser; the AMIPA server does not relay them. Each button first shows a confirmation such as "1,634 bp を Dfam（dfam.org）へ送る" (send 1,634 bp to Dfam); choose 送る (send) or やめる (cancel). Results stay only in this browser's memory and are appended to the label.
 
 | Button | Destination | What is sent | Limit |
 |---|---|---|---|
-| Dfam | dfam.org sequence search (API) | the sequence | 50,000 bp |
-| VEP (GRCh38) | rest.ensembl.org (Ensembl VEP) | variant lines: for an insertion, its reference position and sequence; in the bases stage, the differences from the reference as VCF lines | 200 per request, 5,000 bp per allele |
-| BLAST | blast.ncbi.nlm.nih.gov in a new tab | the sequence (filled into the form; you run it there) | 100,000 bp |
-| BLAT | genome.ucsc.edu in a new tab (hg38, dm6) | the sequence | 25,000 bp |
-| Load BLAST result | — | reads a local file only (tabular `-outfmt 6/7` or NCBI JSON) | — |
+| Dfam | dfam.org sequence search | the sequence | 50,000 bp |
+| VEP（GRCh38） | rest.ensembl.org (Ensembl VEP) | variant lines: for insertions, the reference position and inserted sequence; at the Bases stage, the differences from the reference as VCF lines | 200 per request, 5,000 bp each |
+| BLAST（新しいタブ） | blast.ncbi.nlm.nih.gov in a new tab | the sequence (filled into the form; you press run in that tab) | 100,000 bp |
+| BLAT（新しいタブ） | genome.ucsc.edu in a new tab (hg38, dm6) | the sequence | 25,000 bp |
+| BLAST の結果を読む (load BLAST result) | none | reads a local file (tabular `-outfmt 6` or `7`, or NCBI JSON) | none |
 
-Export › External resources + citations writes the list of outside resources used and how to cite them. SVG figures carry the same text in `desc`.
+- BLAST and BLAT results do not come back to this page. Save the BLAST result to a file and load it with "BLAST の結果を読む" to add it to the label.
+- Dfam can take a long time when busy (the window gives up after 30 minutes).
+- Export › External resources + citations writes out the external resources used and how to cite them ([Exporting figures and data](07-export.md)).
 
-## Row order and the tree
+## Select and order rows
 
-The tree on the left is built from differences in the visible range. Click a branch to select its haplotypes.
+![The Haplotypes menu](../../images/guide/menu-haplotypes.png)
 
-## Pin rows
+Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 
-Right-click a row label. Reference haplotypes are pinned by default.
+- Click a row name to select one haplotype; click a tree branch (vertical line) to select or clear everything below it. This is the same selection as Paths in the graph.
+- Right-click a row name to pin the row at the top. The reference is pinned from the start.
+- Selected only: show only the selected haplotypes.
+- Find haplotype: search by part of a name. Enter jumps to the next match; Pin pins all matches.
+- Load…: read an attribute table (TSV or CSV; first column is the sample or haplotype name). The file is not sent to the server. Its columns then appear under Group by to group rows. Only haplotypes in table shows only haplotypes listed in the table.
+- Order: Tree or Name.
+- Collapse similar: merge close branches of the tree and show one representative (`+n` before the name). Useful with many rows.
 
-## Group and filter with a sample table
-
-Load a TSV/CSV of sample attributes to group rows or show only listed samples.
+The tree is built from sequence differences within the current range and is rebuilt when the range changes.
 
 ## Link with the graph
 
-Link: colour, follow or filter the graph by the Linear range.
+![The Link menu](../../images/guide/menu-link.png)
+
+Choose with Link ▾ in the Linear bar.
+
+- Color: color graph nodes on screen by block color if they fall in the Linear range, pale grey otherwise.
+- Follow: move the graph to the Linear range whenever you change it.
+- Filter: draw only the graph nodes that belong to the Linear range. Use it in crowded regions where the display budget is exceeded. The graph shows Filtered to Linear range; press 解除 (clear) there to go back.
+
+## Choose tracks (Tracks)
+
+Press Tracks at the right edge to open the list of bands drawn under the rows.
+
+![Tracks](../../images/guide/menu-tracks.png)
+
+| Item | Contents |
+|---|---|
+| Genes | Genes of each haplotype. Source chooses annotation or projection ([Genes and variants](04-genes-variants.md)) |
+| Reads | Aligned reads. Samples chooses which samples ([Viewing reads](05-reads.md)) |
+| Links | Lines joining the same place in neighboring rows |
+| Contigs | Contig ends (black vertical lines), names, and arcs joining continuations |
+| Clips | Where contigs were cut during graph construction (grey dashed lines) |
+| Insertions | Insertion classes (above) |
+| Hidden copies | Second traversals not shown as rows (purple under the row) |
+| Copies | Red bands for haplotypes passing twice or more |
+| Repeats | Marks for repeat bodies and revisits |
+| Boundaries | Vertical lines at block boundaries |

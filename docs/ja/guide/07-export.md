@@ -2,21 +2,64 @@
 
 [English](../../en/guide/07-export.md)
 
-論文の図と、解析に使うデータの書き出し。
+論文の図にする、解析に使うデータを取り出す、見ている状態を人に渡す。
 
-## 図
+## グラフの図と部分グラフ（上部の Export ▾）
 
-グラフ・Linear とも SVG（編集できる）と PNG。
+![上部の Export メニュー](../../images/guide/menu-export-graph.png)
 
-> 下書きの材料（旧 usage-viewer.md より。ガイドを書くときに使い、書き終えたら消す）
->
-> - 図版の書き出し: 表示中の内容を SVG で保存する
+Current view（今見ている範囲）:
 
-## データ
+| 項目 | 中身 |
+|---|---|
+| Figure (SVG) | グラフの図。レイヤ（ノード・辺・リボン・注釈など）に分かれ、幅 180 mm。Illustrator・Inkscape で編集できる |
+| Subgraph (GFA) | 見えている範囲の、1 つずつのノード・辺・配列 |
+| Node coordinates (BED) | 見えているノードの参照の座標 |
 
-部分グラフ（GFA）、ノード（BED）、行の並び（TSV）、系統樹（Newick）、塩基の整列（FASTA）、株ごとの座標（BED）。
+Session（状態の受け渡し）:
 
-> 下書きの材料（旧 usage-viewer.md より。ガイドを書くときに使い、書き終えたら消す）
->
-> - Linear の書き出し: 図（SVG・3 倍の PNG、全行）、系統樹（Newick）、並び（TSV）、範囲の中の各株のコンティグ座標（BED）、ブロック × 株の表、塩基の段の整列（FASTA）
-> - 部分の書き出し: 表示範囲の部分グラフ（GFA）とノード集合（BED）
+| 項目 | 中身 |
+|---|---|
+| Share link | 状態をサーバに保存して、短い URL にする |
+| Copy standalone link | 状態を URL に埋め込む。別のサーバでも同じ DB があれば開ける |
+| Save session (JSON) / Open session… | 状態をファイルに保存する・読み込む |
+
+表示の位置と設定は、URL にも入っている。
+
+## Linear の図とデータ（Linear の Export ▾）
+
+![Linear の Export メニュー](../../images/guide/menu-export-linear.png)
+
+| 区分 | 項目 | 中身 |
+|---|---|---|
+| Figure | SVG (vector, all rows) | 今の段・範囲・並び・固定のまま、スクロールで見えていない行も含めた全行 |
+| Figure | PNG (3×, all rows) | SVG と同じ内容を 3 倍の解像度で |
+| Tree | Newick (.nwk) | 今の範囲・段で作った系統樹（まとめる前の全株）。FigTree・iTOL・ape などで読める |
+| Data | Row order + groups (TSV) | 今の行の並び。株・サンプル・群・固定・まとめ・属性表の列 |
+| Data | Traversals (BED, contig coords) | 範囲に掛かる[通過](glossary.md#通過)を、各株のコンティグの座標で（0 始まり）。合意座標・向き・何回目の写しかの列つき |
+| Data | Blocks × haplotypes (TSV) | ブロック × 株の表。`+` 順向き、`-` 逆向き、`±` 両方、`.` 無し、数字は通過の回数 |
+| Data | External resources + citations (text) | この表示で使った外部資源と引用（下記） |
+| Data | Alignment (FASTA, bases stage) | Bases の段のとき、見えている整列を FASTA で |
+
+全体図（上段の帯）とカーソルで出る強調は、図に入らない。
+
+### Bases の段の配列
+
+Bases の段のバーの Export… で、配列を FASTA で保存する。
+
+- Alignment (as shown): 見えている整列のまま（表示の向き）
+- Alignment (own strand): 各株の自分の向きで
+- Sequences (unaligned): ギャップを除いた配列
+
+隣の選択欄で、書き出す行（All rows・Visible rows・Selected haplotypes）を選ぶ。
+
+挿入の箱をクリックして開く窓からは、その挿入配列の FASTA を保存・コピーできる。
+
+## 外部資源と引用
+
+External resources + citations は、その表示で使った外部の資源を、名前・版・使い方・日付・ライセンス・URL・引用の形で並べたテキストを保存する。中身は次の 2 種類。
+
+- DB を作るときに手元で使ったもの（例: 挿入配列の分類に使った RepeatMasker、Dfam のライブラリ、minimap2）。Insertions の帯を出したときに載る。
+- このブラウザから問い合わせたもの（Dfam、Ensembl VEP、NCBI BLAST、UCSC BLAT、読み込んだ BLAST の結果のファイル）。使ったときに載る。
+
+Linear の SVG の図にも、同じ内容が `desc` 要素に入る。図を論文に使うときは、このテキストを見て引用を足す。AMIPA 自体の引用は [引用](../reference/citation.md) にある。

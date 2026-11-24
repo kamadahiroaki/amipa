@@ -7,14 +7,14 @@ Split into three parts by reader. If you only want to try the demo, read the use
 ## User guide (demo and on-screen operation)
 
 - [The first five minutes](guide/01-first-look.md)
-- [Exploring the graph](guide/02-graph.md)
-- [Exploring Linear](guide/03-linear.md)
+- [Viewing the graph](guide/02-graph.md)
+- [Viewing Linear](guide/03-linear.md)
 - [Genes and variants](guide/04-genes-variants.md)
-- [Reads](guide/05-reads.md)
-- [Going through a list of sites](guide/06-worklist.md)
+- [Viewing reads](guide/05-reads.md)
+- [Working through a list of sites](guide/06-worklist.md)
 - [Exporting figures and data](guide/07-export.md)
-- [Tips and keyboard shortcuts](guide/tips.md)
-- [Terms on the screen](guide/glossary.md)
+- [Tips and shortcuts](guide/tips.md)
+- [Glossary](guide/glossary.md)
 
 ## Using your own data (install and build)
 
