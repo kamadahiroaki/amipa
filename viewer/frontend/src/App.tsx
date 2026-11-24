@@ -533,6 +533,13 @@ export default function App() {
   const searchWrapRef = useRef<HTMLDivElement>(null)
   // 統合 Find: 検索対象を Node（ノード名）/ Position（chr:bp）/ Gene（遺伝子名）で切替。入力は searchQuery を共用。
   const [findScope, setFindScope] = useState<'node' | 'pos' | 'gene' | 'read'>('node')
+  // release-2612: Find → Gene の候補と移動先は遺伝子の一覧（geneFeatures）から引く。一覧は gene トラックを ON にしたときしか
+  //   読んでいなかったので、トラックが OFF のままだと「見つかりません」になり表示が動かなかった。Gene を選んだら読む
+  useEffect(() => {
+    if (findScope !== 'gene' || !geneAvail || !selectedDb || geneFeaturesLoadedRef.current === selectedDb) return
+    geneFeaturesLoadedRef.current = selectedDb
+    fetchGeneFeatures(selectedDb).then(setGeneFeatures).catch(() => { geneFeaturesLoadedRef.current = null })
+  }, [findScope, geneAvail, selectedDb])
   // Labels ポップオーバー（ノード名/塩基/参照bp/深度数値/CNV をまとめる）の開閉。
   const [showLabelsMenu, setShowLabelsMenu] = useState(false)
   const labelsMenuRef = useRef<HTMLDivElement>(null)
@@ -1323,7 +1330,7 @@ export default function App() {
   // 遺伝子は WG でも 78,733 件（うち非 ENSG 43,440 件）と少なく、全件クライアント側に載っている
   // ので、ここは DB へ問い合わせずメモリ上で完結する。
   const GENE_MENU_MAX = 50
-  function matchGenes(q: string, cap = GENE_MENU_MAX): GeneFeature[] {
+  function matchGenes(q: string, cap = GENE_MENU_MAX, list: GeneFeature[] = geneFeatures): GeneFeature[] {
     const s = q.trim().toLowerCase()
     if (!s) return []
     const wantEnsg = s.startsWith('ensg')
@@ -1334,7 +1341,7 @@ export default function App() {
       if (l.includes(s)) return 2
       return 9
     }
-    return geneFeatures
+    return list
       .map(g => ({ g, r: rank(g.name), ensg: !wantEnsg && g.name.startsWith('ENSG') }))
       .filter(x => x.r < 9)
       .sort((a, b) =>
@@ -1350,7 +1357,12 @@ export default function App() {
     const q = name.trim()
     // 以前は完全一致(＋大小無視の完全一致)だけで、部分一致では何も出なかった。
     // matchGenes で 完全一致→前方一致→部分一致 の順に候補を作り、その先頭を採る。
-    const hits = matchGenes(q)
+    // 一覧がまだ届いていなければ（Gene を選んですぐ Enter など）ここで読む
+    let list = geneFeatures
+    if (!list.length && geneAvail) {
+      try { list = await fetchGeneFeatures(selectedDb); setGeneFeatures(list); geneFeaturesLoadedRef.current = selectedDb } catch { list = [] }
+    }
+    const hits = matchGenes(q, GENE_MENU_MAX, list)
     const g = hits[0]
     if (!g) { showHint(`遺伝子「${q}」が見つかりません`); return }
     // 部分一致で複数当たったときは、他に何件あるかも伝える(候補一覧は入力欄の補完に出る)。
