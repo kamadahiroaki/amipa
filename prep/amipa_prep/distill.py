@@ -102,6 +102,310 @@ def parse_w_ori(field):
     return (signs == 0x3E).astype(np.uint8)
 
 
+# ==========================================================================
+# v2-speed: GFA を 1 回だけ読む経路（D2）。条件を満たさなければ何も書かずに False を返し、以前の 2 回読みに戻る。
+#   条件: 圧縮していない・S 行の id がすべて整数（名前モードでない）・S 行が P/W/L より前にまとまっている・
+#   S 行に余分な列が無い（S\tid\tseq\n）・CR が無い・W 行の歩みが [<>0-9] だけ・--emit-seq。
+#   S 行が終わった所（最初の S 以外の行）で dense id の表を作り、① 用 GFA の S 行は s_seq.bin から書き出す。
+#   以降の L・P・W 行はその場で dense id に直して書く。W 行は numba でバイト列のまま 1 回なめる。
+#   出力（npy・p_names・meta・① 用 GFA）は以前の 2 回読みとバイト一致（v2 chr20・chrY・fly16 で確認）。
+# ==========================================================================
+class _OnePassAbort(Exception):
+    pass
+
+
+def _npy_header(dtype, n):
+    import io
+    d = {"descr": np.lib.format.dtype_to_descr(np.dtype(dtype)), "fortran_order": False, "shape": (int(n),)}
+    bio = io.BytesIO()
+    np.lib.format._write_array_header(bio, d, None)
+    return bio.getvalue()
+
+
+_walk_parse = None
+
+
+def _get_walk_parse():
+    global _walk_parse
+    if _walk_parse is None:
+        import numba
+
+        @numba.njit(cache=False, nogil=True)
+        def walk_parse(b, st, en, ids, ori):
+            """b[st:en] の '>id<id…' を ids・ori に。数字と <> 以外があれば -1"""
+            n = 0; v = 0; inn = False
+            for i in range(st, en):
+                c = b[i]
+                if c == 62 or c == 60:
+                    if inn:
+                        ids[n] = v; n += 1
+                    ori[n] = 1 if c == 62 else 0
+                    v = 0; inn = True
+                elif 48 <= c <= 57 and inn:
+                    v = v * 10 + (c - 48)
+                else:
+                    return -1
+            if inn:
+                ids[n] = v; n += 1
+            return n
+        _walk_parse = walk_parse
+    return _walk_parse
+
+
+def _one_pass(args):
+    if os.environ.get("AMIPA_DISTILL_ONEPASS", "1") == "0" or not args.emit_seq or is_compressed(args.gfa):
+        return False
+    try:
+        wp = _get_walk_parse()
+    except Exception as e:                                   # numba が無い環境
+        log(f"1 回読み: 使えない（{type(e).__name__}）→ 2 回読み")
+        return False
+    out = args.out
+    tmp_tok = os.path.join(out, "p_tok.npy.1p"); tmp_ori = os.path.join(out, "p_ori.npy.1p")
+    dg_tmp = (args.emit_dense_gfa + ".tmp") if args.emit_dense_gfa else None
+    HMAX = len(_npy_header(np.int32, 10 ** 13))              # 予約する見出しの長さ（最後に本当の T で書き直す）
+    HMAXO = len(_npy_header(np.uint8, 10 ** 13))
+    files = []
+    try:
+        return _one_pass_body(args, wp, tmp_tok, tmp_ori, dg_tmp, HMAX, HMAXO, files)
+    except _OnePassAbort as e:
+        for fo in files:
+            try: fo.close()
+            except Exception: pass
+        for pth in (tmp_tok, tmp_ori, dg_tmp, os.path.join(out, "s_seq.bin"), os.path.join(out, "s_tail.1p")):
+            if pth and os.path.exists(pth):
+                os.remove(pth)
+        log(f"1 回読み: 条件を満たさない（{e}）→ 2 回読み")
+        return False
+
+
+def _one_pass_body(args, wp, tmp_tok, tmp_ori, dg_tmp, HMAX, HMAXO, files):
+    out = args.out
+    s_id_o = array.array("q"); s_bp = array.array("q")
+    la_o = array.array("q"); lb_o = array.array("q"); loa = array.array("B"); lob = array.array("B")
+    p_len = []; p_names = []; p_iswalk = []; p_start = []
+    n_p = n_w = 0; n_ovl = 0; ovl_ex = None; ref_samples = []
+    seqf = open(os.path.join(out, "s_seq.bin"), "wb"); files.append(seqf)
+    tail_path = os.path.join(out, "s_tail.1p")
+    tailf = open(tail_path, "wb", buffering=1 << 22); files.append(tailf); tail_len = array.array("H")
+    s_seq_off = array.array("q", [0]); spos = 0
+    ft = open(tmp_tok, "wb", buffering=1 << 24); files.append(ft); ft.write(b"\0" * HMAX)
+    fo_ = open(tmp_ori, "wb", buffering=1 << 24); files.append(fo_); fo_.write(b"\0" * HMAXO)
+    head = []                      # 最初の S 行より前の行（① 用 GFA に S 行より先に書く）
+    state = 0                      # 0: S 行の前, 1: S 行の中, 2: S 行の後（表ができた）
+    lut = None; identity = False; uniq = None; M = 0; dg = None; dense = False; lutA = None; nlut = 0
+    T = 0
+
+    def transition():
+        nonlocal lut, identity, uniq, M, dg, dense, state, lutA, nlut
+        state = 2
+        seqf.flush()
+        sid = np.frombuffer(s_id_o, dtype=np.int64)
+        uniq = np.unique(sid); M = uniq.size
+        identity = bool(M == len(s_id_o) and np.array_equal(uniq, np.arange(1, len(s_id_o) + 1)))
+        big = bool(not identity and M and (int(uniq[0]) < 0 or int(uniq[-1]) >= max(4 * M, 1 << 20)))
+        if not identity and M and not big:
+            top = int(uniq[-1]) + 1
+            ind = np.zeros(top + 1, np.int32); ind[uniq + 1] = 1
+            lut = np.cumsum(ind, dtype=np.int32); lut += 1
+            del ind
+        dense = bool(args.emit_dense_gfa and not identity)
+        if dense:
+            if lut is not None:
+                lutA = array.array("i", lut.astype(np.int32).tobytes()); nlut = len(lutA)   # Python の int を速く引く
+            log(f"1 回読み: S 行 {len(s_id_o):,}（dense へ）。① 用 GFA の S 行を s_seq.bin から書く")
+            dg = open(dg_tmp, "w", buffering=1 << 22); files.append(dg)
+            for ln in head:
+                dg.write(ln)
+            sd = rmp(sid)
+            off = np.frombuffer(s_seq_off, dtype=np.int64)
+            tailf.flush()
+            toff = np.zeros(len(tail_len) + 1, np.int64); np.cumsum(np.frombuffer(tail_len, np.uint16), out=toff[1:])
+            with open(os.path.join(out, "s_seq.bin"), "rb") as sq, open(tail_path, "rb") as tq:
+                B = 1 << 26; i = 0; n = len(sd)
+                while i < n:
+                    j = int(np.searchsorted(off, off[i] + B, side="right")) - 1     # off[j] - off[i] <= B
+                    j = min(max(j, i + 1), n)
+                    sq.seek(int(off[i])); blk = sq.read(int(off[j] - off[i])); base = int(off[i])
+                    tq.seek(int(toff[i])); tb = tq.read(int(toff[j] - toff[i])); tbase = int(toff[i])
+                    dg.write("".join(f"S\t{int(sd[k])}\t{blk[off[k]-base:off[k+1]-base].decode('ascii')}"
+                                     f"{tb[toff[k]-tbase:toff[k+1]-tbase].decode()}" for k in range(i, j)))
+                    i = j
+
+    def rmp(a):
+        if identity:
+            return a
+        if lut is None:                                   # id の最大が大きすぎる → 以前と同じ二分探索
+            return np.searchsorted(uniq, a) + 1
+        return lut[np.clip(a, 0, lut.size - 1)]
+
+    with open(args.gfa, "rb", buffering=1 << 24) as f:
+        for ln in f:
+            c = ln[:1]
+            if c == b"S":
+                if state == 2:
+                    raise _OnePassAbort("S 行が他の行の後にある")
+                state = 1
+                p = ln.split(b"\t", 3)
+                if len(p) < 3 or not ln.endswith(b"\n") or ln.endswith(b"\r\n"):
+                    raise _OnePassAbort("S 行の列が足りないか CR がある")
+                try:
+                    v = int(p[1])
+                except ValueError:
+                    raise _OnePassAbort("名前モード")
+                seq = p[2].strip()
+                if not p[2].startswith(seq) or (len(p) == 3 and len(seq) + 1 != len(p[2])):
+                    raise _OnePassAbort("S 行の配列の前後に空白がある")
+                # ① 用 GFA の S 行 = "S\t<dense>\t" + 配列 + 残り（タグと改行）。残りは別ファイルに（配列は s_seq.bin にある）
+                tail = ln[len(p[0]) + len(p[1]) + 2 + len(seq):]
+                if len(tail) > 65535:
+                    raise _OnePassAbort("S 行のタグが長すぎる")
+                tailf.write(tail); tail_len.append(len(tail))
+                s_id_o.append(v); s_bp.append(len(seq))
+                seqf.write(seq); spos += len(seq); s_seq_off.append(spos)
+                continue
+            if state == 0:
+                if c in (b"P", b"W", b"L"):
+                    raise _OnePassAbort("S 行より前に L/P/W 行がある")
+                if ln.endswith(b"\r\n"):
+                    raise _OnePassAbort("CR")
+                lt = ln.decode()
+                if c == b"H":
+                    m_rs = re.search(r"\tRS:Z:([^\t\n]*)", lt)
+                    if m_rs: ref_samples.extend(x for x in m_rs.group(1).split() if x)
+                head.append(lt)
+                continue
+            if state == 1:
+                transition()
+            if c == b"W":
+                t = [0]; pos = -1
+                try:
+                    for _ in range(6):
+                        pos = ln.index(b"\t", pos + 1)
+                        t.append(pos)
+                except ValueError:
+                    continue                      # 7 列に満たない W 行は以前も読み飛ばしていた
+                e = ln.find(b"\t", pos + 1)
+                end = (len(ln) - 1 if ln.endswith(b"\n") else len(ln)) if e < 0 else e
+                if ln.endswith(b"\r\n") and e < 0:
+                    raise _OnePassAbort("CR")
+                hdr = ln[:t[6]].decode().split("\t")
+                p_names.append(f"{hdr[1]}#{hdr[2]}#{hdr[3]}")
+                p_start.append(int(hdr[4]) if hdr[4] != "*" else 0)
+                b = np.frombuffer(ln, np.uint8)
+                cap = (end - pos) // 2 + 1
+                ids = np.empty(cap, np.int64); ori = np.empty(cap, np.uint8)
+                n = wp(b, pos + 1, end, ids, ori)
+                if n < 0:
+                    raise _OnePassAbort("W 行の歩みに数字と <> 以外がある")
+                ft.write(rmp(ids[:n]).astype(np.int32).tobytes()); fo_.write(ori[:n].tobytes())
+                p_len.append(n); p_iswalk.append(1); n_w += 1; T += n
+                continue
+            if ln.endswith(b"\r\n"):
+                raise _OnePassAbort("CR")
+            lt = ln.decode()
+            if c == b"L":
+                p = lt.split("\t")
+                a_ = int(p[1]); b_ = int(p[3])
+                la_o.append(a_); loa.append(1 if p[2] == "+" else 0)
+                lb_o.append(b_); lob.append(1 if p[4] == "+" else 0)
+                if len(p) > 5:
+                    cig = p[5].strip()
+                    if cig not in ("0M", "*", "") and sum(int(x) for x in re.findall(r"(\d+)[MIDNSHPX=]", cig)) > 0:
+                        n_ovl += 1
+                        if ovl_ex is None: ovl_ex = lt.rstrip("\n")
+                if dg is not None:
+                    if lutA is not None:
+                        p[1] = str(lutA[min(max(a_, 0), nlut - 1)]); p[3] = str(lutA[min(max(b_, 0), nlut - 1)])
+                    else:
+                        p[1] = str(int(rmp(np.int64(a_)))); p[3] = str(int(rmp(np.int64(b_))))
+                    dg.write("\t".join(p))
+            elif c == b"P":
+                parts = lt.rstrip("\n").split("\t")
+                if len(parts) < 3:
+                    continue
+                p_names.append(parts[1])
+                _m = re.search(r"\[(\d+)[-:]\d+\]$", parts[1]); p_start.append(int(_m.group(1)) if _m else 0)
+                tok = parse_p_ids(parts[2]); ori = parse_p_ori(parts[2])
+                ft.write(rmp(tok).astype(np.int32).tobytes()); fo_.write(ori.tobytes())
+                p_len.append(int(tok.size)); p_iswalk.append(0); n_p += 1; T += int(tok.size)
+            else:
+                if c == b"H":
+                    m_rs = re.search(r"\tRS:Z:([^\t\n]*)", lt)
+                    if m_rs: ref_samples.extend(x for x in m_rs.group(1).split() if x)
+                if dg is not None:
+                    dg.write(lt)
+    if state == 1 or state == 0:
+        transition()
+    seqf.close()
+    if n_ovl:
+        sys.exit(f"[distill] 重なりのある L 行が {n_ovl:,} 本ある（例: {ovl_ex}）。\n"
+                 f"  AMIPA は重なりのない（blunt な）GFA だけを扱う。重なりを無視するとパスの塩基列が継ぎ目ごとに重複する。\n"
+                 f"  de Bruijn グラフ（Bifrost・Cuttlefish・BCALM など）は重なりを除いた GFA に変換してから渡す"
+                 f"（例: GetBlunted）。")
+    N = len(s_id_o); E = len(la_o); P = len(p_names)
+    log(f"parsed: N(S)={N:,} E(L)={E:,} P={n_p:,} W={n_w:,} paths={P:,} T(tok)={T:,}  (1 回読み)")
+    if uniq.size != N:
+        log(f"WARN: S 行に重複 node id({N - uniq.size} 個) — dense は unique 基準")
+    log(f"densify: {'identity (dense==original, 1..N 連番)' if identity else f'remap {M} 個の元idを 1..{M} へ密詰め'}")
+    # p_tok / p_ori の見出しを本当の T で書く（予約した長さと違えば中身を写し直す）
+    for fh_, pth, dt, hl in ((ft, tmp_tok, np.int32, HMAX), (fo_, tmp_ori, np.uint8, HMAXO)):
+        fh_.flush()
+        hdr = _npy_header(dt, T)
+        if len(hdr) == hl:
+            fh_.seek(0); fh_.write(hdr); fh_.close()
+        else:
+            fh_.close()
+            import shutil
+            with open(pth, "rb") as src, open(pth + ".x", "wb") as dst:
+                dst.write(hdr); src.seek(hl); shutil.copyfileobj(src, dst, 1 << 24)
+            os.replace(pth + ".x", pth)
+    os.replace(tmp_tok, os.path.join(out, "p_tok.npy")); os.replace(tmp_ori, os.path.join(out, "p_ori.npy"))
+    tailf.close()
+    if os.path.exists(tail_path): os.remove(tail_path)
+    s_id_o = np.asarray(s_id_o, np.int64); s_bp_a = np.asarray(s_bp, np.int64)
+    la_o = np.asarray(la_o, np.int64); lb_o = np.asarray(lb_o, np.int64)
+
+    def sv(name, arr):
+        np.save(os.path.join(out, name), arr)
+    td = (lambda a: a) if identity else (lambda a: rmp(a).astype(np.int64))
+    sv("s_id.npy", td(s_id_o).astype(np.int32))
+    sv("s_bp.npy", s_bp_a.astype(np.int32))
+    sv("l_a.npy", td(la_o).astype(np.int32)); sv("l_b.npy", td(lb_o).astype(np.int32))
+    sv("l_oa.npy", np.asarray(loa, np.uint8)); sv("l_ob.npy", np.asarray(lob, np.uint8))
+    p_off = np.zeros(P + 1, np.int64)
+    if P:
+        np.cumsum(np.asarray(p_len, np.int64), out=p_off[1:])
+    sv("p_off.npy", p_off)
+    if dg is not None:
+        dg.close()
+        os.replace(dg_tmp, args.emit_dense_gfa)
+    sv("p_iswalk.npy", np.asarray(p_iswalk, np.uint8))
+    sv("p_start.npy", np.asarray(p_start, np.int64))
+    sv("id_map.npy", uniq.astype(np.int64))
+    s_seq_off = np.asarray(s_seq_off, np.int64)
+    assert s_seq_off.size == N + 1 and int(s_seq_off[-1]) == int(s_bp_a.sum())
+    sv("s_seq_off.npy", s_seq_off)
+    log(f"s_seq: {N:,} 葉 total_bp={int(s_seq_off[-1]):,} -> s_seq.bin + s_seq_off.npy")
+    with open(os.path.join(out, "p_names.txt"), "w") as fh:
+        fh.write("\n".join(p_names))
+        if p_names:
+            fh.write("\n")
+    meta = dict(N=N, M=int(M), E=E, P=P, n_p=n_p, n_w=n_w, T=T,
+                has_w=bool(n_w), has_ori=True, has_seq=bool(args.emit_seq),
+                dense_identity=identity, named=False, gfa=os.path.abspath(args.gfa),
+                ref_samples=ref_samples)
+    try: os.remove(os.path.join(out, "seg_names.txt"))
+    except FileNotFoundError: pass
+    with open(os.path.join(out, "meta.json"), "w") as fh:
+        json.dump(meta, fh, indent=1)
+    if args.emit_dense_gfa and not dense:
+        if os.path.exists(args.emit_dense_gfa): os.remove(args.emit_dense_gfa)
+        log("dense=identity → 元 GFA をそのまま ① に使えるので dense GFA は書かない")
+    log(f"DONE -> {out}/  (meta: {meta})")
+    return True
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--gfa", required=True)
@@ -118,6 +422,8 @@ def main():
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
+    if _one_pass(args):
+        return
 
     # ---- pass 1: S/L を収集し、P/W は token 数だけ数える(token 本体は pass 2 で memmap へ直書き) ----
     # p_tok/p_ori(O(T))を RAM に貯めない → ピーク RAM は O(N+E)、パス/hap 数に非依存(WG 大 hap 対策)。
@@ -244,7 +550,7 @@ def main():
     def remap(a):
         if _lut is None:
             return np.searchsorted(uniq, a) + 1
-        return _lut[np.minimum(a, _lut.size - 1)]
+        return _lut[np.clip(a, 0, _lut.size - 1)]
 
     def to_dense(a):
         if identity:

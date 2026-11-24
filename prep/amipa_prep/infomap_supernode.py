@@ -16,6 +16,7 @@ ExpandModel のノード分割(claim=内部 / boundary_owner=境界 / pure_backb
   そのあと: infomap edges.txt outdir --flow-model undirected --seed 1 -N1 --tree
 """
 import argparse
+import json
 import os
 import re
 import sys
@@ -297,19 +298,8 @@ def build_quotient_hap_and_edgew(gfa, super_of, struct_edges, floor=1, distill=N
     return w, npath, len(all_haps), edge_w, len(hid)
 
 
-def build_quotient_hap_and_edgew_np(super_of, struct_edges, distill, floor=1):
-    """build_quotient_hap_and_edgew(distill 版)と同じ結果を、パスごとの numpy 処理で出す(scale, 11-21)。
-
-    以前はトークン 1 個ごとに Python の辞書を引いていた(WG v1 で 1,902 s、v2chr20 で 249 s。
-    トークン数に比例するので v2WG では約 5 h)。ここではパスを 1 本ずつ配列で読み、
-      - App B: 隣り合うトークンの生辺 ekey をパスの中で一意にし、L 行の辺の表(並べた ekey)で番地に直して
-        「直前に数えた hap と違えば +1」を配列で行う。パスの中では hap が一定なので、トークンの順の
-        1 個ずつの更新と結果は同じ(パスの順は file order のまま)。L 行に無い辺は辞書で同じ規則。
-      - App A: 隣り合う 2 トークンの super がどちらも有り、違うときの (min, max) を、パスの中で一意にして
-        (辺, hap) の組として貯め、最後に組の数を数える(以前の set への add と同じ)。
-    返り値は以前と同じ (w, npath, n_hap, edge_w, n_hap)。w は struct_edges を同じ順に回して作る
-    (下流の隣接リストの順が変わらないように)。edge_w の挿入順は以前と違うが、使う側は .get だけ。"""
-    import numpy.lib.format as _npf
+def _hapw_np_prep(super_of, distill):
+    """build_quotient_hap_and_edgew_np の前処理（親で 1 回）: パス名・hap 番号・L 行の辺の表・super の配列。"""
     names = open(os.path.join(distill, "p_names.txt")).read().split("\n")
     if names and names[-1] == "":
         names = names[:-1]
@@ -320,10 +310,6 @@ def build_quotient_hap_and_edgew_np(super_of, struct_edges, distill, floor=1):
     lo = np.minimum(la[keep], lb[keep]); hi = np.maximum(la[keep], lb[keep])
     lkeys = np.unique((lo << 32) | hi)
     del la, lb, keep, lo, hi
-    last_h = np.full(lkeys.size, -1, np.int32)
-    cnt = np.zeros(lkeys.size, np.int32)
-    x_last = {}; x_cnt = {}               # L 行に無い辺(あれば)
-    # super_of を配列に(無い = -1)
     if super_of:
         kmax = max(super_of)
         sk = np.fromiter(super_of.keys(), np.int64, len(super_of))
@@ -331,27 +317,44 @@ def build_quotient_hap_and_edgew_np(super_of, struct_edges, distill, floor=1):
     else:
         kmax = 0; sk = sv = np.empty(0, np.int64)
     nsup = int(sv.max()) + 1 if sv.size else 1
-    tmax = 0
-    hid = {}
-    pairs_k = []; pairs_h = []            # App A: パスごとの一意な super 辺と hap
-    npath = 0
+    meta = json.load(open(os.path.join(distill, "meta.json")))
+    top = max(int(kmax), int(meta.get("M", meta.get("N", 0))) + 1)   # 未知の id は dense で M+1 になりうる
+    sup = np.full(top + 1, -1, np.int32 if nsup < 2 ** 31 else np.int64)
+    sup[sk] = sv
+    del sk, sv
+    # hap の番号は「パスの順に初めて現れた順」（以前の逐次の hid と同じ）を親で先に決める
+    hid = {}; hp = np.empty(len(names), np.int64)
+    for k, nm in enumerate(names):
+        hk = pansn_hapkey(nm)
+        h = hid.get(hk)
+        if h is None:
+            h = len(hid); hid[hk] = h
+        hp[k] = h
+    return dict(names=names, p_off=p_off, lkeys=lkeys, sup=sup, nsup=nsup, hp=hp, nhap=len(hid))
+
+
+def _hapw_np_chunk(P, distill, k0, k1):
+    """パス k0..k1-1 を以前と同じ処理で流す。辺ごとの「直前の hap と違えば +1」は区間の中だけで数え、
+    区間の頭の hap（first）・終わりの hap（last）と一緒に返す（区間をつなぐ側で以前と同じ数に直す）。"""
+    import numpy.lib.format as _npf
+    lkeys = P["lkeys"]; hp = P["hp"]; p_off = P["p_off"]; nsup = P["nsup"]
+    last_h = np.full(lkeys.size, -1, np.int32)
+    first_h = np.full(lkeys.size, -1, np.int32)
+    cnt = np.zeros(lkeys.size, np.int32)
+    x_first = {}; x_last = {}; x_cnt = {}
+    sup = P["sup"]                 # super の表（大きさは max(kmax, 最大の dense id)+1、無い = -1。以前の伸ばしながら作る表と同じ値）
+    pairs_k = []; pairs_h = []
     with open(os.path.join(distill, "p_tok.npy"), "rb") as fh:
         ver = _npf.read_magic(fh)
         _shape, _fortran, dtype = _npf._read_array_header(fh, ver)
         data_off = fh.tell(); isz = dtype.itemsize
-        sup = None
-        for k in range(len(names)):
+        for k in range(k0, k1):
             a = int(p_off[k]); b = int(p_off[k + 1])
             fh.seek(data_off + a * isz)
             t = np.frombuffer(fh.read((b - a) * isz), dtype=dtype).astype(np.int64)
-            hk = pansn_hapkey(names[k])
-            h = hid.get(hk)
-            if h is None:
-                h = len(hid); hid[hk] = h
-            npath += 1
+            h = int(hp[k])
             if t.size < 2:
                 continue
-            # ---- App B ----
             u = t[:-1]; v = t[1:]
             m = u != v
             if m.any():
@@ -366,29 +369,78 @@ def build_quotient_hap_and_edgew_np(super_of, struct_edges, distill, floor=1):
                 sel = ix[f]
                 inc = sel[last_h[sel] != h]
                 cnt[inc] += 1
+                nf = sel[first_h[sel] < 0]
+                first_h[nf] = h
                 last_h[sel] = h
                 if not f.all():
                     for ee in e[~f].tolist():
                         if x_last.get(ee) != h:
                             x_last[ee] = h; x_cnt[ee] = x_cnt.get(ee, 0) + 1
-            # ---- App A ----
-            tm = int(t.max())
-            if sup is None or tm > tmax:
-                tmax = max(tm, kmax)
-                sup = np.full(tmax + 1, -1, np.int64)
-                sup[sk] = sv
-            s = sup[t]
-            s0 = s[:-1]; s1 = s[1:]
+                        x_first.setdefault(ee, h)
+            s_ = sup[t].astype(np.int64)
+            s0 = s_[:-1]; s1 = s_[1:]
             m = (s0 >= 0) & (s1 >= 0) & (s0 != s1)
             if m.any():
                 a0 = s0[m]; a1 = s1[m]
                 kk = np.unique(np.minimum(a0, a1) * nsup + np.maximum(a0, a1))
                 pairs_k.append(kk); pairs_h.append(np.full(kk.size, h, np.int32))
-    # App A: 相異な (辺, hap) の数
+    touched = np.flatnonzero(first_h >= 0)
+    return dict(idx=touched, first=first_h[touched], last=last_h[touched], cnt=cnt[touched],
+                x_first=x_first, x_last=x_last, x_cnt=x_cnt,
+                pk=np.concatenate(pairs_k) if pairs_k else np.empty(0, np.int64),
+                ph=np.concatenate(pairs_h) if pairs_h else np.empty(0, np.int32))
+
+
+def build_quotient_hap_and_edgew_np(super_of, struct_edges, distill, floor=1, workers=1):
+    """build_quotient_hap_and_edgew(distill 版)と同じ結果を、パスごとの numpy 処理で出す(scale, 11-21)。
+
+    以前はトークン 1 個ごとに Python の辞書を引いていた(WG v1 で 1,902 s、v2chr20 で 249 s。
+    トークン数に比例するので v2WG では約 5 h)。ここではパスを 1 本ずつ配列で読み、
+      - App B: 隣り合うトークンの生辺 ekey をパスの中で一意にし、L 行の辺の表(並べた ekey)で番地に直して
+        「直前に数えた hap と違えば +1」を配列で行う。パスの中では hap が一定なので、トークンの順の
+        1 個ずつの更新と結果は同じ(パスの順は file order のまま)。L 行に無い辺は辞書で同じ規則。
+      - App A: 隣り合う 2 トークンの super がどちらも有り、違うときの (min, max) を、パスの中で一意にして
+        (辺, hap) の組として貯め、最後に組の数を数える(以前の set への add と同じ)。
+    返り値は以前と同じ (w, npath, n_hap, edge_w, n_hap)。w は struct_edges を同じ順に回して作る
+    (下流の隣接リストの順が変わらないように)。edge_w の挿入順は以前と違うが、使う側は .get だけ。
+
+    v2-speed: workers>1 ならパスを連続した区間に分け、fork の子で流す。区間ごとの (first, last, cnt) を
+    パスの順につなぐ（cnt += 区間の cnt − [それまでの last == 区間の first]）ので、App B の数は逐次と同じ。
+    App A は (辺, hap) の集合なので区間の順に依らない。子は numpy の配列だけを読む（gc.freeze で
+    親の Python のオブジェクトに触らない＝fork の写しが増えない）。"""
+    P = _hapw_np_prep(super_of, distill)
+    names = P["names"]; p_off = P["p_off"]; lkeys = P["lkeys"]; nsup = P["nsup"]
+    npath = len(names)
+    W = max(1, min(int(workers), npath or 1))
+    # 区間: トークン数でほぼ等分（パスの順は保つ）
+    if W > 1:
+        tot = int(p_off[-1]) if npath else 0
+        cuts = [0] + [int(np.searchsorted(p_off, tot * i // W, side="left")) for i in range(1, W)] + [npath]
+        cuts = sorted(set(min(max(c, 0), npath) for c in cuts))
+    else:
+        cuts = [0, npath]
+    ranges = [(cuts[i], cuts[i + 1]) for i in range(len(cuts) - 1) if cuts[i + 1] > cuts[i]]
+    if len(ranges) <= 1:
+        parts = [_hapw_np_chunk(P, distill, 0, npath)]
+    else:
+        parts = _hapw_fork(P, distill, ranges)
+    # 区間をパスの順につなぐ
+    cnt = np.zeros(lkeys.size, np.int32)
+    glast = np.full(lkeys.size, -1, np.int32)
+    x_cnt = {}; x_glast = {}
+    pk = []; ph = []
+    for r in parts:
+        ix = r["idx"]
+        cnt[ix] += r["cnt"] - (glast[ix] == r["first"]).astype(np.int32)
+        glast[ix] = r["last"]
+        for ee, c in r["x_cnt"].items():
+            x_cnt[ee] = x_cnt.get(ee, 0) + c - (1 if x_glast.get(ee) == r["x_first"][ee] else 0)
+            x_glast[ee] = r["x_last"][ee]
+        pk.append(r["pk"]); ph.append(r["ph"])
     cntA = {}
-    if pairs_k:
-        K = np.concatenate(pairs_k); H = np.concatenate(pairs_h)
-        del pairs_k, pairs_h
+    K = np.concatenate(pk) if pk else np.empty(0, np.int64)
+    if K.size:
+        H = np.concatenate(ph)
         o = np.lexsort((H, K)); K = K[o]; H = H[o]
         newpair = np.ones(K.size, bool)
         newpair[1:] = (K[1:] != K[:-1]) | (H[1:] != H[:-1])
@@ -398,8 +450,72 @@ def build_quotient_hap_and_edgew_np(super_of, struct_edges, distill, floor=1):
     w = {k: max(floor, cntA.get(k, 0)) for k in struct_edges}
     nz = np.flatnonzero(cnt)
     edge_w = dict(zip(lkeys[nz].tolist(), cnt[nz].tolist()))
+    # 以前は L 行に無い辺の数も同じ辞書に入れていた（数は以前の逐次と同じ。挿入順は辞書を引く側に効かない）
     edge_w.update(x_cnt)
-    return w, npath, len(hid), edge_w, len(hid)
+    return w, npath, P["nhap"], edge_w, P["nhap"]
+
+
+def _hapw_worker(spec_path):
+    """spawn の子: 区間のパスを流して結果を pickle に書く。親の配列は npy から読む（fork しない）。"""
+    import pickle
+    with open(spec_path, "rb") as f:
+        sp = pickle.load(f)
+    P = {k: (np.load(v) if isinstance(v, str) and v.endswith(".npy") else v) for k, v in sp["P"].items()}
+    r = _hapw_np_chunk(P, sp["distill"], sp["k0"], sp["k1"])
+    r["mem"] = _proc_mem_gb()
+    with open(sp["out"], "wb") as f:
+        pickle.dump(r, f, protocol=4)
+
+
+def _hapw_fork(P, distill, ranges):
+    """区間ごとに spawn の子で _hapw_np_chunk を走らせ、結果を区間の順に返す。
+    ★fork しない: AGE はジョブの全プロセスの仮想メモリを足すので、全ゲノムで約 200 GB の lod の親を fork すると
+    子の本数だけ数えられて殺される（memtest、job 133344932）。子は npy（L 行の辺の表・super の表・hap の番号）だけを読む。"""
+    import multiprocessing as mp, pickle, tempfile, shutil as _sh
+    tmpd = tempfile.mkdtemp(prefix="hapw.", dir=os.environ.get("TMPDIR") or None)
+    Pf = {}
+    for k in ("p_off", "lkeys", "sup", "hp"):
+        fp = os.path.join(tmpd, f"{k}.npy"); np.save(fp, P[k]); Pf[k] = fp
+    Pf["nsup"] = P["nsup"]
+    ctx = mp.get_context("spawn")
+    procs = []
+    for i, (k0, k1) in enumerate(ranges):
+        spec = dict(P=Pf, distill=distill, k0=k0, k1=k1, out=os.path.join(tmpd, f"{i:03d}.pkl"))
+        sp_ = os.path.join(tmpd, f"spec{i:03d}.pkl")
+        with open(sp_, "wb") as f:
+            pickle.dump(spec, f, protocol=4)
+        pr = ctx.Process(target=_hapw_worker, args=(sp_,)); pr.start(); procs.append(pr)
+    for pr in procs:
+        pr.join()
+    bad = [pr.exitcode for pr in procs if pr.exitcode != 0]
+    if bad:
+        _sh.rmtree(tmpd, ignore_errors=True)
+        raise RuntimeError(f"hap 重みの子が失敗（exit {bad}）")
+    out = []
+    for i in range(len(ranges)):
+        with open(os.path.join(tmpd, f"{i:03d}.pkl"), "rb") as fi:
+            out.append(pickle.load(fi))
+    _sh.rmtree(tmpd, ignore_errors=True)
+    mm = [r.pop("mem") for r in out]
+    log(f"hap 重み: {len(ranges)} 本の子（spawn。GB、最大の子 / 合計）: 最大 RSS {max(m['hwm'] for m in mm):.1f} / "
+        f"{sum(m['hwm'] for m in mm):.1f}、仮想の最大 {max(m['vmpeak'] for m in mm):.1f} / {sum(m['vmpeak'] for m in mm):.1f}")
+    return out
+
+
+def _proc_mem_gb():
+    out = {"hwm": 0.0, "vmpeak": 0.0, "pdirty": 0.0}
+    try:
+        for ln in open("/proc/self/status"):
+            if ln.startswith("VmHWM:"):
+                out["hwm"] = int(ln.split()[1]) / 1048576
+            elif ln.startswith("VmPeak:"):
+                out["vmpeak"] = int(ln.split()[1]) / 1048576
+        for ln in open("/proc/self/smaps_rollup"):
+            if ln.startswith("Private_Dirty:"):
+                out["pdirty"] = int(ln.split()[1]) / 1048576
+    except OSError:
+        pass
+    return out
 
 
 def main():

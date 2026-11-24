@@ -340,6 +340,9 @@ def main():
     ap.add_argument("--edge-weight", choices=["mult", "hap"], default="hap",
                     help="App A 商辺の重み: hap=PanSN-aware 相異ハプロタイプ数(既定; 参照も通常ハプロとして計数) / "
                          "mult=L行多重度(旧・比較用)")
+    ap.add_argument("--hapw-workers", type=int,
+                    default=int(os.environ.get("AMIPA_HAPW_WORKERS", "1") or 1),
+                    help="hap の辺の重みをパスの区間ごとに fork の子で数える本数（結果は 1 本と同じ。既定 1）")
     ap.add_argument("--py-hapw", action="store_true",
                     help="hap の辺の重みを以前の Python のトークンごとのループで数える(比較用。既定は numpy)")
     ap.add_argument("--out", default=None, help="葉(path<TAB>node)出力先(省略で書かない)")
@@ -374,7 +377,7 @@ def main():
         if args.distill and not args.py_hapw:
             # パスごとの numpy 処理(結果は下と同じ。scale, 11-21)
             w, npath, nhap, edge_hapw, _nh = build_quotient_hap_and_edgew_np(
-                super_of, set(w.keys()), args.distill, floor=1)
+                super_of, set(w.keys()), args.distill, floor=1, workers=args.hapw_workers)
         else:
             w, npath, nhap, edge_hapw, _nh = build_quotient_hap_and_edgew(
                 args.gfa, super_of, set(w.keys()), floor=1, distill=args.distill)

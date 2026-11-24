@@ -65,6 +65,8 @@ _LAP = [None]
 # （以前は 4 億・2 億行で、v2 chr20 の最大 RSS 45 GB の大半）。run の数が増えても k-way マージ（cascade）は流すだけなので 1 億行に。
 # AMIPA_EMIT_SPILL_ROWS で変えられる（試験では 5 万行で run を多数に割って確かめた）
 _SPILL_ROWS = int(os.environ.get("AMIPA_EMIT_SPILL_ROWS", "0") or 0) or 100_000_000
+# v2-speed: 帯の走査の子の本数（--ribbon-workers、無ければ AMIPA_RIBBON_WORKERS、既定 1 = 以前の 1 本の経路）
+_RIBBON_WORKERS = [int(os.environ.get("AMIPA_RIBBON_WORKERS", "1") or 1)]
 
 
 def _write_run(p, cols, nk):
@@ -2352,6 +2354,176 @@ def _build_contig2hap(contig_meta):
     return c2h, hid + 1
 
 
+def _ribbon_scan_path(gid, raw, ori, A, acc):
+    """帯の走査の 1 本のパス（emit_ribbon_contig の _node_chunks の中身。v2-speed で関数に出した＝1 本でも子でも同じ処理）。
+    葉の (leaf*C+gid, bp) を返し、副作用で辺・多重度・逆位の溜めに足す。葉が無ければ None"""
+    pid = np.asarray(raw, dtype=np.int64)
+    if A["dense"]:
+        # sids が 1..N・ord_ids が恒等（distill 経路の npz）なら二分探索も ord_ids も要らない（v2-speed）。
+        # searchsorted(1..N, v) = clip(v-1, 0, N) なので pos・ok・oi は以前と同じ値
+        nsid = A["nsid"]
+        pos = np.clip(pid - 1, 0, nsid - 1)
+        ok = (pid >= 1) & (pid <= nsid)
+        oi = pos
+    else:
+        sids = A["sids"]
+        pos = np.clip(np.searchsorted(sids, pid), 0, len(sids) - 1)
+        ok = sids[pos] == pid
+        oi = A["ord_ids"][pos]
+    leaf_full = A["row2node"][oi].astype(np.int64, copy=False)
+    _E = np.empty(0, np.int64)
+    _mla = _E; _mlb = _E          # mult edge 用(有効連続葉対 源/先)
+    mult_feeder = acc["mult"]; inv_feeder = acc["inv"]
+    if leaf_full.size >= 2:
+        lseq = leaf_full.copy()
+        lseq[~ok] = -1
+        la = lseq[:-1]; lb = lseq[1:]
+        g = (la >= 0) & (lb >= 0) & (la != lb)
+        if g.any():
+            _mla = la[g].astype(np.int64); _mlb = lb[g].astype(np.int64)
+            ng = _mla.size; acc["netok"][0] += ng
+            acc["edge"].add(_mla, _mlb, np.full(ng, gid, np.int64))
+    leaf = leaf_full[ok]
+    keep = leaf >= 0
+    if not keep.any():
+        if mult_feeder is not None and _mla.size:      # node 無しでも edge は相乗り
+            mult_feeder.feed(gid, _E, _mla, _mlb)
+        return None
+    leaf = leaf[keep]
+    bp = np.maximum(A["bp_row"][oi[ok][keep]].astype(np.int64), 1)
+    acc["total_cov"][gid] += int(bp.sum())
+    acc["ntok"][0] += int(leaf.size)
+    if mult_feeder is not None:
+        mult_feeder.feed(gid, leaf.astype(np.int64), _mla, _mlb)
+    if inv_feeder is not None:
+        inv_feeder.feed(gid, leaf.astype(np.int64), bp, ori[ok][keep])
+    C = A["C"]
+    return leaf.astype(np.int64) * C + np.int64(gid), bp
+
+
+def _ribbon_worker(spec_path):
+    """spawn の子: spec（pickle）に書いた受け持ちのパスを流し、run を自分のディレクトリに書いて結果を pickle で返す。"""
+    import pickle, gc
+    global _SPILL_ROWS
+    with open(spec_path, "rb") as f:
+        sp = pickle.load(f)
+    _SPILL_ROWS = sp["rows"]
+    import emit_core
+    d = sp["dir"]; os.makedirs(d, exist_ok=True)
+    C = sp["C"]
+    A = dict(dense=True, nsid=sp["nsid"], sids=None, ord_ids=None, C=C,
+             row2node=np.load(sp["row2node"]), bp_row=np.load(sp["bp_row"]))
+    edge = _EdgeSpill(C, d)
+    mult = None
+    if sp["mult"] is not None:
+        mult = _MultFeeder(True, os.path.join(d, "mult"), np.load(sp["mult"]["c2h"]), sp["mult"]["H"],
+                           sp["ntree"], sp["rust"])
+    inv = None
+    if sp["inv"]:
+        inv = _InvFeeder(os.path.join(d, "inv"), C, np.empty(0, np.int64))
+        inv.ref_orient = np.load(sp["ref_orient"])          # int8 のまま（-1/0/1。xor の結果は int64 で以前と同じ値）
+    total_cov = np.zeros(C, np.int64); ntok = [0]; netok = [0]
+    acc = dict(edge=edge, mult=mult, inv=inv, total_cov=total_cov, ntok=ntok, netok=netok)
+    names, p_off, p_tok, _iw = _load_distill_paths(sp["distill"])
+    p_ori = _NpyRows(os.path.join(sp["distill"], "p_ori.npy")) if inv is not None else None
+    E = np.empty(0, np.int64)
+    my = []; bk = []; bw = []; bn = 0; pk = {"pdirty": 0.0}
+    rows = sp["rows"]
+
+    def fl():
+        nonlocal bk, bw, bn
+        if bn == 0:
+            return
+        uk, uw = emit_core.dedup_merge_sum(E, E, np.concatenate(bk), np.concatenate(bw))
+        m_ = _proc_mem()
+        pk["pdirty"] = max(pk["pdirty"], m_["hwm"])
+        bk, bw, bn = [], [], 0
+        pth = os.path.join(d, f"run{len(my):04d}.bin")
+        _write_run(pth, [uk, uw], 1)
+        my.append(pth)
+    for k, gid in sp["paths"]:
+        a = int(p_off[k]); b = int(p_off[k + 1])
+        if b == a:
+            continue
+        raw = np.asarray(p_tok[a:b], dtype=np.int64)
+        ori = np.asarray(p_ori[a:b], dtype=np.uint8) if p_ori is not None else None
+        r_ = _ribbon_scan_path(gid, raw, ori, A, acc)
+        if r_ is None:
+            continue
+        k_, w_ = r_
+        bk.append(k_); bw.append(w_); bn += int(k_.size)
+        if bn >= rows:
+            fl()
+    fl()
+    res = {"runs": my, "edge": edge.finalize(), "total_cov": total_cov, "ntok": ntok[0], "netok": netok[0],
+           "mem": {**_proc_mem(), "hwm_at_flush": pk["pdirty"]}}
+    if mult is not None:
+        res["mn"] = mult.node_acc.finalize_runs(); res["me"] = mult.edge_acc.finalize_runs()
+    if inv is not None:
+        res["inv"] = inv.spill.finalize_runs(); res["base_c"] = inv.base_c; res["base_s"] = inv.base_s
+    with open(sp["out"], "wb") as f:
+        pickle.dump(res, f, protocol=4)
+
+
+def _ribbon_parallel(W, distill, contig_gid, C, spill_dir, row2node, bp_row, nsid, mult_feeder, inv_feeder, ntree, rust):
+    """帯の走査を W 本の spawn の子に分けて走らせ、子の結果（run の一覧と contig ごとの和）を子の順に返す。"""
+    import multiprocessing as mp, pickle
+    names, p_off, _pt, _iw = _load_distill_paths(distill)
+    gids = np.full(len(names), -1, np.int64)
+    ctok = np.zeros(C, np.int64)
+    for i, nm in enumerate(names):
+        g = contig_gid.get(parse_group(nm)[2])
+        if g is not None:
+            gids[i] = g; ctok[g] += int(p_off[i + 1] - p_off[i])
+    owner = np.zeros(C, np.int64); ld = np.zeros(W, np.int64)
+    for g in np.argsort(-ctok, kind="stable"):          # 大きい contig から軽い子へ（LPT）
+        wi = int(np.argmin(ld)); owner[g] = wi; ld[wi] += ctok[g]
+    rows = int(os.environ.get("AMIPA_RIBBON_WORKER_ROWS", "0") or 0) or max(_SPILL_ROWS // W, 1_000_000)
+    wd = os.path.join(spill_dir, "workers"); os.makedirs(wd, exist_ok=True)
+    # 子に渡す配列（細い型に。値は同じ。子は使うときに int64 に直す）
+    def _sv(nm, a):
+        p_ = os.path.join(wd, nm); np.save(p_, a); return p_
+    r2n = np.asarray(row2node)
+    assert r2n.size == 0 or (int(r2n.max()) < 2 ** 31 and int(r2n.min()) >= -2 ** 31)
+    f_r2n = _sv("row2node.npy", r2n.astype(np.int32))
+    bpr = np.asarray(bp_row)
+    f_bp = _sv("bp_row.npy", bpr.astype(np.int32) if (bpr.size == 0 or int(bpr.max()) < 2 ** 31) else bpr)
+    f_ro = _sv("ref_orient.npy", np.asarray(inv_feeder.ref_orient).astype(np.int8)) if inv_feeder is not None else None
+    mspec = None
+    if mult_feeder is not None:
+        mspec = {"c2h": _sv("c2h.npy", np.asarray(mult_feeder.c2h)), "H": mult_feeder.H}
+    log(f"ribbon-contig[disk]: 走査を {W} 本の子（spawn）で（1 本の溜め {rows:,} 行、トークンの偏り "
+        f"最大/平均 {(ld.max() / max(ld.mean(), 1)):.2f}）")
+    ctx = mp.get_context("spawn")
+    procs = []
+    for wi in range(W):
+        own = [(int(k), int(gids[k])) for k in range(len(names)) if gids[k] >= 0 and owner[gids[k]] == wi]
+        spec = dict(rows=rows, dir=os.path.join(spill_dir, f"w{wi:02d}"), C=int(C), nsid=int(nsid),
+                    row2node=f_r2n, bp_row=f_bp, ref_orient=f_ro, inv=inv_feeder is not None, mult=mspec,
+                    ntree=int(ntree), rust=bool(rust), distill=distill, paths=own,
+                    out=os.path.join(wd, f"res{wi:02d}.pkl"))
+        sp_ = os.path.join(wd, f"spec{wi:02d}.pkl")
+        with open(sp_, "wb") as f:
+            pickle.dump(spec, f, protocol=4)
+        pr = ctx.Process(target=_ribbon_worker, args=(sp_,)); pr.start(); procs.append((pr, spec["out"]))
+    outs = []
+    for pr, _o in procs:
+        pr.join()
+    bad = [pr.exitcode for pr, _o in procs if pr.exitcode != 0]
+    if bad:
+        raise RuntimeError(f"ribbon の子が失敗（exit {bad}）")
+    for _pr, o in procs:
+        with open(o, "rb") as f:
+            outs.append(pickle.load(f))
+    mm = [r["mem"] for r in outs]
+    log("ribbon-contig[disk]: 子のメモリ（GB、最大の子 / 子の合計）: "
+        f"最大 RSS {max(m['hwm'] for m in mm):.1f} / {sum(m['hwm'] for m in mm):.1f}、"
+        f"仮想の最大 {max(m['vmpeak'] for m in mm):.1f} / {sum(m['vmpeak'] for m in mm):.1f}")
+    import shutil as _sh
+    _sh.rmtree(wd, ignore_errors=True)
+    return outs
+
+
 def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                        born, b_born, d_born, start, maxlayer, ntree, sbp, t0, stream=True,
                        distill=None, rust_layers=False, out_db=None,
@@ -2425,48 +2597,17 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
         _dense_sids = bool(_nsid and np.array_equal(sids, np.arange(1, _nsid + 1))
                            and np.array_equal(ord_ids, np.arange(_nsid)))
         log(f"ribbon-contig: id の引き方 = {'直接（sids=1..N）' if _dense_sids else '二分探索'}")
+        _A = dict(dense=_dense_sids, nsid=_nsid, sids=sids, ord_ids=ord_ids, row2node=row2node, bp_row=bp_row, C=C)
+
         def _node_chunks():
+            _acc = dict(edge=edge_acc, mult=mult_feeder, inv=inv_feeder, total_cov=total_cov, ntok=ntok, netok=netok)
             for name, raw, ori, _iw in _paths():
                 gid = contig_gid.get(parse_group(name)[2])
                 if gid is None or len(raw) == 0:
                     continue
-                pid = np.asarray(raw, dtype=np.int64)
-                if _dense_sids:
-                    # sids が 1..N・ord_ids が恒等（distill 経路の npz）なら二分探索も ord_ids も要らない（v2-speed）。
-                    # searchsorted(1..N, v) = clip(v-1, 0, N) なので pos・ok・oi は以前と同じ値
-                    pos = np.clip(pid - 1, 0, _nsid - 1)
-                    ok = (pid >= 1) & (pid <= _nsid)
-                    oi = pos
-                else:
-                    pos = np.clip(np.searchsorted(sids, pid), 0, len(sids) - 1)
-                    ok = sids[pos] == pid
-                    oi = ord_ids[pos]
-                leaf_full = row2node[oi]
-                _mla = _EMPTY_I64; _mlb = _EMPTY_I64          # mult edge 用(有効連続葉対 源/先)
-                if leaf_full.size >= 2:
-                    lseq = leaf_full.copy()
-                    lseq[~ok] = -1
-                    la = lseq[:-1]; lb = lseq[1:]
-                    g = (la >= 0) & (lb >= 0) & (la != lb)
-                    if g.any():
-                        _mla = la[g].astype(np.int64); _mlb = lb[g].astype(np.int64)
-                        ng = _mla.size; netok[0] += ng
-                        edge_acc.add(_mla, _mlb, np.full(ng, gid, np.int64))
-                leaf = leaf_full[ok]
-                keep = leaf >= 0
-                if not keep.any():
-                    if mult_feeder is not None and _mla.size:      # node 無しでも edge は相乗り
-                        mult_feeder.feed(gid, _EMPTY_I64, _mla, _mlb)
-                    continue
-                leaf = leaf[keep]
-                bp = np.maximum(bp_row[oi[ok][keep]].astype(np.int64), 1)
-                total_cov[gid] += int(bp.sum())
-                ntok[0] += int(leaf.size)
-                if mult_feeder is not None:
-                    mult_feeder.feed(gid, leaf.astype(np.int64), _mla, _mlb)
-                if inv_feeder is not None:
-                    inv_feeder.feed(gid, leaf.astype(np.int64), bp, ori[ok][keep])
-                yield leaf.astype(np.int64) * C + np.int64(gid), bp
+                r_ = _ribbon_scan_path(gid, raw, ori, _A, _acc)
+                if r_ is not None:
+                    yield r_
 
         if ribbon_disk:
             # ---- disk-streaming: incidence を RAM に持たず (key,bp) を sorted run へ吐き出し、
@@ -2487,97 +2628,18 @@ def emit_ribbon_contig(cur, con, gfa, sids, ord_ids, bp_row, row2node, rep_at,
                 p = os.path.join(spill, f"run{len(runs):04d}.bin")
                 _write_run(p, [uk, uw], 1)  # (key,bp)
                 runs.append(p)
-            _NW = int(os.environ.get("AMIPA_RIBBON_WORKERS", "1") or 1)
-            if _NW > 1 and distill is not None:
-                # ---- v2-speed: 走査を contig ごとに子プロセスへ分ける（fork。木・幾何の配列は写さずに共有）。----
-                # 子は受け持つ contig のパスだけをファイルの順に流し、自分の溜め（帯・辺・多重度 2 つ・逆位）を
-                # 自分の下のディレクトリの run に書く。run の中身は (鍵, 値) の和・集合で、集約（cascade）は
-                # run をどの順・どの区切りで渡しても同じ結果になる（値はすべて整数）。contig ごとの和
-                # （total_cov・逆位の base_c/base_s）は 1 つの contig を 1 つの子が以前と同じ順に足すので同じ値。
-                import multiprocessing as _mp
-                _names_all, _poff_all, _, _ = _load_distill_paths(distill)
-                _ctok = np.zeros(C, np.int64)
-                for _i, _nm in enumerate(_names_all):
-                    _g = contig_gid.get(parse_group(_nm)[2])
-                    if _g is not None:
-                        _ctok[_g] += int(_poff_all[_i + 1] - _poff_all[_i])
-                _owner = np.zeros(C, np.int64); _ld = np.zeros(_NW, np.int64)
-                for _g in np.argsort(-_ctok, kind="stable"):          # 大きい contig から軽い子へ（LPT）
-                    _wi = int(np.argmin(_ld)); _owner[_g] = _wi; _ld[_wi] += _ctok[_g]
-                _rows = int(os.environ.get("AMIPA_RIBBON_WORKER_ROWS", "0") or 0) or max(_SPILL_ROWS // 4, 1_000_000)
-                log(f"ribbon-contig[disk]: 走査を {_NW} 本の子で（1 本の溜め {_rows:,} 行、トークンの偏り "
-                    f"最大/平均 {(_ld.max() / max(_ld.mean(), 1)):.2f}）")
-
-                def _child(wi, conn):
-                    nonlocal edge_acc, _want
-                    global _SPILL_ROWS
-                    try:
-                        _SPILL_ROWS = _rows
-                        dd = os.path.join(_spill_dir, f"w{wi:02d}"); os.makedirs(dd, exist_ok=True)
-                        edge_acc = _EdgeSpill(C, dd)
-                        if mult_feeder is not None:
-                            mult_feeder.node_acc = _SumSpill(os.path.join(dd, "mult"), "nrun")
-                            mult_feeder.edge_acc = _TripleSpill(os.path.join(dd, "mult"), "erun")
-                        if inv_feeder is not None:
-                            inv_feeder.spill = _Sum2wSpill(os.path.join(dd, "inv"), "irun")
-                            inv_feeder.base_c[:] = 0.0; inv_feeder.base_s[:] = 0.0
-                        total_cov[:] = 0; ntok[0] = 0; netok[0] = 0
-                        _want = lambda nm: (lambda g: g is not None and int(_owner[g]) == wi)(
-                            contig_gid.get(parse_group(nm)[2]))
-                        my = []; bk = []; bw = []; bn = 0
-                        pk = {"hwm": 0.0, "vmpeak": 0.0, "pdirty": 0.0}
-                        def fl():
-                            nonlocal bk, bw, bn
-                            if bn == 0:
-                                return
-                            uk, uw = emit_core.dedup_merge_sum(_EMP, _EMP, np.concatenate(bk), np.concatenate(bw))
-                            m_ = _proc_mem()                      # 溜めと並べ替えの結果がある時点（山）
-                            if m_["pdirty"] > pk["pdirty"]:
-                                pk.update(m_)
-                            bk, bw, bn = [], [], 0
-                            pth = os.path.join(dd, f"run{len(my):04d}.bin")
-                            _write_run(pth, [uk, uw], 1)
-                            my.append(pth)
-                        for k_, w_ in _node_chunks():
-                            if k_.size == 0:
-                                continue
-                            bk.append(k_); bw.append(w_); bn += int(k_.size)
-                            if bn >= _rows:
-                                fl()
-                        fl()
-                        res = {"runs": my, "edge": edge_acc.finalize(), "total_cov": total_cov,
-                               "ntok": ntok[0], "netok": netok[0],
-                               "mem": {**_proc_mem(), "pdirty": max(pk["pdirty"], _proc_mem()["pdirty"])}}
-                        if mult_feeder is not None:
-                            res["mn"] = mult_feeder.node_acc.finalize_runs()
-                            res["me"] = mult_feeder.edge_acc.finalize_runs()
-                        if inv_feeder is not None:
-                            res["inv"] = inv_feeder.spill.finalize_runs()
-                            res["base_c"] = inv_feeder.base_c; res["base_s"] = inv_feeder.base_s
-                        conn.send(("ok", res))
-                    except BaseException as e:            # noqa: BLE001
-                        import traceback
-                        conn.send(("err", traceback.format_exc()))
-                    finally:
-                        conn.close()
-
-                _ctx = _mp.get_context("fork")
-                procs = []
-                for wi in range(_NW):
-                    a_, b_ = _ctx.Pipe(duplex=False)
-                    pr = _ctx.Process(target=_child, args=(wi, b_)); pr.start(); b_.close()
-                    procs.append((pr, a_))
-                outs = []
-                for pr, a_ in procs:
-                    st, res = a_.recv(); pr.join()
-                    if st != "ok" or pr.exitcode != 0:
-                        raise RuntimeError(f"ribbon の子が失敗（exit {pr.exitcode}）:\n{res}")
-                    outs.append(res)
-                _mm = [r["mem"] for r in outs]
-                log("ribbon-contig[disk]: 子のメモリ（GB、最大の子 / 子の合計）: "
-                    f"最大 RSS {max(m['hwm'] for m in _mm):.1f} / {sum(m['hwm'] for m in _mm):.1f}、"
-                    f"子だけの書き換えページ（Private_Dirty）{max(m['pdirty'] for m in _mm):.1f} / {sum(m['pdirty'] for m in _mm):.1f}、"
-                    f"仮想の最大 {max(m['vmpeak'] for m in _mm):.1f}")
+            _NW = int(_RIBBON_WORKERS[0] or 1)
+            if _NW > 1 and distill is not None and _dense_sids:
+                # ---- v2-speed: 走査を contig ごとに別のプロセス（spawn）へ分ける。----
+                # ★fork はしない: AGE はジョブの全プロセスの仮想メモリを足し合わせるので、fork の子は親（全ゲノムで約 90 GB）の
+                #   大きさを本数だけ重ねて数えられ、s_vmem を超えて殺される（memtest、job 133344932）。子は新しい python で、
+                #   走査に要る配列だけ（葉の番号 int32・bp int32・参照の向き int8、全ゲノムで約 1.4 GB）をノードローカルの npy から読む。
+                # 子は受け持つ contig のパスだけをファイルの順に流し、自分の溜め（帯・辺・多重度 2 つ・逆位）を自分の下の
+                # ディレクトリの run に書く。run は (鍵, 値) の和・集合で、集約（cascade）は run をどの順・どの区切りで渡しても
+                # 同じ結果になる（値はすべて整数）。contig ごとの和（total_cov・逆位の base_c/base_s）は 1 つの contig を 1 つの子が
+                # 以前と同じ順に足すので同じ値。
+                outs = _ribbon_parallel(_NW, distill, contig_gid, C, _spill_dir, row2node, bp_row, _nsid,
+                                        mult_feeder, inv_feeder, ntree, rust_layers)
                 for res in outs:                          # 子の順（= contig の受け持ちの順）に並べる
                     runs.extend(res["runs"])
                     edge_acc.runs.extend(res["edge"])
@@ -3882,6 +3944,9 @@ def main():
                          "f0 = 本体の node_contig_cov・edge_contig_cov（以前の形）")
     ap.add_argument("--ribbon-disk-min-tokens", type=int, default=5_000_000,
                     help="--ribbon-disk の自動選択の閾値（distill のトークン数。既定 500 万）")
+    ap.add_argument("--ribbon-workers", type=int, default=None,
+                    help="帯の走査（全トークン）を contig ごとに分ける fork の子の本数（出力は 1 本と同じ。"
+                         "既定は AMIPA_RIBBON_WORKERS か 1）")
     ap.add_argument("--ribbon-spill-dir", dest="ribbon_spill_dir", default=None,
                     help="disk 経路の run・一時ファイルの置き場(既定=DB を作る場所＝--build-tmp か out-db の隣)。"
                          "全ゲノム MC（トークン 44 億）で run の合計が約 320 GB。ノードローカルの速いディスクに")
@@ -4030,6 +4095,8 @@ def main():
     ap.add_argument("--no-rust", dest="rust_all", action="store_false",
                     help="Rust core を使わず全 hot path を Python 経路で発行(デバッグ/bit検証用; WG では OOM 前提)")
     args = ap.parse_args()
+    if args.ribbon_workers is not None:
+        _RIBBON_WORKERS[0] = max(1, int(args.ribbon_workers))
     # --rust-all(既定ON)は個別フラグを一括点灯。--no-rust で全消灯、個別 --rust-* で選択点灯も可能。
     if args.rust_all:
         args.rust_geometry = args.rust_nodes = args.rust_edges = args.rust_ribbon = True
