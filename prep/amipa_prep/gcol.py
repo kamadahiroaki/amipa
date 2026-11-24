@@ -49,8 +49,116 @@ def _fetch(cur, ncol, dtype=np.int64, chunk=500000):
     return np.concatenate(parts) if parts else np.zeros((0, ncol), dtype)
 
 
+def _phase(ph):
+    """SQL の CASE WHEN phase GLOB '[0-9]*' THEN CAST(phase AS INT) ELSE -1 END と同じ"""
+    if ph and "0" <= ph[0] <= "9":
+        n = 0
+        for ch in ph:
+            if "0" <= ch <= "9": n = n * 10 + (ord(ch) - 48)
+            else: break
+        return n
+    return -1
+
+
+def _strand(sd):
+    return 1 if sd == "+" else -1 if sd == "-" else 0
+
+
+class FeatAcc:
+    """feature の行を fid の順に 1 行ずつ受け取り、gcol の feature 側の配列（f_*・a_*・s_*・t_*・c_*）を作る（11-24）。
+    build（.genes を SQL で読む）と genes_build.py（GFF を並列に読む。ファイルごとに 1 つ、id はファイルの中の番号）が共有する。
+    値は .genes の列のまま（NULL は None）。tok は feature_tok の (s0, e0, so, eo)、行が無ければ None"""
+    def __init__(self, proj_ids=()):
+        self.proj_ids = proj_ids; self.parts = []; self.rows = []
+        self.aflag = {}; self.catc = {}; self.cds_par = set(); self.sec = []; self.txid = {}
+
+    def add(self, fid, gid, typ, par, pid, st, en, ph, sd, at, fid_s, tok):
+        ty = TY.get(typ)
+        if at:
+            c = cat_summary(at)
+            if c is not None: self.catc[fid] = c
+        if ty is None and (fid_s or (at and "source_transcript=" in at)):   # 転写産物など子でない行: id と CAT の元の転写産物（後で CDS の親だけ残す）
+            self.txid[fid] = (fid_s or "", kv(at, "source_transcript") if at else "")
+        if ty is None or gid is None: return
+        if par is None: par = -1
+        if ty == 3: self.sec.append((gid, par)); return   # Sec の行は feature_tok を問わない（以前の SQL と同じ）
+        if ty == 0:
+            self.cds_par.add(par)
+            if gid not in self.proj_ids and (gid, par) not in self.aflag:
+                ex, pr = tx_rank(at or ""); sk, se, t11 = ann_flags(at or "", False)
+                self.aflag[(gid, par)] = (ex, pr, sk & 1, (sk >> 2) & 1, se, t11)
+        if tok is None: return
+        so, eo = tok[2], tok[3]
+        self.rows.append((fid, gid, par, -1 if pid is None else pid, 0 if st is None else st, 0 if en is None else en, ty, _phase(ph), _strand(sd),
+                          tok[0], tok[1], 0 if so is None else so, 0 if eo is None else eo))
+        if len(self.rows) >= 200000: self.parts.append(np.array(self.rows, np.int64).reshape(-1, 13)); self.rows = []
+
+    def finish(self):
+        """この塊の配列（id はこの塊の番号のまま）。t_*・c_* の文字列は (off, txt)"""
+        if self.rows: self.parts.append(np.array(self.rows, np.int64).reshape(-1, 13)); self.rows = []
+        F = np.concatenate(self.parts) if self.parts else np.zeros((0, 13), np.int64); self.parts = []
+        ak = sorted(self.aflag); A = np.array([k_ + self.aflag[k_] for k_ in ak], np.int64).reshape(-1, 8)
+        cf = sorted(f for f in self.catc if f in self.cds_par)
+        c_off, c_txt = _pack([self.catc[f] for f in cf])
+        tf = sorted(f for f in self.txid if f in self.cds_par)
+        t_ioff, t_itxt = _pack([self.txid[f][0] for f in tf]); t_soff, t_stxt = _pack([self.txid[f][1] for f in tf])
+        i32 = np.int32; i8 = np.int8
+        return dict(
+            f_fid=F[:, 0], f_gid=F[:, 1], f_par=F[:, 2], f_pid=F[:, 3].astype(i32), f_s0=F[:, 9], f_e0=F[:, 10], f_so=F[:, 11], f_eo=F[:, 12],
+            f_start=F[:, 4], f_end=F[:, 5], f_ty=F[:, 6].astype(i8), f_phase=F[:, 7].astype(i8), f_strand=F[:, 8].astype(i8),
+            a_gid=A[:, 0], a_par=A[:, 1], a_excl=A[:, 2].astype(i8), a_pr=A[:, 3].astype(i8), a_pseudo=A[:, 4].astype(i8),
+            a_partial=A[:, 5].astype(i8), a_sec=A[:, 6].astype(i8), a_t11=A[:, 7].astype(i8),
+            s_gid=np.array([x[0] for x in self.sec], np.int64), s_par=np.array([x[1] for x in self.sec], np.int64),
+            t_fid=np.array(tf, np.int64), t_ioff=t_ioff, t_itxt=t_itxt, t_soff=t_soff, t_stxt=t_stxt,
+            c_fid=np.array(cf, np.int64), c_off=c_off, c_txt=c_txt,
+            cds_par=np.array(sorted(self.cds_par), np.int64))
+
+
+def _pack(xs):
+    e = [x.encode() for x in xs]; off = np.zeros(len(e) + 1, np.int64)
+    if e: off[1:] = np.cumsum([len(x) for x in e])
+    return off, np.frombuffer(b"".join(e), np.uint8).copy()
+
+
+# 配列の並び（npz の中の順。build と GcolWriter で同じ）。値は dtype
+COLS = dict(
+    f_fid=np.int64, f_gid=np.int64, f_par=np.int64, f_pid=np.int32, f_s0=np.int64, f_e0=np.int64, f_so=np.int64, f_eo=np.int64,
+    f_start=np.int64, f_end=np.int64, f_ty=np.int8, f_phase=np.int8, f_strand=np.int8,
+    g_gid=np.int64, g_pid=np.int32, g_strand=np.int8, g_proj=np.int64, g_orth=np.int64, g_pseudo=np.int64, g_gset=np.int8,
+    g_s0=np.int64, g_e0=np.int64, g_has_tok=np.int8, g_unanch=np.int64,
+    a_gid=np.int64, a_par=np.int64, a_excl=np.int8, a_pr=np.int8, a_pseudo=np.int8, a_partial=np.int8, a_sec=np.int8, a_t11=np.int8,
+    s_gid=np.int64, s_par=np.int64,
+    t_fid=np.int64, t_ioff=np.int64, t_itxt=np.uint8, t_soff=np.int64, t_stxt=np.uint8,
+    c_fid=np.int64, c_off=np.int64, c_txt=np.uint8)
+_OFFS = {"t_ioff": "t_itxt", "t_soff": "t_stxt", "c_off": "c_txt"}   # 区切りの配列 → 文字の配列
+
+
+def shift_part(d, foff, goff):
+    """塊の id（fid・gid）をずらす（親 -1 はそのまま）。d を書き換えて返す"""
+    if foff:
+        for k in ("f_fid", "t_fid", "c_fid"): d[k] = d[k] + foff
+        for k in ("f_par", "a_par", "s_par"): d[k] = np.where(d[k] >= 0, d[k] + foff, d[k])
+    if goff:
+        for k in ("f_gid", "a_gid", "s_gid"): d[k] = d[k] + goff
+    return d
+
+
+def gene_arrays(G, T, Q):
+    """gene の行 G（gid の順、7 列: gid, pid, strand, proj, orth, pseudo, gset）、gene_tok T（gid, s0, e0）、gene_qc Q（gid, unanch）→ g_*"""
+    gid = G[:, 0]
+    s0 = np.full(len(G), -1, np.int64); e0 = np.full(len(G), -1, np.int64); has_tok = np.zeros(len(G), np.int8)
+    if len(T):
+        k = np.searchsorted(gid, T[:, 0]); ok = (k < len(gid)) & (gid[np.minimum(k, len(gid) - 1)] == T[:, 0])
+        s0[k[ok]] = T[ok, 1]; e0[k[ok]] = T[ok, 2]; has_tok[k[ok]] = 1
+    unanch = np.zeros(len(G), np.int64)
+    if len(Q):
+        k = np.searchsorted(gid, Q[:, 0]); ok = (k < len(gid)) & (gid[np.minimum(k, len(gid) - 1)] == Q[:, 0]); unanch[k[ok]] = Q[ok, 1]
+    return dict(g_gid=gid, g_pid=G[:, 1].astype(np.int32), g_strand=G[:, 2].astype(np.int8), g_proj=G[:, 3], g_orth=G[:, 4], g_pseudo=G[:, 5],
+                g_gset=G[:, 6].astype(np.int8), g_s0=s0, g_e0=e0, g_has_tok=has_tok, g_unanch=unanch)
+
+
 def build(genes, log=print):
-    """.genes から gcol の配列（dict）を作る。各表を 1 回だけ、rowid の順に読む（結合しない）"""
+    """.genes から gcol の配列（dict）を作る。各表を 1 回だけ、rowid の順に読む（feature と feature_tok は fid の順に突き合わせる）"""
     t0 = time.time()
     g = sqlite3.connect(f"file:{genes}?mode=ro", uri=True)
     gcols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}
@@ -62,78 +170,79 @@ def build(genes, log=print):
         f"{'coalesce(proj, -1)' if has_proj else '-1'}, {'coalesce(orth, -1)' if has_orth else '-1'}, coalesce(pseudo, 0), "
         f"{'coalesce(gset, -1)' if has_gset else '-1'} FROM gene ORDER BY gid"), 7)
     T = _fetch(g.execute("SELECT gid, s0, e0 FROM gene_tok ORDER BY gid"), 3)
-    gid = G[:, 0]
-    s0 = np.full(len(G), -1, np.int64); e0 = np.full(len(G), -1, np.int64); has_tok = np.zeros(len(G), np.int8)
-    if len(T):
-        k = np.searchsorted(gid, T[:, 0]); ok = (k < len(gid)) & (gid[np.minimum(k, len(gid) - 1)] == T[:, 0])
-        s0[k[ok]] = T[ok, 1]; e0[k[ok]] = T[ok, 2]; has_tok[k[ok]] = 1
-    unanch = np.zeros(len(G), np.int64)
-    if "gene_qc" in tabs:
-        Q = _fetch(g.execute("SELECT gid, coalesce(unanch, 0) FROM gene_qc ORDER BY gid"), 2)
-        if len(Q):
-            k = np.searchsorted(gid, Q[:, 0]); ok = (k < len(gid)) & (gid[np.minimum(k, len(gid) - 1)] == Q[:, 0]); unanch[k[ok]] = Q[ok, 1]
+    Q = _fetch(g.execute("SELECT gid, coalesce(unanch, 0) FROM gene_qc ORDER BY gid"), 2) if "gene_qc" in tabs else np.zeros((0, 2), np.int64)
+    gd = gene_arrays(G, T, Q)
     log(f"[gcol] gene {len(G):,}（gene_tok {len(T):,}） {time.time() - t0:.1f}s")
-    proj_ids = set(gid[G[:, 3] >= 0].tolist()) if has_proj else set()
-    # feature（fid の順、1 回の走査。attrs は CDS の親ごとの最初の行と、CAT の属性のある行だけ使う）
-    fq = ("SELECT fid, gid, type, coalesce(parent, -1), coalesce(pid, -1), coalesce(start, 0), coalesce(end, 0), "
-          "CASE WHEN phase GLOB '[0-9]*' THEN CAST(phase AS INT) ELSE -1 END, CASE strand WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END, attrs, id "
-          "FROM feature ORDER BY fid")
-    parts = []; aflag = {}; catc = {}; cds_par = set(); sec = []; txid = {}
-    cur = g.execute(fq)
+    proj_ids = set(G[G[:, 3] >= 0, 0].tolist()) if has_proj else set()
+    # feature と feature_tok（どちらも fid の順に 1 回ずつ流し、突き合わせる）
+    acc = FeatAcc(proj_ids)
+    tc = g.cursor(); tc.execute("SELECT fid, s0, e0, so, eo FROM feature_tok ORDER BY fid")
+    tbuf = []; ti = 0; tcur = None
+    def next_tok():
+        nonlocal tbuf, ti
+        if ti >= len(tbuf):
+            tbuf = tc.fetchmany(200000); ti = 0
+            if not tbuf: return None
+        r = tbuf[ti]; ti += 1; return r
+    tcur = next_tok()
+    cur = g.execute("SELECT fid, gid, type, parent, pid, start, end, phase, strand, attrs, id FROM feature ORDER BY fid")
     while True:
         rs = cur.fetchmany(200000)
         if not rs: break
-        rows = []   # 塊ごとに numpy へ（全ゲノムの 4,970 万行を Python の組で持たない）
         for fid, gid_, typ, par, pid, st, en, ph, sd, at, fid_s in rs:
-            ty = TY.get(typ)
-            if at:
-                c = cat_summary(at)
-                if c is not None: catc[fid] = c
-            if ty is None and (fid_s or (at and "source_transcript=" in at)):   # 転写産物など子でない行: id と CAT の元の転写産物（後で CDS の親だけ残す）
-                txid[fid] = (fid_s or "", kv(at, "source_transcript") if at else "")
-            if ty is None or gid_ is None: continue
-            if ty == 3: sec.append((gid_, par)); continue   # Sec の行は feature_tok を問わない（以前の SQL と同じ）
-            rows.append((fid, gid_, par, pid, st, en, ty, ph, sd))
-            if ty == 0:
-                cds_par.add(par)
-                if gid_ not in proj_ids and (gid_, par) not in aflag:
-                    ex, pr = tx_rank(at or ""); sk, se, t11 = ann_flags(at or "", False)
-                    aflag[(gid_, par)] = (ex, pr, sk & 1, (sk >> 2) & 1, se, t11)
-        if rows: parts.append(np.array(rows, np.int64).reshape(-1, 9))
-    F = np.concatenate(parts) if parts else np.zeros((0, 9), np.int64); del parts
-    log(f"[gcol] feature の対象 {len(F):,}、親の印 {len(aflag):,}、CAT の属性 {len(catc):,} {time.time() - t0:.1f}s")
-    FT = _fetch(g.execute("SELECT fid, s0, e0, coalesce(so, 0), coalesce(eo, 0) FROM feature_tok ORDER BY fid"), 5)
-    k = np.searchsorted(FT[:, 0], F[:, 0]) if len(FT) else np.zeros(len(F), np.int64)
-    ok = (k < len(FT)) & (FT[np.minimum(k, max(0, len(FT) - 1)), 0] == F[:, 0]) if len(FT) else np.zeros(len(F), bool)
-    F = F[ok]; k = k[ok]; FTk = FT[k]; del FT
-    log(f"[gcol] feature_tok と合わせて {len(F):,} {time.time() - t0:.1f}s")
-    ak = sorted(aflag); A = np.array([k_ + aflag[k_] for k_ in ak], np.int64).reshape(-1, 8)
-    cf = sorted(f for f in catc if f in cds_par)
-    enc = [catc[f].encode() for f in cf]
-    c_off = np.zeros(len(enc) + 1, np.int64)
-    if enc: c_off[1:] = np.cumsum([len(e) for e in enc])
-    tf = sorted(f for f in txid if f in cds_par)
-    def _pack(xs):
-        e = [x.encode() for x in xs]; off = np.zeros(len(e) + 1, np.int64)
-        if e: off[1:] = np.cumsum([len(x) for x in e])
-        return off, np.frombuffer(b"".join(e), np.uint8).copy()
-    t_ioff, t_itxt = _pack([txid[f][0] for f in tf]); t_soff, t_stxt = _pack([txid[f][1] for f in tf])
+            while tcur is not None and tcur[0] < fid: tcur = next_tok()
+            tok = tcur[1:] if (tcur is not None and tcur[0] == fid) else None
+            acc.add(fid, gid_, typ, par, pid, st, en, ph, sd, at, fid_s, tok)
+    fd = acc.finish(); fd.pop("cds_par")
+    log(f"[gcol] feature の対象 {len(fd['f_fid']):,}、親の印 {len(fd['a_gid']):,}、CAT の属性 {len(fd['c_fid']):,} {time.time() - t0:.1f}s")
     meta = dict(format=FORMAT, has_proj=has_proj, has_orth=has_orth, has_gset=has_gset,
                 max_gid=int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0), max_fid=int(g.execute("SELECT max(fid) FROM feature").fetchone()[0] or 0),
-                n_gene=int(len(G)), n_feat=int(len(F)), built=time.strftime("%Y-%m-%d %H:%M"))
+                n_gene=int(len(G)), n_feat=int(len(fd["f_fid"])), built=time.strftime("%Y-%m-%d %H:%M"))
     g.close()
-    i32 = np.int32
-    return dict(
-        f_fid=F[:, 0], f_gid=F[:, 1], f_par=F[:, 2], f_pid=F[:, 3].astype(i32), f_s0=FTk[:, 1], f_e0=FTk[:, 2], f_so=FTk[:, 3], f_eo=FTk[:, 4],
-        f_start=F[:, 4], f_end=F[:, 5], f_ty=F[:, 6].astype(np.int8), f_phase=F[:, 7].astype(np.int8), f_strand=F[:, 8].astype(np.int8),
-        g_gid=gid, g_pid=G[:, 1].astype(i32), g_strand=G[:, 2].astype(np.int8), g_proj=G[:, 3], g_orth=G[:, 4], g_pseudo=G[:, 5], g_gset=G[:, 6].astype(np.int8),
-        g_s0=s0, g_e0=e0, g_has_tok=has_tok, g_unanch=unanch,
-        a_gid=A[:, 0], a_par=A[:, 1], a_excl=A[:, 2].astype(np.int8), a_pr=A[:, 3].astype(np.int8), a_pseudo=A[:, 4].astype(np.int8),
-        a_partial=A[:, 5].astype(np.int8), a_sec=A[:, 6].astype(np.int8), a_t11=A[:, 7].astype(np.int8),
-        s_gid=np.array([x[0] for x in sec], np.int64), s_par=np.array([x[1] for x in sec], np.int64),
-        t_fid=np.array(tf, np.int64), t_ioff=t_ioff, t_itxt=t_itxt, t_soff=t_soff, t_stxt=t_stxt,
-        c_fid=np.array(cf, np.int64), c_off=c_off, c_txt=np.frombuffer(b"".join(enc), np.uint8).copy(),
-        meta=np.array(json.dumps(meta)))
+    d = {**fd, **gd}
+    return {**{k: d[k] for k in COLS}, "meta": np.array(json.dumps(meta))}
+
+
+class GcolWriter:
+    """gcol を塊ごとに書き足し、最後に npz にまとめる（11-24。genes_build.py が使う）。配列は列ごとの一時ファイルに追記するので、
+    全ゲノム（feature 2 億行）でもメモリに全部を持たない。npz の中身は build と同じ（np.load で同じ配列になる）"""
+    def __init__(self, tmpdir):
+        self.dir = tmpdir; os.makedirs(tmpdir, exist_ok=True)
+        self.fh = {k: open(os.path.join(tmpdir, k + ".bin"), "wb") for k in COLS}
+        self.n = {k: 0 for k in COLS}; self.nbytes = {k: 0 for k in _OFFS.values()}
+        for k in _OFFS: self._put(k, np.zeros(1, np.int64))   # 区切りの先頭の 0
+
+    def _put(self, k, arr):
+        a = np.ascontiguousarray(arr, dtype=COLS[k]); self.fh[k].write(a.tobytes()); self.n[k] += len(a)
+
+    def add(self, d):
+        """塊（FeatAcc.finish の形で id はずらし済み、または gene_arrays の形）を足す。塊は id の順に渡す"""
+        base = dict(self.nbytes)
+        for k, v in d.items():
+            if k not in COLS: continue
+            if k in _OFFS:
+                self._put(k, v[1:] + base[_OFFS[k]])
+            else:
+                self._put(k, v)
+                if k in self.nbytes: self.nbytes[k] += len(v)
+
+    def close(self, path, meta):
+        import zipfile
+        for f in self.fh.values(): f.close()
+        tmp = path + ".tmp.npz"
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
+            for k, dt in COLS.items():
+                with zf.open(k + ".npy", "w", force_zip64=True) as out:
+                    np.lib.format.write_array_header_1_0(out, {"descr": np.lib.format.dtype_to_descr(np.dtype(dt)), "fortran_order": False, "shape": (self.n[k],)})
+                    with open(os.path.join(self.dir, k + ".bin"), "rb") as src:
+                        while True:
+                            b = src.read(1 << 24)
+                            if not b: break
+                            out.write(b)
+                os.remove(os.path.join(self.dir, k + ".bin"))
+            with zf.open("meta.npy", "w", force_zip64=True) as out:
+                np.lib.format.write_array(out, np.array(json.dumps(meta)))
+        os.replace(tmp, path)
 
 
 def save(d, path):

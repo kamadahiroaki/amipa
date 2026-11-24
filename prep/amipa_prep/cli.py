@@ -295,7 +295,7 @@ class Bundle:
         self.xdepth = Path(str(self.db) + ".xdepth")   # 座標ごとのリードの深さ（reads_xdepth.py）
         self.segnames = Path(str(self.db) + ".segnames")   # 内部名 n<整数> ↔ 元のセグメント名（segnames_build.py。整数でない id のグラフだけ）
         self.rlabel = Path(str(self.db) + ".rlabel")   # リードのラベル（reads_labels.py。例: 父由来・母由来）
-        self.genes = Path(str(self.db) + ".genes")     # 株ごとの遺伝子（genes_build.py → genes_project.py）
+        self.genes = Path(str(self.db) + ".genes")     # 株ごとの遺伝子（genes_build.py --project）
         self.gsearch = Path(str(self.db) + ".gsearch") # 遺伝子検索の索引（gsearch_build.py、11-12）
         self.genex = Path(str(self.db) + ".genex")     # 遺伝子レーンの索引（genex_build.py、11-12）
         self.insann = Path(str(self.db) + ".insann")   # 株の側の挿入配列の分類（insann_build.py、11-24）
@@ -650,9 +650,11 @@ def build_stages(b: Bundle, a) -> dict:
         gene_sets = {x.strip() for x in (getattr(a, "gene_sets", None) or "annot").split(",") if x.strip()}
         st["genes"] = Stage(
             "genes",
-            [["rm", "-f", str(raw)],
-             [py, str(PKG / "genes_build.py"), "--distill", str(b.distill)] + gopt + ["--out", str(raw)],
-             [py, str(PKG / "genes_project.py"), str(raw), str(b.distill), str(b.genes) + ".tmp", "--ref-key", ref, "--gcol-out", str(b.work / "genes.gcol"), "--tmp", str(tmp)] + (["--into-annotated"] if "proj" in gene_sets else []),
+            [["rm", "-f", str(raw)],   # 11-24 以前の中間物（genes.raw）が残っていれば消す
+             # 11-24 genes-fast: 注釈ファイルを --threads のプロセスで並列に読み、書き手 1 つが最終の .genes と gcol を主キーの順に 1 回で書く
+             #   （以前は genes_build.py → genes.raw → genes_project.py が表を丸ごと写し直し、gcol のために全行を読み直していた。中身は同じ）
+             [py, str(PKG / "genes_build.py"), "--distill", str(b.distill)] + gopt + ["--out", str(b.genes) + ".tmp", "--project", "--gcol-out", str(b.work / "genes.gcol"),
+              "--tmp", str(tmp), "--threads", str(a.threads)] + (["--into-annotated"] if "proj" in gene_sets else []),
              # 11-04: viewer が初回に計算していた遺伝子の座標・密度の印・名前の表を前計算（genes_index.py）。.trav の座標を使うので trav を入力に
              [py, str(PKG / "genes_index.py"), str(b.genes) + ".tmp", str(b.trav), str(b.distill)],
              # 11-12: 遺伝子検索の索引（1 遺伝子 1 行の要約・検索語・写しの座標）。viewer は検索で .genes を読まない
@@ -668,7 +670,7 @@ def build_stages(b: Bundle, a) -> dict:
              ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)]],
             inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex], env=thread_env(1),
             cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz", b.work / "genes.gcol"],
-            key_exclude=["--tmp"],   # 一時領域の場所は出力を変えない
+            key_exclude=["--tmp", "--threads"],   # 一時領域の場所と読むプロセスの数は出力を変えない
             note="株ごとの遺伝子（GFF → パスのトークン範囲、参照の注釈を写す）",
         )
 
