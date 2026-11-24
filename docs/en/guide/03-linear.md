@@ -66,8 +66,23 @@ Consensus and Per row in the bar switch how rows are laid out.
 
 In Per row, a brown double line (コンティグの跳び, contig jump) marks where the reference position jumps by a large amount within the same contig: a different stretch placed next to it on the consensus, not a translocation. Hover to see the contig name and the positions on either side.
 
-<!-- TODO(whole genome): add a screenshot at MAPT (17q21.31) showing the grey dotted misplacement frames and the brown double lines in Per row (mc-grch38-v1) -->
-<!-- TODO(whole genome): add screenshots of the 8p23.1 inversion in Blocks and Per row -->
+![chr15:20–30 Mb of mc-grch38-v1 in Per row. Under the cursor is a brown double line (contig jump)](../../images/guide/wg-chr15-jump.png)
+
+### Example: the 8p23.1 inversion
+
+Open mc-grch38-v1 and go to 8p23.1 by adding `go=chr8:6,000,000-12,500,000` to the URL, or by pasting `chr8:6,000,000-12,500,000` into the box in List ▾. At the Blocks stage, the middle of the rows of CHM13 and several haplotypes gets purple frames and arrows (an inversion of about 4 Mb relative to GRCh38).
+
+![8p23.1 at the Blocks stage](../../images/guide/wg-8p23-blocks.png)
+
+In Per row, the lines joining neighboring rows cross at the haplotypes carrying the inversion.
+
+![8p23.1 in Per row](../../images/guide/wg-8p23-perrow.png)
+
+### Example: MAPT (17q21.31)
+
+Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. It contains segmental duplications, and most haplotypes carry the same short piece at a distant place on the consensus. Such pieces get a grey dotted frame (置き違い（全株共通）, consensus misplacement) and are not counted as translocations. Hovering shows, for example, that 86 of the 89 haplotypes through the range carry the same piece displaced to the same place.
+
+![Around MAPT in Per row. Under the cursor is a misplaced piece](../../images/guide/wg-mapt-perrow.png)
 
 ## A contig's route (pairwise correspondence)
 
