@@ -20,7 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cds_rules import pick_parent
 from pathnames import resolve_ref_distill, sample_of
 
-def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap=0.5, log=print, range_of=None):
+def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_frac=0.5, log=print, range_of=None):
     """写しを計算する（.genes は読むだけ）。range_of(写す元の pid の list) → (gid の範囲, fid の範囲)（両端含む）を渡すと、
     写す元の遺伝子・子をその範囲の行からだけ読む（11-24 genes_build.py: 写す元のパスの注釈ファイルの行の範囲。索引の無い新しい .genes を全部読まない）。
     戻り値 dict: out_g, out_gt, out_f, out_ft（足す行）, unanch, ref_pids, nproj, ncopy2, next_ext, next_gid, next_fid"""
@@ -132,7 +132,7 @@ def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap=0.
             lo = np.searchsorted(rr_s, gs_s0, "left"); hi = np.searchsorted(rr_s, gs_e0, "left")
             oo = np.asarray(p_ori[pa:pb])
             for gi in np.flatnonzero(hi > lo):
-                g = gs[gi]; idx = np.sort(m_s[lo[gi]:hi[gi]]); glen = g[11] - g[10]; gap = max(200, int(gap * glen))
+                g = gs[gi]; idx = np.sort(m_s[lo[gi]:hi[gi]]); glen = g[11] - g[10]; gap = max(200, int(gap_frac * glen))
                 brk = np.flatnonzero(np.diff(idx) > gap); starts = np.concatenate(([0], brk + 1)); ends = np.concatenate((brk + 1, [idx.size]))
                 # 11-17: 隙間で割れた連なりのうち、参照の位置が重ならず同じ向きに続くもの（遺伝子の中の大きな挿入）は 1 つの写しにつなぐ
                 #   （以前は遺伝子が 2 つの部分的な写しに割れ、どちらも CDS の片が欠けて fs・trunc に見えていた）
