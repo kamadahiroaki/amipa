@@ -86,9 +86,23 @@ fn int_serial(v: i64, fmt4: bool) -> (u64, usize) {
     }
 }
 
+/// sqlite3VdbeIntegerAffinity と同じ: 実数がちょうど整数で、i64 の両端でなければその整数
+fn real_as_int(r: f64) -> Option<i64> {
+    if !r.is_finite() {
+        return None;
+    }
+    let ix = r as i64; // 飽和する（doubleToInt64 と同じく範囲外は端）
+    if (ix as f64) == r && ix > i64::MIN && ix < i64::MAX {
+        Some(ix)
+    } else {
+        None
+    }
+}
+
 pub enum Col<'a> {
     Null,
     Int(i64),
+    Real(f64),
     Blob(&'a [u8]),
     Text(&'a [u8]),
 }
@@ -103,6 +117,15 @@ pub fn record(out: &mut Vec<u8>, cols: &[Col], fmt4: bool) {
         let (t, n) = match c {
             Col::Null => (0, 0),
             Col::Int(v) => int_serial(*v, fmt4),
+            // SQLite は REAL の列の整数値の実数を整数として置く（読むと実数に戻る。datatype3「REAL … written to disk as integers」）。
+            //   OP_MakeRecord と同じく、整数にして 8 バイトになるものは実数のまま
+            Col::Real(r) => match real_as_int(*r) {
+                Some(ix) => {
+                    let (t, n) = int_serial(ix, fmt4);
+                    if t == 6 { (7, 8) } else { (t, n) }
+                }
+                None => (7, 8),
+            },
             Col::Blob(b) => (b.len() as u64 * 2 + 12, b.len()),
             Col::Text(b) => (b.len() as u64 * 2 + 13, b.len()),
         };
@@ -134,6 +157,15 @@ pub fn record(out: &mut Vec<u8>, cols: &[Col], fmt4: bool) {
                 };
                 let be = v.to_be_bytes();
                 out.extend_from_slice(&be[8 - n..]);
+            }
+            Col::Real(v) => {
+                if t == 7 {
+                    out.extend_from_slice(&v.to_bits().to_be_bytes());
+                } else {
+                    let ix = real_as_int(*v).unwrap_or(0);
+                    let n = match t { 1 => 1, 2 => 2, 3 => 3, 4 => 4, 5 => 6, _ => 0 };
+                    out.extend_from_slice(&ix.to_be_bytes()[8 - n..]);
+                }
             }
             Col::Blob(b) | Col::Text(b) => out.extend_from_slice(b),
         }
@@ -506,6 +538,8 @@ impl Entries {
 
 /// 索引の B-tree を鍵の昇順の項目（レコード）から組む。項目は葉か内部ノードのどちらか 1 か所に入る
 /// （葉が満ちたら次の項目を区切りとして上の段へ回し、その次から新しい葉）
+pub const INDEX_LOCAL_MAX_4096: usize = ((4096 - 12) * 64 / 255) - 23;
+
 pub struct IndexBuilder {
     root: u32,
     cur: Entries,

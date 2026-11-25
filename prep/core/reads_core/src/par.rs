@@ -684,7 +684,7 @@ pub fn merge_into(
     base_chunk_no: i64,
     skip_node_reads: bool,
     log: &dyn Fn(&str),
-) -> Res<(MergeStats, Vec<i64>)> {
+) -> Res<(MergeStats, Vec<i64>, Vec<i64>)> {
     let ids = cfg.ids;
     let mut st = MergeStats { t_aln: 0.0, t_nr: 0.0, nr_rows: 0 };
     // サンプルの起点
@@ -697,9 +697,9 @@ pub fn merge_into(
         a += so.n_reads;
         c += so.chunks.len() as i64;
     }
-    // read_aln（aln_id の順）
+    // read_aln（aln_id の順）。ページで書くときは飛ばす（pages.rs）
     let t = Instant::now();
-    {
+    if !skip_node_reads {
         let sql = if cfg.name_index {
             "INSERT INTO read_aln(aln_id,sample_no,voff,read_name) VALUES(?,?,?,?)"
         } else {
@@ -765,7 +765,7 @@ pub fn merge_into(
         st.t_nr = t.elapsed().as_secs_f64();
         log(&format!("  node_reads {} 行 {:.1} s", st.nr_rows, st.t_nr));
     }
-    Ok((st, cbase))
+    Ok((st, sbase, cbase))
 }
 
 /// 全サンプルの run を k-way で併合し、(葉序数, チャンク番号) の昇順に f を呼ぶ。済んだ run は消す
