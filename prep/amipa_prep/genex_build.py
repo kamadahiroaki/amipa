@@ -75,15 +75,8 @@ CHV = np.ascontiguousarray(CHV); CHB = memoryview(CHV).cast("B"); RB = CHV.shape
 def children_bounds(gids):
     """遺伝子ごとの子の行の範囲 [a, b)（gids は int64 の配列）"""
     return np.searchsorted(cg, gids, "left"), np.searchsorted(cg, gids, "right")
-def compress_many(parts, level=6):
-    """[(a, b)] の子の行を zlib で（スレッドで並列。zlib は GIL を外す）。子の無い遺伝子（a == b）は None"""
-    def one(ch):   # 行 [a, b) のバイト列は CHV（C の順の int32 × 10 列）の [40a, 40b)。np.ascontiguousarray(CHV[a:b]).tobytes() と同じ
-        return [zlib.compress(CHB[a_ * RB:b_ * RB], level) if b_ > a_ else None for a_, b_ in ch]
-    step_ = 4096; chunks = [parts[i:i + step_] for i in range(0, len(parts), step_)]
-    out = []
-    with ThreadPoolExecutor(max(1, A_.threads)) as ex:
-        for r in ex.map(one, chunks): out.extend(r)
-    return out
+def _compress_part(ch, level=6):   # 行 [a, b) のバイト列は CHV（C の順の int32 × 10 列）の [40a, 40b)。np.ascontiguousarray(CHV[a:b]).tobytes() と同じ
+    return [zlib.compress(CHB[a_ * RB:b_ * RB], level) if b_ > a_ else None for a_, b_ in ch]
 log(f"子 {nch:,}")
 
 # 機能喪失の目安（genelof_build.py の要約）: 状態 0 ok・1 fs・2 trunc・3 nostart・4 nocds・5 partial・6 refdiff（viewer の trav.ts の LOF_ST と同じ並び）。
@@ -195,17 +188,21 @@ def gs_of(pid, proj, orth, gset):
     if gset == 0: return 3 if (pid in ref_pids or not ref_pids) and orth is None else 1
     return 3 if proj is not None or orth is None else 1   # gset 列の無い古い .genes
 def gene_rows_blobs(chunk=200000):
-    """gene_rows に子の塊（zlib）を添える。11-25 genes-down: 圧縮は塊ごとにスレッドで並列に（以前は遺伝子ごとに 1 つずつ。全ゲノム v1 で約 2 分）"""
-    it = gene_rows()
-    while True:
-        rs = []
-        for r in it:
-            rs.append(r)
-            if len(rs) >= chunk: break
-        if not rs: return
+    """gene_rows に子の塊（zlib。子の無い遺伝子は None）を添える。11-25 genes-down: 圧縮はスレッドで並列に、次の塊の圧縮を今の塊の処理と重ねる
+    （以前は遺伝子ごとに 1 つずつ。全ゲノム v1 で約 2 分）"""
+    import itertools
+    it = gene_rows(); ex = ThreadPoolExecutor(max(1, A_.threads))
+    def submit(rs):
         ga, gb = children_bounds(np.fromiter((r[0] for r in rs), np.int64, len(rs)))
-        bl = compress_many(list(zip(ga.tolist(), gb.tolist())))
+        pp = list(zip(ga.tolist(), gb.tolist()))
+        return [ex.submit(_compress_part, pp[i:i + 4096]) for i in range(0, len(pp), 4096)]
+    rs = list(itertools.islice(it, chunk)); fut = submit(rs) if rs else []
+    while rs:
+        nxt = list(itertools.islice(it, chunk)); nfut = submit(nxt) if nxt else []
+        bl = [b for f in fut for b in f.result()]
         for r, b in zip(rs, bl): yield r, b
+        rs, fut = nxt, nfut
+    ex.shutdown()
 for (gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, orth, gset, s0, e0, x0, x1), blob in gene_rows_blobs():
     anchored = 1
     if x0 is None or x0 < 0 or x1 < 0:
@@ -220,7 +217,9 @@ for (gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, or
         x0 = int(np.floor(rx0 + u0 * span + 0.5)); x1 = int(np.floor(rx0 + u1 * span + 0.5)); anchored = 0; ninterp += 1
     out_rows.append((bin_of(min(x0, x1), max(x0, x1)), min(x0, x1), gid, max(x0, x1), pid, hid_of.get(pid, -1), s0, e0, st, en, strand, typ, name, locus, product, pseudo, proj, frac, anchored, blob, *lof_of(gid, proj), orth, gs_of(pid, proj, orth, gset), *vfx_of(gid)))
 log(f"遺伝子 {len(out_rows):,}（錨が無く補間 {ninterp:,}）")
-out_rows.sort(key=lambda r: (r[0], r[1], r[2]))
+_so = np.lexsort((np.fromiter((r[2] for r in out_rows), np.int64, len(out_rows)), np.fromiter((r[1] for r in out_rows), np.int64, len(out_rows)),
+                  np.fromiter((r[0] for r in out_rows), np.int64, len(out_rows)))) if out_rows else []
+out_rows = [out_rows[i] for i in _so.tolist()] if len(out_rows) else out_rows   # (bin, x0, gid) の順（gid は一意なので sort と同じ）
 # 11-20 seqio §3.6: ノードローカルの新しいファイルに主キーの順に挿入し、索引は後で張って、VACUUM せずに写す（以前は Lustre の上で書いて VACUUM）
 tdir = tempfile.mkdtemp(prefix="genex.", dir=A_.tmp or None); tmpdb = os.path.join(tdir, "out.genex")
 o = sqlite3.connect(tmpdb); o.execute("PRAGMA journal_mode=OFF"); o.execute("PRAGMA synchronous=OFF")

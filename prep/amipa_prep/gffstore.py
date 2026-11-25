@@ -118,8 +118,14 @@ class Store:
         for i in range(0, len(fl), 900):
             ch = fl[i:i + 900]
             for fid, ln in self.con.execute(f"SELECT fid, lineno FROM feat WHERE fid IN ({','.join('?' * len(ch))})", ch): lnof[fid] = ln
-        blk = [x for x in self.con.execute("SELECT b, l0, l1 FROM gffblk ORDER BY b") if x[1] is not None and x[2] is not None]
-        bb = [x[0] for x in blk]
+        # 塊の行番号の範囲は、引く fid のある注釈ファイルの塊だけ読む（gffblk を全部なめると、塊ごとに大きな行の先頭のページを読み、
+        #   全ゲノム v1 の冷えた Lustre で 1.5 万回の飛び読みになった）
+        need = sorted({i for i in (self._bisect(self._acc_f0, f) - 1 for f in fl) if i >= 0})
+        blk = []
+        for i in need:
+            _, _, b0, b1 = self._acc[i]
+            blk.extend(x for x in self.con.execute("SELECT b, l0, l1 FROM gffblk WHERE b BETWEEN ? AND ? ORDER BY b", (b0, b1)) if x[1] is not None and x[2] is not None)
+        blk = sorted(set(blk)); bb = [x[0] for x in blk]
         per = {}   # 注釈ファイル（_acc の番号）→ (塊の範囲 j0, j1, 行番号が塊の順に並ぶか)
         def acc_blocks(i):
             v = per.get(i)
@@ -144,13 +150,48 @@ class Store:
             else:
                 cs = [blk[j][0] for j in range(j0, j1) if blk[j][1] <= ln <= blk[j][2]]
             if cs: cand.append((cs[0], fid, cs))
-        cand.sort()
-        for _, fid, cs in cand:
-            for b in cs:
-                lines, idx = self._block(b)
-                i = idx.get(fid)
-                if i is not None:
-                    ln = lines[i]; out[fid] = ln.split("\t", 8)[8] if ln.count("\t") >= 8 else ""; break
+        # 候補の塊を前から順に: 1 回目は各 fid の最初の候補、見つからなければ次の候補（line_of と同じ）。
+        #   塊ごとに fid の行だけを切り出す（塊の全行を分けて辞書にしない）。伸長と切り出しはスレッドで並列に（zstd・numpy は GIL を外す）
+        pend = [(fid, cs, 0) for _, fid, cs in sorted(cand)]
+        while pend:
+            byb = {}
+            for fid, cs, k in pend: byb.setdefault(cs[k], []).append(fid)
+            got = self._lines_in_blocks(byb)
+            nxt = []
+            for fid, cs, k in pend:
+                ln = got.get(fid)
+                if ln is not None: out[fid] = ln.split("\t", 8)[8] if ln.count("\t") >= 8 else ""
+                elif k + 1 < len(cs): nxt.append((fid, cs, k + 1))
+            pend = nxt
+        return out
+
+    def _lines_in_blocks(self, byb, threads=None, batch=64):
+        """{塊: [fid]} → {fid: 行}（その塊に fid の行が無ければ入れない）。_block の idx と同じく、同じ fid が塊に 2 行あれば後の行"""
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+        threads = threads or max(1, int(os.environ.get("NSLOTS", "1") or 1))
+        def parse(fo, txt, fids, want):
+            t = _zd().decompress(txt)   # 伸長器はスレッドごとに
+            f = np.frombuffer(_zd().decompress(fids), np.int32).astype(np.int64); f = np.where(f > 0, f + fo, 0)
+            res = {}; nl = None
+            for fid in want:
+                pos = np.flatnonzero(f == fid)
+                if not pos.size: continue
+                if nl is None: nl = np.flatnonzero(np.frombuffer(t, np.uint8) == 10)
+                i = int(pos[-1]); a_ = int(nl[i - 1]) + 1 if i > 0 else 0
+                res[fid] = t[a_:int(nl[i])].decode("utf-8")
+            return res
+        out = {}; bs = sorted(byb)
+        with ThreadPoolExecutor(threads) as ex:
+            futs = []
+            for i in range(0, len(bs), batch):
+                ch = bs[i:i + batch]
+                rows = self.con.execute(f"SELECT b, fo, txt, fids FROM gffblk WHERE b IN ({','.join('?' * len(ch))})", ch).fetchall()
+                futs.extend(ex.submit(parse, fo, txt, fids, byb[b]) for b, fo, txt, fids in rows)
+                if len(futs) > 4 * threads:   # 読んだ塊を溜めすぎない
+                    for fu in futs[:-2 * threads]: out.update(fu.result())
+                    futs = futs[-2 * threads:]
+            for fu in futs: out.update(fu.result())
         return out
 
     def iter_acc(self, a):

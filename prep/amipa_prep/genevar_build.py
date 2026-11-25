@@ -133,6 +133,7 @@ def cat_many(fids):
     for f_, i_ in zip(fids[ok].tolist(), o_[j[ok]].tolist()): out[f_] = _ctxt[_coff[i_]:_coff[i_ + 1]].decode()
     return out
 TX = gcol.tx_of(D)   # 11-21: CDS の親の行 → (id, CAT の source_transcript)。注釈の A で、注釈が写した元の参照の転写産物を選ぶ
+_GA = (D["g_gid"].astype(np.int64), D["g_pid"].astype(np.int64), D["g_proj"].astype(np.int64), D["g_orth"].astype(np.int64))   # 対の下ごしらえ（11-25）
 del D
 
 _pidx = {}
@@ -146,7 +147,8 @@ def _pieces_all():
     first = o[gs]; cbp = np.add.reduceat(C[o, 8] - C[o, 7] + 1, gs)
     k_ = np.argsort(first, kind="stable"); gs, ge, first, cbp = gs[k_], ge[k_], first[k_], cbp[k_]
     q_gid = gid[first]; q_par = par[first]; ng = len(first)
-    pj = np.array([G[x][2] if G[x][2] is not None else -1 for x in q_gid.tolist()], np.int64)
+    _gg_, _, _gj_, _ = _GA; _j = np.minimum(np.searchsorted(_gg_, q_gid), len(_gg_) - 1)   # G[gid][2]（proj、無ければ -1）を配列で
+    pj = np.where(_gg_[_j] == q_gid, _gj_[_j], -1)
     src = np.where(pj >= 0, pj, q_gid)
     _, excl, prk, _, _, _, _ = FL.ix.lookup(src, q_par)
     gb = np.flatnonzero(np.r_[True, q_gid[1:] != q_gid[:-1]]); gene_of = np.repeat(np.arange(len(gb)), np.diff(np.r_[gb, ng]))
@@ -467,7 +469,16 @@ def ref_cds(R_gid, par):
 # ---- 対（注釈 ↔ 写し） ----
 pair = {}
 by = defaultdict(lambda: ([], []))   # (pid, 元) → (注釈, 写し)
-for gid_, s_ in src_of.items():
+# 11-25 genes-down: 注釈と写しの両方がある (pid, 元) の遺伝子だけを下のループに通す（他の組は対を作らない。全ゲノムで 520 万回のループを省く。対は同じ）
+_gg, _gp, _gj, _go = _GA
+_src = np.where(_gj >= 0, _gj, _go); _has = _src >= 0
+_isp = _gj >= 0
+if _has.any():
+    _k = _gp[_has] * (int(_src.max()) + 1) + _src[_has]
+    _both = np.intersect1d(_k[_isp[_has]], _k[~_isp[_has]])
+    _cand_g = set(_gg[_has][np.isin(_k, _both)].tolist())
+else: _cand_g = set()
+for gid_, s_ in ((g_, src_of[g_]) for g_ in sorted(_cand_g)):
     if s_ not in mine_src: continue
     pid_, _, pj, oh, _ = G[gid_]
     by[(pid_, s_)][0 if pj is None else 1].append(gid_)
