@@ -6,6 +6,7 @@ import fs from 'fs'
 
 export interface TravX {
   db: Database.Database; R: number; shifts: number[]; offsets: number[]; cdir: number[]
+  tcols: string[]   // trav_b の列（bin を除く）。travRaw・travHidRaw の配列の並び
   arr: { fd: number; hdr: Record<string, [number, string, number]> } | null
   q: Record<string, Database.Statement>
 }
@@ -27,10 +28,16 @@ export function openTravX(travFile: string): TravX | null {
         if (fs.existsSync(f + '.arr')) { const fd = fs.openSync(f + '.arr', 'r'); const h = Buffer.alloc(4096); fs.readSync(fd, h, 0, 4096, 0); arr = { fd, hdr: JSON.parse(h.toString('utf8').trim()) } }
         const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map(c => c.name).filter(c => c !== 'bin')
         const tc = cols('trav_b'), cc = cols('copies_b')
-        r = { db, R: Number(m.R), shifts: JSON.parse(m.shifts), offsets: JSON.parse(m.offsets), cdir: JSON.parse(m.cdir), arr,
+        r = { db, R: Number(m.R), shifts: JSON.parse(m.shifts), offsets: JSON.parse(m.offsets), cdir: JSON.parse(m.cdir), arr, tcols: tc,
           q: {
             trav: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?`),
             travHid: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? AND hid = ?`),
+            // 11-25: 錨の床を SQL で掛け、行は配列（raw）で受ける。全ゲノムのヒト v2 は窓に 104 万行あり、better-sqlite3 が行ごとに 23 列の物を作るだけで 15 秒かかった
+            //   （配列なら 2.9 秒、床で 42 万行に減らすとさらに減る。linear-perf/NOTES.md）
+            travRaw: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? AND nanch >= ?`).raw(true),
+            travAllRaw: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?`).raw(true),
+            travHidAllRaw: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? AND hid = ?`).raw(true),
+            travHidRaw: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? AND nanch >= ? AND hid = ?`).raw(true),
             copies: db.prepare(`SELECT ${cc.join(', ')} FROM copies_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?`),
             reps: db.prepare('SELECT id, pid, hid, i0, i1, bp, x0, x1, tnanch FROM reps_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?'),
             chroms: db.prepare('SELECT x0, x1, name, ref FROM chroms ORDER BY x0'),

@@ -434,7 +434,20 @@ async function loadRoot() {
   bands = []; locCache.clear(); lastPeaks = []; lastPts = []; ovw.setMarker(null); ovw.setPoints([], [], '')
   try { const rb = await getJson(`/api/trav/chroms?db=${encodeURIComponent(db)}`); if (rb.ok) bands = (await rb.json()).bands || [] } catch { /* 区切りは無くてもよい */ }
   ovw.setBands(bands)
-  atomStats = []; await loadAtoms(); await loadRange(); $('busy').textContent = 'Computing…'
+  atomStats = []
+  // 11-25（linear-fast）: URL の地点（?go=）は全ゲノムの範囲を読む前に引き、最初の範囲をそこにする。以前は全体（ヒト v2 で通過 42 万行・応答 172 MB）と
+  //   遺伝子の密度を読み終えてから地点へ移っていた。地点を引けなければ従来どおり全体を開き、loadRange の最後の goTarget で案内を出す
+  const gq0 = PARAMS.get('go'); let goNote = ''
+  if (gq0 && !PARAMS.get('list') && !vq) {
+    const tg = parseTarget(gq0); const rr = tg ? await resolveTarget(tg) : null
+    if (tg && rr && rr.ok && rr.resolved) { const { x0, x1 } = rr.resolved; const pad = Math.max(200, 0.2 * (x1 - x0 + 1))
+      view = [Math.max(0, Math.floor(x0 - pad)), Math.min(root!.R - 1, Math.ceil(x1 + pad))]; located = [x0, x1]; userMoved = true; explicitFit = true; goAuto = true
+      goRef = tg.kind === 'ref' && !tg.ref ? { chrom: tg.chrom, start: tg.start, end: tg.end, v0: view[0], v1: view[1] } : null
+      goNote = `${targetText(tg)}: 座標 ${fmt(x0)}–${fmt(x1)}${rr.note ? '　' + rr.note : ''}` }   // goTarget と同じ案内
+  }
+  // 原子ごとの株の数（/atoms、ヒト v2 で 37 MB）はブロックの集計と札にだけ使うので、行を出した後で読む（無い間は原子の nhap で代える）
+  await loadRange(); $('busy').textContent = 'Computing…'; if (goNote) $('info').textContent = goNote
+  void loadAtoms().then(() => { if (root && !base) { blocks = makeBlocks(); draw() } })
   void loadRefTrav()   // 参照の株の通過（参照座標の札に使う）は行を出した後で
 }
 async function loadAtoms() {

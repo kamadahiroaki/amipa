@@ -343,7 +343,7 @@ export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: 
   // hid を指定したらその株の通過だけ（11-11: 画面が参照の株の通過だけを要るのに全株・全ゲノムを取り、ヒトで 27 MB の応答になっていた）。反復・コピー・重なりも付けない
   if (opts.hid != null && Number.isFinite(opts.hid)) {
     const ma0 = effFloor(opts.minAnchors ?? 0, x0, x1)
-    const one = (t.tx ? txRows(t, x0, x1, opts.hid).sort((a, b) => a.pid - b.pid || a.i0 - b.i0) : t.db.prepare('SELECT * FROM trav WHERE hid = ? AND x0 <= ? AND x1 >= ? ORDER BY pid, i0').all(opts.hid, x1, x0) as TravRow[]).filter(r => r.nanch >= ma0)
+    const one = (t.tx ? txRows(t, x0, x1, opts.hid, ma0).sort((a, b) => a.pid - b.pid || a.i0 - b.i0) : t.db.prepare('SELECT * FROM trav WHERE hid = ? AND x0 <= ? AND x1 >= ? ORDER BY pid, i0').all(opts.hid, x1, x0) as TravRow[]).filter(r => r.nanch >= ma0)
     return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: one, copies: [], reps: [], perHap: { [opts.hid]: one.length }, dups: [] }
   }
   if (t.tx) return travRangeX(t, x0, x1, opts)
@@ -367,19 +367,27 @@ export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: 
   return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps: repsOut, perHap, dups, colsScan }
 }
 // 11-12: 索引 <db>.travx から。反復の判定・trim・コンティグの情報は前計算の列（trav_xindex.py）。窓に依らない（以前は表示範囲に入った行だけで判定していた）
-function txRows(t: Trav, x0: number, x1: number, hid?: number): TravRow[] {
+function txRows(t: Trav, x0: number, x1: number, hid?: number, minNanch = 0): TravRow[] {
   // 行は新しい物に詰め替える（delete で列を消すと V8 の遅い形の物になり、全体表示の 10 万行で 2 倍遅かった）
-  return (hid != null ? binQuery<any>(t.tx!, t.tx!.q.travHid, x0, x1, hid) : binQuery<any>(t.tx!, t.tx!.q.trav, x0, x1)).map(r => {
-    const p = t.paths[r.pid]
-    const o: any = { id: r.id, pid: r.pid, hid: r.hid, i0: r.i0, i1: r.i1, x0: r.x0, x1: r.x1, dir: r.dir, copy: r.copy, nanch: r.nanch, bp: r.bp, bp0: r.bp0, fill: r.fill,
-      rep: r.rep < 0 ? undefined : r.rep === 1, pn: p ? p.path : '', cs: r.cs, ce: r.ce, fs: !!r.fs, fe: !!r.fe, cs0: !!r.cs0, ce1: false, ceL: !!r.ceL }
-    if (r.trim0 >= 0) o.trim = [r.trim0, r.trim1]
-    return o as TravRow
-  })
+  // 11-25: 床（nanch >= minNanch）は SQL で掛け、行は配列で受けて 1 回だけ物にする（全ゲノムのヒト v2 の全体表示で 17 秒 → 下の NOTES）
+  const X = t.tx!; const C = X.tcols; const ix = (n: string) => C.indexOf(n)
+  const I = { id: ix('id'), pid: ix('pid'), hid: ix('hid'), i0: ix('i0'), i1: ix('i1'), x0: ix('x0'), x1: ix('x1'), dir: ix('dir'), copy: ix('copy'), nanch: ix('nanch'), bp: ix('bp'), bp0: ix('bp0'), fill: ix('fill'),
+    rep: ix('rep'), trim0: ix('trim0'), trim1: ix('trim1'), cs: ix('cs'), ce: ix('ce'), fs: ix('fs'), fe: ix('fe'), cs0: ix('cs0'), ceL: ix('ceL') }
+  const raw = minNanch > 0 ? (hid != null ? binQuery<any[]>(X, X.q.travHidRaw, x0, x1, minNanch, hid) : binQuery<any[]>(X, X.q.travRaw, x0, x1, minNanch))
+    : (hid != null ? binQuery<any[]>(X, X.q.travHidAllRaw, x0, x1, hid) : binQuery<any[]>(X, X.q.travAllRaw, x0, x1))   // 床なし（MSA の窓）は NULL の nanch も従来どおり含める
+  const out: TravRow[] = new Array(raw.length)
+  for (let k = 0; k < raw.length; k++) {
+    const r = raw[k]; const p = t.paths[r[I.pid]]; const rep = r[I.rep]
+    const o: any = { id: r[I.id], pid: r[I.pid], hid: r[I.hid], i0: r[I.i0], i1: r[I.i1], x0: r[I.x0], x1: r[I.x1], dir: r[I.dir], copy: r[I.copy], nanch: r[I.nanch], bp: r[I.bp], bp0: r[I.bp0], fill: r[I.fill],
+      rep: rep < 0 ? undefined : rep === 1, pn: p ? p.path : '', cs: r[I.cs], ce: r[I.ce], fs: !!r[I.fs], fe: !!r[I.fe], cs0: !!r[I.cs0], ce1: false, ceL: !!r[I.ceL] }
+    if (r[I.trim0] >= 0) o.trim = [r[I.trim0], r[I.trim1]]
+    out[k] = o as TravRow
+  }
+  return out
 }
 function travRangeX(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; dups?: boolean }): any {
   const mo = opts.minOverlap ?? 0; const ma = effFloor(opts.minAnchors ?? 0, x0, x1)
-  const floored = txRows(t, x0, x1).filter(r => r.nanch >= ma); const colsScan = colsScanOf(floored, x0, x1)   // travCols と同じ通過（床だけで絞る）で
+  const floored = txRows(t, x0, x1, undefined, ma); const colsScan = colsScanOf(floored, x0, x1)   // travCols と同じ通過（床だけで絞る）で
   const out = floored.filter(r => mo <= 0 || Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1 >= mo)
     .sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
   const copies = (binQuery<CopyRow>(t.tx!, t.tx!.q.copies, x0, x1)).sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.id - b.id)
@@ -631,7 +639,32 @@ function markRepeats(t: Trav, rows: TravRow[]): void {
 //   全ゲノム MC は連番で、id_map（651 MB）を読み込まずに済む
 function idOf(t: Trav): (d: number) => number {
   if (t.meta.id_identity === true || t.meta.id_identity === 'true' || t.meta.id_identity === 1) return d => d
+  // 11-25: distill の id_map.npy を位置で読む（64 KB の塊、直近 256 塊を覚える）。以前は .trav の id_map（ヒト v2 で int64 × 1.36 億 = 1.09 GB）を
+  //   丸ごと読み込み、狭い範囲の遺伝子（/genes）の初回が cold で 12 秒・930 MB の読みになった。窓のノードの id は近いので数回の読みで済む
+  const rd = idMapNpy(t); if (rd) return rd
   const im = idMapOf(t); return d => Number(im[d - 1])
+}
+const ID_BLK = 8192
+function idMapNpy(t: Trav): ((d: number) => number) | null {
+  const c = (t as any).__idnpy; if (c !== undefined) return c
+  let r: ((d: number) => number) | null = null
+  try {
+    const dir = distillFor(path.join(getDbDir(), path.basename(t.dbFile))); const f = dir ? path.join(dir, 'id_map.npy') : ''
+    if (f && fs.existsSync(f)) {
+      const fd = fs.openSync(f, 'r'); const h = Buffer.alloc(256); fs.readSync(fd, h, 0, 256, 0)
+      const major = h[6]; const hlen = major === 1 ? h.readUInt16LE(8) : h.readUInt32LE(8); const off = (major === 1 ? 10 : 12) + hlen
+      const hdr = h.toString('latin1', major === 1 ? 10 : 12, off); const n = (fs.fstatSync(fd).size - off) / 8
+      const N = t.xOfDense ? t.xOfDense.length - 1 : n
+      if (/'descr':\s*'<i8'/.test(hdr) && n === N) {
+        const blocks = new Map<number, BigInt64Array>()
+        r = (d: number) => { const i = d - 1; if (i < 0 || i >= n) return NaN; const b = Math.floor(i / ID_BLK); let a = blocks.get(b)
+          if (!a) { const len = Math.min(ID_BLK, n - b * ID_BLK); const buf = Buffer.alloc(len * 8); fs.readSync(fd, buf, 0, buf.length, off + b * ID_BLK * 8)
+            a = new BigInt64Array(buf.buffer, buf.byteOffset, len); blocks.set(b, a); if (blocks.size > 256) blocks.delete(blocks.keys().next().value as number) }
+          return Number(a[i - b * ID_BLK]) }
+      } else fs.closeSync(fd)
+    }
+  } catch (e) { console.log('[trav] id_map.npy: ' + String(e)); r = null }
+  ;(t as any).__idnpy = r; return r
 }
 // 元の id → dense（無ければ -1）
 function denseOf(t: Trav): (v: number) => number {
@@ -652,7 +685,7 @@ interface WinSrc { rows: TravRow[]; each: (r: TravRow, fn: TokFn) => number; lea
 function windowSource(t: Trav, x0: number, x1: number, minAnchors: number): WinSrc | { error: string } {
   const floor = effFloor(minAnchors, x0, x1)
   if (t.tx && t.xt) {
-    const rows = txRows(t, x0, x1).filter(r => r.nanch >= floor).sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
+    const rows = txRows(t, x0, x1, undefined, floor).sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
     const xt = t.xt; const tA = x0 >> xt.S; let tiles: ReturnType<typeof readTiles> | null = null
     return { rows, leafKey: d => d, each: (r, fn) => { if (!tiles) tiles = readTiles(xt, tA, x1 >> xt.S); const T = rowTokens(xt, tiles, tA, r.id); forEachRowToken(T, r.dir, x0, x1, fn); return T.n } }
   }
@@ -1032,20 +1065,24 @@ export function travFindGene(t: Trav, q: string, limit = 60): any {
 type GeneDens = { x: Float64Array; nPerHap: number; varFlag: Uint8Array }
 export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, minAnchors = 50): any {
   const gdb = genesDbOf(t); if (!gdb) return { error: 'この DB には .genes サイドカーが無い' }
-  if (!ensureCols(t)) return { error: 'distill か x_of_dense が無い' }
-  let D = (t as any).__gdens as GeneDens | undefined
+  let D = (t as any).__gdens as GeneDens | undefined   // 11-25: gene_x の経路は distill・.trav の配列（ヒト v2 で 1.2 GB）を読まないので、ensureCols は前計算が無いときだけ
   // 11-04: 前処理（genes_index.py）が gene_x に密度の位置と印を前計算していればそれを読む（全ゲノムで 74〜81 秒 → 1 秒未満）
   if (!D && gdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gene_x'").get()) {
     const meta = Object.fromEntries((gdb.prepare("SELECT key, value FROM meta WHERE key LIKE 'gene_x_%'").all() as { key: string; value: string }[]).map(r => [r.key, r.value]))
     if (Number(meta.gene_x_minanch) === minAnchors) {
       const T0 = Date.now(); const gc = new Set((gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).map(c => c.name)); const hasProj = gc.has('proj')
-      const rs = gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${hasProj ? ' WHERE g.proj IS NULL' + (gc.has('orth') ? ' AND g.orth IS NULL' : '') : ''}`).raw().all() as [number, number][]
+      // 11-25: 全部 NULL の列の条件は外す。統計（ANALYZE）が無いと SQLite は orth の索引を選び、ヒト v2（orth が全行 NULL、proj が NULL は 63,086 行）で
+      //   2,833 万行の索引と gene の表を引いて cold 168 秒・60 万回の読みになった（proj の索引なら 1,612 回・0.04 秒）。v1 は逆（proj が全行 NULL、orth が 86,707 行）
+      const used = (c: string) => gc.has(c) && !!gdb.prepare(`SELECT 1 FROM gene WHERE ${c} IS NOT NULL LIMIT 1`).get()
+      const conds = hasProj ? ['proj', 'orth'].filter(used).map(c => `g.${c} IS NULL`) : []
+      const rs = gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${conds.length ? ' WHERE ' + conds.join(' AND ') : ''}`).raw().all() as [number, number][]
       const xs = new Float64Array(rs.length), vf = new Uint8Array(rs.length); rs.forEach((r, i) => { xs[i] = r[0]; vf[i] = r[1] })
       D = { x: xs, nPerHap: hasProj ? 1 : Math.max(1, Number(meta.gene_x_nperhap) || 1), varFlag: vf }; (t as any).__gdens = D
       console.log(`[trav/genedensity] gene_x から ${rs.length} 遺伝子 ${Date.now() - T0} ms`)
     }
   }
   if (!D) {
+    if (!ensureCols(t)) return { error: 'distill か x_of_dense が無い' }
     const T0 = Date.now(); const X = t.xOfDense!, K = t.kindOfDense!, dist = t.dist!
     const gc = new Set((gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).map(c => c.name)); const hasProj = gc.has('proj'); const SRC = gc.has('orth') ? 'coalesce(proj, orth)' : 'proj'
     const gs = gdb.prepare(`SELECT g.gid, g.pid, k.s0, k.e0 FROM gene g JOIN gene_tok k ON k.gid = g.gid${hasProj ? ' WHERE g.proj IS NULL' + (gc.has('orth') ? ' AND g.orth IS NULL' : '') : ''} ORDER BY g.pid, k.s0`).all()   /* パスの前から読む（distill のランダム読みを減らす） */ as { gid: number; pid: number; s0: number; e0: number }[]
