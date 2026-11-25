@@ -171,29 +171,39 @@ const GRIP_PAD = 7.5   // 掴める幅 ＝ 見た目 3 px ＋ 両側 7.5 px ＝ 
 
 const EMPTY_RIBBONS: RibbonData[] = []   // リボン一時非表示用の安定した空配列(参照不変で再描画churn回避)
 
+// 仕切りのドラッグ（11-25）: ドラッグ中は仕切りの位置に細い案内線を 1 本描くだけにし、大きさは離したときに 1 回だけ反映する。
+//   以前は rAF ごとに setState していたので、ドラッグ中にグラフの renderer.resize・タイルの取り直し・URL・Linear の描き直しが続いた。
+//   clamp(delta) は「実際に適用される大きさ」に対応する移動量を返す（下限・上限・閉じる判定を案内線にも反映する）。
+//   全画面の透明な覆いを張って、ドラッグ中にグラフや Linear がホバーを受けないようにする（ツールチップ・ホバーの再描画も止まる）
 function makeDragHandler(
-  onMove: (delta: number) => void
+  clamp: (delta: number) => number,
+  commit: (delta: number) => void,
 ): (e: React.MouseEvent) => void {
   return (e) => {
     e.preventDefault()
+    const handle = e.currentTarget as HTMLElement
     const startX = e.clientX
     const startY = e.clientY
-    const isHoriz = (e.currentTarget as HTMLElement).style.cursor === 'col-resize'
-
-    // mousemove は1フレームに何度も来るので rAF でコアレスし、setState（＝重い再描画）を
-    // 最大フレーム1回に抑える。パネルサイズ変更時の引っかかりを軽減する。
-    let raf = 0
-    let pendingDelta = 0
-    const flush = () => { raf = 0; onMove(pendingDelta) }
+    const isHoriz = handle.style.cursor === 'col-resize'
+    const r = handle.getBoundingClientRect()
+    const cover = document.createElement('div')
+    cover.style.cssText = `position:fixed;inset:0;z-index:9998;cursor:${isHoriz ? 'col-resize' : 'row-resize'};background:transparent`
+    const guide = document.createElement('div')
+    guide.dataset.testid = 'resize-guide'
+    guide.style.cssText = 'position:fixed;z-index:9999;pointer-events:none;background:#1c7ed6;opacity:.85;' +
+      (isHoriz ? `top:${r.top}px;height:${r.height}px;width:2px;left:${r.left + r.width / 2 - 1}px`
+               : `left:${r.left}px;width:${r.width}px;height:2px;top:${r.top + r.height / 2 - 1}px`)
+    document.body.appendChild(cover); document.body.appendChild(guide)
+    let delta = 0
     function onMouseMove(ev: MouseEvent) {
-      pendingDelta = isHoriz ? ev.clientX - startX : ev.clientY - startY
-      if (!raf) raf = requestAnimationFrame(flush)
+      delta = clamp(isHoriz ? ev.clientX - startX : ev.clientY - startY)
+      guide.style.transform = isHoriz ? `translateX(${delta}px)` : `translateY(${delta}px)`
     }
     function onMouseUp() {
-      if (raf) { cancelAnimationFrame(raf); raf = 0 }
-      onMove(pendingDelta)   // 最終位置を確実に反映
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
+      cover.remove(); guide.remove()
+      if (delta !== 0) commit(delta)
     }
     window.addEventListener('mousemove', onMouseMove)
     window.addEventListener('mouseup', onMouseUp)
@@ -1250,36 +1260,29 @@ export default function App() {
     fetchMaxHb(selectedDb).then(v => { if (v > 0) setMaxHb(v) }).catch(() => {})
   }, [edgeWidthMode, selectedDb])
 
-  // Resize handlers — each captures start state at mousedown
+  // Resize handlers — each captures start state at mousedown。clamp は適用される大きさに対応する移動量、commit は離したときに 1 回
+  const clampH = (v: number) => Math.max(MIN_SIDE, Math.min(window.innerHeight - MIN_GRAPH, v))
   function onTopHandleDown(e: React.MouseEvent) {
     const start = topH
-    makeDragHandler(delta =>
-      setTopH(Math.max(MIN_SIDE, Math.min(window.innerHeight - MIN_GRAPH, start + delta)))
-    )(e)
+    makeDragHandler(d => clampH(start + d) - start, d => setTopH(clampH(start + d)))(e)
   }
   function onBottomHandleDown(e: React.MouseEvent) {
     const start = bottomH
-    makeDragHandler(delta =>
-      setBottomH(Math.max(MIN_SIDE, Math.min(window.innerHeight - MIN_GRAPH, start - delta)))
-    )(e)
+    makeDragHandler(d => start - clampH(start - d), d => setBottomH(clampH(start - d)))(e)
   }
   function onTrvHandleDown(e: React.MouseEvent) {
     const start = trvH
-    makeDragHandler(delta =>
-      setTrvH(Math.max(MIN_SIDE, Math.min(window.innerHeight - MIN_GRAPH, start - delta)))
-    )(e)
+    makeDragHandler(d => start - clampH(start - d), d => setTrvH(clampH(start - d)))(e)
   }
   function onRightHandleDown(e: React.MouseEvent) {
     const start = rightW
-    makeDragHandler(delta =>
-      setRightW(() => { const v = Math.min(window.innerWidth - MIN_GRAPH, start - delta); return v < RIGHT_MIN / 2 ? 0 : Math.max(RIGHT_MIN, v) })   // 下限より狭めると閉じる（細い列にはしない）
-    )(e)
+    const width = (d: number) => { const v = Math.min(window.innerWidth - MIN_GRAPH, start - d); return v < RIGHT_MIN / 2 ? 0 : Math.max(RIGHT_MIN, v) }   // 下限より狭めると閉じる（細い列にはしない）
+    makeDragHandler(d => start - width(d), d => setRightW(width(d)))(e)
   }
   function onLeftHandleDown(e: React.MouseEvent) {
     const start = leftW
-    makeDragHandler(delta =>
-      setLeftW(Math.max(180, Math.min(500, start + delta)))
-    )(e)
+    const width = (d: number) => Math.max(180, Math.min(500, start + d))
+    makeDragHandler(d => width(d) - start, d => setLeftW(width(d)))(e)
   }
 
   function handleSearchSelect(node: NodeData) {
