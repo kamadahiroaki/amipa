@@ -572,7 +572,7 @@ function autoNodeOk(): boolean { if (!root || !cols || cols.nleaf == null) retur
 // 塗り分け: 主画面に見えているノード（≤5,000）の座標を引き（葉＝錨の x、錨でない葉＝直前の錨の x、スーパーノード＝子孫の bp 多数派）、表示範囲の中をブロックの色、外を薄灰に。
 // 見えているノードが 0 のとき（タイル読み込み中）は前の塗りを保つ。fitNames があればそこへ寄せる
 // ---- 見えているノードの座標（11-05）: 名前 → 座標の結果を覚えておき、グラフを動かすたびに新しく見えた名前だけを問い合わせる ----
-type LocNode = { name: string; x: number; kind: number; frac?: number; xmin?: number; xmax?: number }
+type LocNode = { name: string; x: number; kind: number; frac?: number; xmin?: number; xmax?: number; bp?: number }
 const locCache = new Map<string, LocNode>(); let locHasFill = false
 // 11-12: 問い合わせ中の名前（名前 → その要求の Promise）。全体図の山（refreshOverview）とグラフ連動（rangeByLocate）が同じ名前を同時に投げ、
 //   サーバの 1 本の列に同じ計算が 2 本積まれていた。問い合わせ中の名前は投げずにその返事を待つ
@@ -623,6 +623,14 @@ const ovw: OverviewHandle = mountOverview($('ovw'), LAB, {
   onHoverPeak: q => cb.onPeakHover?.(q ? q.letter : null, q ? q.names : null),
   target: () => { if (base) return null; const r = cv.getBoundingClientRect(); return r.width ? [r.left + LAB, r.left + LAB + wPx()] : null },
 }, () => { void refreshOverview() })
+// 11-25: 張り（子孫の座標の xmin–xmax）が中身より桁で広いスーパーノード。逆位などの接合部の片は両側の座標を持ち、数百 bp で間の 0.8 Mb を張る
+//   （全ゲノム v1 の chr7:5.88/6.80 Mb の S68903099 は 222 bp で x 27,425,288–27,452,100）。判定: 塩基が分かれば張りの合意 bp が自分の 20 倍（かつ 20 kb）超。
+//   グラフの /nodes から来た座標（bp なし）では frac（最大の 1,000 錨の桶の bp の割合）で: 張りが 4,000 錨を超えるのに半分以上が 1 つの桶にある
+function sparseSpan(n: { xmin?: number; xmax?: number; bp?: number; frac?: number }): boolean {
+  if (n.xmin == null || n.xmax == null) return false
+  if (n.bp != null) return bpOfX(n.xmax + 1) - bpOfX(n.xmin) > Math.max(20 * n.bp, 20e3)
+  return (n.frac ?? 0) >= 0.5 && n.xmax - n.xmin > 4000
+}
 // 全体図の山を引き直す。見えているノードを座標に引き、山（文字つき）を全体図とグラフ側の札（onPeaks）に送る
 let ovReq = 0
 async function refreshOverview(signal?: AbortSignal): Promise<OvPeak[]> {
@@ -637,7 +645,13 @@ async function refreshOverview(signal?: AbortSignal): Promise<OvPeak[]> {
     // スーパーノードは子孫の座標の張り（xmin–xmax）の区間として数える（11-05: 多数派が過半でないものを除いていたら、全体表示（layer 0）で 835 個中 673 個が落ち、
     //   残りの疎な点で染色体が数十の山に割れた）。張りが全長の 2% を超えるもの（染色体をまたぐなど）だけ除く
     let a: number | undefined, b: number | undefined, x = n.x
-    if (n.kind === -2 && n.xmin != null && n.xmax != null && n.xmax >= n.xmin) { if (n.xmax - n.xmin > 0.02 * root!.R) { nWide++; return } a = n.xmin; b = n.xmax; if ((n.frac ?? 1) < 0.5) x = Math.round((a + b) / 2) }
+    if (n.kind === -2 && n.xmin != null && n.xmax != null && n.xmax >= n.xmin) { if (n.xmax - n.xmin > 0.02 * root!.R) { nWide++; return }
+      // 11-25: 張りが自分の塩基より桁で広いスーパーノード（逆位などの接合部: 両側の座標を持つ数百 bp の片が、間の 0.8 Mb を張る。全ゲノム v1 の chr7:5.88/6.80 Mb の
+      //   S68903099 は 222 bp で x 27,425,288–27,452,100）は区間として数えない。区間にすると、その間のどのブロックのホバーでも同じ小さな接合部が光り、山も広がった。
+      //   その場合は端の 2 点（多数派の座標と、もう一方の端）を点として数える
+      const sparse = sparseSpan(n)
+      if (sparse) { const o = Math.abs(n.x - n.xmin) <= Math.abs(n.x - n.xmax) ? n.xmax : n.xmin; const v = vis[i]; pts.push({ x: o, w: (vp ? Math.exp(-2 * (((v.x - cx) / hw) ** 2 + ((v.y - cy) / hh) ** 2)) : 1) * 0.5, name: n.name, wx: v.x, wy: v.y }) }
+      else { a = n.xmin; b = n.xmax; if ((n.frac ?? 1) < 0.5) x = Math.round((a + b) / 2) } }
     const v = vis[i]; const w = vp ? Math.exp(-2 * (((v.x - cx) / hw) ** 2 + ((v.y - cy) / hh) ** 2)) : 1
     pts.push({ x, a, b, w, name: n.name, wx: v.x, wy: v.y })
   })
@@ -666,8 +680,9 @@ async function rangeByLocate(my: number, fitNames?: string[], signal?: AbortSign
   if (!j || my !== loading) return
   // スーパーノード（kind −2）は、多数派の座標が範囲の外でも、子孫の座標の張り（xmin–xmax）が範囲に掛かれば、範囲に寄せた座標の色で塗る
   // （10-28: 範囲の祖先として絞り込みに入るのに、多数派が隣の区間にあるだけで 4 割が灰になった。ecoli 原子 149–155）
-  const nodes0 = (j.nodes || []) as { name: string; x: number; kind: number; xmin?: number; xmax?: number }[]
-  const nodes = nodes0.map(n => (n.kind === -2 && n.x >= 0 && (n.x < view[0] || n.x > view[1]) && n.xmin != null && n.xmax != null && n.xmin <= view[1] && n.xmax >= view[0]) ? { ...n, x: Math.max(view[0], Math.min(view[1], n.x)) } : n)
+  const nodes0 = (j.nodes || []) as { name: string; x: number; kind: number; xmin?: number; xmax?: number; bp?: number }[]
+  // 11-25: 張りが自分の塩基より桁で広い（接合部の）スーパーノードは寄せない（refreshOverview と同じ判定）
+  const nodes = nodes0.map(n => (n.kind === -2 && n.x >= 0 && (n.x < view[0] || n.x > view[1]) && n.xmin != null && n.xmax != null && n.xmin <= view[1] && n.xmax >= view[0] && !sparseSpan(n)) ? { ...n, x: Math.max(view[0], Math.min(view[1], n.x)) } : n)
   const inR = nodes.filter(n => n.x >= view[0] && n.x <= view[1]); const withX = nodes.filter(n => n.x >= 0).length
   $('info').textContent = $('info').textContent.replace(/ \| グラフ連動:[^|]*$/, '') + ` | グラフ連動: 見えている ${fmt(nodes.length)}（座標あり ${fmt(withX)}、範囲内 ${fmt(inR.length)}${!j.hasFill ? '、錨でない葉は座標なし' : ''}）`
   cb.onRange({ names: inR.map(n => n.name), colors: inR.map(n => hslToInt(hue(blockAt(n.x)), 70, 46)), fit: false, hide: false, direct: true, fitNames })
@@ -2412,7 +2427,7 @@ function linkHover(x0: number, x1: number) {
   const key = `r:${x0}-${x1}`; if (key === lastHoverNodes) return; if (key === muteHoverKey) return; muteHoverKey = ''; lastHoverNodes = key
   if (linkHovT) { clearTimeout(linkHovT); linkHovT = null }
   const xm = (x0 + x1) / 2; const bk = blocks.find(b => b.x0 <= xm && b.x1 >= xm); const col = bk ? hslInt(hue(bk.id), 0.70, 0.46) : null   // 強調はそのブロックの色で（11-11）
-  if (lastPts.length) { const names = lastPts.filter(p => p.a != null && p.b != null ? p.a <= x1 && p.b >= x0 : p.x >= x0 && p.x <= x1).map(p => p.name); cb.onPeakHover?.(null, names.length ? names : null, col); return }
+  if (lastPts.length) { const names = lastPts.filter(p => p.a != null && p.b != null ? p.a <= x1 && p.b >= x0 : p.x >= x0 && p.x <= x1).map(p => p.name); ;(window as any).__amipaLinkHover = { x0, x1, names }; cb.onPeakHover?.(null, names.length ? names : null, col); return }   // __amipaLinkHover: 試験用（光らせた名前）
   linkHovT = setTimeout(async () => { try { const r = await getJson(`/api/trav/nodes?db=${encodeURIComponent(db)}&x0=${x0}&x1=${x1}&max=200`); const j = await r.json(); if (lastHoverNodes === key) cb.onHoverNodes?.(j.names?.length ? j.names : null) } catch { /* 光らないだけ */ } }, 120)
 }
 function rowHoverX(e: MouseEvent, hid: number): number | null {
