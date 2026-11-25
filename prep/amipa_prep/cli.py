@@ -661,12 +661,11 @@ def build_stages(b: Bundle, a) -> dict:
              # 11-12: 遺伝子検索の索引（1 遺伝子 1 行の要約・検索語・写しの座標）。viewer は検索で .genes を読まない
              # 11-12: 遺伝子の写しごとの機能喪失の目安（CDS を組み立てて翻訳）を前計算し、genex の行に入れる
              # 11-20: 写しごとの配列の違いの効果（参照の転写産物と整列してコドンごとに分類）と、株自身の注釈の妥当性（genevar_build.py）
-             # 11-25 genes-down: この 3 つは互いの出力を読まず .genes を書かないので、同時に流す（par_run.py。ログはコマンドの順にまとめて出る）。
-             #   genelof・genevar の組み立て・整列（Rust）はパスごとに --threads のスレッドで（出力は同じ）
-             [py, str(PKG / "par_run.py"),
-              py, str(PKG / "gsearch_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.gsearch) + ".tmp", ":::",
-              py, str(PKG / "genelof_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genelof.npz"), "--gcol", str(b.work / "genes.gcol"), "--threads", str(a.threads), ":::",
-              py, str(PKG / "genevar_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genevar.npz"), "--gcol", str(b.work / "genes.gcol"), "--threads", str(a.threads)],
+             # 11-25 genes-down: genelof・genevar の組み立て・整列（Rust）はパスごとに --threads のスレッドで（出力は同じ）。
+             #   3 つを同時に流すと全ゲノム v1 で約 1 分縮むが、仮想メモリの和が genelof と genevar の和になる（v1 で 48 GB、v2 では s_vmem を超えうる）ので順に
+             [py, str(PKG / "gsearch_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.gsearch) + ".tmp"],
+             [py, str(PKG / "genelof_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genelof.npz"), "--gcol", str(b.work / "genes.gcol"), "--threads", str(a.threads)],
+             [py, str(PKG / "genevar_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genevar.npz"), "--gcol", str(b.work / "genes.gcol"), "--threads", str(a.threads)],
              [py, str(PKG / "genex_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.genex) + ".tmp", "--lof", str(b.work / "genelof.npz"), "--vfx", str(b.work / "genevar.npz"), "--gcol", str(b.work / "genes.gcol"), "--tmp", str(tmp), "--threads", str(a.threads)],
              ["mv", "-f", str(b.genes) + ".tmp", str(b.genes)],
              ["mv", "-f", str(b.gsearch) + ".tmp", str(b.gsearch)],
