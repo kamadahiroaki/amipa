@@ -18,6 +18,7 @@ import { openGeneX, genexCount, genexRows, genexChildren } from './genex'
 import { bubbleMsaRanges } from './msa'
 import { readsSourceFor } from './msaReads'
 import { GffStore } from './gffStore'
+import { summarize, SUM_MIN } from './travSummary'
 
 export const TRAV_SUFFIX = '.trav'
 
@@ -338,7 +339,7 @@ export function travChroms(t: Trav): { x0: number; x1: number; name: string; ref
 // 占めるので、床を範囲の座標数の 1 割（下限は構築の最小 10）まで下げる。chr202122v2 x 1,085,725–1,085,925 で、HG03492#1 の 2 回目の通過（錨 48）が隠れ、
 // その株にだけあるノードがグラフの絞り込みからも漏れた
 export function effFloor(minAnchors: number, x0: number, x1: number): number { return Math.min(minAnchors, Math.max(10, Math.floor((x1 - x0 + 1) * 0.1))) }
-export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; hid?: number; dups?: boolean } = {}): any {
+export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; hid?: number; dups?: boolean; pxw?: number; bx?: number[] | null } = {}): any {
   const tm: [string, number][] = []; let tl = Date.now(); const lap = (k: string) => { const n = Date.now(); tm.push([k, n - tl]); tl = n }   // 段ごとの時間（遅いときだけログ）
   // hid を指定したらその株の通過だけ（11-11: 画面が参照の株の通過だけを要るのに全株・全ゲノムを取り、ヒトで 27 MB の応答になっていた）。反復・コピー・重なりも付けない
   if (opts.hid != null && Number.isFinite(opts.hid)) {
@@ -385,16 +386,22 @@ function txRows(t: Trav, x0: number, x1: number, hid?: number, minNanch = 0): Tr
   }
   return out
 }
-function travRangeX(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; dups?: boolean }): any {
+function travRangeX(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; dups?: boolean; pxw?: number; bx?: number[] | null }): any {
   const mo = opts.minOverlap ?? 0; const ma = effFloor(opts.minAnchors ?? 0, x0, x1)
   const floored = txRows(t, x0, x1, undefined, ma); const colsScan = colsScanOf(floored, x0, x1)   // travCols と同じ通過（床だけで絞る）で
   const out = floored.filter(r => mo <= 0 || Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1 >= mo)
     .sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
-  const copies = (binQuery<CopyRow>(t.tx!, t.tx!.q.copies, x0, x1)).sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.id - b.id)
+  const CC = t.tx!.ccols; const copies = binQuery<any[]>(t.tx!, t.tx!.q.copiesRaw, x0, x1).map(v => { const o: any = {}; for (let k = 0; k < CC.length; k++) o[CC[k]] = v[k]; return o as CopyRow }).sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.id - b.id)
   const perHap: Record<number, number> = {}; for (const r of out) perHap[r.hid] = (perHap[r.hid] || 0) + 1
-  const reps = binQuery<any>(t.tx!, t.tx!.q.reps, x0, x1).filter(r => r.tnanch >= ma).map(r => ({ id: r.id, pid: r.pid, hid: r.hid, i0: r.i0, i1: r.i1, bp: r.bp, x0: r.x0, x1: r.x1 }))
+  const reps = binQuery<any[]>(t.tx!, t.tx!.q.repsRaw, x0, x1).filter(r => r[8] >= ma).map(r => ({ id: r[0], pid: r[1], hid: r[2], i0: r[3], i1: r[4], bp: r[5], x0: r[6], x1: r[7] }))
   let dups: Dup[] = []
   if (opts.dups) try { dups = [...redundSpans(t).filter(d => d.x1 >= x0 && d.x0 <= x1), ...pieceOverlaps(out.filter(r => r.nanch >= 50 && !(r as any).fill))] } catch (e) { console.warn('[trav/range] dups', e) }
+  // 11-25: 広い窓（行が SUM_MIN を超え、画面が幅 pxw を渡したとき）は細い行を株×画素の列の要約にする（travSummary.ts）
+  if (opts.pxw && opts.pxw > 0 && out.length > SUM_MIN) {
+    const refHid = refHidOf(t); const refTrav: TravRow[] = (t as any).__refTrav ?? ((t as any).__refTrav = refHid >= 0 ? txRows(t, 0, t.R, refHid, effFloor(1000, 0, t.R)).sort((a, b) => a.pid - b.pid || a.i0 - b.i0) : [])   // 画面の loadRefTrav と同じ（窓に依らないので覚える）
+    const S = summarize(t, out, copies, reps, x0, x1, opts.pxw, opts.bx ?? null, refHid, refTrav, contigDirs(t))
+    return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: S.rows, copies: S.copies, reps: S.reps, perHap, dups, colsScan, ntrav: out.length, ncopies: copies.length, sum: S.sum, bstate: S.bstate }
+  }
   return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps, perHap, dups, colsScan }
 }
 
