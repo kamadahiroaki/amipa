@@ -18,13 +18,37 @@
 //! 辺の判定のために、ノード側を書くときに層ごとの hs を一時ファイル `<hs_dir>/ncov_hs_{lw:03}.bin` に残す:
 //!   [u64 n][n×u32 vis（在圏ノードの番号、昇順＝rowid の順）][(n+1)×u64 offsets][bytes]（行の無いノードは長さ 0）
 
-use super::{apply_write_pragmas, sqlite_err, LayerRows};
+use super::{apply_write_pragmas, sqlite_err, RowSet};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use rusqlite::params;
 use std::io::{Read, Write};
 
 pub(crate) const FORMAT: &str = "hapcov1";
+
+/// 層ごとの進み具合（12-xx e4: .ncov の層 lw の hs ファイルを書き終えたら .ecov の層 lw を書き始められる）。
+/// 値 = 書き終えた層の数。終わり（失敗を含む）は usize::MAX
+pub(crate) struct LayerSignal {
+    m: std::sync::Mutex<usize>,
+    cv: std::sync::Condvar,
+}
+impl LayerSignal {
+    pub(crate) fn new() -> Self { LayerSignal { m: std::sync::Mutex::new(0), cv: std::sync::Condvar::new() } }
+    pub(crate) fn set(&self, v: usize) {
+        let mut g = self.m.lock().unwrap();
+        if v > *g { *g = v; }
+        self.cv.notify_all();
+    }
+    fn wait(&self, v: usize) {
+        let mut g = self.m.lock().unwrap();
+        while *g < v { g = self.cv.wait(g).unwrap(); }
+    }
+}
+/// 抜けるときに必ず「終わり」を知らせる
+pub(crate) struct SignalOnDrop<'a>(pub(crate) Option<&'a LayerSignal>);
+impl Drop for SignalOnDrop<'_> {
+    fn drop(&mut self) { if let Some(s) = self.0 { s.set(usize::MAX); } }
+}
 
 /// hap 集合（昇順・重複なし）を hs に符号化
 pub(crate) fn enc_hs(haps: &[u16], h: usize, out: &mut Vec<u8>) {
@@ -133,11 +157,10 @@ fn f0_parts(blob: &[u8]) -> (usize, &[u8], &[u8]) {
 
 /// ノード側: cascade の層ごとの行（f0 の blob）を `<db>.ncov` に書き、辺のための層ごとの hs ファイルを残す。
 /// 返り値 層ごとの行数・hb の最大・(区間表の行数, 2 本目の contig の数)
-pub(crate) fn insert_ncov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_hap: usize,
-                          present: &[Vec<u32>], rid_base: &[i64], hs_dir: &str)
+pub(crate) fn insert_ncov(rows: &RowSet, side_path: &str, c2h: &[i64], n_hap: usize,
+                          present: &[Vec<u32>], rid_base: &[i64], hs_dir: &str, done: Option<&LayerSignal>)
                           -> PyResult<(Vec<i64>, i64, i64, i64)> {
-    for f in rows.w.iter_mut() { f.flush().map_err(ioe("flush rows"))?; }
-    drop(std::mem::take(&mut rows.w));
+    let _fin = SignalOnDrop(done);
     if n_hap == 0 || n_hap > 65536 {
         return Err(PyRuntimeError::new_err(format!("hapcov1: hap の数 {n_hap} は 1..65536 でない")));
     }
@@ -157,12 +180,12 @@ pub(crate) fn insert_ncov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
     let mut hq: Vec<u8> = Vec::new();
     let mut extra: Vec<u32> = Vec::new();
     let mut xb: Vec<u8> = Vec::new();
-    for (lw, p) in rows.paths.iter().enumerate() {
+    for lw in 0..rows.layers.len() {
         let np = present[lw].len();
         let mut offs: Vec<u64> = Vec::with_capacity(np + 1);
         offs.push(0);
         let mut bytes: Vec<u8> = Vec::new();
-        let mut r = std::io::BufReader::with_capacity(1 << 22, std::fs::File::open(p).map_err(ioe("open rows"))?);
+        let mut r = rows.open_layer(lw).map_err(ioe("open rows"))?;
         let tx = conn.transaction().map_err(|e| sqlite_err("begin", e))?;
         {
             let mut ins = tx.prepare("INSERT INTO ncov(node_rowid,hb,hs,q,x) VALUES(?1,?2,?3,?4,?5)").map_err(|e| sqlite_err("prep ncov", e))?;
@@ -231,7 +254,9 @@ pub(crate) fn insert_ncov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
         for &o in &offs { w.write_all(&o.to_le_bytes()).map_err(ioe("hs file"))?; }
         w.write_all(&bytes).map_err(ioe("hs file"))?;
         w.flush().map_err(ioe("hs file"))?;
-        let _ = std::fs::remove_file(p);
+        drop(w);
+        if let Some(d) = done { d.set(lw + 1); }
+        rows.remove_layer(lw);
     }
     // 区間表は (hap, lo) の順に書く（WITHOUT ROWID の主キーの順＝追記）
     ivt.sort_unstable();
@@ -285,11 +310,9 @@ impl LayerHs {
 
 /// 辺側: cascade の層ごとの行（f0 の contig 列）を、両端ノードの hap 集合の積と比べて違う辺だけ `<db>.ecov` に書く。
 /// uk は層ごとの辺の集合（lo*n+hi、rowid = 層の先頭 + 1 + 位置）。返り値 層ごとの「通る contig がある辺」の数・例外の辺の数
-pub(crate) fn insert_ecov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_hap: usize,
-                          uk: &[Vec<i64>], erid_base: &[i64], n: i64, hs_dir: &str)
+pub(crate) fn insert_ecov(rows: &RowSet, side_path: &str, c2h: &[i64], n_hap: usize,
+                          uk: &[Vec<i64>], erid_base: &[i64], n: i64, hs_dir: &str, wait: Option<&LayerSignal>)
                           -> PyResult<(Vec<i64>, i64, i64)> {
-    for f in rows.w.iter_mut() { f.flush().map_err(ioe("flush rows"))?; }
-    drop(std::mem::take(&mut rows.w));
     let mut conn = open_side(side_path,
         "CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);\
          CREATE TABLE ecov(edge_rowid INTEGER PRIMARY KEY, hs BLOB);")?;
@@ -298,9 +321,10 @@ pub(crate) fn insert_ecov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
     let (mut s, mut t, mut ii, mut e) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut n_exc: i64 = 0;
     let mut n_empty_exc: i64 = 0;
-    for (lw, p) in rows.paths.iter().enumerate() {
+    for lw in 0..rows.layers.len() {
+        if let Some(w) = wait { w.wait(lw + 1); }
         let lh = load_layer_hs(&format!("{hs_dir}/ncov_hs_{lw:03}.bin"))?;
-        let mut r = std::io::BufReader::with_capacity(1 << 22, std::fs::File::open(p).map_err(ioe("open rows"))?);
+        let mut r = rows.open_layer(lw).map_err(ioe("open rows"))?;
         let mut next = read_row(&mut r, &mut blob)?;
         let tx = conn.transaction().map_err(|e| sqlite_err("begin", e))?;
         {
@@ -341,7 +365,7 @@ pub(crate) fn insert_ecov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
             }
         }
         tx.commit().map_err(|e| sqlite_err("commit", e))?;
-        let _ = std::fs::remove_file(p);
+        rows.remove_layer(lw);
     }
     let tx = conn.transaction().map_err(|e| sqlite_err("begin", e))?;
     {
@@ -353,6 +377,6 @@ pub(crate) fn insert_ecov(mut rows: LayerRows, side_path: &str, c2h: &[i64], n_h
     }
     tx.commit().map_err(|e| sqlite_err("commit", e))?;
     // 層の hs ファイルは辺を書き終えたら要らない
-    for lw in 0..rows.paths.len() { let _ = std::fs::remove_file(format!("{hs_dir}/ncov_hs_{lw:03}.bin")); }
+    for lw in 0..rows.layers.len() { let _ = std::fs::remove_file(format!("{hs_dir}/ncov_hs_{lw:03}.bin")); }
     Ok((rows.nrows.clone(), n_exc, n_empty_exc))
 }
