@@ -5,6 +5,7 @@ import path from 'path'
 import fs from 'fs'
 import { getDbDir } from './db'
 import { TravCancelled } from './travCancel'
+import { travInterval, pathSeq } from './interval'
 import { dataAvail } from './availability'
 import { insannPathOf } from './insann'
 import { travContigPair } from './contigPair'
@@ -47,6 +48,9 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   nodeset: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travNodeSet(t, r[0], r[1], minanch(q), Math.max(100, Math.min(120000, Number(q.max) || 20000)))) },
   locate: q => withT(q, t => travLocate(t, Array.isArray(q.names) ? (q.names as unknown[]).filter(x => typeof x === 'string') as string[] : String(q.names || '').split(',').filter(x => x))),
   nodeori: q => withT(q, t => travNodeOri(t, String(q.name || ''))),
+  // 11-25（段階 2）: 株の区間を決める（mode=nodes|x|path|ref）と、区間の配列（JSON。1 Mb まで、越えたら 413）
+  interval: q => withT(q, t => travInterval(t, q)),
+  seqpath: q => { if (!q.db) return bad('Missing db'); const t = loadTrav(String(q.db)); if (!t) return { status: 404, json: { error: 'no .trav sidecar' } }; return pathSeq(t, q) },
   findgene: q => withT(q, t => travFindGene(t, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60)))),
   msa: q => withT(q, t => { const t0 = Date.now(); const o: any = travMsa(t, q.req || {}, { label: q.label, flank: q.flank != null ? Number(q.flank) : 0, cap: q.cap != null ? Number(q.cap) : null, maxLeaves: q.maxLeaves != null ? Number(q.maxLeaves) : null, maxTokens: q.maxTokens ? Number(q.maxTokens) : undefined }); if (o && !o.error) o.ms = Date.now() - t0; return o }),
   readname: q => withT(q, t => travReadName(t, Number(q.a))),

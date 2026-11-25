@@ -22,7 +22,7 @@ The one thing whose details the Inspector on the right shows: a node, a haplotyp
 
 ## Haplotype interval
 
-A range on one contig, given by haplotype, contig and range. Clicking a piece in Linear shows that pass as a haplotype interval in the Inspector. Ranges on screen are 1-based with both ends included. The Japanese labels call it 株の区間.
+A range on one contig, given by haplotype, contig and range. Made by clicking a piece or an insertion box in Linear, Shift+dragging over a row in Linear, Shift+clicking a second node in the graph, or entering contig or reference coordinates. Ranges on screen are 1-based with both ends included. The Japanese labels call it 株の区間.
 
 ## Layer
 

@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, useCallback, useId, useMemo, Fragment, use
 import { sel, focusFromParam, focusToParam, intervalLabel, strainKey, type Focus } from './selection'
 import Inspector, { Section, KV, NodeStrains, NodeReads } from './components/Inspector'
 import ChipsBar from './components/ChipsBar'
+import { SeqBox } from './components/ExtMenu'
+import { IntervalSections, PairPick, IntervalForm, refSpecies as refSpeciesOf } from './components/IntervalPanel'
 import { contigOf } from './pathNames'
 import GraphCanvas, { GraphCanvasHandle, PATH_COLORS, RibbonData , BlockColorMap } from './components/GraphCanvas'
 import Minimap from './components/Minimap'
@@ -507,6 +509,11 @@ export default function App() {
     if (n) { setSelectedNode(n); sel.setFocus({ kind: 'node', name: n.node_name, layer: n.layer }) } else sel.clearFocus()
   }, [])
   const selectedNodeRef = useRef(selectedNode); selectedNodeRef.current = selectedNode
+  // 11-25（段階 2）: グラフで P を調べている間に Q を Shift＋クリック → 株の区間を作る手順（pairPick）。区間を入力する欄（showIvForm）。参照の株（refHapDb）
+  const [pairPick, setPairPick] = useState<{ a: { name: string; id: number }; b: { name: string; id: number } } | null>(null)
+  const pairPickRef = useRef(pairPick); pairPickRef.current = pairPick
+  const [showIvForm, setShowIvForm] = useState(false)
+  useEffect(() => { setPairPick(null); setShowIvForm(false) }, [focus])
   const selectedReadRef = useRef(selectedReadAln); selectedReadRef.current = selectedReadAln
   useEffect(() => {
     if (focus) openRight()
@@ -544,6 +551,7 @@ export default function App() {
       const openPop = [...document.querySelectorAll<HTMLElement>('.tv-pop')].some(p => p.style.display !== 'none' && p.style.display !== '')
       if (showViewMenuRef.current || showLabelsMenuRef.current || showExportMenuRef.current || openPop) { setShowViewMenu(false); setShowLabelsMenu(false); setShowExportMenu(false); setShowChipList(false); document.querySelectorAll<HTMLElement>('.tv-pop').forEach(p => { p.style.display = 'none' }); return }
       if (showChipListRef.current) { setShowChipList(false); return }
+      if (pairPickRef.current) { setPairPick(null); return }   // 区間を作る手順をやめて P に戻る
       sel.clearFocus()
     }
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey)
@@ -1529,6 +1537,9 @@ export default function App() {
     <div style={{ color: '#c0392b', padding: 20, fontFamily: 'monospace' }}>Error: {error}</div>
   )
 
+  // 11-25（段階 2）: 参照の株（Linear の種の株。Linear が開いていなければ一覧の GRCh38・dm6・CHM13）
+  const refHapDb: string | null = travApiRef.current?.refHap() ?? pathGroups.map(g => g.key).find(k => /^(GRCh38|dm6|CHM13)/i.test(k)) ?? null
+
   return (
     <div className="ui-root" style={{ display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', background: 'var(--ui-bg)' }}>
 
@@ -2181,7 +2192,10 @@ export default function App() {
                   onHeavyView={glyphs => setHeavyModal(prev => prev ?? glyphs)}
                   onRibbonEdited={() => { ribbonEditedRef.current = true }}
                   onNodesEdited={g => setPendingEdits(prev => [...prev, g])}
-                  onNodeSelect={node => {
+                  onNodeSelect={(node, shift) => {
+                    const cur = selectedNodeRef.current
+                    if (shift && node && !editMode && cur && cur.id != null && node.id != null && cur.node_name !== node.node_name && sel.get().focus?.kind === 'node') {   // 11-25: Shift＋クリック → P → Q の株の区間
+                      setPairPick({ a: { name: cur.node_name, id: cur.id }, b: { name: node.node_name, id: node.id } }); openRight(); return }
                     focusNode(node)   // 11-25: いま調べているもの（何も無い所のクリックは外す）
                     if (trvH > 0 && node && /^n\d+$/.test(node.node_name)) travApiRef.current?.locateNodes([node.node_name])   // 通過: ノード → 座標の位置へ
                     // 近接モード: クリック点からグラフ距離フラッド。背景クリック(node=null)で解除。
@@ -2516,6 +2530,8 @@ export default function App() {
           {rightW > 80 && (
             <>
             {/* 11-25: 調べる窓（inspector、設計 selection-inspector.md §4）。いま調べているもの（selection.ts の focus）を、決まった順の節で出す */}
+            {!naTrav && pathGroups.length > 0 && selectedDb && (showIvForm || !focus ? <IntervalForm db={selectedDb} haps={pathGroups.map(g => g.key)} refHap={refHapDb} onClose={focus ? () => setShowIvForm(false) : undefined} />
+              : <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '4px 10px 0' }}><button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => setShowIvForm(true)} title="株と、コンティグか参照の座標を入れて株の区間を作る">区間を入力…</button></div>)}
             {focus?.kind === 'read' && readResults && readResults.length > 1 && (
               <div style={{ padding: '6px 14px 8px', borderBottom: '1px solid var(--ui-border)', maxHeight: 110, overflowY: 'auto' }}>
                 <div style={{ fontSize: 11, color: 'var(--ui-muted)', marginBottom: 2 }}>当たった整列 {readResults.length} 件</div>
@@ -2583,6 +2599,8 @@ export default function App() {
                   </Section>
                 </>) : <div style={{ padding: 14, color: 'var(--ui-muted)' }}>読み込み中…</div>}
               </Inspector>
+            ) : focus?.kind === 'node' && pairPick && selectedDb ? (
+              <PairPick db={selectedDb} a={pairPick.a} b={pairPick.b} onCancel={() => setPairPick(null)} />
             ) : focus?.kind === 'node' ? (
               <Inspector kind={/^n\d+$/.test(focus.name) ? 'ノード（葉）' : 'ノード'} title={segName(focus.name)} onClear={() => sel.clearFocus()}>
                 {selectedNode && selectedNode.node_name === focus.name ? (<>
@@ -2690,39 +2708,10 @@ export default function App() {
                   )}
                   {leafSeq?.available && leafSeq.leaf && leafSeq.seq != null && (
                     <Section id="seq" extra={`${(leafSeq.len ?? 0).toLocaleString()} bp`}>
-                {leafSeq?.available && leafSeq.leaf && leafSeq.seq != null && (
-                  <div style={{ marginTop: 10, borderTop: '1px solid var(--ui-border)', paddingTop: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                      marginBottom: 6 }}>
-                      <span style={{ fontWeight: 600, fontSize: 11, color: 'var(--ui-muted)' }}>
-                        Sequence · {(leafSeq.len ?? 0).toLocaleString()} bp
-                      </span>
-                      <button
-                        onClick={() => navigator.clipboard?.writeText(leafSeq.seq ?? '')}
-                        className="ui-btn ui-btn-sm" title="表示中の配列をコピー">Copy</button>
-                    </div>
-                    <div style={{ fontFamily: 'monospace', fontSize: 11, lineHeight: 1.4, color: 'var(--ui-text)',
-                      wordBreak: 'break-all', whiteSpace: 'pre-wrap', maxHeight: 200, overflowY: 'auto',
-                      background: '#f8f9fa', border: '1px solid var(--ui-border)', borderRadius: 3, padding: 6,
-                      userSelect: 'text', WebkitUserSelect: 'text' }}>
-                      {leafSeq.seq}
-                    </div>
-                    {leafSeq.truncated && !leafSeqFull && (
-                      <div style={{ marginTop: 5, fontSize: 10, color: 'var(--ui-muted)' }}>
-                        First {(leafSeq.seq.length).toLocaleString()} of {(leafSeq.len ?? 0).toLocaleString()} bp.
-                        <button
-                          onClick={() => {
-                            if (!selectedDb || !selectedNode) return
-                            fetchLeafSeq(selectedDb, selectedNode.node_name, true)
-                              .then(r => { setLeafSeq(r); setLeafSeqFull(true) }).catch(() => {})
-                          }}
-                          className="ui-btn ui-btn-sm" style={{ marginLeft: 6 }}>
-                          Load all
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
+                      <SeqBox name={`${selectedNode.node_name}`} seq={leafSeq.seq} len={leafSeq.len ?? leafSeq.seq.length} truncated={!!leafSeq.truncated && !leafSeqFull}
+                        onLoadAll={() => { if (!selectedDb || !selectedNode) return; fetchLeafSeq(selectedDb, selectedNode.node_name, true).then(r => { setLeafSeq(r); setLeafSeqFull(true) }).catch(() => {}) }}
+                        ext={{ name: selectedNode.node_name, organism: refSpeciesOf(refHapDb).organism, ucscDb: refSpeciesOf(refHapDb).ucscDb, resultKey: 'node:' + selectedNode.node_name,
+                          getSeq: async () => { if (!selectedDb) return ''; const r = leafSeq.truncated && !leafSeqFull ? await fetchLeafSeq(selectedDb, selectedNode.node_name, true) : leafSeq; return r?.seq ?? '' } }} />
                     </Section>
                   )}
                 </>) : <div style={{ padding: 14, color: 'var(--ui-muted)' }}>読み込み中…</div>}
@@ -2731,21 +2720,13 @@ export default function App() {
               return (
                 <Inspector kind="株の区間" title={<>{focus.hap} <span style={{ fontWeight: 400 }}>{iv.ctg}:{iv.range}</span></>}
                   sub={`${iv.len.toLocaleString()} bp${focus.dir != null ? `、合意座標の向きに対して ${focus.dir < 0 ? '←' : '→'}` : ''}`} onClear={() => sel.clearFocus()}>
-                  <Section id="overview">
-                    <KV rows={[
-                      ['作り方', focus.origin === 'linear' ? 'Linear の片（1 回の通過）' : focus.origin === 'typed' ? '入力（URL）' : focus.origin],
-                      ['株', focus.hap], ['コンティグ', iv.ctg], ['範囲', `${iv.range}（1 始まり・両端を含む）`], ['長さ', `${iv.len.toLocaleString()} bp`],
-                      ...(focus.x0 != null && focus.x1 != null ? [['合意座標', `${focus.x0.toLocaleString()}–${focus.x1.toLocaleString()}`] as [string, string]] : []),
-                    ]} />
-                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 8 }}>
-                      {!naTrav && <button className="ui-btn ui-btn-sm" onClick={() => goLinear({ kind: 'path', path: focus.path, start: focus.start, end: focus.end })} title="Linear をこの区間の合意座標の範囲へ（今の段が Nodes・Bases ならその段で）">Linear で見る</button>}
-                      {!naTrav && <button className="ui-btn ui-btn-sm" onClick={() => { if (trvH === 0) setTrvH(360); setTimeout(() => travApiRef.current?.openRoute(focus.path), trvH === 0 ? 1500 : 0) }} title="このコンティグの道筋のパネルを Linear の右に開く（参照・ほかの株との対応）">道筋を見る</button>}
-                    </div>
-                    <div style={{ color: 'var(--ui-muted)', fontSize: 11, marginTop: 8 }}>参照の位置・遺伝子・配列は次の段階で足す</div>
-                  </Section>
+                  {selectedDb && <IntervalSections db={selectedDb} f={focus} refHap={refHapDb}
+                    getExt={async () => { const h = travApiRef.current; return h ? h.extFor(focus.path, focus.start, focus.end) : null }}
+                    onGoLinear={naTrav ? undefined : () => goLinear({ kind: 'path', path: focus.path, start: focus.start, end: focus.end })}
+                    onRoute={naTrav ? undefined : () => { if (trvH === 0) setTrvH(360); setTimeout(() => travApiRef.current?.openRoute(focus.path), trvH === 0 ? 1500 : 0) }} />}
                 </Inspector>) })() : (
               <div style={{ padding: 20, color: 'var(--ui-muted)', fontSize: 'var(--ui-fs-sm)', textAlign: 'center', marginTop: 12, lineHeight: 1.7 }} data-testid="inspector-empty">
-                グラフのノードか、Linear の片をクリックすると、ここに詳細が出ます。
+                グラフのノード、Linear の片をクリックするか、Linear の株の行を Shift＋ドラッグすると、ここに詳細が出ます。グラフでノードを調べている間に別のノードを Shift＋クリックすると、その 2 つの間の株の区間を作れる。
               </div>
             )}
             </>

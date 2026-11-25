@@ -141,6 +141,14 @@ if [ "${TRN:-0}" -gt 0 ]; then
   hit "/trav/cols (広い窓)"      "trav/cols?db=$DB&x0=$WX0&x1=$WX1&ncol=1000&minanch=50"
   hit "/trav/cols (狭い窓)"      "trav/cols?db=$DB&x0=$TX0&x1=$TX1&ncol=400&minanch=50"
   hit "/trav/nleaf"              "trav/nleaf?db=$DB&x0=$TX0&x1=$TX1"
+  # 11-25（api 5）: 株の区間（mode=x、合意座標の狭い窓を、窓を通る最初の株で）と、その区間の配列
+  IVH=$(get "trav/range?db=$DB&x0=$TX0&x1=$TX1&minanch=1" | "$PY" -c 'import sys,json,urllib.parse; d=json.load(sys.stdin); t=(d.get("trav") or [{}])[0]; print(urllib.parse.quote(str(t.get("hap") or "")) if t.get("hap") else t.get("hid",""))' 2>/dev/null)
+  HAPN=$(echo "$TR" | "$PY" -c 'import sys,json,urllib.parse; d=json.load(sys.stdin); print(urllib.parse.quote(d["haps"][int(sys.argv[1])]["hap"]) if sys.argv[1].isdigit() else sys.argv[1])' "$IVH" 2>/dev/null)
+  if [ -n "$HAPN" ]; then
+    hit "/trav/interval (mode=x)"  "trav/interval?db=$DB&hap=$HAPN&mode=x&x0=$TX0&x1=$TX1"
+    IVQ=$(get "trav/interval?db=$DB&hap=$HAPN&mode=x&x0=$TX0&x1=$TX1" | "$PY" -c 'import sys,json; c=json.load(sys.stdin)["cands"][0]; print("pid=%d&start=%d&end=%d" % (c["pid"], c["start"], min(c["end"], c["start"] + 50000)))' 2>/dev/null)
+    [ -n "$IVQ" ] && hit "/seq/path (区間の配列)"  "seq/path?db=$DB&$IVQ"
+  fi
   hit "/trav/nodeset"            "trav/nodeset?db=$DB&x0=$TX0&x1=$TX1&minanch=50"
   hit "/trav/nodes (寄せる先)"   "trav/nodes?db=$DB&x0=$WX0&x1=$WX1&max=500"
   TNM=$(get "trav/nodeset?db=$DB&x0=$TX0&x1=$TX1&minanch=50" | "$PY" -c 'import sys,json; print(",".join(json.load(sys.stdin).get("names", [])[:20]))' 2>/dev/null)

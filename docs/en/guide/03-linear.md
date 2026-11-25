@@ -84,6 +84,23 @@ Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. It contains s
 
 ![Around MAPT in Per row. Under the cursor is a misplaced piece](../../images/guide/wg-mapt-perrow.png)
 
+## Make a haplotype interval
+
+A haplotype interval is a range on one contig ([glossary](glossary.md#haplotype-interval)). There are three ways to make one, and they all give the same Inspector contents.
+
+- Shift+drag over a haplotype's row in Linear. The same gesture works at every stage (Blocks, Anchors, Nodes, Bases). An orange band marks the row while you drag. A plain drag keeps its usual meaning at each stage (at the Bases stage it scrolls sideways). At the Blocks and Anchors stages the interval comes from the range of consensus coordinates; at the Nodes and Bases stages from the nodes at the two end columns.
+- While inspecting node P in the graph, Shift+click another node Q. The Inspector lists the haplotypes through both P and Q; pick one. If the haplotype passes through both in two or more places, pick which pass. Esc cancels and returns to P.
+- 区間を入力… (enter an interval) in the Inspector. Choose a haplotype and enter contig coordinates (for example `JAHKSE010000012.1:1,203,401-1,251,880`) or reference coordinates (for example `chr8:8.21M-8.26M`). Reference coordinates are first mapped onto the haplotype, and the result (end positions and length) is shown; press この区間にする (use this interval) to confirm. Coordinates are 1-based with both ends included.
+
+The Inspector for an interval:
+
+| Section | Contents |
+|---|---|
+| 概要 (overview) | How it was made, haplotype, contig, range, length, consensus coordinates, position on the reference (the same consensus range on the reference haplotype), genes (this haplotype's annotation). Linear で見る and 道筋を見る |
+| 配列 (sequence) | The interval's sequence (up to 1 Mb; fetched on opening up to 100 kb, longer ones with 配列を取る). Copy, save FASTA, 外部で調べる ▾ |
+
+The interval is stored in the URL as `focus=i:<path name>:<start>-<end>` (0-based, end excluded).
+
 ## A contig's route (pairwise correspondence)
 
 Click a piece in a row to inspect that pass (a haplotype interval) in the Inspector on the right: haplotype, contig, range (1-based, both ends included) and consensus coordinates. Black lines mark the piece above and below. 道筋を見る (show route) in the Inspector opens the route panel to the right of Linear.
@@ -132,16 +149,18 @@ When the database includes insertion classification ([how to build it](../setup/
 
 ## Look things up in external services
 
-Click an insertion box to open a window. You can save or copy the sequence as FASTA, and query external services. At the Bases stage, External… in the bar opens the same window for one visible row (the row of the haplotype selected in the main view, or else the row last hovered).
+Sequences are looked up from the 配列 (sequence) section of the Inspector on the right. Clicking an insertion box shows that insertion as a haplotype interval in the Inspector (its description and RepeatMasker hits go into the overview). To look up one visible row, Shift+drag over that row to make a haplotype interval ([Make a haplotype interval](#make-a-haplotype-interval)).
 
-![The insertion window. Pressing Dfam asks for confirmation before sending](../../images/guide/insertion-window.png)
+![An insertion clicked, with Dfam chosen from 外部で調べる ▾ in the sequence section. A confirmation appears before sending](../../images/guide/inspector-interval.png)
+
+The sequence section has the sequence (only the start is shown on screen for long ones), コピー (copy), FASTA を保存 (save FASTA) and 外部で調べる ▾ (look up externally). The items of 外部で調べる ▾:
 
 Queries go directly from your browser; the AMIPA server does not relay them. Each button first shows a confirmation such as "1,634 bp を Dfam（dfam.org）へ送る" (send 1,634 bp to Dfam); choose 送る (send) or やめる (cancel). Results stay only in this browser's memory and are appended to the label.
 
-| Button | Destination | What is sent | Limit |
+| Item | Destination | What is sent | Limit |
 |---|---|---|---|
 | Dfam | dfam.org sequence search | the sequence | 50,000 bp |
-| VEP（GRCh38） | rest.ensembl.org (Ensembl VEP) | variant lines: for insertions, the reference position and inserted sequence; at the Bases stage, the differences from the reference as VCF lines | 200 per request, 5,000 bp each |
+| VEP（GRCh38） | rest.ensembl.org (Ensembl VEP) | variant lines: for an interval made from an insertion box, the reference position and inserted sequence; for an interval made by Shift+drag at the Bases stage, the differences from the reference as VCF lines (offered only in these two cases) | 200 per request, 5,000 bp each |
 | BLAST（新しいタブ） | blast.ncbi.nlm.nih.gov in a new tab | the sequence (filled into the form; you press run in that tab) | 100,000 bp |
 | BLAT（新しいタブ） | genome.ucsc.edu in a new tab (hg38, dm6) | the sequence | 25,000 bp |
 | BLAST の結果を読む (load BLAST result) | none | reads a local file (tabular `-outfmt 6` or `7`, or NCBI JSON) | none |

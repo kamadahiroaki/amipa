@@ -75,4 +75,4 @@ Narrow the range and open the Bases stage to see the base-level alignment. Bases
 - Click a column header to sort rows by the base in that column.
 - Drag the grid or use Shift+wheel to scroll sideways; Ctrl+wheel zooms.
 
-External… at the Bases stage can send one visible row's differences from the reference to VEP ([Look things up in external services](03-linear.md#look-things-up-in-external-services)).
+Shift+drag over a row at the Bases stage to make a haplotype interval; 外部で調べる ▾ in the Inspector's sequence section can then send its differences from the reference to VEP ([Look things up in external services](03-linear.md#look-things-up-in-external-services)).

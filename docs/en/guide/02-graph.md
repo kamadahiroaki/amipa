@@ -78,12 +78,13 @@ Click a node to show its details in the Inspector on the right. What the Inspect
 | 概要 (overview) | Length, type, position on the reference (reference name and exact, inferred or multiple), annotations (bands, regions, genes; click a gene name to outline that gene). グラフで寄せる (center the graph) and Linear で見る (move Linear to this node, keeping the Nodes or Bases stage if you are in one) |
 | 通る株 (haplotypes through the node) | Each haplotype through the node, how many times it passes, and the direction of each pass (→ forward, ← reverse). ⚠ marks haplotypes that pass twice or more, or in both directions. A checkbox adds or removes the haplotype from the selected haplotypes. すべて選ぶ (select all) adds every haplotype in the list; Paths で表示 makes the list the selection and opens Paths; Linear で表示 moves Linear to this node and outlines the rows of the listed haplotypes in orange, without changing the selected haplotypes, the ribbons or the Linear rows |
 | リード (reads) | Number of reads aligned to the node, per sample (databases with reads only) |
-| 配列 (sequence) | The bases (Copy copies them; long nodes show the first 100 kb, Load all loads the rest) |
+| 配列 (sequence) | The bases (long nodes show the first 100 kb, Load all loads the rest). Copy, save FASTA, 外部で調べる ▾ ([Look things up in external services](03-linear.md#look-things-up-in-external-services)) |
 
 - For a circle in a coarse layer (several nodes merged), the direction in 通る株 is the direction in which the haplotype passes this place, not a node orientation. Reads are not counted. To see sequence, zoom in and pick a single node.
 - × in the Inspector heading, Esc, or a click on empty space in the graph or Linear stops inspecting. The selected haplotypes stay. If a menu is open, Esc closes the menu first.
 - Open and close the Inspector with Inspector in the top bar. Drag its left edge to resize it.
 - What you are inspecting is stored in the URL as `focus=` (for example `focus=n:80957609`).
+- While inspecting a node, Shift+click another node to make a haplotype interval between the two ([Make a haplotype interval](03-linear.md#make-a-haplotype-interval)).
 
 ## Link with Linear
 

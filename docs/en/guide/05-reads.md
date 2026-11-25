@@ -17,7 +17,7 @@ With Tracks › Reads on, each sample gets a depth line (top) and its reads (bel
 The bar at the Bases stage offers more:
 
 - Reads: show or hide reads.
-- Layout: Auto, Expand (one read per line, with names), Pack (non-overlapping reads share a line), Summary (only depth and the fraction of bases differing from the baseline). Auto packs if that saves 30% of lines, and summarizes when even the packed layout exceeds 120 lines. In Auto, the chosen layout shows in the selector (for example Auto: Summary), and hovering it gives the read and line counts and the reason. Choose Expand or Pack to see reads one by one.
+- Layout: Auto, Expand (one read per line, with names), Pack (non-overlapping reads share a line), Summary (only depth and the fraction of bases differing from the baseline). Auto packs if that saves 30% of lines, and summarizes when even the packed layout exceeds 120 lines. In Auto, the chosen layout shows in the selector (for example Auto: Summary), and hovering it gives the read and line counts and the reason. Choose Expand or Pack to see reads one by one. The same guidance appears when you hover a summary row.
 - Number box: reads per sample (default 40).
 
 ## Choose samples

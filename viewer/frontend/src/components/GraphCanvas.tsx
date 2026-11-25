@@ -179,7 +179,7 @@ interface Props {
   suppressHeavyWarning: boolean       // 「今後警告しない」（セッション内）。true なら重い描画も警告せず続行
   onViewportChange?: (viewport: Rect, layer: number, glyphs?: number) => void
   onHeavyView?: (glyphs: number) => void   // settle 時に描画枚数 > cap → 警告モーダルを出す（描画は保留）
-  onNodeSelect?: (node: NodeData | null) => void
+  onNodeSelect?: (node: NodeData | null, shift?: boolean) => void   // 11-25: shift＝Shift＋クリック（編集モードの外。株の区間の終点）
   onLoadingChange?: (loading: boolean) => void
   /** 取得の進捗（取得中の行数 / 想定件数。total=0 は分母不明）。null で非表示。 */
   onFetchProgress?: (p: { rows: number; total: number } | null) => void
@@ -3757,7 +3757,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       if (Math.hypot(e.clientX - mouseDownPos.x, e.clientY - mouseDownPos.y) < 5) {
         const rect = el.getBoundingClientRect()
         const hit = findNodeAt(e.clientX - rect.left, e.clientY - rect.top)
-        onNodeSelectRef.current?.(hit)
+        onNodeSelectRef.current?.(hit, e.shiftKey)
       }
     }
 

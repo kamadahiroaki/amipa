@@ -142,7 +142,7 @@ export function refHidOf(t: Trav): number {
 //   (3) どちらも無ければ空（画面側で「区間 k」）。参照の無い短い隙間（全長の 0.2% 未満）で同じ名前に挟まれたものは前後に吸収する
 type RefX = { db: Database.Database; below: Database.Statement; above: Database.Statement; inside: Database.Statement; step: number; xPerBp: number; byTi: Database.Statement | null }
 /** <db>.refx（prep trav_refx.py）。無い・.trav と合わない（作った時の大きさが違う）ときは null（呼び手は通過の行で粗く写す） */
-function refxOf(t: Trav): RefX | null {
+export function refxOf(t: Trav): RefX | null {
   if ((t as any).__refx !== undefined) return (t as any).__refx
   let r: RefX | null = null
   try {
@@ -367,7 +367,7 @@ export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: 
   return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps: repsOut, perHap, dups, colsScan }
 }
 // 11-12: 索引 <db>.travx から。反復の判定・trim・コンティグの情報は前計算の列（trav_xindex.py）。窓に依らない（以前は表示範囲に入った行だけで判定していた）
-function txRows(t: Trav, x0: number, x1: number, hid?: number): TravRow[] {
+export function txRows(t: Trav, x0: number, x1: number, hid?: number): TravRow[] {
   // 行は新しい物に詰め替える（delete で列を消すと V8 の遅い形の物になり、全体表示の 10 万行で 2 倍遅かった）
   return (hid != null ? binQuery<any>(t.tx!, t.tx!.q.travHid, x0, x1, hid) : binQuery<any>(t.tx!, t.tx!.q.trav, x0, x1)).map(r => {
     const p = t.paths[r.pid]
@@ -629,12 +629,12 @@ function markRepeats(t: Trav, rows: TravRow[]): void {
 }
 // dense → 元の GFA id（11-04）: .trav の meta.id_identity（trav_build が書く。id_map が 1..N の連番）なら配列を持たずに d そのもの。
 //   全ゲノム MC は連番で、id_map（651 MB）を読み込まずに済む
-function idOf(t: Trav): (d: number) => number {
+export function idOf(t: Trav): (d: number) => number {
   if (t.meta.id_identity === true || t.meta.id_identity === 'true' || t.meta.id_identity === 1) return d => d
   const im = idMapOf(t); return d => Number(im[d - 1])
 }
 // 元の id → dense（無ければ -1）
-function denseOf(t: Trav): (v: number) => number {
+export function denseOf(t: Trav): (v: number) => number {
   const N = t.xOfDense ? t.xOfDense.length - 1 : 0
   if (t.meta.id_identity === true || t.meta.id_identity === 'true' || t.meta.id_identity === 1) return v => (v >= 1 && v <= N ? v : -1)
   const { ids, order } = origIndex(t)

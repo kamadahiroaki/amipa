@@ -14,6 +14,7 @@ Graph:
 | Wheel | zoom |
 | Double-click | zoom 2× at that point |
 | Click a node | inspect it in the Inspector on the right |
+| Shift+click another node while inspecting a node | make a haplotype interval between the two (pick a haplotype) |
 | Click empty space | stop inspecting and clear the read highlight (the selected haplotypes stay) |
 | Esc | close an open menu; otherwise stop inspecting |
 
@@ -27,7 +28,8 @@ Linear:
 | Double-click a block in the top strip | go to that block |
 | Double-click elsewhere | show everything |
 | Click a piece | inspect that pass (a haplotype interval) in the Inspector; the route panel opens from 道筋を見る there |
-| Click an insertion box | window to save the sequence and look it up externally |
+| Click an insertion box | inspect that insertion as a haplotype interval (save the sequence, look it up externally) |
+| Shift+drag over a haplotype's row (any stage) | inspect that range as a haplotype interval |
 | Click (or right-click) a row name | select or clear that haplotype (same as the selected haplotypes in the top bar) |
 | Click a tree branch | select everything below it |
 | Ctrl+C (⌘C) | copy the hover text |
