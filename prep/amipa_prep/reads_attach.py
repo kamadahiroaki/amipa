@@ -39,10 +39,21 @@ maxlayer を読むだけ（読取専用）。
   v1 の「最大 id + 1 の密配列」をやめたので、id が疎（部分グラフ・非連番）でもメモリは葉数比例。
   構築前に先頭 1 万行で一致率を検査し、低ければ**その場で失敗する**（黙って捨てない）。
 
+★サンプル単位の並列（reads-fast, 2026-11-26）: 既定の Rust 経路（reads_core.build_reads_par）はサンプル（GAF）ごとにスレッドを分ける。
+  1 サンプルの中も「gzip の展開」「解析」「zstd の圧縮（独立フレームなので並列）」「書き出し」に分ける。
+  チャンクはサンプルの中で閉じるので、各サンプルの postings・チャンクの切れ目は他のサンプルに依存しない。閉じたチャンクは
+  葉の順の一時ファイル（run、--tmp）に書き、全サンプルが済んだら k-way で併合して node_reads を (gfa_id, chunk_no) の順に入れる
+  （＝reads_compact.py で詰め直した形。read_meta に node_reads_order=gfa を書くので rcompact 段は何もしない）。
+  辺のリード支持は distill のリンクから作った葉の CSR に数える（ハッシュ表を引かない）。
+  座標の深さ（xdepth 段）の材料もこの読みの中で作り、--xdepth-cache に置く（xdepth 段は合うサンプルの node_reads を読まない）。
+  出力は以前の build_reads → reads_compact.py と表の中身が同じ（chr20-22・全ゲノム v1 で照合、amipa-lab notes/reads_fast）。
+  以前の 1 本の経路は --legacy-rust。
+
 使い方:
   reads_attach.py BASE_DB --reads HG002=hg002.gaf[.gz] --reads HG003=... --out-dir <実体の保存先>
                           [--sidecar <path>] [--level 6] [--frame-bytes 1048576]
                           [--append] [--chunk-visits N] [--no-name-index]
+                          [--threads N] [--tmp DIR] [--xdepth-cache DIR]
 """
 import sys, os, re, time, sqlite3, argparse, gzip, array, json
 import numpy as np
@@ -257,6 +268,10 @@ def precheck_match(gaf, lmap, sample_id, max_lines=10_000, min_match=0.5, force=
                     hit += 1
             if lines >= max_lines:
                 break
+    precheck_report(sample_id, lines, tot, hit, min_match=min_match, force=force)
+
+
+def precheck_report(sample_id, lines, tot, hit, min_match=0.5, force=False):
     if tot == 0:
         print(f"  [precheck] {sample_id}: path トークンが見つからない（未マップのみ？）— 続行", file=sys.stderr)
         return
@@ -310,6 +325,18 @@ def main():
     ap.add_argument("--no-cov", action="store_true", help="read_cov(深度サマリ) を作らない")
     ap.add_argument("--no-rust", action="store_true",
                     help="reads_core(Rust)を使わず純 Python 経路で構築(検証・フォールバック用)")
+    ap.add_argument("--legacy-rust", action="store_true",
+                    help="以前の 1 本の Rust 経路（build_reads。node_reads はチャンクの順、詰め直しは rcompact 段）")
+    ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "0") or 0) or 4,
+                    help="使うスレッドの目安（既定 $NSLOTS か 4）。サンプルを並べる本数と 1 サンプルの圧縮の本数に割り振る")
+    ap.add_argument("--workers", type=int, default=0, help="同時に処理するサンプルの数（既定は --threads とメモリから決める）")
+    ap.add_argument("--comp-threads", type=int, default=0, help="1 サンプルの zstd 圧縮のスレッド数（既定は --threads から決める）")
+    ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp"),
+                    help="一時領域（チャンクの run＝node_reads とほぼ同じ大きさ、node-local を推奨）")
+    ap.add_argument("--xdepth-cache", metavar="DIR",
+                    help="座標の深さ（xdepth 段）の材料をサンプルごとに置く場所。<db>.trav があるときだけ作る")
+    ap.add_argument("--trav", help="座標の割り当て（既定 <db>.trav）。--xdepth-cache のときに読む")
+    ap.add_argument("--mem-gib", type=float, default=0, help="使ってよいメモリ（GiB、既定は s_vmem とノードの空きから）")
     args = ap.parse_args()
 
     drop_tags = [t.strip() for t in args.drop_tags.split(",") if t.strip()]
@@ -404,10 +431,21 @@ def main():
           file=sys.stderr)
 
     # --- 構築前検査（沈黙する取りこぼしの排除）---
-    for sample_id, gafs in samples:
-        for gaf in gafs:
-            precheck_match(gaf, lmap, sample_id + (f"（{os.path.basename(gaf)}）" if len(gafs) > 1 else ""),
-                           min_match=args.min_match, force=args.force_mismatch)
+    #   reads-fast: Rust で GAF ごとに並列に（数え方は precheck_match と同じ。1 GAF 数秒だが、サンプルが多いと直列では効く）
+    rc_mod = None
+    if not args.no_rust:
+        try:
+            import reads_core as rc_mod
+        except ImportError:
+            rc_mod = None
+    jobs = [(sample_id + (f"（{os.path.basename(gaf)}）" if len(gafs) > 1 else ""), gaf) for sample_id, gafs in samples for gaf in gafs]
+    if rc_mod is not None and hasattr(rc_mod, "precheck_par"):
+        res = rc_mod.precheck_par([g for _, g in jobs], leaf_ids, 10_000, max(1, args.threads))
+        for (label, _), (lines, tot, hit) in zip(jobs, res):
+            precheck_report(label, lines, tot, hit, min_match=args.min_match, force=args.force_mismatch)
+    else:
+        for label, gaf in jobs:
+            precheck_match(gaf, lmap, label, min_match=args.min_match, force=args.force_mismatch)
 
     # --- サイドカー DB のスキーマ(base は触らない) ---
     con = sqlite3.connect(sidecar)
@@ -496,6 +534,10 @@ def main():
             print(f"  計: 入力 {ti/2**30:.1f}GiB → 保存 {tz/2**30:.2f}GiB "
                   f"（捨てたタグ: {','.join(drop_tags) or 'なし'}、zstd-{args.level}）",
                   file=sys.stderr)
+
+    if not args.no_rust and not args.legacy_rust:
+        return _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_tags, name_index,
+                          base_aln_id, base_chunk_no, sample_no_base, INS_SRC, out_path, write_meta, report_sizes)
 
     if not args.no_rust:
         # ===== Rust 経路(reads_core): 容器の書込・voff 採取・GAF 走査・read_aln/node_reads/
@@ -705,6 +747,132 @@ def main():
     report_sizes()
     print(f"完了(py,サイドカー={sidecar}): aln={n_aln_total:,}  node_reads(転置索引)済  "
           f"max_depth={max_depth:.2f}  skip={skip*100:.2f}%", file=sys.stderr)
+
+
+def leaf_edge_csr(distill, leaf_ids):
+    """distill のリンク（l_a・l_b、dense id）から、葉序数の CSR（lo < hi、lo ごとに hi の昇順）を作る。
+    リードの経路の隣り合う葉はほぼ必ずグラフの辺なので、辺の数え上げを配列の添字で済ませる（無い組はハッシュに落ちる）。
+    返り値 (off int64[葉数+1], tgt uint32[辺数]) か、distill が無ければ None"""
+    try:
+        idm = np.load(os.path.join(distill, "id_map.npy")).astype(np.int64)
+        la = np.load(os.path.join(distill, "l_a.npy")); lb = np.load(os.path.join(distill, "l_b.npy"))
+    except Exception as e:
+        print(f"  辺の CSR: distill から作れない（{e}）→ 辺はハッシュで数える", file=sys.stderr)
+        return None
+    n = leaf_ids.size
+    def ords(d):
+        g = idm[np.asarray(d, np.int64) - 1]
+        p = np.searchsorted(leaf_ids, g); p = np.minimum(p, n - 1)
+        return np.where(leaf_ids[p] == g, p, -1)
+    oa = ords(la); ob = ords(lb); del la, lb, idm
+    ok = (oa >= 0) & (ob >= 0) & (oa != ob)
+    lo = np.minimum(oa, ob)[ok]; hi = np.maximum(oa, ob)[ok]; del oa, ob, ok
+    key = np.unique((lo.astype(np.uint64) << np.uint64(32)) | hi.astype(np.uint64)); del lo, hi
+    lo = (key >> np.uint64(32)).astype(np.int64); tgt = (key & np.uint64(0xffffffff)).astype(np.uint32); del key
+    off = np.zeros(n + 1, np.int64); np.cumsum(np.bincount(lo, minlength=n), out=off[1:])
+    return off, tgt
+
+
+def _mem_avail_gib():
+    """使ってよいメモリ（GiB）: s_vmem（ulimit -v）とノードの空きの小さい方"""
+    node = 8.0
+    try:
+        for line in open("/proc/meminfo"):
+            if line.startswith("MemAvailable:"): node = int(line.split()[1]) / 2**20
+    except OSError: pass
+    try:
+        import resource
+        soft = resource.getrlimit(resource.RLIMIT_AS)[0]
+        if soft not in (resource.RLIM_INFINITY, -1): node = min(node, soft / 2**30)
+    except Exception: pass
+    return node
+
+
+def _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_tags, name_index,
+               base_aln_id, base_chunk_no, sample_no_base, INS_SRC, out_path, write_meta, report_sizes):
+    import reads_core, shutil, tempfile
+    t0 = time.time()
+    if not hasattr(reads_core, "build_reads_par"):
+        raise SystemExit("reads_core が古い（build_reads_par が無い）。prep イメージを焼き直すか --legacy-rust")
+    sample_nos, sample_ids, gaf_paths = [], [], []
+    for i, (sample_id, gaf) in enumerate(samples):
+        sn = sample_no_base + i
+        cur.execute(INS_SRC, (sn, sample_id, out_path(sample_id)))
+        sample_nos.append(sn); sample_ids.append(sample_id); gaf_paths.append("\t".join(gaf))
+    con.commit(); con.close()
+    n_leaf = leaf_ids.size
+    # 辺の CSR（distill のリンク）
+    distill = args.distill or (os.path.abspath(args.db) + ".distill")
+    csr = leaf_edge_csr(distill, leaf_ids) if os.path.isdir(distill) else None
+    if csr is not None:
+        print(f"  辺の CSR: 葉の辺 {csr[1].size:,}（{time.time()-t0:.1f}s）", file=sys.stderr)
+    # 座標の深さの材料（.trav があり、控えの置き場が渡されたとき）
+    xd = None
+    if args.xdepth_cache:
+        trav = args.trav or (os.path.abspath(args.db) + ".trav")
+        if os.path.exists(trav):
+            import reads_xdepth as XD
+            xod, idm, R = XD.trav_arrays(trav)
+            xd = dict(x=XD.leaf_x(xod, idm, leaf_ids), R=int(R), sig=XD.trav_sig(xod, idm, R, 200), gap=200)
+            del xod, idm
+            print(f"  座標の深さ: 座標 {R:,}・錨の葉 {int((xd['x'] >= 0).sum()):,}（{time.time()-t0:.1f}s）", file=sys.stderr)
+        else:
+            print(f"  座標の深さ: {trav} が無いので材料は作らない（xdepth 段が node_reads から数える）", file=sys.stderr)
+    # 本数とメモリ: 1 サンプル ≈ postings（チャンク 1 つ分）＋葉ごとの状態＋座標の深さ
+    ns = len(samples)
+    per = (args.chunk_visits * 5.0 + n_leaf * 13 + (xd["R"] * 8 if xd else 0)) / 2**30 + 0.3
+    shared = (n_leaf * 8 + (csr[1].size * 8 + n_leaf * 8 if csr else 0) + (n_leaf * 4 if xd else 0)) / 2**30
+    avail = args.mem_gib or _mem_avail_gib()
+    T = max(1, args.threads)
+    if args.workers:
+        W = args.workers
+    else:
+        W = max(1, min(ns, T // 2 if T >= 4 else 1, int(max(1.0, (avail * 0.85 - shared - 1.0)) // per)))
+    C = args.comp_threads or max(1, min(6, -(-(T - W) // max(1, W))))   # 残りのスレッドを圧縮に（切り上げ。読み手と解析は待ちがあるので少し重ねてよい）
+    print(f"  並列: サンプル {W} 本 × 圧縮 {C} 本（--threads {T}、メモリの見積り 共有 {shared:.1f} GiB＋1 本 {per:.1f} GiB、使える {avail:.0f} GiB）",
+          file=sys.stderr)
+    run_dir = tempfile.mkdtemp(prefix="reads_runs.", dir=args.tmp)
+    os.environ["SQLITE_TMPDIR"] = run_dir   # 索引の並べ替えの一時ファイルも node-local に
+    try:
+        t1 = time.time()
+        per_nreads, tot, miss, max_depth, n_chunks, depth_p99, xd_paths, stats = reads_core.build_reads_par(
+            sidecar, sample_nos, sample_ids, gaf_paths, os.path.abspath(args.out_dir),
+            leaf_ids, leaf_sizes, bool(args.no_cov), int(args.frame_bytes), int(args.level), drop_tags,
+            int(args.chunk_visits), bool(name_index), bool(args.append), int(base_aln_id), int(base_chunk_no),
+            int(W), int(C), run_dir,
+            csr[0] if csr else None, csr[1] if csr else None,
+            xd["x"] if xd else None, xd["R"] if xd else 0, xd["gap"] if xd else 200)
+        n_aln_total = base_aln_id + int(sum(per_nreads))
+        skip = miss / tot if tot else 0.0
+        print(f"[rust] build_reads_par: {time.time()-t1:.1f}s  per-sample n_reads={per_nreads}  "
+              f"tot={tot:,} miss={miss:,} skip={skip*100:.2f}%  chunks(+{n_chunks})", file=sys.stderr)
+        print(f"  統計 {stats}", file=sys.stderr)
+        con = sqlite3.connect(sidecar)
+        nch = int(con.execute("SELECT COUNT(*) FROM read_chunk").fetchone()[0])
+        write_meta(con, n_aln_total, max_depth, skip, nch, depth_p99)
+        if not args.append:
+            # node_reads は (gfa_id, chunk_no) の順に入れた＝reads_compact.py で詰め直した形と同じ。同じ鍵を同じ順に書く
+            kv = [("node_reads_order", "gfa"), ("compacted", time.strftime("%Y-%m-%d %H:%M:%S")), ("compacted_chunks", str(nch)),
+                  ("aux_format", "2")]
+            con.executemany("INSERT OR REPLACE INTO read_meta(key, value) VALUES (?, ?)", kv)
+        con.commit()
+        # 座標の深さの控え（サンプルごと）。行の作り方は reads_xdepth.py と同じ関数
+        if xd:
+            import reads_xdepth as XD
+            R = xd["R"]
+            for sn, sid, p in zip(sample_nos, sample_ids, xd_paths):
+                if not p: continue
+                a = np.fromfile(p, dtype=np.uint32, count=2 * R)
+                rows, st = XD.depth_rows(a[:R].astype(np.int64), a[R:], R, sn)
+                XD.write_cache(args.xdepth_cache, sn, sid, XD.sample_key(con, sn, xd["sig"]), rows, st)
+                os.remove(p)
+            print(f"  座標の深さの控え: {len(sample_ids)} サンプル → {args.xdepth_cache}", file=sys.stderr)
+        con.close()
+    finally:
+        shutil.rmtree(run_dir, ignore_errors=True)
+    report_sizes()
+    print(f"完了(rust-par,サイドカー={sidecar}): aln={n_aln_total:,}  node_reads(転置索引・gfa 順)済  "
+          f"max_depth={max_depth:.2f}  skip={skip*100:.2f}%  {time.time()-t0:.1f}s", file=sys.stderr)
 
 
 if __name__ == "__main__":

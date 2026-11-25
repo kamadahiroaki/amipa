@@ -15,7 +15,9 @@ crate-type = ["cdylib"]
 pyo3 = { version = "0.22", features = ["extension-module"] }
 numpy = "0.22"
 rusqlite = { version = "0.31", features = ["bundled"] }
-flate2 = "1.0"
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+memchr = "2"
+rustc-hash = "1.1"
 zstd = "0.13"
 
 [profile.release]

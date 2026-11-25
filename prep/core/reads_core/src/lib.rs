@@ -40,6 +40,8 @@ use std::error::Error;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 
+mod par;
+
 const SKIPPABLE_MAGIC: u32 = 0x184D_2A5E; // zstd skippable frame(素の zstd は読み飛ばす)
 const SEEKABLE_MAGIC: u32 = 0x8F92_EAB1; // seekable format のフッタ
 
@@ -623,8 +625,235 @@ fn build_reads(
     run().map_err(|e| PyRuntimeError::new_err(e.to_string()))
 }
 
+
+/// サンプル単位で並列に組む版（reads-fast, 2026-11-26）。出力は build_reads → reads_compact.py と表の中身が同じ
+/// （node_reads は最初から (gfa_id, chunk_no) の順）。座標の深さ（xdepth）の材料もこの 1 回の読みで作る。
+/// 戻り値: (サンプルごとの n_reads, tot, miss, max_depth, 足したチャンク数, depth_p99, サンプルごとの xd ファイル, 統計 JSON)
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (db_path, sample_nos, sample_ids, gaf_paths, out_dir, leaf_ids, leaf_sizes,
+                    no_cov, frame_bytes, level, drop_tags, chunk_visits, name_index, append,
+                    base_aln_id, base_chunk_no, workers, comp_threads, run_dir,
+                    csr_off=None, csr_tgt=None, xd_x=None, xd_r=0, xd_gap=200, presort_index=false))]
+fn build_reads_par(
+    db_path: String,
+    sample_nos: Vec<i64>,
+    sample_ids: Vec<String>,
+    gaf_paths: Vec<String>,
+    out_dir: String,
+    leaf_ids: PyReadonlyArray1<i64>,
+    leaf_sizes: PyReadonlyArray1<i64>,
+    no_cov: bool,
+    frame_bytes: usize,
+    level: i32,
+    drop_tags: Vec<String>,
+    chunk_visits: i64,
+    name_index: bool,
+    append: bool,
+    base_aln_id: i64,
+    base_chunk_no: i64,
+    workers: usize,
+    comp_threads: usize,
+    run_dir: String,
+    csr_off: Option<PyReadonlyArray1<i64>>,
+    csr_tgt: Option<PyReadonlyArray1<u32>>,
+    xd_x: Option<PyReadonlyArray1<i32>>,
+    xd_r: usize,
+    xd_gap: i64,
+    presort_index: bool,
+) -> PyResult<(Vec<i64>, i64, i64, f64, i64, f64, Vec<Option<String>>, String)> {
+    let t0 = std::time::Instant::now();
+    let log = |m: &str| eprintln!("[reads_core {:8.1}s] {m}", t0.elapsed().as_secs_f64());
+    let ids = leaf_ids.as_slice().map_err(|e| PyRuntimeError::new_err(format!("leaf_ids: {e}")))?;
+    let sizes = leaf_sizes.as_slice().map_err(|e| PyRuntimeError::new_err(format!("leaf_sizes: {e}")))?;
+    if ids.is_empty() || ids.len() != sizes.len() {
+        return Err(PyRuntimeError::new_err("leaf_ids/leaf_sizes が空か長さ不一致"));
+    }
+    let mut drop2: Vec<[u8; 2]> = Vec::new();
+    for t in &drop_tags {
+        let b = t.as_bytes();
+        if b.len() != 2 {
+            return Err(PyRuntimeError::new_err(format!("drop_tags は 2 文字のタグ名で指定する: {t:?}")));
+        }
+        drop2.push([b[0], b[1]]);
+    }
+    let ns = sample_nos.len();
+    if sample_ids.len() != ns || gaf_paths.len() != ns {
+        return Err(PyRuntimeError::new_err("sample_nos/sample_ids/gaf_paths の長さ不一致"));
+    }
+    let csr_off_s = match &csr_off { Some(a) => Some(a.as_slice().map_err(|e| PyRuntimeError::new_err(format!("csr_off: {e}")))?), None => None };
+    let csr_tgt_s = match &csr_tgt { Some(a) => Some(a.as_slice().map_err(|e| PyRuntimeError::new_err(format!("csr_tgt: {e}")))?), None => None };
+    if let (Some(o), Some(_)) = (csr_off_s, csr_tgt_s) {
+        if o.len() != ids.len() + 1 { return Err(PyRuntimeError::new_err("csr_off の長さは葉数+1")); }
+    }
+    let xd_s = match &xd_x { Some(a) => Some(a.as_slice().map_err(|e| PyRuntimeError::new_err(format!("xd_x: {e}")))?), None => None };
+    if let Some(x) = xd_s {
+        if x.len() != ids.len() { return Err(PyRuntimeError::new_err("xd_x の長さは葉数")); }
+        if x.iter().any(|&v| v >= 0 && v as usize >= xd_r) { return Err(PyRuntimeError::new_err("xd_x に xd_r 以上の座標")); }
+    }
+    let cfg = par::Cfg {
+        ids, sizes, drop2, frame_bytes, level, chunk_visits, name_index,
+        out_dir: out_dir.clone(), run_dir: run_dir.clone(), comp_threads,
+        csr_off: csr_off_s, csr_tgt: csr_tgt_s, xd_x: xd_s, xd_r, xd_gap,
+    };
+    let run = || -> Result<(Vec<i64>, i64, i64, f64, i64, f64, Vec<Option<String>>, String), String> {
+        let mut conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
+        conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-2000000; PRAGMA threads=4;")
+            .map_err(|e| e.to_string())?;
+        let sh = par::make_shared(&conn, &cfg, append)?;
+        log(&format!("共有の集計を用意（葉 {}・辺 {}・追記 {append}）", ids.len(), cfg.csr_tgt.map(|t| t.len()).unwrap_or(0)));
+        // ---- サンプルを並列に ----
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let failed = std::sync::atomic::AtomicBool::new(false);
+        let outs: std::sync::Mutex<Vec<Option<Result<par::SampleOut, String>>>> = std::sync::Mutex::new((0..ns).map(|_| None).collect());
+        let w = workers.max(1).min(ns.max(1));
+        std::thread::scope(|s| {
+            for _ in 0..w {
+                s.spawn(|| loop {
+                    if failed.load(std::sync::atomic::Ordering::Relaxed) { return; }
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= ns { return; }
+                    let r = par::process_sample(&cfg, &sh, i, &sample_ids[i], &gaf_paths[i]);
+                    match &r {
+                        Ok(so) => log(&format!(
+                            "  {}: 整列 {}  通過 {}  チャンク {}  入力（展開後）{:.2} GB  {:.1} s（読み待ち {:.1} s・圧縮待ち {:.1} s・チャンク書き出し {:.1} s・圧縮の稼働 {:.1} s・postings 最大 {:.2} GB）",
+                            sample_ids[i], so.n_reads, so.tot, so.chunks.len(), so.bytes_in as f64 / 1e9, so.t_wall,
+                            so.t_read_wait, so.t_send_wait, so.t_close, so.t_comp, so.post_mem as f64 / 1e9)),
+                        Err(e) => { log(&format!("  {}: 失敗 {e}", sample_ids[i])); failed.store(true, std::sync::atomic::Ordering::Relaxed); }
+                    }
+                    outs.lock().unwrap()[i] = Some(r);
+                });
+            }
+        });
+        let mut v: Vec<par::SampleOut> = Vec::with_capacity(ns);
+        for (i, o) in outs.into_inner().unwrap().into_iter().enumerate() {
+            match o {
+                Some(Ok(so)) => v.push(so),
+                Some(Err(e)) => return Err(format!("{}: {e}", sample_ids[i])),
+                None => return Err(format!("{}: 処理されなかった（他のサンプルの失敗で止めた）", sample_ids[i])),
+            }
+        }
+        let t_par = t0.elapsed().as_secs_f64();
+        log(&format!("サンプルの処理 {t_par:.1} s（{w} 本並列）"));
+        // ---- SQLite へ ----
+        let tm = std::time::Instant::now();
+        if !append {
+            // 詰め直し済みの形と同じ sqlite_master の並び: 表（…, edge_reads, leaf_cov）→ idx_node_reads → idx_read_aln_name
+            conn.execute_batch(
+                "DROP TABLE IF EXISTS edge_read_support; DROP TABLE IF EXISTS edge_reads;
+             CREATE TABLE edge_reads(a INTEGER, b INTEGER, support INTEGER, PRIMARY KEY(a, b)) WITHOUT ROWID;",
+            ).map_err(|e| e.to_string())?;
+            if !no_cov {
+                conn.execute_batch(
+                    "DROP TABLE IF EXISTS read_cov; DROP TABLE IF EXISTS leaf_cov;
+                 CREATE TABLE leaf_cov(gfa_id INTEGER PRIMARY KEY, depth REAL, cov_bases INTEGER);",
+                ).map_err(|e| e.to_string())?;
+            }
+            if presort_index {
+                // node_reads は索引の順に挿入するので、索引を先に張っても右端への追記になる（後で張ると全行の並べ替え）
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
+            }
+        }
+        let ms = {
+            let tx = conn.transaction().map_err(|e| e.to_string())?;
+            let ms = par::merge_into(&tx, &cfg, &v, &sample_nos, base_aln_id, base_chunk_no, &log)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            ms
+        };
+        // 表の行（edge_reads・leaf_cov まで）を書いてから索引を張る（reads_compact.py と同じ並び＝表のページが続き、索引のページも続く）
+        let t1 = std::time::Instant::now();
+        let (max_depth, depth_p99) = par::write_aux(&mut conn, &cfg, &sh, no_cov, append)?;
+        let t_aux = t1.elapsed().as_secs_f64();
+        log(&format!("  edge_reads・leaf_cov {t_aux:.1} s"));
+        let t1 = std::time::Instant::now();
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
+        let t_idx_nr = t1.elapsed().as_secs_f64();
+        let t1 = std::time::Instant::now();
+        if !append && name_index {
+            conn.execute("CREATE INDEX idx_read_aln_name ON read_aln(read_name)", []).map_err(|e| e.to_string())?;
+        }
+        let t_idx_nm = t1.elapsed().as_secs_f64();
+        log(&format!("  索引 idx_node_reads {t_idx_nr:.1} s・idx_read_aln_name {t_idx_nm:.1} s"));
+        let t_sql = tm.elapsed().as_secs_f64();
+        let per: Vec<i64> = v.iter().map(|s| s.n_reads).collect();
+        let tot: i64 = v.iter().map(|s| s.tot).sum();
+        let miss: i64 = v.iter().map(|s| s.miss).sum();
+        let nch: i64 = v.iter().map(|s| s.chunks.len() as i64).sum();
+        let xd: Vec<Option<String>> = v.iter().map(|s| s.xd_path.clone()).collect();
+        let samples_json: Vec<String> = v.iter().enumerate().map(|(i, s)| format!(
+            "{{\"sample\":\"{}\",\"wall\":{:.2},\"read_wait\":{:.2},\"send_wait\":{:.2},\"comp\":{:.2},\"close\":{:.2},\"bytes_in\":{},\"tot\":{},\"post_mem\":{}}}",
+            sample_ids[i].replace('"', ""), s.t_wall, s.t_read_wait, s.t_send_wait, s.t_comp, s.t_close, s.bytes_in, s.tot, s.post_mem)).collect();
+        let stats = format!(
+            "{{\"t_par\":{t_par:.2},\"workers\":{w},\"t_aln\":{:.2},\"t_nr\":{:.2},\"nr_rows\":{},\"t_idx_nr\":{t_idx_nr:.2},\"t_idx_name\":{t_idx_nm:.2},\"t_aux\":{t_aux:.2},\"t_sql\":{t_sql:.2},\"samples\":[{}]}}",
+            ms.t_aln, ms.t_nr, ms.nr_rows, samples_json.join(","));
+        Ok((per, tot, miss, max_depth, nch, depth_p99, xd, stats))
+    };
+    run().map_err(PyRuntimeError::new_err)
+}
+
+/// 構築前検査（reads_attach.py の precheck_match と同じ数え方）を GAF ごとに並列に。各 GAF の (整列行, トークン, 葉に当たったトークン)
+#[pyfunction]
+fn precheck_par(paths: Vec<String>, leaf_ids: PyReadonlyArray1<i64>, max_lines: i64, threads: usize) -> PyResult<Vec<(i64, i64, i64)>> {
+    let ids = leaf_ids.as_slice().map_err(|e| PyRuntimeError::new_err(format!("leaf_ids: {e}")))?;
+    if ids.is_empty() { return Err(PyRuntimeError::new_err("leaf_ids が空")); }
+    let lmap = LeafMap::new(ids);
+    let one = |p: &str| -> Result<(i64, i64, i64), String> {
+        let f = File::open(p).map_err(|e| format!("open {p}: {e}"))?;
+        let r: Box<dyn std::io::Read> = if p.ends_with(".gz") { Box::new(MultiGzDecoder::new(BufReader::with_capacity(1 << 20, f))) } else { Box::new(f) };
+        let mut br = BufReader::with_capacity(1 << 20, r);
+        let (mut lines, mut tot, mut hit) = (0i64, 0i64, 0i64);
+        let mut line: Vec<u8> = Vec::new();
+        loop {
+            line.clear();
+            if br.read_until(b'\n', &mut line).map_err(|e| format!("read {p}: {e}"))? == 0 { break; }
+            if line.first() == Some(&b'@') { continue; }
+            // cols = line.split("\t", 6); len(cols) < 6 なら飛ばす。経路は 6 列目
+            let mut it = line.split(|&c| c == b'\t');
+            let mut col5: Option<&[u8]> = None;
+            for k in 0..6 { match it.next() { Some(c) => { if k == 5 { col5 = Some(c) } } None => break } }
+            let pb = match col5 { Some(c) => c, None => continue };
+            let pb = if pb.last() == Some(&b'\n') { &pb[..pb.len() - 1] } else { pb };
+            let (mut t, mut h) = (0i64, 0i64);
+            let mut i = 0usize;
+            while i < pb.len() {
+                let c = pb[i];
+                if c == b'<' || c == b'>' {
+                    let mut j = i + 1; let mut gid: i64 = 0; let mut any = false;
+                    while j < pb.len() && pb[j].is_ascii_digit() { gid = gid.wrapping_mul(10).wrapping_add((pb[j] - b'0') as i64); any = true; j += 1; }
+                    if !any { i += 1; continue; }
+                    t += 1; if lmap.ord_of(gid) >= 0 { h += 1; }
+                    i = j;
+                } else { i += 1; }
+            }
+            if t == 0 { continue; }
+            lines += 1; tot += t; hit += h;
+            if lines >= max_lines { break; }
+        }
+        Ok((lines, tot, hit))
+    };
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let res: std::sync::Mutex<Vec<Option<Result<(i64, i64, i64), String>>>> = std::sync::Mutex::new((0..paths.len()).map(|_| None).collect());
+    std::thread::scope(|s| {
+        for _ in 0..threads.max(1).min(paths.len().max(1)) {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if i >= paths.len() { return; }
+                let r = one(&paths[i]);
+                res.lock().unwrap()[i] = Some(r);
+            });
+        }
+    });
+    let mut out = Vec::with_capacity(paths.len());
+    for r in res.into_inner().unwrap() {
+        out.push(r.unwrap().map_err(PyRuntimeError::new_err)?);
+    }
+    Ok(out)
+}
+
 #[pymodule]
 fn reads_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_reads, m)?)?;
+    m.add_function(wrap_pyfunction!(build_reads_par, m)?)?;
+    m.add_function(wrap_pyfunction!(precheck_par, m)?)?;
     Ok(())
 }
