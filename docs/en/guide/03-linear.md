@@ -86,7 +86,7 @@ Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. It contains s
 
 ## A contig's route (pairwise correspondence)
 
-Click a piece in a row to draw that contig's route on the graph as a ribbon and open the route panel to the right of Linear. Click again to close both.
+Click a piece in a row to inspect that pass (a haplotype interval) in the Inspector on the right: haplotype, contig, range (1-based, both ends included) and consensus coordinates. Black lines mark the piece above and below. 道筋を見る (show route) in the Inspector opens the route panel to the right of Linear.
 
 ![The route panel](../../images/guide/route-panel.png)
 
@@ -156,11 +156,13 @@ Queries go directly from your browser; the AMIPA server does not relay them. Eac
 
 Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 
-- Click a row name to select one haplotype; click a tree branch (vertical line) to select or clear everything below it. This is the same selection as Paths in the graph.
-- Right-click a row name to pin the row at the top. The reference is pinned from the start.
+- Click a row name (right-click does the same) to select or clear one haplotype; click a tree branch (vertical line) to select or clear everything below it. This is the same set as the [selected haplotypes](02-graph.md#selected-haplotypes) in the top bar. Clear removes all.
 - Selected only: show only the selected haplotypes.
-- Find haplotype: search by part of a name. Enter jumps to the next match; Pin pins all matches.
+- 選んだ株を上に写す (copy selected haplotypes to the top): put a copy of each selected haplotype's row just below the header (the row also stays in place). On by default.
+- 参照の株を上に写す (copy reference haplotypes to the top): always copy the reference haplotypes (GRCh38, CHM13 and the seed of the consensus coordinates) just below the header, whether selected or not. On by default.
+- Find haplotype: search by part of a name. Enter jumps to the next match; Select selects all matches.
 - Load…: read an attribute table (TSV or CSV; first column is the sample or haplotype name). The file is not sent to the server. Its columns then appear under Group by to group rows. Only haplotypes in table shows only haplotypes listed in the table.
+- Group by: Selected first (selected haplotypes first), a column of the attribute table, or gene presence.
 - Order: Tree or Name.
 - Collapse similar: merge close branches of the tree and show one representative (`+n` before the name). Useful with many rows.
 

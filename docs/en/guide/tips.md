@@ -13,8 +13,9 @@ Graph:
 | Drag | pan |
 | Wheel | zoom |
 | Double-click | zoom 2× at that point |
-| Click a node | node details on the right |
-| Click empty space | clear the selection and read highlight |
+| Click a node | inspect it in the Inspector on the right |
+| Click empty space | stop inspecting and clear the read highlight (the selected haplotypes stay) |
+| Esc | close an open menu; otherwise stop inspecting |
 
 With Edit on: click to select, Shift+click to add or remove, drag on empty space to select a region, drag a node to move it, the yellow circle to rotate, Space+drag to pan, Esc to clear.
 
@@ -25,16 +26,16 @@ Linear:
 | Drag along the scale (top) | zoom to that range |
 | Double-click a block in the top strip | go to that block |
 | Double-click elsewhere | show everything |
-| Click a piece | that contig's ribbon and route panel (click again to close) |
+| Click a piece | inspect that pass (a haplotype interval) in the Inspector; the route panel opens from 道筋を見る there |
 | Click an insertion box | window to save the sequence and look it up externally |
-| Click a row name | select that haplotype (same as Paths in the graph) |
+| Click (or right-click) a row name | select or clear that haplotype (same as the selected haplotypes in the top bar) |
 | Click a tree branch | select everything below it |
-| Right-click a row name | pin the row at the top |
 | Ctrl+C (⌘C) | copy the hover text |
 | Ctrl+wheel at the Bases stage | zoom |
 | Shift+wheel or drag the grid at the Bases stage | scroll sideways |
 | Click a column header at the Bases stage | sort rows by the base in that column |
-| Esc | clear read highlight, close windows |
+| Click empty space below the rows | stop inspecting and clear the read highlight |
+| Esc | close open menus and windows; otherwise stop inspecting and clear the read highlight |
 
 List of sites: N next, P previous, L later, S skip, D done, E other end ([Working through a list of sites](06-worklist.md)).
 

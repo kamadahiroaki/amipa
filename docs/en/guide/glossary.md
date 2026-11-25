@@ -12,6 +12,18 @@ At the Anchors stage of Linear, the sequence of nodes a haplotype passes within 
 
 Units of paths in the graph. A sample is one individual (for example `HG00438`), a haplotype is one of its sets (for example `HG00438#1`), and a contig is one assembled sequence of a haplotype. Each Linear row is one haplotype. The Japanese labels call haplotypes 株.
 
+## Selected haplotypes
+
+The set of haplotypes selected in the Paths list, on Linear row names, or in the Inspector's 通る株. Wherever you select, it is the same set, shown as chips in the top bar. It drives the ribbons in the graph and the marks and ordering of Linear rows. The Japanese labels call it 選んだ株.
+
+## What you are inspecting
+
+The one thing whose details the Inspector on the right shows: a node, a haplotype interval, or a read. × in the Inspector heading, Esc, or a click on empty space in the graph or Linear clears it; the selected haplotypes stay.
+
+## Haplotype interval
+
+A range on one contig, given by haplotype, contig and range. Clicking a piece in Linear shows that pass as a haplotype interval in the Inspector. Ranges on screen are 1-based with both ends included. The Japanese labels call it 株の区間.
+
 ## Layer
 
 A level of detail for drawing the graph. The finest layer is the nodes of the original graph; coarser layers merge more nodes into one circle. Zooming in switches to finer layers automatically, and Detail at the top left steps one layer at a time.

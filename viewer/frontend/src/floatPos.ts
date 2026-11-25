@@ -9,7 +9,9 @@ export function visibleBottom(): number {
   const sc = window.screen as any
   const chrome = Math.max(0, window.outerHeight - window.innerHeight)
   const availBottom = sc && sc.availHeight ? (sc.availTop ?? 0) + sc.availHeight - window.screenY - chrome : window.innerHeight
-  return Math.min(window.innerHeight, availBottom > 100 ? availBottom : window.innerHeight)
+  // タスクバーの分（ふつう 30〜80 px）だけを引く。差が大きいとき（画面なしのブラウザの既定の 800×600 の画面、別の画面にまたがる窓）は使わない
+  const cut = window.innerHeight - availBottom
+  return cut > 0 && cut < 120 ? availBottom : window.innerHeight
 }
 
 /** el（position:fixed、表示済み・中身を入れた後）を (clientX, clientY) の近くに、画面の中に収めて置く */
