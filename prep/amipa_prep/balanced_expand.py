@@ -447,6 +447,7 @@ class ExpandModel:
         self._log(f"claimed={claim_order.size} leaks={int(leak.sum())}")
 
         unclaimed = self.node_order[claim[self.node_order] < 0]
+        self.node_order = None                             # 以後要らない
         self._log(f"unclaimed (backbone/boundary nodes)={unclaimed.size}")
 
         # 境界ノードの二重表現を解消: 未claim な flubble 境界(a/z)は、その flubble の

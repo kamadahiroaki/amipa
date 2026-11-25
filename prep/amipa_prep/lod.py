@@ -20,7 +20,7 @@ import argparse
 import os
 import sys
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 import numpy as np
 
@@ -145,7 +145,7 @@ class BubbleExpander:
 
     def resolve(self, kid, members):
         if kid[0] == "n":
-            return ("L", kid[1])                    # GFA ノード = LOD 葉
+            return kid[1]                           # GFA ノード = LOD 葉（lod-mem: ("L", node) のタプルにせず int のまま）
         return self.expand(kid[1], members)          # 子バブル を再帰
 
     def _attach(self, node, cm):
@@ -180,7 +180,7 @@ class BubbleExpander:
     def resolve_unit(self, unit, nodes_by_topflub):
         t = unit[0]
         if t == 0:
-            return ("L", unit[1])
+            return unit[1]                          # 背骨ノード = LOD 葉（int）
         if t == 1:
             F = unit[1]
             return self.expand(F, nodes_by_topflub.get(F, []))
@@ -213,6 +213,8 @@ class BubbleExpander:
 
 
 def _children(node):
+    if node.__class__ is int:                    # 葉（GFA ノード）
+        return None
     if node[0] == "G":
         return node[1]
     if node[0] == "S":
@@ -283,6 +285,60 @@ def tail_analysis(root):
             "dom_fan": dom_fan, "max_chain": best_len, "chain": chain}
 
 
+class _Null:
+    def __enter__(self):
+        return None
+
+    def __exit__(self, *a):
+        return False
+
+
+def write_tree(root, out_tree=None, out_typed=None):
+    """tree_stats（葉の行 path<TAB>node を out_tree へ）と dump_typed（全ノードの行を out_typed へ）を
+    1 回の走査で行い、tree_stats と同じ統計を返す（"lines" は空）。走査の順・行の書式は両者と同じ
+    （どちらも根から、子を 1..n の順に積んで後ろから取り出す）。lod-mem。"""
+    max_fanout = 0
+    max_depth = 0
+    n_internal = 0
+    n_leaf = 0
+    level_nodes = defaultdict(int)
+    fanout_hist = Counter()
+    wt = out_tree.write if out_tree is not None else None
+    wy = out_typed.write if out_typed is not None else None
+    stack = [(root, [], 0)]
+    while stack:
+        node, path, d = stack.pop()
+        level_nodes[d] += 1
+        p = ":".join(map(str, path)) if path else "0"
+        leaf = node.__class__ is int
+        if leaf or node[0] == "L":
+            atom = node if leaf else node[1]
+            n_leaf += 1
+            if d > max_depth:
+                max_depth = d
+            if wt is not None:
+                wt(f"{p}\t{atom}\n")
+            if wy is not None:
+                wy(f"{p}\tL\t{atom}\n")
+        else:
+            k = node[0]
+            children = node[1] if k == "G" else node[2]
+            n_internal += 1
+            nc = len(children)
+            if nc > max_fanout:
+                max_fanout = nc
+            fanout_hist[nc] += 1
+            if wy is not None:
+                wy(f"{p}\t{k}\t\n")
+            for i, c in enumerate(children, 1):
+                stack.append((c, path + [i], d + 1))
+    return {
+        "max_fanout": max_fanout, "depth": max_depth, "n_internal": n_internal,
+        "n_leaf": n_leaf, "level_nodes": dict(level_nodes),
+        "fanout_hist": dict(fanout_hist), "lines": [],
+    }
+
+
 def dump_typed(root, fh):
     """全ノードを path<TAB>kind<TAB>atom で書く(kind∈{G,S,L}; atom は L のみ GFA node-id, 他は空)。
     path は tree_stats と同一(1-based 子番号 ':' 連結, root は '0')。種別付き再レイヤリング/レイアウト
@@ -291,7 +347,9 @@ def dump_typed(root, fh):
     while stack:
         node, path = stack.pop()
         p = ":".join(map(str, path)) if path else "0"
-        if node[0] == "L":
+        if node.__class__ is int:                # 葉（GFA ノード。lod-mem でタプルにしない）
+            fh.write(f"{p}\tL\t{node}\n")
+        elif node[0] == "L":
             fh.write(f"{p}\tL\t{node[1]}\n")
         else:
             fh.write(f"{p}\t{node[0]}\t\n")
@@ -495,12 +553,13 @@ def main():
     exp.release()
     del M, nodes_by_topflub, l0, adj, w
 
-    # 葉の行（path<TAB>node）は貯めずに書く（以前は全部の葉の行を文字列のリストにしてから書いていた）
-    if args.out:
-        with open(args.out, "w") as o:
-            info = tree_stats(root, out=o)
-    else:
-        info = tree_stats(root, out=False)
+    # 葉の行（--out）と全ノードの行（--dump-typed）を 1 回の走査で、貯めずに書く
+    # （以前は葉の行を全部文字列のリストにしてから書き、typed は別にもう 1 回走査していた。並び・書式は同じ）
+    if args.dump_typed:
+        log(f"dump typed tree (path<TAB>kind) -> {args.dump_typed}")
+    with open(args.out, "w") if args.out else _Null() as o, \
+            open(args.dump_typed, "w") if args.dump_typed else _Null() as fh:
+        info = write_tree(root, o if args.out else None, fh if args.dump_typed else None)
 
     B = args.B
     print(f"\n=== 統一 LOD 木 (App A + App B, B={B}) ===")
@@ -539,9 +598,6 @@ def main():
         print(f"  最長鎖 (kind,size,fanout) 先頭12 = {ch[:12]}")
 
     if args.dump_typed:
-        log(f"dump typed tree (path<TAB>kind) -> {args.dump_typed}")
-        with open(args.dump_typed, "w") as fh:
-            dump_typed(root, fh)
         print(f"wrote typed tree {args.dump_typed}")
 
     if args.out:

@@ -270,11 +270,9 @@ def divisive_build(atoms, adjf, posf, B, stats=None, seed=1, use_meta=True, smal
 # --------------------------------------------------------------------------
 # 木の走査・統計(App A/App B/合成 共通)
 # --------------------------------------------------------------------------
-def tree_stats(root, out=None):
+def tree_stats(root):
     """("L"/"G"/"S") 木を DFS で走査し統計と葉(path, atom)行を返す。
-    path は 1-based の子番号列を ':' 連結(root は '0')。
-    out: None なら葉の行を "lines" に貯める。ファイルなら葉の行（path<TAB>atom）をその順に書き、
-    False なら書きも貯めもしない（lod-mem: 全ゲノムの葉の行を文字列のリストにしない）。"""
+    path は 1-based の子番号列を ':' 連結(root は '0')。"""
     max_fanout = 0
     max_depth = 0
     n_internal = 0
@@ -289,10 +287,7 @@ def tree_stats(root, out=None):
         if node[0] == "L":
             n_leaf += 1
             max_depth = max(max_depth, d)
-            if out is None:
-                lines.append((":".join(map(str, path)) if path else "0", node[1]))
-            elif out is not False:
-                out.write(f"{':'.join(map(str, path)) if path else '0'}\t{node[1]}\n")
+            lines.append((":".join(map(str, path)) if path else "0", node[1]))
         else:
             children = node[1] if node[0] == "G" else node[2]
             n_internal += 1
