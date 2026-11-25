@@ -1136,7 +1136,7 @@ def gff_plain_stats(gff_dir, gff_index=None, gff_index_ref=None):
 #   実測（GB / 100 万ノード）: lod ダイズ 1.32・マウス 1.27・HPRC 1.35、emit ダイズ 2.73・HPRC 1.42、layout 0.44〜0.58、trav 0.53〜0.57、tiled 0.57
 #   emit は 11-21 の seqio x9 で作り直した後: HPRC 全ゲノム 0.81 GB・0.022 h / 100 万ノード（65.9 GB・1.8 h、8,140 万ノード）。
 #   作り直す前の比（ダイズ / HPRC ＝ 1.9）を掛けて 1.5 GB とした（release-2612。新しい emit でのダイズは未測）
-PER_MNODE = {"decompose": (0.5, 0.004), "lod": (1.8, 0.04), "layout": (0.75, 0.025), "emit": (1.5, 0.03),
+PER_MNODE = {"decompose": (0.5, 0.004), "lod": (0.4, 0.01), "layout": (0.75, 0.025), "emit": (1.5, 0.03),
              "trav": (0.8, 0.03), "tiled": (0.8, 0.02)}   # 段 → (GB, 時間) / 100 万ノード（実測に 1.3〜1.5 倍の余裕）
 
 
@@ -1183,7 +1183,9 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         #   bubblefinder 同 6 s / 1.3GB、62 s / 21GB、109 s / 26GB（16 スレッド）
         "decompose": (dict(slots=1, total=clamp(1.3 * g + 2, 4, 400), hours=0.1 + g / 150) if decomposer == "billi" else
                       dict(slots=min(8, t), total=clamp(0.5 * g + 4, 4, 400), hours=0.1 + g / 300)),
-        "lod":       dict(slots=1, total=clamp(3.1 * g, 8, 400), hours=0.2 + g / 45),
+        # lod は lod-mem（11-25、配列で持つ）の後の実測: 全ゲノム v1（GFA 48GB・葉 8,140 万）親の RSS 19.6 GB・ジョブの仮想 約 23 GB・1,490 s。
+        #   v2 全ゲノムの見込み 約 45 GB（hap 重みの子 4 本込み）。ノード数からは 0.28〜0.33 GB / 100 万ノード → 0.4 で見る（PER_MNODE）
+        "lod":       dict(slots=1, total=clamp(0.3 * g + 10, 8, 400), hours=0.2 + g / 100),
         "layout":    dict(slots=t, total=clamp(1.4 * g, 8, 300), hours=0.2 + g / 58),
         # emit は 11-21 の seqio x9 の実測（冷えた計算ノード）: 全ゲノム MC(48GB) 仮想の最大 65.9G・1.8h、v2 chr20(8.3GB, 464 hap) 17.4G・0.22h、
         #   chr20–22(2.7GB) 0.1h。以前は 115.6G・4.0h、v2 chr20 は in-RAM で 164G・2.2h（帯の disk 経路を自動で選ぶようになった）。
