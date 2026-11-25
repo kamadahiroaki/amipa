@@ -567,11 +567,11 @@ def _seg_score(X_):
         t = tok(pi); h = phap[pi]; use = (strong[t] if a.seg_anchors == 'strong' else hasx[t]) & (True if a.seg_multi else once(t, h)) & (not excl[pi]); xs = np.where(use, X_[t], -1); vi = np.flatnonzero(xs >= 0)
         if vi.size < a.min_anchors: return None
         xv = xs[vi]; cuts, kinds = segment(xv, a.eps, a.J, np.zeros(0, np.bool_))
-        return int(h), int(xv.min()), int(xv.max()), [int(xv[c_]) for c_, k_ in zip(cuts, kinds) if k_ == 1], xv
-    fc = np.zeros(R // FOLDBIN + 2, np.int32); cv = np.zeros(R + 2, np.int32); seen = set(); xvs = []
+        return int(h), int(xv.min()), int(xv.max()), [int(xv[c_]) for c_, k_ in zip(cuts, kinds) if k_ == 1]
+    fc = np.zeros(R // FOLDBIN + 2, np.int32); cv = np.zeros(R + 2, np.int32); seen = set()
     for r_ in pmap(f1, range(NP), ptok_w, "切り出しの採点 1"):
         if r_ is None: continue
-        h, xmn, xmx, lands, xv = r_; cv[xmn] += 1; cv[xmx + 1] -= 1; xvs.append(xv)
+        h, xmn, xmx, lands = r_; cv[xmn] += 1; cv[xmx + 1] -= 1
         for xl in lands:
             k_ = (h, xl // FOLDBIN)
             if k_ not in seen: seen.add(k_); fc[k_[1]] += 1
@@ -579,9 +579,14 @@ def _seg_score(X_):
     for b_ in np.flatnonzero(fc > 0):
         c_ = int(cv[min(R - 1, b_ * FOLDBIN)])
         if c_ >= 2 and fc[b_] >= 0.5 * c_: fold[b_] = True
+    def f2(pi):   # 錨の並びは 1 パス目と同じものを作り直す（全パスを持っておくと全ゲノムで 30 GB 超）
+        t = tok(pi); h = phap[pi]; use = (strong[t] if a.seg_anchors == 'strong' else hasx[t]) & (True if a.seg_multi else once(t, h)) & (not excl[pi]); xs = np.where(use, X_[t], -1); vi = np.flatnonzero(xs >= 0)
+        if vi.size < a.min_anchors: return None
+        xv = xs[vi]; cuts, kinds = segment(xv, a.eps, a.J, fold); bnd = np.concatenate(([0], cuts, [xv.size]))
+        return int((np.diff(bnd) >= a.min_anchors).sum()), int((kinds == 2).sum())
     nseg = 0; njump = 0
-    for xv in xvs:
-        cuts, kinds = segment(xv, a.eps, a.J, fold); bnd = np.concatenate(([0], cuts, [xv.size])); nseg += int((np.diff(bnd) >= a.min_anchors).sum()); njump += int((kinds == 2).sum())
+    for r_ in pmap(f2, range(NP), ptok_w, "切り出しの採点 2"):
+        if r_ is not None: nseg += r_[0]; njump += r_[1]
     return nseg, njump
 _SCORE = [None]   # いまの並びの採点（並びを変えたら入れ替える）
 def _cur_score():
@@ -774,11 +779,12 @@ if a.fix_runs and a.fix_runs_max > 0 and seed_bounds is not None:
         U_ = np.concatenate(U_) if U_ else np.zeros(0, np.int64); V_ = np.concatenate(V_) if V_ else np.zeros(0, np.int64)
         nbr = lambda du: int(((du > a.J) | (du < -a.eps)).sum())
         xu = X[U_]; xv = X[V_]; jtot = nbr(xv - xu); nmv = 0
-        # 跳びが同じときの決め手: 隣どうしの錨で参照パスの番号が替わる所の数（種の跳びは数えない。参照の株の中の並びは押し付けない）
+        # 跳びが同じときの決め手: 隣どうしの錨で参照パスの番号が替わる所（2）と、同じパスの中で種が JUMP を超えて跳ぶ所（1）。どの案も最後に通過の切り出しで
+        #   採点する（片＋跳びが増えれば採らない）ので、参照の株の中の並びを株に押し付けることは無い（動原体のように株が何も言わない所だけで効く）
         labn = lambda nd: -2 if nd < 0 else int(np.searchsorted(seed_bounds, dcol[nd], side="right")) - 1
         def _dref(lo, hi, b):
             nd = lambda i: int(order[i]) if 0 <= i < R else -1
-            br = lambda u, v: 0 if (u < 0 or v < 0) else int(labn(u) != labn(v))
+            br = lambda u, v: 0 if (u < 0 or v < 0) else (2 if labn(u) != labn(v) else int(abs(int(dcol[u]) - int(dcol[v])) > JUMP))   # パスの替わり目 2、パスの中の種の跳び 1
             return (br(nd(lo - 1), nd(hi + 1)) + br(nd(b - 1), nd(lo)) + br(nd(hi), nd(b))) - (br(nd(lo - 1), nd(lo)) + br(nd(hi), nd(hi + 1)) + br(nd(b - 1), nd(b)))
         def _newpos(x, lo, hi, b):
             L = hi - lo + 1; y = x.copy(); inb = (x >= lo) & (x <= hi)
