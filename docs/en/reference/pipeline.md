@@ -108,7 +108,7 @@ The reference path's order determines the orientation of the consensus coordinat
 
 Stage: `genes`
 
-Streams the per-strain GFFs (GFF3/GTF) and maps lines whose seqid is a contig of a graph path onto ranges of that path (memory depends on the number of lines in the graph, not on the GFF size). When there are several annotation files, `--threads` processes read one file each in parallel and a single writer writes `<db>.genes` once. Memory is needed for each file read at the same time (about 10 GB per file for HPRC whole-genome per-haplotype annotations); lower `--threads` if it does not fit. Paths without annotation receive genes from annotated paths through shared nodes. Then the gene search index and, for each projected gene, a loss-of-function indication (from assembling and translating the CDS) are precomputed ([DB format](db-format.md#genes)).
+Streams the per-strain GFFs (GFF3/GTF) and maps lines whose seqid is a contig of a graph path onto ranges of that path (memory depends on the number of lines in the graph, not on the GFF size). When there are several annotation files, `--threads` processes read one file each in parallel and a single writer writes `<db>.genes` once. Memory is needed for each file read at the same time (about 10 GB per file for HPRC whole-genome per-haplotype annotations); lower `--threads` if it does not fit. Paths without annotation receive genes from annotated paths through shared nodes. Then the gene search index and, for each projected gene, a loss-of-function indication (from assembling and translating the CDS) are precomputed ([DB format](db-format.md#genes)). This precomputation also uses `--threads`: CDS assembly and alignment to the reference run in parallel per path.
 
 ## Storing reference annotations
 

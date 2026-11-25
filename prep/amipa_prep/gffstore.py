@@ -104,11 +104,94 @@ class Store:
         return None
 
     def attrs_of(self, fids):
-        """{fid: 第 9 列}（行に TAB を含む第 9 列以降もそのまま）"""
-        out = {}
-        for fid in sorted(set(int(x) for x in fids)):
-            ln = self.line_of(fid)
-            if ln is not None: out[fid] = ln.split("\t", 8)[8] if ln.count("\t") >= 8 else ""
+        """{fid: 第 9 列}（行に TAB を含む第 9 列以降もそのまま）。
+        11-25 genes-down: 多くの fid をまとめて引く。行番号は feat を 900 件ずつ、塊の行番号の範囲は gffblk を 1 回なめて引き、
+        fid を最初の候補の塊の順に並べて各塊を 1 回だけ伸長する（以前は fid ごとに 2 回の問い合わせ。全ゲノム v1 の gsearch で 8.6 万件に約 90 秒）。
+        どの塊のどの行を返すかは line_of と同じ（行番号の入る塊を b の順に見て、最初に fid のある塊の行）"""
+        import bisect
+        fl = sorted(set(int(x) for x in fids)); out = {}
+        if not fl: return out
+        if not hasattr(self, "_acc"):
+            self._acc = sorted((f0, f1, b0, b1) for f0, f1, b0, b1 in self.con.execute("SELECT f0, f1, b0, b1 FROM facc WHERE f0 IS NOT NULL AND b0 IS NOT NULL"))
+            self._acc_f0 = [x[0] for x in self._acc]; self._bisect = bisect.bisect_right
+        lnof = {}
+        for i in range(0, len(fl), 900):
+            ch = fl[i:i + 900]
+            for fid, ln in self.con.execute(f"SELECT fid, lineno FROM feat WHERE fid IN ({','.join('?' * len(ch))})", ch): lnof[fid] = ln
+        # 塊の行番号の範囲は、引く fid のある注釈ファイルの塊だけ読む（gffblk を全部なめると、塊ごとに大きな行の先頭のページを読み、
+        #   全ゲノム v1 の冷えた Lustre で 1.5 万回の飛び読みになった）
+        need = sorted({i for i in (self._bisect(self._acc_f0, f) - 1 for f in fl) if i >= 0})
+        blk = []
+        for i in need:
+            _, _, b0, b1 = self._acc[i]
+            blk.extend(x for x in self.con.execute("SELECT b, l0, l1 FROM gffblk WHERE b BETWEEN ? AND ? ORDER BY b", (b0, b1)) if x[1] is not None and x[2] is not None)
+        blk = sorted(set(blk)); bb = [x[0] for x in blk]
+        per = {}   # 注釈ファイル（_acc の番号）→ (塊の範囲 j0, j1, 行番号が塊の順に並ぶか)
+        def acc_blocks(i):
+            v = per.get(i)
+            if v is None:
+                _, _, b0, b1 = self._acc[i]
+                j0 = bisect.bisect_left(bb, b0); j1 = bisect.bisect_right(bb, b1)
+                mono = all(blk[j][1] <= blk[j + 1][1] and blk[j][2] <= blk[j + 1][2] for j in range(j0, j1 - 1))
+                v = per[i] = (j0, j1, mono, [blk[j][2] for j in range(j0, j1)])
+            return v
+        cand = []   # (最初の候補の塊, fid, 候補の塊の並び)
+        for fid in fl:
+            i = self._bisect(self._acc_f0, fid) - 1
+            if i < 0 or fid > self._acc[i][1]: continue
+            ln = lnof.get(fid)
+            if ln is None: continue
+            j0, j1, mono, l1s = acc_blocks(i)
+            if mono:   # 塊は行番号の順（l0・l1 とも増えない）: l1 >= ln の最初の塊から、l0 <= ln の間
+                cs = []; j = j0 + bisect.bisect_left(l1s, ln)
+                while j < j1 and blk[j][1] <= ln:
+                    if blk[j][2] >= ln: cs.append(blk[j][0])
+                    j += 1
+            else:
+                cs = [blk[j][0] for j in range(j0, j1) if blk[j][1] <= ln <= blk[j][2]]
+            if cs: cand.append((cs[0], fid, cs))
+        # 候補の塊を前から順に: 1 回目は各 fid の最初の候補、見つからなければ次の候補（line_of と同じ）。
+        #   塊ごとに fid の行だけを切り出す（塊の全行を分けて辞書にしない）。伸長と切り出しはスレッドで並列に（zstd・numpy は GIL を外す）
+        pend = [(fid, cs, 0) for _, fid, cs in sorted(cand)]
+        while pend:
+            byb = {}
+            for fid, cs, k in pend: byb.setdefault(cs[k], []).append(fid)
+            got = self._lines_in_blocks(byb)
+            nxt = []
+            for fid, cs, k in pend:
+                ln = got.get(fid)
+                if ln is not None: out[fid] = ln.split("\t", 8)[8] if ln.count("\t") >= 8 else ""
+                elif k + 1 < len(cs): nxt.append((fid, cs, k + 1))
+            pend = nxt
+        return out
+
+    def _lines_in_blocks(self, byb, threads=None, batch=64):
+        """{塊: [fid]} → {fid: 行}（その塊に fid の行が無ければ入れない）。_block の idx と同じく、同じ fid が塊に 2 行あれば後の行"""
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+        threads = threads or max(1, int(os.environ.get("NSLOTS", "1") or 1))
+        def parse(fo, txt, fids, want):
+            t = _zd().decompress(txt)   # 伸長器はスレッドごとに
+            f = np.frombuffer(_zd().decompress(fids), np.int32).astype(np.int64); f = np.where(f > 0, f + fo, 0)
+            res = {}; nl = None
+            for fid in want:
+                pos = np.flatnonzero(f == fid)
+                if not pos.size: continue
+                if nl is None: nl = np.flatnonzero(np.frombuffer(t, np.uint8) == 10)
+                i = int(pos[-1]); a_ = int(nl[i - 1]) + 1 if i > 0 else 0
+                res[fid] = t[a_:int(nl[i])].decode("utf-8")
+            return res
+        out = {}; bs = sorted(byb)
+        with ThreadPoolExecutor(threads) as ex:
+            futs = []
+            for i in range(0, len(bs), batch):
+                ch = bs[i:i + batch]
+                rows = self.con.execute(f"SELECT b, fo, txt, fids FROM gffblk WHERE b IN ({','.join('?' * len(ch))})", ch).fetchall()
+                futs.extend(ex.submit(parse, fo, txt, fids, byb[b]) for b, fo, txt, fids in rows)
+                if len(futs) > 4 * threads:   # 読んだ塊を溜めすぎない
+                    for fu in futs[:-2 * threads]: out.update(fu.result())
+                    futs = futs[-2 * threads:]
+            for fu in futs: out.update(fu.result())
         return out
 
     def iter_acc(self, a):

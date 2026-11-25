@@ -15,42 +15,56 @@
 - meta: gene_x_minanch, gene_x_nperhap（写しが無いときの密度の割り算: 通るハプロタイプ数）
 """
 import argparse, os, sqlite3, sys, time
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from trav_arrays import get_array
+from trav_arrays import get_array, NpyRange
 
 ap = argparse.ArgumentParser(); ap.add_argument("genes"); ap.add_argument("trav"); ap.add_argument("distill"); ap.add_argument("--minanch", type=int, default=50)
+ap.add_argument("--gcol", default="", help="遺伝子の列ファイル（genes_build.py --gcol-out）。あれば gene ⋈ gene_tok を SQL で並べ替えずにこれから読む（中身は同じ）")
+ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "1") or 1), help="パスのトークンを読むスレッド数（出力は変わらない）")
 a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 tr = sqlite3.connect(f"file:{a.trav}?mode=ro", uri=True)
 X = get_array(tr, "x_of_dense").astype(np.int64); K = get_array(tr, "kind")
 anchor_x = np.where(((K == 1) | (K == 2)) & (X >= 0), X, -1)   # dense → 錨の座標（錨でなければ -1）
 hid_of = dict(tr.execute("SELECT pid, hid FROM paths"))
-p_off = np.load(f"{a.distill}/p_off.npy"); p_tok = np.load(f"{a.distill}/p_tok.npy", mmap_mode="r")
+p_off = np.load(f"{a.distill}/p_off.npy"); p_tok = NpyRange(f"{a.distill}/p_tok.npy")   # 11-25: mmap でなく pread（全ゲノムの p_tok を仮想メモリに写さない。値は同じ）
 g = sqlite3.connect(a.genes); g.execute("PRAGMA journal_mode=OFF"); g.execute("PRAGMA synchronous=OFF")
 _cols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}; has_proj = "proj" in _cols; has_orth = "orth" in _cols
 # 11-18: orth（genes_build.py。ハプロタイプ別の注釈の遺伝子が対応する参照の遺伝子）も写しと同じく「元の遺伝子」の側に数える
 SRC = "coalesce(proj, orth)" if has_orth else "proj"; CANON = "(g.proj IS NULL AND g.orth IS NULL)" if has_orth else "g.proj IS NULL"
-rows = np.array(g.execute(f"SELECT g.gid, g.pid, k.s0, k.e0, {CANON if has_proj else '1'} FROM gene g JOIN gene_tok k ON k.gid = g.gid ORDER BY g.pid, k.s0").fetchall(), dtype=np.int64).reshape(-1, 5)   # 11-18: 0 件でも 2 次元に
+if a.gcol and os.path.exists(a.gcol):
+    # 11-25 genes-down: gene ⋈ gene_tok（全ゲノム v1 で並べ替えに 43 秒）の代わりに gcol の gene 側（gid の順・gene の全行。gene_tok の無い行は g_has_tok = 0）。
+    #   proj・orth の NULL は -1。並びは同じ (pid, s0)（同点の順は以前も決まっていない。値は遺伝子ごとに決まるので出力は同じ）
+    import gcol as _gc
+    _D, _ = _gc.load(a.genes, a.gcol, log, keys=("g_gid", "g_pid", "g_s0", "g_e0", "g_has_tok", "g_proj", "g_orth"))
+    _k = _D["g_has_tok"] == 1
+    _cn = ((_D["g_proj"][_k] < 0) & ((_D["g_orth"][_k] < 0) if has_orth else True)) if has_proj else np.ones(int(_k.sum()), bool)
+    rows = np.stack([_D["g_gid"][_k].astype(np.int64), _D["g_pid"][_k].astype(np.int64), _D["g_s0"][_k].astype(np.int64), _D["g_e0"][_k].astype(np.int64), np.asarray(_cn, np.int64)], 1).reshape(-1, 5)
+    rows = rows[np.lexsort((rows[:, 2], rows[:, 1]))]; del _D, _k, _cn
+else:
+    rows = np.array(g.execute(f"SELECT g.gid, g.pid, k.s0, k.e0, {CANON if has_proj else '1'} FROM gene g JOIN gene_tok k ON k.gid = g.gid ORDER BY g.pid, k.s0").fetchall(), dtype=np.int64).reshape(-1, 5)   # 11-18: 0 件でも 2 次元に
 log(f"遺伝子 {len(rows):,}（参照の注釈 {int(rows[:, 4].sum()):,}）")
 gid, pid, s0, e0, canon = rows.T
 x0 = np.full(len(rows), -1, np.int64); x1 = np.full(len(rows), -1, np.int64); xd = np.full(len(rows), -1, np.int64)
 BIG = np.int64(1) << 62
 starts = np.flatnonzero(np.r_[True, pid[1:] != pid[:-1]]); ends = np.r_[starts[1:], len(rows)]
-for a_, b_ in zip(starts, ends):
+def red(f, arr, sa, sb):
+    """[sa, sb) ごとの f.reduce（空の区間は単位元）"""
+    out = np.full(sa.size, BIG if f is np.minimum else -1, np.int64); m = sb > sa
+    if m.any():
+        idx = np.empty(2 * int(m.sum()), np.int64); idx[0::2] = sa[m]; idx[1::2] = sb[m]
+        ext = np.r_[arr, BIG if f is np.minimum else -1]   # sb が末尾のときの番兵
+        out[m] = f.reduceat(ext, idx)[0::2]
+    return out
+def one_path(a_, b_):
+    """パス 1 本（rows[a_:b_]）の x0・x1・xd を埋める（パスごとに別の行なのでスレッドで並列にしてよい）"""
     p = int(pid[a_]); off = int(p_off[p]); n = int(p_off[p + 1] - p_off[p])
     lo = int(s0[a_:b_].min()); hi = min(n, int(e0[a_:b_].max()))
     xp = anchor_x[np.asarray(p_tok[off + lo:off + hi], dtype=np.int64)]   # このパスで遺伝子の掛かる範囲だけ読む
     ok = xp >= 0; xmin = np.where(ok, xp, BIG); xmax = np.where(ok, xp, -1)
     ss = s0[a_:b_] - lo; ee = np.minimum(e0[a_:b_], hi) - lo
-    def red(f, arr, sa, sb):
-        """[sa, sb) ごとの f.reduce（空の区間は単位元）"""
-        out = np.full(sa.size, BIG if f is np.minimum else -1, np.int64); m = sb > sa
-        if m.any():
-            idx = np.empty(2 * int(m.sum()), np.int64); idx[0::2] = sa[m]; idx[1::2] = sb[m]
-            ext = np.r_[arr, BIG if f is np.minimum else -1]   # sb が末尾のときの番兵
-            out[m] = f.reduceat(ext, idx)[0::2]
-        return out
     h_a, h_b = ss, np.minimum(ee, ss + 1500); t_a, t_b = np.maximum(ss, ee - 1500), ee
     mn = np.minimum(red(np.minimum, xmin, h_a, h_b), red(np.minimum, xmin, t_a, t_b)); mx = np.maximum(red(np.maximum, xmax, h_a, h_b), red(np.maximum, xmax, t_a, t_b))
     x0[a_:b_] = np.where(mn >= BIG, -1, mn); x1[a_:b_] = mx
@@ -58,6 +72,8 @@ for a_, b_ in zip(starts, ends):
     for k in np.flatnonzero(canon[a_:b_]):
         sg = xp[ss[k]:min(ee[k], ss[k] + 300)]; f_ = np.flatnonzero(sg >= 0)
         if f_.size: xd[a_ + k] = sg[f_[0]]
+with ThreadPoolExecutor(max(1, a.threads)) as ex:
+    for _ in ex.map(lambda ab: one_path(*ab), zip(starts.tolist(), ends.tolist())): pass
 log(f"座標: x0 のある遺伝子 {int((x0 >= 0).sum()):,}、xd のある参照の注釈 {int((xd >= 0).sum()):,}")
 
 # var（参照の注釈だけ）
@@ -78,14 +94,14 @@ if has_proj:
     cov = {}   # 各ハプロタイプが覆うか（参照の注釈の xd ごと）
     for h, (xs0, mxs) in byh.items():
         j = np.searchsorted(xs0, xd[ci], side="right"); cov[h] = (j > 0) & (mxs[np.maximum(j - 1, 0)] >= xd[ci])
-    for n_, k in enumerate(ci):
-        gk = int(gid[k]); selfh = hid_of.get(int(pid[k]), -1); v = gk in part
-        if not v:
-            for h, cv in cov.items():
-                if not cv[n_]: continue
-                j = np.searchsorted(uk, gk * H + h); c = int(uc[j]) if j < uk.size and uk[j] == gk * H + h else 0
-                if c + (1 if h == selfh else 0) != 1: v = True; break
-        var[k] = 1 if v else 0
+    # 11-25 genes-down: 遺伝子ごと × 株ごとの Python のループ（v2 の 464 株で 4,000 万回）を株ごとに配列で。値は同じ（どれか 1 株で数が 1 でなければ 1）
+    gk = gid[ci]; selfh = np.array([hid_of.get(int(x), -1) for x in pid[ci].tolist()], np.int64)
+    vv = np.isin(gk, np.fromiter(part, np.int64, len(part))) if part else np.zeros(len(ci), bool)
+    for h, cv in cov.items():
+        q = gk * H + h; j = np.minimum(np.searchsorted(uk, q), max(uk.size - 1, 0))
+        c = np.where((uk.size > 0) & (uk[j] == q) if uk.size else np.zeros(len(q), bool), uc[j] if uk.size else 0, 0)
+        vv |= cv & ((c + (selfh == h)) != 1)
+    var[ci] = vv.astype(np.uint8)
     log(f"株で違う印: {int(var.sum()):,} / {len(ci):,}")
 else:
     nperhap = len({hid_of.get(int(p), -1) for p in np.unique(pid)}) or 1

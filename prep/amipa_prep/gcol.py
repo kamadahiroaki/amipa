@@ -278,17 +278,84 @@ def check(d, genes):
     return m
 
 
-def load(genes, path=None, log=print):
-    """gcol を読む（path が無ければ .genes から作る）。戻り値 (配列の dict, meta)"""
+def load(genes, path=None, log=print, keys=None, fsel=None):
+    """gcol を読む（path が無ければ .genes から作る）。戻り値 (配列の dict, meta)。
+    11-25 genes-down: keys（名前の並び）を渡すと、その配列（と meta）だけを読む（全ゲノム v1 で 18 GB を毎回全部読んでいた）。
+    fsel（get(名前) → feature 側の行の bool の配列）を渡すと、feature 側の配列（f_*）はその行だけを 1 列ずつ読んで残す
+    （全部の列を丸ごと持たない。全ゲノム v2 では f_* が 1 列 12 GB 前後）"""
     t0 = time.time()
     if path and os.path.exists(path):
-        with np.load(path) as z: d = {k: z[k] for k in z.files}
+        with np.load(path) as z:
+            want = z.files if keys is None else [k for k in z.files if k in set(keys) or k == "meta"]
+            if fsel is None:
+                d = {k: z[k] for k in want}
+            else:
+                d = {k: z[k] for k in want if not k.startswith("f_")}
+                msk = fsel(lambda k: z[k])
+                for k in want:
+                    if k.startswith("f_"): d[k] = z[k][msk]
+                del msk
         m = check(d, genes)
-        log(f"[gcol] {path} を読んだ（{os.path.getsize(path) / 1e9:.2f} GB、{time.time() - t0:.1f}s）")
+        log(f"[gcol] {path} を読んだ（{os.path.getsize(path) / 1e9:.2f} GB のうち {sum(v.nbytes for v in d.values()) / 1e9:.2f} GB、{time.time() - t0:.1f}s）")
     else:
         if path: log(f"[gcol] {path} が無い → .genes から作る")
         d = build(genes, log); m = json.loads(str(d["meta"]))
+        if fsel is not None:
+            msk = fsel(lambda k: d[k])
+            for k in list(d):
+                if k.startswith("f_"): d[k] = d[k][msk]
     return d, m
+
+
+def order_gid_par(gid, par):
+    """np.lexsort((np.arange(n), par, gid)) と同じ並び（(gid, par) の順、同点は元の順）。11-25 genes-down: 1 つの鍵の安定な並べ替えで
+    （行はふつう gid の順に並んでいて親もほぼ出た順なので、timsort はほぼ 1 回なめるだけ。全ゲノムの CDS 7,300 万行で lexsort は数十秒）"""
+    gid = np.asarray(gid, np.int64); par = np.asarray(par, np.int64); n = len(gid)
+    if not n: return np.zeros(0, np.int64)
+    pm = int(par.max()) + 2
+    if int(par.min()) >= -1 and int(gid.min()) >= 0 and (int(gid.max()) + 1) * pm < (1 << 62):
+        return np.argsort(gid * pm + (par + 1), kind="stable")
+    return np.lexsort((np.arange(n), par, gid))
+
+
+class FlagIndex:
+    """Flags.m を配列でまとめて引く索引（11-25 genes-down）。並べ替えは 1 回だけ"""
+    def __init__(self, d):
+        self.d = d; ag = d["a_gid"].astype(np.int64); ap_ = d["a_par"].astype(np.int64); self.n = len(ag)
+        if self.n:
+            self.M = int(max(ap_.max(), 0)) + 2
+            if min(int(ap_.min()), 0) < -1 or (int(ag.max()) + 1) * (self.M + (1 << 32)) >= (1 << 62): raise ValueError("FlagIndex: 鍵が int64 に収まらない")
+            ka = ag * self.M + (ap_ + 1); o = np.argsort(ka, kind="stable"); ks = ka[o]
+            last = np.r_[ks[1:] != ks[:-1], True]; self.ks = ks[last]; self.oi = o[last]   # 同じ (gid, par) が 2 行あれば後の行（dict と同じ）
+
+    def lookup(self, gid, par):
+        """戻り値 (見つかったか, excl, pr, apseudo, partial, sec, t11)（gid・par は同じ長さの配列）"""
+        gid = np.asarray(gid, np.int64); par = np.asarray(par, np.int64); n = len(gid)
+        found = np.zeros(n, bool); idx = np.zeros(n, np.int64)
+        if self.n and n:
+            ok = (par + 1 >= 0) & (par + 1 < self.M)   # 範囲の外の親は無い
+            q = gid * self.M + np.clip(par + 1, 0, self.M - 1); j = np.minimum(np.searchsorted(self.ks, q), len(self.ks) - 1)
+            found = ok & (self.ks[j] == q); idx = self.oi[j]
+        def col(k):
+            v = self.d[k][idx] if self.n else np.zeros(n, np.int64)
+            return np.where(found, v, 0)
+        return found, col("a_excl") != 0, col("a_pr").astype(np.int64), col("a_pseudo") != 0, col("a_partial") != 0, col("a_sec") != 0, col("a_t11") != 0
+
+
+def flag_lookup(d, gid, par):
+    """Flags.m を配列でまとめて引く（11-25 genes-down）。gid・par は同じ長さの int64 の配列。
+    戻り値 (見つかったか, excl, pr, apseudo, partial, sec, t11)（bool・int の配列）。同じ (gid, par) が 2 行あれば後の行（dict と同じ）"""
+    return FlagIndex(d).lookup(gid, par)
+
+
+def pair_in(sg, sp, gid, par):
+    """(gid, par) が (sg, sp) の組に入るか（set の in をまとめて）"""
+    sg = np.asarray(sg, np.int64); sp = np.asarray(sp, np.int64); gid = np.asarray(gid, np.int64); par = np.asarray(par, np.int64)
+    if not len(sg) or not len(gid): return np.zeros(len(gid), bool)
+    M = int(max(sp.max(), par.max(), 0)) + 2
+    ks = np.unique(sg * M + (sp + 1)); q = gid * M + (par + 1)
+    j = np.minimum(np.searchsorted(ks, q), len(ks) - 1)
+    return ks[j] == q
 
 
 class Flags:
