@@ -603,10 +603,12 @@ def build_stages(b: Bundle, a) -> dict:
                 "--ref-key", ref]
     if a.ribbon_disk:
         emit_cmd += ["--ribbon-disk", "--ribbon-spill-dir", str(spill)]
-        # 帯の走査の子（spawn）の本数。出力は 1 本と同じなので鍵から外す（v2-speed）
-        emit_cmd += ["--ribbon-workers", str(_par_workers(a, threads))]
-        # cascade（層の集約）のスレッドの数＝スロットの数（1 本 数百 MB。12-xx e4）。出力は 1 本と同じなので鍵から外す
-        emit_cmd += ["--cascade-workers", str(max(1, int(threads)))]
+    # 帯の走査の子（spawn）の本数。出力は 1 本と同じなので鍵から外す（v2-speed）
+    # release-2612: --ribbon-disk の有無に依らず渡す（hapcov1 は --ribbon-disk が無くても disk の cascade 経路を通るので、
+    #   以前は --ribbon-disk を付けない小さいグラフで帯の走査も cascade も 1 本で走っていた）
+    emit_cmd += ["--ribbon-workers", str(_par_workers(a, threads))]
+    # cascade（層の集約）のスレッドの数＝スロットの数（1 本 数百 MB。12-xx e4）。出力は 1 本と同じなので鍵から外す
+    emit_cmd += ["--cascade-workers", str(max(1, int(threads)))]
     st["emit"] = Stage(
         "emit", [emit_cmd],
         inputs=[b.typed, b.npz, b.distill, a.template],
