@@ -24,7 +24,7 @@
 
 ![画面の各部分](../../images/guide/first-screen.png)
 
-1. DB の選択
+1. DB の選択。一覧には DB の表示名（例 HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes）が出る。URL の `db=` はファイル名。横の ⓘ で、その DB をどのグラフから作ったか（元の GFA の名前・大きさ・入手元、作り方、参照、ハプロタイプの数、注釈とリードの入力、作った版）を見られる。設定（歯車）の About からも開ける
 2. 検索（Find）。左の選択欄で、何を探すか（Node・Locus・Gene・Read）を選ぶ
 3. 上部のメニュー。Graph（グラフの描き方）、Annotations（注釈の塗りと名前）、Export（書き出し）
 4. パネルの切り替え。Paths（左のパスの一覧）、Linear（下の Linear パネル）、Edit（ノードを動かす）。右端は設定（歯車）と、このドキュメントへのリンク（?）

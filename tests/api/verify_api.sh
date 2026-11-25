@@ -204,6 +204,25 @@ elif [ "${TRN:-0}" -gt 0 ] && get "trav/findgene?db=$DB&q=a" | grep -qE '"(hits|
 fi
 hit "/databases"           "databases"
 hit "/version"             "version"
+hit "/dbinfo"              "dbinfo"
+# 表示名と出所（manifest.json の label・provenance）。一覧にこの DB が載り label の欄があること、
+#   manifest のある DB は出所（元の GFA の名前・ハプロタイプの数・参照）が返ること。manifest の無い DB は label=null で通す
+DBI=$( { get "dbinfo"; echo; get "dbinfo?db=$DB"; } | "$PY" -c '
+import sys, json, urllib.parse
+db = urllib.parse.unquote(sys.argv[1]); lines = sys.stdin.read().split("\n", 1)
+try: lst = json.loads(lines[0]); one = json.loads(lines[1])
+except Exception as e: print("NG JSON でない", e); sys.exit()
+row = [x for x in lst if x.get("db") == db]
+if not row or "label" not in row[0]: print("NG 一覧にこの DB か label の欄が無い"); sys.exit()
+if one.get("db") != db or "label" not in one or "provenance" not in one: print("NG dbinfo?db= に db・label・provenance の欄が無い"); sys.exit()
+if row[0]["label"] != one["label"]: print("NG 一覧と個別で label が違う"); sys.exit()
+if not one.get("manifest"): print("OK manifest なし（label なし・出所なし）"); sys.exit()
+p = one["provenance"] or {}; g = p.get("graph") or {}
+miss = [k for k, v in (("source.gfa", (p.get("source") or {}).get("gfa")), ("graph.n_haplotypes", g.get("n_haplotypes")), ("graph.reference", g.get("reference"))) if v in (None, "")]
+print(("NG 出所の欠け: " + ", ".join(miss)) if miss else "OK label=%r GFA=%s hap=%s builder=%s" % (one["label"], p["source"]["gfa"], g["n_haplotypes"], g.get("builder")))
+' "$DB")
+if [[ "$DBI" == OK* ]]; then PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "/dbinfo?db=（表示名と出所）" "${DBI#OK }"
+else FAIL=$((FAIL+1)); FAILED+=("/dbinfo?db="); printf "  NG   %-30s %s\n" "/dbinfo?db=（表示名と出所）" "${DBI#NG }"; fi
 
 echo
 echo "===== PASS $PASS / FAIL $FAIL"

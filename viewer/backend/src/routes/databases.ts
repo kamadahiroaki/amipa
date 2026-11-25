@@ -1,6 +1,7 @@
 import { Router } from 'express'
 import { covKind } from '../covStore'
 import fs from 'fs'
+import path from 'path'
 import { execSync } from 'child_process'
 import { READONLY } from '../config'
 import { getDb, getDbDir, readsSchema } from '../db'
@@ -90,4 +91,50 @@ databasesRouter.get('/databases', (_req, res) => {
     return
   }
   res.json(files)
+})
+
+// ── 表示名と出所（manifest.json の label・provenance。prep の relabel / rename で書く）─────────────
+// 出力一式のディレクトリの manifest.json を読む。配信用のディレクトリが各出力一式のファイルへのリンクを並べている
+// ときは、リンクの先（実体のあるディレクトリ）の manifest.json を見る。manifest の db が開いた DB の名前と合うものだけ使う
+// （別の出力一式の manifest を取り違えない）。ファイルの更新時刻で覚えておくので、2 回目からは stat 1 回。
+type Manifest = { db?: string; name?: string; label?: string | null; provenance?: any; emitter_rev?: string; db_built_at?: string; total_bytes?: number; files?: unknown[]; manifest_built_at?: string }
+const manCache = new Map<string, { mtimeMs: number; man: Manifest | null }>()
+function manifestFor(dbFile: string): Manifest | null {
+  const dir = getDbDir()
+  const p = path.join(dir, dbFile)
+  const cands: string[] = []
+  try { cands.push(path.join(path.dirname(fs.realpathSync(p)), 'manifest.json')) } catch { /* */ }
+  cands.push(path.join(dir, 'manifest.json'))
+  let real = dbFile; try { real = path.basename(fs.realpathSync(p)) } catch { /* */ }
+  for (const m of cands) {
+    let st: fs.Stats; try { st = fs.statSync(m) } catch { continue }
+    let c = manCache.get(m)
+    if (!c || c.mtimeMs !== st.mtimeMs) {
+      let man: Manifest | null = null
+      try { man = JSON.parse(fs.readFileSync(m, 'utf8')) } catch { man = null }
+      c = { mtimeMs: st.mtimeMs, man }; manCache.set(m, c)
+    }
+    if (c.man && (c.man.db === dbFile || c.man.db === real)) return c.man
+  }
+  return null
+}
+function listDbFiles(): string[] {
+  try { return fs.readdirSync(getDbDir()).filter(f => f.endsWith('.db')).sort() } catch { return [] }
+}
+// GET /api/dbinfo         → [{ db, label, builder, reference, n_haplotypes }]（DB の一覧の表示名。manifest が無ければ label は null）
+// GET /api/dbinfo?db=X    → { db, name, label, provenance, emitter_rev, built_at, total_bytes, n_files, manifest_built_at }
+databasesRouter.get('/dbinfo', (req, res) => {
+  const db = typeof req.query.db === 'string' ? req.query.db : ''
+  const files = listDbFiles()
+  if (!db) {
+    res.json(files.map(f => { const m = manifestFor(f); const g = m?.provenance?.graph ?? {}
+      return { db: f, label: m?.label || null, builder: g.builder ?? null, reference: g.reference ?? null, n_haplotypes: g.n_haplotypes ?? null } }))
+    return
+  }
+  if (!files.includes(db)) { res.status(404).json({ error: `DB が無い: ${db}` }); return }
+  const m = manifestFor(db)
+  if (!m) { res.json({ db, name: db.replace(/\.db$/, ''), label: null, provenance: null, manifest: false }); return }
+  res.json({ db, name: m.name ?? db.replace(/\.db$/, ''), label: m.label || null, provenance: m.provenance ?? null, manifest: true,
+             emitter_rev: m.emitter_rev ?? null, built_at: m.db_built_at ?? null, total_bytes: m.total_bytes ?? null,
+             n_files: Array.isArray(m.files) ? m.files.length : null, manifest_built_at: m.manifest_built_at ?? null })
 })

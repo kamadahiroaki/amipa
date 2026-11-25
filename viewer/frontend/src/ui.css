@@ -164,12 +164,15 @@
 
 /* 上部バーの DB 名は長いことがあるので幅を抑える（全文はホバーで） */
 .ui-topbar > .ui-select { max-width: 200px; text-overflow: ellipsis; }
+/* DB の一覧は表示名（manifest.json の label。例 HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes）を出すので広めに。バーが詰まると下の data-fit で縮む */
+.ui-topbar > #db-select { max-width: 320px; }
 /* 狭い画面: 余白を詰め、ロゴを外して 1 行に収める（1,000 px 程度まで） */
 @media (max-width: 1280px) {
   .ui-topbar { gap: 6px; padding: 1px 10px; }
   .ui-topbar .ui-brand { display: none; }
   .ui-topbar .ui-btn { padding: 0 8px; }
   .ui-topbar > .ui-select { max-width: 150px; }
+  .ui-topbar > #db-select { max-width: 260px; }
   .ui-search { flex-basis: 200px; min-width: 150px; }
   .ui-divider { margin: 0 1px; }
 }
@@ -228,7 +231,7 @@
 [data-fit]:not([data-fit="0"]) .ui-divider { margin: 0 1px; }
 [data-fit]:not([data-fit="0"]) .ui-search { min-width: 150px; }
 [data-fit="3"][data-fit] .ui-search { min-width: 100px; }
-[data-fit]:not([data-fit="0"]) #db-select { max-width: 150px; }
+[data-fit]:not([data-fit="0"]) #db-select { max-width: 180px; }
 [data-fit="3"][data-fit] #db-select { max-width: 96px; }
 [data-fit="2"] [data-short], [data-fit="3"] [data-short], [data-fit="3"] [data-tiny] { font-size: 0 !important; }
 [data-fit="2"] [data-short]::after, [data-fit="3"] [data-short]:not([data-tiny])::after { content: attr(data-short); font-size: var(--ui-fs-sm, 12px); }

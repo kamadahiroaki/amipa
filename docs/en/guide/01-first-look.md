@@ -25,7 +25,7 @@ Databases in the demo:
 
 ![Parts of the screen](../../images/guide/first-screen.png)
 
-1. Database selector
+1. Database selector. The list shows each DB's display name (e.g. HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes); the URL parameter `db=` uses the file name. The ⓘ next to it shows which graph the DB was built from (name, size and origin of the input GFA, builder, reference, number of haplotypes, annotation and read inputs, prep version). It can also be opened from About in the settings (gear)
 2. Search (Find). The selector on the left chooses what to search for (Node, Locus, Gene, Read)
 3. Menus: Graph (how the graph is drawn), Annotations (coloring and labels from annotations), Export
 4. Panel switches: Paths (path list on the left), Linear (the Linear panel at the bottom), Edit (move nodes). At the right end: settings (gear) and a link to this documentation (?)

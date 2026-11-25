@@ -11,6 +11,7 @@ import { matchHapToKey } from './components/hapKey'
 import { segName, segSetDb, onSegNames } from './segNames'
 import { API_LEVEL_REQUIRED, fetchBlockBbox, fetchStats, fetchMaxHb, fetchCnv, fetchNodeInfo, NodeInfo, fetchLeafSeq, fetchLeafBases, fetchVersion, searchNodes, fetchExpandNode, saveSession, loadSession, searchReads, fetchNodesByName, fetchPathGroups, fetchRibbon, fetchRoute, RouteResp, fetchRefContigs, fetchGoto, saveEdits, fetchFlood, fetchAnnotDicts, fetchNodeFeatures, fetchGeneFeatures, fetchGeneExons, fetchBlockAncestors, Rect, NodeData, LeafSeq, VersionInfo, ReadAlignment, PathGroup, RibbonLevel, RefContig, BandDictEntry, RegionDictEntry, NodeFeature, GeneFeature, GeneExon, EditGesture, StatsResult, fetchPrewarm, PrewarmInfo } from './api/client'
 import { docsUrl } from './docsLink'
+import { DbInfoDialog } from './components/DbInfoDialog'
 import { fitBar } from './fitBar'
 
 type Cell = NodeData | null
@@ -240,6 +241,8 @@ function applyGesturesToRibbons(ribs: RibbonData[], gestures: EditGesture[]): Ri
 
 export default function App() {
   const [databases, setDatabases] = useState<string[]>([])
+  const [dbLabels, setDbLabels] = useState<Record<string, string>>({})   // 一覧に出す表示名（manifest.json の label。無ければファイル名）
+  const [showDbInfo, setShowDbInfo] = useState(false)
   const [selectedDb, setSelectedDb] = useState<string | null>(null)
   segSetDb(selectedDb ?? '')   // 11-17: 元のセグメント名の表示（DB が変わったときだけ引き直す。何度呼んでもよい）
   const [, setSegTick] = useState(0)
@@ -1154,6 +1157,10 @@ export default function App() {
       .then(r => { if (!r.ok) throw new Error('Failed to fetch databases'); return r.json() as Promise<string[]> })
       .then(async dbs => {
         setDatabases(dbs)
+        // 表示名は後から（古い backend には /api/dbinfo が無い → ファイル名のまま）
+        fetch('/api/dbinfo').then(r => r.ok ? r.json() : []).then((xs: { db: string; label: string | null }[]) => {
+          const m: Record<string, string> = {}; for (const x of xs ?? []) if (x && x.label) m[x.db] = x.label; setDbLabels(m)
+        }).catch(() => { /* 表示名なし */ })
         // ?st=<base64url> があれば自己完結スナップショットを復元（サーバ session 不要）。
         const stParam = new URLSearchParams(window.location.search).get('st')
         if (stParam) {
@@ -1524,9 +1531,17 @@ export default function App() {
         <span className="ui-brand fit-opt">AMIPA</span>
         <label htmlFor="db-select" className="ui-sr">データベース</label>
         <select id="db-select" className="ui-select" value={selectedDb ?? ''} onChange={e => setSelectedDb(e.target.value)}
-          title="表示するデータベース">
-          {databases.map(db => <option key={db} value={db}>{db}</option>)}
+          title={selectedDb ? `表示するデータベース（ファイル ${selectedDb}）` : '表示するデータベース'}>
+          {databases.map(db => <option key={db} value={db} title={db}>{dbLabels[db] || db}</option>)}
         </select>
+        {selectedDb && (
+          <button id="db-info-btn" className="ui-iconbtn" aria-label="DB の情報" title="この DB の情報（元のグラフ・注釈・リード・作った版）"
+            onClick={() => setShowDbInfo(true)}>
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <circle cx="12" cy="12" r="9" /><path d="M12 11v6" /><path d="M12 7.5v.5" />
+            </svg>
+          </button>
+        )}
         {versionInfo && (versionInfo.api_level ?? 0) < API_LEVEL_REQUIRED && (
           <span className="ui-chip ui-chip-danger"
             title={`この画面は backend の API 段階 ${API_LEVEL_REQUIRED} 以上を要求しますが、繋いでいる配信は ${versionInfo.api_level ?? 0} です。古い配信に繋いでいるか、backend を再起動していません。ページを再読み込みしても直らなければ配信を上げ直してください`}>
@@ -1788,6 +1803,7 @@ export default function App() {
           href={docsUrl('viewer', versionInfo?.viewer)} target="_blank" rel="noreferrer">?</a>
       </header>
 
+      {showDbInfo && selectedDb && <DbInfoDialog db={selectedDb} onClose={() => setShowDbInfo(false)} />}
       {showSettings && (<>
         <div className="ui-drawer-scrim" onClick={() => setShowSettings(false)} />
         <aside className="ui-drawer" role="dialog" aria-label="設定">
@@ -1864,6 +1880,7 @@ export default function App() {
                   <span>Cache</span><b>{prewarm.finished ? 'ready' : `${Math.floor(100 * prewarm.done / Math.max(1, prewarm.total))}%`}</b>
                 </>)}
               </div>
+              {selectedDb && <button className="ui-link" style={{ alignSelf: 'flex-start' }} onClick={() => { setShowSettings(false); setShowDbInfo(true) }}>Database info</button>}
               <a href={docsUrl('viewer', versionInfo?.viewer)} target="_blank" rel="noreferrer" style={{ color: 'var(--ui-accent)' }}>Help</a>
               {!devMode && <div style={{ fontSize: 11, color: 'var(--ui-faint)' }}>開発用の表示は URL に ?dev=1 を付けると出る</div>}
             </section>

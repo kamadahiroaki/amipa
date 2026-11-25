@@ -1,0 +1,392 @@
+"""出力一式の素性（provenance）と、表示名・名前の付け替え。
+
+manifest.json の "label" と "provenance" を作る。中身は 3 種類:
+  ・利用者が渡したもの（--label / --source-url / --source-note / --source-md5 / --variant / --builder）。
+    state.json の "provenance" に残し、manifest を書くたびに入れる
+  ・入力の GFA の名前・大きさ・更新時刻（run に --gfa を渡したときに state.json の "source" に記録）
+  ・出力一式から読めるもの（参照・パスとハプロタイプの数・各段の入力のファイル名・リードのサンプル・
+    insann の道具と版・prep の版）
+
+どれも段の鍵に入らない（表示名や出所を書き換えても、どの段もやり直しにならない）。
+
+rename_bundle は出力一式の名前（<name>.db* とディレクトリ）を付け替え、名前や絶対パスを記録している
+場所（state.json・manifest.json・本体の db_meta・サイドカーのメタ表・リードの実体のパス）を書き直す。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import time
+from pathlib import Path
+
+PKG = Path(__file__).resolve().parent
+
+# 利用者が渡す項目（state.json の "provenance" に入る。manifest でも同じ名前）
+USER_KEYS = ("label", "source_url", "source_note", "source_md5", "variant", "builder")
+
+NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+
+
+# ───────────────────────────── 版 ─────────────────────────────
+
+def prep_version() -> str | None:
+    """この prep の版。イメージに焼いた値（AMIPA_COMMIT・AMIPA_VERSION・AMIPA_EMITTER_REV）か、リポジトリの commit。
+    分からなければ None（SIF は AMIPA_EMITTER_REV=container としか持たないことがある）"""
+    for k in ("AMIPA_COMMIT", "AMIPA_VERSION", "AMIPA_EMITTER_REV"):
+        v = (os.environ.get(k) or "").strip()
+        if v and v not in ("dev", "unknown", "container"):
+            return v
+    vf = PKG / "VERSION"
+    if vf.is_file():
+        v = vf.read_text().strip()
+        if v:
+            return v
+    try:
+        r = subprocess.run(["git", "-C", str(PKG), "rev-parse", "--short", "HEAD"],
+                           capture_output=True, text=True, timeout=10)
+        v = r.stdout.strip()
+        if r.returncode == 0 and v:
+            d = subprocess.run(["git", "-C", str(PKG), "status", "--porcelain", "--untracked-files=no", "--", "."],
+                               capture_output=True, text=True, timeout=10).stdout.strip()
+            return v + ("-dirty" if d else "")
+    except Exception:
+        pass
+    return None
+
+
+# ───────────────────────────── 入力の GFA ─────────────────────────────
+
+def gfa_source_info(gfa) -> dict:
+    """GFA の名前・大きさ・更新時刻（中身は読まない。md5 は計算しない＝全ゲノムで数十分かかる）"""
+    p = Path(gfa)
+    info = {"gfa": p.name, "path": str(p)}
+    try:
+        st = p.stat()
+        info["bytes"] = st.st_size
+        info["mtime"] = time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(st.st_mtime))
+    except OSError:
+        pass
+    return info
+
+
+def gfa_header(gfa, max_lines: int = 50) -> list[str]:
+    """GFA の H 行（先頭の数行だけ見る）"""
+    out = []
+    try:
+        import sys
+        sys.path.insert(0, str(PKG))
+        from textio import open_text
+        with open_text(gfa) as fh:
+            for i, ln in enumerate(fh):
+                if ln.startswith("H"):
+                    out.append(ln.rstrip("\n"))
+                elif i >= 2 or ln[:1] in ("S", "L", "P", "W"):
+                    break
+                if i >= max_lines:
+                    break
+    except Exception:
+        pass
+    return out
+
+
+def guess_builder(gfa_name: str | None, has_w: bool | None) -> tuple[str | None, str | None]:
+    """ファイル名から作り方を推定する。(builder, 根拠)。GFA のヘッダには作り方が書かれていない（HPRC の配布物で確認）"""
+    n = (gfa_name or "").lower()
+    toks = set(re.split(r"[^a-z0-9]+", n))
+    if "cactus" in n or "mc" in toks:
+        return "Minigraph-Cactus", "file name"
+    if "pggb" in toks:
+        return "PGGB", "file name"
+    if "minigraph" in toks:
+        return "Minigraph", "file name"
+    return None, None
+
+
+def haplotype_counts(distill_dir) -> dict:
+    """パス名（PanSN）から、パス・サンプル・ハプロタイプの数。ハプロタイプは (sample, hap) の組（参照の sample#contig は 1 つ）"""
+    import sys
+    sys.path.insert(0, str(PKG))
+    from pathnames import split_path
+    pn = Path(distill_dir) / "p_names.txt"
+    if not pn.exists():
+        return {}
+    n = 0; samples = set(); haps = set()
+    with open(pn) as fh:
+        for ln in fh:
+            ln = ln.rstrip("\n")
+            if not ln:
+                continue
+            n += 1
+            s, h, _c = split_path(ln)
+            samples.add(s); haps.add((s, h))
+    return {"n_paths": n, "n_samples": len(samples), "n_haplotypes": len(haps)}
+
+
+# ───────────────────────────── 素性の組み立て ─────────────────────────────
+
+_ANNOT_OPTS = {   # 段のコマンド行のオプション → 素性の項目
+    "--band": "band", "--gene": "gene", "--region": "region",
+    "--gff-dir": "gff_dir", "--gff-index": "gff_index", "--gff-index-ref": "gff_index_ref",
+    "--rmsk": "rmsk", "--vcf": "vcf", "--bed": "bed", "--lib": "insann_lib",
+}
+_ANNOT_STAGES = ("annot", "genes", "ann", "insann")
+
+
+def _base(v: str) -> str:
+    if "=" in v and not v.startswith("/"):
+        s, f = v.split("=", 1)
+        return f"{s}={','.join(os.path.basename(x) for x in f.split(','))}"
+    return os.path.basename(v.rstrip("/")) or v
+
+
+def _stage_inputs(state: dict) -> dict:
+    """各段のコマンド行から、注釈とリードの入力のファイル名（絶対パスは出さない）"""
+    ann: dict = {}
+    reads: dict = {}
+    for st in _ANNOT_STAGES + ("reads",):
+        rec = (state.get("stages") or {}).get(st) or {}
+        for c in rec.get("cmds") or []:
+            for i, tok in enumerate(c[:-1]):
+                if st == "reads" and tok == "--reads":
+                    s, g = c[i + 1].split("=", 1) if "=" in c[i + 1] else (c[i + 1], "")
+                    reads.setdefault(s, [])
+                    for f in g.split(","):
+                        if f and os.path.basename(f) not in reads[s]:
+                            reads[s].append(os.path.basename(f))
+                elif st in _ANNOT_STAGES and tok in _ANNOT_OPTS:
+                    k = _ANNOT_OPTS[tok]
+                    v = _base(c[i + 1])
+                    if k in ("vcf", "bed"):
+                        ann.setdefault(k, [])
+                        if v not in ann[k]:
+                            ann[k].append(v)
+                    else:
+                        ann[k] = v
+    return {"annotations": ann, "reads_inputs": reads}
+
+
+def _sqlite_rows(path: Path, sql: str) -> list:
+    if not path.is_file():
+        return []
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            return con.execute(sql).fetchall()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
+
+
+def _ref_of(state: dict) -> str | None:
+    for st in ("emit", "trav", "ann", "insann"):
+        for c in ((state.get("stages") or {}).get(st) or {}).get("cmds") or []:
+            for flag in ("--ref-key", "--seed-ref"):
+                if flag in c[:-1]:
+                    return c[c.index(flag) + 1]
+    return None
+
+
+def collect(root: Path, name: str, state: dict, db_meta: dict | None = None) -> dict:
+    """manifest.json の "provenance"。出力一式と state.json だけから作る（GFA は読み直さない）"""
+    db = root / f"{name}.db"
+    distill = Path(str(db) + ".distill")
+    user = dict(state.get("provenance") or {})
+    src = dict(state.get("source") or {})
+    dmeta = {}
+    try:
+        dmeta = json.loads((distill / "meta.json").read_text())
+    except (OSError, ValueError):
+        pass
+    if not src and dmeta.get("gfa"):   # 以前の出力一式: distill が覚えている GFA の場所から（今もそこにあれば大きさと時刻も）
+        src = gfa_source_info(dmeta["gfa"])
+        src["recorded_by"] = "distill"
+    src.pop("path", None)              # 絶対パスは出さない（配布先で意味が無く、手元の置き場所が漏れる）
+
+    prov: dict = {}
+    source = {k: src[k] for k in ("gfa", "bytes", "mtime") if k in src}
+    for k_user, k_out in (("source_url", "url"), ("source_md5", "md5"), ("source_note", "note"), ("variant", "variant")):
+        if user.get(k_user):
+            source[k_out] = user[k_user]
+    if src.get("header"):
+        source["header"] = src["header"]
+    prov["source"] = source
+
+    g_builder, basis = (user.get("builder"), "given") if user.get("builder") else guess_builder(src.get("gfa"), dmeta.get("has_w"))
+    graph = {"builder": g_builder, "builder_basis": basis, "reference": _ref_of(state)}
+    graph.update(haplotype_counts(distill))
+    for k in ("N", "E"):
+        if k in dmeta:
+            graph[{"N": "n_segments", "E": "n_links"}[k]] = dmeta[k]
+    if "has_w" in dmeta:
+        graph["has_w_lines"] = bool(dmeta["has_w"])
+    prov["graph"] = graph
+
+    stages = state.get("stages") or {}
+    revs = sorted({r.get("prep_rev") for r in stages.values() if r.get("prep_rev")})
+    meta = db_meta if db_meta is not None else dict(_sqlite_rows(db, "SELECT key, value FROM db_meta"))
+    prov["prep"] = {"emitter_rev": meta.get("emitter_rev"), "stage_revs": revs, "manifest_rev": prep_version()}
+    emit = stages.get("emit") or {}
+    prov["built_at"] = meta.get("built_at") or emit.get("finished_at")
+    fins = [r.get("finished_at") for r in stages.values() if r.get("finished_at")]
+    prov["updated_at"] = max(fins) if fins else None
+
+    si = _stage_inputs(state)
+    ann = si["annotations"]
+    # insann の道具と版（<db>.insann の sources 表。RepeatMasker・Dfam・minimap2）
+    tools = []
+    for kind, nm, ver, lic, url in _sqlite_rows(Path(str(db) + ".insann"),
+                                               "SELECT kind, name, version, license, url FROM sources ORDER BY rowid"):
+        tools.append({"kind": kind, "name": nm, "version": ver, "license": lic, "url": url})
+    if tools:
+        ann["insann_sources"] = tools
+    prov["annotations"] = ann
+
+    reads = []
+    for sid, n in _sqlite_rows(Path(str(db) + ".reads"), "SELECT sample_id, n_reads FROM read_src ORDER BY sample_no"):
+        reads.append({"sample": sid, "n_reads": n, "inputs": si["reads_inputs"].get(sid, [])})
+    prov["reads"] = reads
+    if state.get("renames"):
+        prov["renamed_from"] = [r.get("from_name") for r in state["renames"]]
+    return prov
+
+
+def label_of(state: dict) -> str | None:
+    v = (state.get("provenance") or {}).get("label")
+    return v or None
+
+
+def set_user(state: dict, values: dict) -> list[str]:
+    """利用者の項目を state に書く。値が "" なら消す。変えた項目の名前を返す"""
+    pv = dict(state.get("provenance") or {})
+    changed = []
+    for k in USER_KEYS:
+        if k not in values or values[k] is None:
+            continue
+        v = str(values[k]).strip()
+        if k == "source_md5" and v and not re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{64}", v):
+            raise ValueError(f"--source-md5 は 16 進 32 桁（md5）か 64 桁（sha256）: {v}")
+        if v:
+            if pv.get(k) != v:
+                pv[k] = v; changed.append(k)
+        elif k in pv:
+            pv.pop(k); changed.append(k)
+    state["provenance"] = pv
+    return changed
+
+
+def patch_manifest(root: Path, name: str, state: dict) -> bool:
+    """manifest.json の label と provenance だけを書き直す（sha256 は計算し直さない）。manifest が無ければ False"""
+    mp = root / "manifest.json"
+    if not mp.exists():
+        return False
+    man = json.loads(mp.read_text())
+    meta = dict(_sqlite_rows(root / f"{name}.db", "SELECT key, value FROM db_meta"))
+    man["label"] = label_of(state)
+    man["provenance"] = collect(root, name, state, meta)
+    tmp = mp.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(man, indent=2, ensure_ascii=False) + "\n")
+    tmp.replace(mp)
+    return True
+
+
+# ───────────────────────────── 名前の付け替え ─────────────────────────────
+
+_META_TABLES = ("db_meta", "meta", "read_meta", "read_src", "sources")   # 名前やパスを持ちうる小さな表（実測。.tiled・.trav・.reads・本体）
+_META_ROW_LIMIT = 100000
+
+
+def _remap(s: str, pairs) -> str:
+    """文字列の中の古いパスを新しいパスに。pairs = [(古い, 新しい[, 名前か])]。パスの境でだけ置き換える。
+    名前の組（<root>/<name>.db）は後ろに .reads などの接尾辞が続いてよい"""
+    for pr in pairs:
+        old, new = pr[0], pr[1]
+        is_name = len(pr) > 2 and pr[2]
+        if not old or old == new or old not in s:
+            continue
+        # 前が文字列の頭か区切り（空白・= : , 引用符）、後ろが / か区切りか文字列の終わり（名前の組は . も）。
+        #   別のパスの一部（/x/a/b の /a/b、/a/b2 の /a/b）は置き換えない
+        tail = r'(?=[./]|$|[\s,"\'])' if is_name else r'(?=/|$|[\s,"\'])'
+        s = re.sub(r'(?:^|(?<=[\s=:,"\']))' + re.escape(old) + tail, lambda _m: new, s)
+    return s
+
+
+def _remap_obj(o, pairs):
+    if isinstance(o, str):
+        return _remap(o, pairs)
+    if isinstance(o, list):
+        return [_remap_obj(x, pairs) for x in o]
+    if isinstance(o, dict):
+        return {k: _remap_obj(v, pairs) for k, v in o.items()}
+    return o
+
+
+def recorded_root(state: dict, name: str) -> str | None:
+    """state.json が覚えている出力一式の場所（作ったときの書き方。コンテナでは /home/... のことがある）"""
+    st = state.get("stages") or {}
+    for o in ((st.get("bundle") or {}).get("outputs") or []):
+        if o.endswith("/manifest.json"):
+            return o[: -len("/manifest.json")]
+    for o in ((st.get("emit") or {}).get("outputs") or []):
+        if o.endswith(f"/{name}.db"):
+            return o[: -len(f"/{name}.db")]
+    for o in ((st.get("emit") or {}).get("outputs") or []) + ((st.get("bundle") or {}).get("outputs") or []):
+        return os.path.dirname(o)
+    return None
+
+
+def path_pairs(old_roots, old_name: str, new_root: str, new_name: str):
+    """置き換えの組。先に <root>/<name>.db（名前の付いたファイル）、次に <root>（ディレクトリ）"""
+    pairs = []
+    for r in old_roots:
+        pairs.append((f"{r}/{old_name}.db", f"{new_root}/{new_name}.db", True))
+    for r in old_roots:
+        pairs.append((r, new_root))
+    return pairs
+
+
+def _is_sqlite(p: Path) -> bool:
+    try:
+        with open(p, "rb") as f:
+            return f.read(16) == b"SQLite format 3\x00"
+    except OSError:
+        return False
+
+
+def rewrite_sqlite_meta(p: Path, pairs, dry: bool = False) -> list[str]:
+    """SQLite のメタ表（_META_TABLES）の文字列の値を書き直す。書き直した "表.列" の一覧"""
+    con = sqlite3.connect(str(p))
+    done = []
+    try:
+        tabs = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        for t in _META_TABLES:
+            if t not in tabs:
+                continue
+            if con.execute(f'SELECT count(*) FROM (SELECT 1 FROM "{t}" LIMIT {_META_ROW_LIMIT + 1})').fetchone()[0] > _META_ROW_LIMIT:
+                continue
+            cols = [r[1] for r in con.execute(f'PRAGMA table_info("{t}")')]
+            for c in cols:
+                rows = con.execute(f'SELECT DISTINCT "{c}" FROM "{t}" WHERE typeof("{c}")=\'text\'').fetchall()
+                for (v,) in rows:
+                    nv = _remap(v, pairs)
+                    if nv != v:
+                        if not dry:
+                            con.execute(f'UPDATE "{t}" SET "{c}"=? WHERE "{c}"=?', (nv, v))
+                        done.append(f"{t}.{c}")
+        if not dry:
+            con.commit()
+    finally:
+        con.close()
+    return sorted(set(done))
+
+
+def file_sha256(p: Path) -> str:
+    h = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(8 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
