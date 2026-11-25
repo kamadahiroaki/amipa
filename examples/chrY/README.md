@@ -5,7 +5,7 @@
 
 | | |
 |---|---|
-| 入力 GFA | 83 MB（HPRC MC-GRCh38 v1.0 の chrY 部分） |
+| 入力 GFA | 83 MB（HPRC MC-GRCh38 v1.1 の染色体別グラフ chrY.vg を GFA にしたもの） |
 | 所要 | 2〜4 分（8 スレッド。コンテナ内で 2.6 分の実測） |
 | 出力 | 約 250 MB の DB |
 | メモリ | 8 GB あれば足りる |
@@ -75,12 +75,14 @@ chrY.amipa/
 
 ## 入力の作り方（HPRC のグラフから切り出す）
 
-全ゲノムの GFA から 1 染色体を取り出す場合は、その染色体のパスに乗る
-セグメントとリンクだけを残す。`vg` を使うなら:
+HPRC は Minigraph-Cactus のグラフを染色体ごとにも配っている。この例の GFA は v1.1 の chrY を次のように変換したもの（vg 1.56.0 でバイト単位で同じものになる）。
 
 ```bash
-vg chunk -x hprc-v1.0-mc-grch38.gbz -p GRCh38#0#chrY -c 0 | vg view - > chrY.gfa
+curl -O https://s3-us-west-2.amazonaws.com/human-pangenomics/pangenomes/freeze/freeze1/minigraph-cactus/hprc-v1.1-mc-grch38/hprc-v1.1-mc-grch38.chroms/chrY.vg
+vg convert -f -W chrY.vg > chrY.gfa     # -W: ハプロタイプも W 行でなく P 行で書く
 ```
+
+全ゲノムのグラフから 1 染色体を取り出すときは、その染色体のパスに乗るセグメントとリンクだけを残す（例 `vg chunk -x <graph>.gbz -p GRCh38#0#chrY -c 0 | vg view - > chrY.gfa`）。
 
 リードも表示したい場合は、GAF の path のノード ID がこの GFA のものと一致している
 必要がある。切り出した GFA で ID を振り直すと合わなくなるので、整列も同じ GFA

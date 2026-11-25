@@ -2,7 +2,7 @@
 
 [日本語](../../ja/guide/05-reads.md)
 
-When the database includes reads, Linear shows them per sample below the haplotype rows. In the demo, chr202122v2 (HG002, HG003, HG004) and ecoli50 (MG1655) have reads.
+When the database includes reads, Linear shows them per sample below the haplotype rows. In the demo, hprc-v1.0-mc-grch38-chr20-22 (HG002, HG003, HG004) and ecoli50 (MG1655) have reads.
 
 ## Show reads in Linear
 

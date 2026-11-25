@@ -66,11 +66,11 @@ Consensus and Per row in the bar switch how rows are laid out.
 
 In Per row, a brown double line (コンティグの跳び, contig jump) marks where the reference position jumps by a large amount within the same contig: a different stretch placed next to it on the consensus, not a translocation. Hover to see the contig name and the positions on either side.
 
-![chr15:20–30 Mb of mc-grch38-v1 in Per row. Under the cursor is a brown double line (contig jump)](../../images/guide/wg-chr15-jump.png)
+![chr15:20–30 Mb of hprc-v1.0-mc-grch38 in Per row. Under the cursor is a brown double line (contig jump)](../../images/guide/wg-chr15-jump.png)
 
 ### Example: the 8p23.1 inversion
 
-Open mc-grch38-v1 and go to 8p23.1 by adding `go=chr8:6,000,000-12,500,000` to the URL, or by pasting `chr8:6,000,000-12,500,000` into the box in List ▾. At the Blocks stage, the middle of the rows of CHM13 and several haplotypes gets purple frames and arrows (an inversion of about 4 Mb relative to GRCh38).
+Open hprc-v1.0-mc-grch38 and go to 8p23.1 by adding `go=chr8:6,000,000-12,500,000` to the URL, or by pasting `chr8:6,000,000-12,500,000` into the box in List ▾. At the Blocks stage, the middle of the rows of CHM13 and several haplotypes gets purple frames and arrows (an inversion of about 4 Mb relative to GRCh38).
 
 ![8p23.1 at the Blocks stage](../../images/guide/wg-8p23-blocks.png)
 
