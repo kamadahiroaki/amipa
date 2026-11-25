@@ -10,6 +10,6 @@ parentPort!.on('message', (m: { id: number; op: string; q: any }) => {
   const t0 = Date.now(); beginJob(m.id); let r
   try { r = runTravOp(m.op, m.q) } finally { endJob() }
   let body: string; let status = r.status
-  try { body = JSON.stringify(r.json) } catch (e) { body = JSON.stringify({ error: String(e) }); status = 500 }
+  try { body = r.json && typeof r.json.__raw === 'string' ? r.json.__raw : JSON.stringify(r.json) } catch (e) { body = JSON.stringify({ error: String(e) }); status = 500 }   // __raw＝前計算の JSON の文字列（11-25）
   parentPort!.postMessage({ id: m.id, status, body, ms: Date.now() - t0 })
 })

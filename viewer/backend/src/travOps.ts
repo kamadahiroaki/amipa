@@ -8,7 +8,7 @@ import { TravCancelled } from './travCancel'
 import { dataAvail } from './availability'
 import { insannPathOf } from './insann'
 import { travContigPair } from './contigPair'
-import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav } from './trav'
+import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav } from './trav'
 
 export interface OpResult { status: number; json: any }
 type Q = Record<string, any>
@@ -25,15 +25,16 @@ function range(q: Q): [number, number] | null { const x0 = Number(q.x0), x1 = Nu
 const minanch = (q: Q) => (q.minanch != null ? Number(q.minanch) : 50)
 
 export const OPS: Record<string, (q: Q) => OpResult> = {
-  root: q => withT(q, t => {
-    const r: any = travRoot(t)
+  root: q => { const T0 = Date.now(); return withT(q, t => {
+    const T1 = Date.now(); const r: any = travRoot(t); const T2 = Date.now()
     try { const base = path.join(getDbDir(), path.basename(String(q.db))); r.hasReads = fs.existsSync(base + '.reads') || (() => { try { return fs.existsSync(fs.realpathSync(base) + '.reads') } catch { return false } })(); r.hasAnn = !!annPathOf(String(q.db)); r.hasInsann = !!insannPathOf(String(q.db)); if (r.hasReads) r.readSamples = travReadSamples(t) } catch { /* */ }
     try { r.avail = dataAvail(String(q.db)); if (r.hasReads && !r.avail.reads.ok) r.hasReads = false } catch { /* 無くても従来どおり */ }
+    const T3 = Date.now(); if (T3 - T0 > 500) console.log(`[trav/root] ${q.db} 開く ${T1 - T0} ms・根 ${T2 - T1} ms・付属の確認 ${T3 - T2} ms`)   // 11-25: cold の内訳
     return r
-  }),
+  }) },
   range: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travRange(t, Math.floor(r[0]), Math.floor(r[1]), { minOverlap: Number(q.min) || 0, minAnchors: minanch(q), hid: q.hid != null && q.hid !== '' ? Number(q.hid) : undefined, dups: q.dups === '1', pxw: q.pxw != null ? Number(q.pxw) : undefined, bx: q.bx ? String(q.bx).split(',').map(Number).filter(Number.isFinite) : null })) },
   path: q => withT(q, t => { const pid = Number(q.pid); return { path: t.paths[pid], trav: travOfPath(t, pid), reps: repsOfRange(t, [pid]) } }),
-  atoms: q => withT(q, t => travAtomStats(t, minanch(q))),
+  atoms: q => withT(q, t => { const raw = travAtomStatsRaw(t, minanch(q)); return raw != null ? { __raw: raw } : travAtomStats(t, minanch(q)) }),   // 11-25: 前計算があれば文字列のまま
   pathbp: q => { const it = Array.isArray(q.items) ? (q.items as unknown[]).filter((v): v is [number, number] => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)) : []; return withT(q, t => ({ items: travPathBp(t, it, Number(q.x0) || 0, Number(q.x1) || 0) })) },
   refx: q => { const a = Number(q.start), b = Number(q.end); if (!Number.isFinite(a) || !Number.isFinite(b)) return bad('bad start/end'); return withT(q, t => travRefX(t, { ref: q.ref ? String(q.ref) : undefined, chrom: q.chrom ? String(q.chrom) : undefined, path: q.path ? String(q.path) : undefined, start: a, end: b })) },
   // rel-fixes: 参照の行の (x, bp) の点（Linear の見出しの参照位置）。ids＝.trav の行 id（カンマ区切り）、x0/x1、n＝1 行あたりの点の上限

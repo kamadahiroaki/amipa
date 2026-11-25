@@ -11,6 +11,7 @@
 // 木の並び（ブロックの段）に要る「株 × ブロックの状態」も全行から作って返す（画面がブロックの境界 bx を渡す）。
 // 画面の規則（travRender.ts の drawCore・mergePasses・treeOrder・isSparse）を写したもの。片方を直したらもう片方も直す。
 import type { Trav, TravRow, CopyRow } from './trav'
+import { checkCancel } from './travCancel'
 
 export const SUM_MIN = (() => { const v = Number(process.env.AMIPA_TRAV_SUMMARY_MIN); return Number.isFinite(v) && v >= 0 ? v : 20_000 })()
 const BIG_PX = 3                 // 3 画素以上の片は枠を描くので詳細に
@@ -94,7 +95,9 @@ export function summarize(t: Trav, rowsIn: TravRow[], copies: CopyRow[], reps: a
   const span = (pa: number, pb: number, fn: (c: number, ov: number) => void) => { const lo = Math.max(0, Math.floor(pa)), hi = Math.min(N - 1, Math.ceil(pb) - 1)
     for (let c = lo; c <= hi; c++) { const ov = Math.min(pb, c + 1) - Math.max(pa, c); if (ov > 0) fn(c, Math.min(1, ov)) } }
   const out: R[] = []; let nNarrow = 0
+  let nIt = 0
   for (const r of rows) {
+    if ((++nIt & 8191) === 0) checkCancel()
     const pa = pxOf(X0(r)), pb = pxOf(X1(r) + 1)
     if (keep.has(r) || pb - pa >= BIG_PX) {
       if (dispAll.has(r)) { r.dx = common.has(r) ? 2 : 1; if (commonInfo.has(r)) r.dxi = commonInfo.get(r) }

@@ -21,6 +21,7 @@
   reps_b は以前 /range が trav と結合して補間していた x0, x1 と、属する通過の錨の数 tnanch を持つ
 - chroms(x0, x1, name, ref) … 全体図の染色体の帯（以前の travChroms と同じ規則）
 - meta … format, R, shifts, offsets, trav_size, trav_mtime（.trav が変わったら作り直す目印）, cdir（パスごとの主な向き、JSON）
+- atom_stats(minanch, z) … viewer の /api/trav/atoms の応答（zlib の JSON、minanch 50）。trav_atoms.py（11-25）
 <out>.travx.arr（位置を指定して読む固定幅の配列。先頭 4096 バイトが JSON の見出し {name: [offset, dtype, n]}）:
 - xbp (int64, R+1) … 座標 → 累積 bp
 - nleafcum (int64, R+2) … nleafcum[x] ＝ x_fill（錨はその座標、錨でない葉は直前の錨の座標）が x 未満の葉の数。範囲の葉の数は 2 値の差
@@ -256,6 +257,9 @@ o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
 o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "1"), ("R", str(R)), ("shifts", json.dumps(shifts)), ("offsets", json.dumps(offsets)),
                ("trav_size", str(st.st_size)), ("trav_mtime", str(int(st.st_mtime))), ("cdir", json.dumps(cdir)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
 o.commit(); o.execute("VACUUM"); o.close()
+# 11-25: 原子ごとの株の通過の回数（viewer の /api/trav/atoms、Min anchors の既定 50）を前計算して atom_stats に（trav_atoms.py）
+import trav_atoms
+log(f"atom_stats {trav_atoms.write(out, trav):,} 文字")
 log(f"→ {out}（{os.path.getsize(out)/1e6:.1f} MB）")
 
 # ---- 配列ファイル ----

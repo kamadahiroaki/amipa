@@ -3,6 +3,7 @@
 //   .travx が無い・.trav と合わない（作り直した）ときは null を返し、呼び手は従来の経路を使う
 import Database from 'better-sqlite3'
 import fs from 'fs'
+import { checkCancel } from './travCancel'
 
 export interface TravX {
   db: Database.Database; R: number; shifts: number[]; offsets: number[]; cdir: number[]
@@ -55,7 +56,7 @@ export function openTravX(travFile: string): TravX | null {
 /** 区間 [x0, x1] に掛かる行（段ごとにビンの範囲を 1 回ずつ読む） */
 export function binQuery<T>(X: TravX, stmt: Database.Statement, x0: number, x1: number, ...more: unknown[]): T[] {
   const out: T[] = []; const a = Math.max(0, Math.floor(x0)), b = Math.max(a, Math.floor(x1))
-  X.shifts.forEach((s, L) => { const o = X.offsets[L]; for (const r of stmt.all(o + (a >> s), o + (b >> s), b, a, ...more) as T[]) out.push(r) })
+  X.shifts.forEach((s, L) => { checkCancel(); const o = X.offsets[L]; for (const r of stmt.all(o + (a >> s), o + (b >> s), b, a, ...more) as T[]) out.push(r) })   // 11-25: 段ごとに取り消しを見る
   return out
 }
 

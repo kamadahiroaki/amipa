@@ -487,9 +487,17 @@ function repsByHap(t: Trav): Map<number, [number, number][]> {
 // 原子 × ハプロタイプの通過数（ブロックの段の ×n）。座標の再訪だけでは信用できない（試作で untangle の重複の +1% しか拾えず、もつれで偽が出る）ので、
 // ×n はその株の反復（2 回以上出るノードの連なり）がその原子に掛かるときだけ数える。通過が原子の半分以上を覆うか、通過が原子に収まる（原子の内側の小さな通過）ものを数える
 // 単調性の違反の切断を持つハプロタイプが通る株の 3 割を超える原子は「もつれ」（順序が線形にならない硬い領域）とし、×n を数えない
+// 11-25: prep が .travx に前計算した応答（atom_stats、trav_atoms.py）。minanch が一致すれば JSON の文字列のまま返す（無ければ null で従来の計算）
+export function travAtomStatsRaw(t: Trav, minAnchors = 50): string | null {
+  const X = t.tx; if (!X) return null
+  try { const row = X.db.prepare("SELECT z FROM atom_stats WHERE minanch = ?").get(minAnchors) as { z: Buffer } | undefined; return row ? zlib.inflateSync(row.z).toString('utf8') : null }
+  catch { return null }   // 表が無い（古い .travx）
+}
 export function travAtomStats(t: Trav, minAnchors = 50): { atoms: { id: number; nhap: number; nhap2: number; tangled: boolean; counts: Record<number, number> }[] } {
   const key = `atoms:${minAnchors}`; const c = (t as any)[key]; if (c) return c
-  const rows = t.db.prepare('SELECT hid, x0, x1, nanch FROM trav WHERE nanch >= ? ORDER BY x0').all(minAnchors) as { hid: number; x0: number; x1: number; nanch: number }[]
+  // 11-25: 行は配列で受け、8,192 行ごとに取り消しを見る（以前は .all() の間は止められなかった）
+  const rows: { hid: number; x0: number; x1: number; nanch: number }[] = []; let nIt = 0
+  for (const v of t.db.prepare('SELECT hid, x0, x1, nanch FROM trav WHERE nanch >= ? ORDER BY x0').raw().iterate(minAnchors) as Iterable<[number, number, number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); rows.push({ hid: v[0], x0: v[1], x1: v[2], nanch: v[3] }) }
   const out = t.atoms.map(a => ({ id: a.id, nhap: 0, nhap2: 0, tangled: false, counts: {} as Record<number, number> }))
   const RB = repsByHap(t); const hasRep = (hid: number, a: TravAtom) => { const v = RB.get(hid); if (!v) return false; for (const [r0, r1] of v) { if (r0 > a.x1) break; if (r1 >= a.x0) return true } return false }
   let j = 0
@@ -1082,7 +1090,8 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
       //   2,833 万行の索引と gene の表を引いて cold 168 秒・60 万回の読みになった（proj の索引なら 1,612 回・0.04 秒）。v1 は逆（proj が全行 NULL、orth が 86,707 行）
       const used = (c: string) => gc.has(c) && !!gdb.prepare(`SELECT 1 FROM gene WHERE ${c} IS NOT NULL LIMIT 1`).get()
       const conds = hasProj ? ['proj', 'orth'].filter(used).map(c => `g.${c} IS NULL`) : []
-      const rs = gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${conds.length ? ' WHERE ' + conds.join(' AND ') : ''}`).raw().all() as [number, number][]
+      const rs: [number, number][] = []; let nIt = 0   // 11-25: 8,192 行ごとに取り消しを見る
+      for (const v of gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${conds.length ? ' WHERE ' + conds.join(' AND ') : ''}`).raw().iterate() as Iterable<[number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); rs.push(v) }
       const xs = new Float64Array(rs.length), vf = new Uint8Array(rs.length); rs.forEach((r, i) => { xs[i] = r[0]; vf[i] = r[1] })
       D = { x: xs, nPerHap: hasProj ? 1 : Math.max(1, Number(meta.gene_x_nperhap) || 1), varFlag: vf }; (t as any).__gdens = D
       console.log(`[trav/genedensity] gene_x から ${rs.length} 遺伝子 ${Date.now() - T0} ms`)

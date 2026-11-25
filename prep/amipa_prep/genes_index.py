@@ -114,5 +114,9 @@ CREATE TABLE gene_name AS SELECT gid, pid, name, locus, product FROM gene g WHER
 CREATE INDEX IF NOT EXISTS idx_gene_proj ON gene(proj);{' CREATE INDEX IF NOT EXISTS idx_gene_orth ON gene(orth);' if has_orth else ''}""" if has_proj else """DROP TABLE IF EXISTS gene_name;
 CREATE TABLE gene_name AS SELECT gid, pid, name, locus, product FROM gene;""")
 g.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", [("gene_x_minanch", str(a.minanch)), ("gene_x_nperhap", str(nperhap)), ("gene_x_built", time.strftime("%Y-%m-%d %H:%M"))])
-g.commit(); g.close()
+g.commit()
+# 11-25（linear-fast）: 索引の統計（sqlite_stat1）。無いと SQLite は gene の proj・orth の索引を見分けられず、全行 NULL の列の索引を選んで
+#   viewer の遺伝子の密度（gene_x と gene の結合）が全ゲノムで 2,833 万行をなめた（cold 168〜446 秒）。gene の索引だけを数える
+_t = time.time(); g.execute("ANALYZE gene"); g.commit(); log(f"ANALYZE gene {time.time() - _t:.1f} s")
+g.close()
 log(f"→ {a.genes}（gene_x {len(rows):,} 行、gene_name）")
