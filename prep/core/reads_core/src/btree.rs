@@ -250,6 +250,48 @@ impl PageFile {
     }
 }
 
+/// 葉のページの書き先（DB の末尾、または別スレッドで組むときの一時ファイル）。返り値はページ番号（一時ファイルなら何枚目か）
+pub trait PageSink {
+    fn put(&mut self, page: &[u8]) -> Res<u32>;
+}
+impl PageSink for PageFile {
+    fn put(&mut self, page: &[u8]) -> Res<u32> {
+        self.append(page)
+    }
+}
+/// 一時ファイルに葉のページを順に書く（後で DB の末尾へ写し、番号を付け直す）
+pub struct TempPages {
+    w: BufWriter<File>,
+    pub n: u32,
+    pub path: String,
+}
+impl TempPages {
+    pub fn create(path: &str) -> Res<Self> {
+        Ok(TempPages { w: BufWriter::with_capacity(8 << 20, File::create(path).map_err(e2s("create temp pages"))?), n: 0, path: path.to_string() })
+    }
+    /// DB の末尾へ写す。i 枚目の本当のページ番号の表を返す
+    pub fn copy_into(mut self, pf: &mut PageFile) -> Res<Vec<u32>> {
+        self.w.flush().map_err(e2s("flush temp pages"))?;
+        drop(self.w);
+        let mut r = std::io::BufReader::with_capacity(8 << 20, File::open(&self.path).map_err(e2s("open temp pages"))?);
+        let mut pg = vec![0u8; pf.psz];
+        let mut map = Vec::with_capacity(self.n as usize);
+        for _ in 0..self.n {
+            r.read_exact(&mut pg).map_err(e2s("read temp pages"))?;
+            map.push(pf.append(&pg)?);
+        }
+        let _ = std::fs::remove_file(&self.path);
+        Ok(map)
+    }
+}
+impl PageSink for TempPages {
+    fn put(&mut self, page: &[u8]) -> Res<u32> {
+        self.w.write_all(page).map_err(e2s("write temp pages"))?;
+        self.n += 1;
+        Ok(self.n - 1)
+    }
+}
+
 /// 1 ページを組み立てる（セルのポインタは前から、中身は後ろから）
 struct PageBuf {
     d: Vec<u8>,
@@ -479,7 +521,10 @@ pub struct IndexBuilder {
 }
 impl IndexBuilder {
     pub fn new(pf: &PageFile, root: u32) -> Self {
-        let u = pf.usable;
+        Self::with_geometry(pf.psz, pf.usable, root)
+    }
+    pub fn with_geometry(psz: usize, usable: usize, root: u32) -> Self {
+        let u = usable;
         IndexBuilder {
             root,
             cur: Entries::default(),
@@ -491,14 +536,14 @@ impl IndexBuilder {
             entries: 0,
             xmax: ((u - 12) * 64 / 255) - 23,
             usable: u,
-            psz: pf.psz,
+            psz,
         }
     }
-    fn close_leaf(&mut self, pf: &mut PageFile) -> Res<()> {
+    fn close_leaf(&mut self, pf: &mut dyn PageSink) -> Res<()> {
         let page = std::mem::take(&mut self.cur);
         self.cur_used = 8;
         if let Some(h) = self.held.take() {
-            let pg = pf.append(&h.page(self.psz, self.usable))?;
+            let pg = pf.put(&h.page(self.psz, self.usable))?;
             self.children.push(pg);
         }
         self.held = Some(page);
@@ -507,7 +552,7 @@ impl IndexBuilder {
     fn cell_len(rec: &[u8]) -> usize {
         varint_len(rec.len() as u64) + rec.len() + 2
     }
-    pub fn add(&mut self, pf: &mut PageFile, rec: &[u8]) -> Res<()> {
+    pub fn add(&mut self, pf: &mut dyn PageSink, rec: &[u8]) -> Res<()> {
         if rec.len() > self.xmax {
             return Err("索引の項目が大きすぎる（あふれページは未対応）".into());
         }
@@ -528,7 +573,12 @@ impl IndexBuilder {
         self.cur_used += cl;
         Ok(())
     }
-    pub fn finish(mut self, pf: &mut PageFile) -> Res<()> {
+    pub fn finish(self, pf: &mut PageFile) -> Res<()> {
+        let tail = self.finish_leaves(pf)?;
+        tail.build(pf, None)
+    }
+    /// 葉を書き終える（最後の葉は書かずに返す。根に回すかもしれないため）
+    pub fn finish_leaves(mut self, pf: &mut dyn PageSink) -> Res<IndexTail> {
         if let Some(sep) = self.pending_sep.take() {
             // 区切りの後ろに項目が無い: 直前の葉の最後の項目を区切りにし、この項目だけの葉を最後に置く
             let mut h = self.held.take().ok_or("索引: 区切りの前の葉が無い")?;
@@ -544,10 +594,32 @@ impl IndexBuilder {
             self.close_leaf(pf)?;
         }
         let last = self.held.take().unwrap().page(self.psz, self.usable);
-        if self.children.is_empty() {
-            return pf.write_at(self.root, &last);
+        Ok(IndexTail { root: self.root, children: std::mem::take(&mut self.children), seps: std::mem::take(&mut self.seps),
+                       last, usable: self.usable, psz: self.psz })
+    }
+}
+
+/// 葉を書き終えた索引の残り（最後の葉・子・区切り）。上の段を組んで根に書く
+pub struct IndexTail {
+    root: u32,
+    children: Vec<u32>,
+    seps: Vec<Vec<u8>>,
+    last: Vec<u8>,
+    usable: usize,
+    psz: usize,
+}
+impl IndexTail {
+    /// remap があれば子の番号（一時ファイルの何枚目か）を本当のページ番号に直す
+    pub fn build(mut self, pf: &mut PageFile, remap: Option<&[u32]>) -> Res<()> {
+        if let Some(m) = remap {
+            for c in self.children.iter_mut() {
+                *c = m[*c as usize];
+            }
         }
-        let pg = pf.append(&last)?;
+        if self.children.is_empty() {
+            return pf.write_at(self.root, &self.last);
+        }
+        let pg = pf.append(&self.last)?;
         self.children.push(pg);
         // 子 c0..c(n-1) と区切り s0..s(n-2)。1 ページ = セル (c_k, s_k) k=i..j-1 と右端 c_j、s_j は上の段へ
         let mut ch = std::mem::take(&mut self.children);

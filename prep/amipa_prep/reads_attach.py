@@ -842,6 +842,12 @@ def _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_
     except OSError:
         pass
     run_dir = tempfile.mkdtemp(prefix="reads_runs.", dir=rd_base)
+    # スレッドごとの malloc の領域（glibc の既定はコア数×8 個、1 つ 64 MB の仮想）を抑える。AGE はジョブの仮想メモリで数える
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").mallopt(-8, 8)   # M_ARENA_MAX
+    except Exception:
+        pass
     os.environ["SQLITE_TMPDIR"] = run_dir   # 索引の並べ替えの一時ファイルも node-local に
     try:
         t1 = time.time()

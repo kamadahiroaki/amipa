@@ -804,54 +804,105 @@ pub fn merge_runs<F: FnMut(u32, i64, &[u8]) -> Res<()>>(outs: &[SampleOut], cbas
     Ok(n)
 }
 
-/// node_reads（表）と idx_node_reads（索引）のページを直接書く（btree.rs）。表を先に全部、索引は後に続けて書く
-/// （詰め直した形と同じく、それぞれのページが続く）。索引の項目 (gfa_id, chunk_no, rowid) は一時ファイルに貯めて流す
+/// node_reads（表）と idx_node_reads（索引）のページを直接書く（btree.rs）。表のページを先に全部、索引のページは後に続けて置く
+/// （詰め直した形と同じく、それぞれのページが続く）。3 本のスレッドで流す: run の併合 → 表のページ（DB の末尾へ）→ 索引の葉（一時ファイル）。
+/// 表が済んだら索引の葉を DB の末尾へ写し、上の段を組む
 pub fn write_node_reads_pages(db_path: &str, root_tbl: u32, root_idx: u32, cfg: &Cfg, outs: &[SampleOut], cbase: &[i64],
                               log: &dyn Fn(&str)) -> Res<(u64, f64, f64)> {
-    use crate::btree::{record, Col, IndexBuilder, PageFile, TableBuilder};
+    use crate::btree::{record, Col, IndexBuilder, PageFile, TableBuilder, TempPages};
     let ids = cfg.ids;
     let t = Instant::now();
     let mut pf = PageFile::open(db_path)?;
-    let fmt4 = pf.fmt4;
-    let kpath = format!("{}/idx_keys.bin", cfg.run_dir);
-    let mut kw = BufWriter::with_capacity(8 << 20, File::create(&kpath).map_err(e2s("create keys"))?);
-    let mut tb = TableBuilder::new(&pf, root_tbl);
-    let mut rec: Vec<u8> = Vec::with_capacity(1 << 16);
-    let mut rowid: i64 = 0;
-    let n = merge_runs(outs, cbase, |o, cn, blob| {
-        rowid += 1;
-        let gid = ids[o as usize];
-        rec.clear();
-        record(&mut rec, &[Col::Int(gid), Col::Int(cn), Col::Blob(blob)], fmt4);
-        tb.add(&mut pf, rowid, &rec)?;
-        kw.write_all(&gid.to_le_bytes()).map_err(e2s("keys"))?;
-        kw.write_all(&cn.to_le_bytes()).map_err(e2s("keys"))?;
-        Ok(())
-    }, log)?;
-    tb.finish(&mut pf)?;
-    kw.flush().map_err(e2s("keys"))?;
-    drop(kw);
-    let t_tbl = t.elapsed().as_secs_f64();
-    log(&format!("  node_reads {n} 行をページで {t_tbl:.1} s（{} ページ）", pf.pages_added));
-    let t = Instant::now();
-    let p0 = pf.pages_added;
-    let mut ib = IndexBuilder::new(&pf, root_idx);
-    let mut kr = BufReader::with_capacity(8 << 20, File::open(&kpath).map_err(e2s("open keys"))?);
-    let mut h = [0u8; 16];
-    for r in 1..=n as i64 {
-        kr.read_exact(&mut h).map_err(e2s("keys read"))?;
-        let gid = i64::from_le_bytes(h[0..8].try_into().unwrap());
-        let cn = i64::from_le_bytes(h[8..16].try_into().unwrap());
-        rec.clear();
-        record(&mut rec, &[Col::Int(gid), Col::Int(cn), Col::Int(r)], fmt4);
-        ib.add(&mut pf, &rec)?;
-    }
-    ib.finish(&mut pf)?;
-    let _ = std::fs::remove_file(&kpath);
-    let ip = pf.pages_added - p0;
+    let (fmt4, psz, usable) = (pf.fmt4, pf.psz, pf.usable);
+    let ipath = format!("{}/idx_leaves.bin", cfg.run_dir);
+    type Batch = (Vec<u8>, Vec<(u32, i64, u32, u32)>);
+    let (rtx, rrx) = sync_channel::<Batch>(4);
+    let (ktx, krx) = sync_channel::<Vec<i64>>(8);
+    let res = std::thread::scope(|s| -> Res<(u64, f64)> {
+        // 索引の葉（一時ファイルへ）
+        let ih = s.spawn(move || -> Res<(TempPages, crate::btree::IndexTail)> {
+            let mut tp = TempPages::create(&ipath)?;
+            let mut ib = IndexBuilder::with_geometry(psz, usable, root_idx);
+            let mut rec: Vec<u8> = Vec::with_capacity(64);
+            let mut rowid: i64 = 0;
+            for b in krx {
+                for k in b.chunks_exact(2) {
+                    rowid += 1;
+                    rec.clear();
+                    record(&mut rec, &[Col::Int(k[0]), Col::Int(k[1]), Col::Int(rowid)], fmt4);
+                    ib.add(&mut tp, &rec)?;
+                }
+            }
+            let tail = ib.finish_leaves(&mut tp)?;
+            Ok((tp, tail))
+        });
+        // run の併合（行をまとめて送る）
+        let mh = s.spawn(move || -> Res<u64> {
+            let mlog = |m: &str| eprintln!("[reads_core merge] {m}");
+            let mut buf: Vec<u8> = Vec::with_capacity(9 << 20);
+            let mut idx: Vec<(u32, i64, u32, u32)> = Vec::with_capacity(1 << 16);
+            let n = merge_runs(outs, cbase, |o, cn, blob| {
+                idx.push((o, cn, buf.len() as u32, blob.len() as u32));
+                buf.extend_from_slice(blob);
+                if buf.len() >= (8 << 20) || idx.len() >= (1 << 16) {
+                    let b = (std::mem::replace(&mut buf, Vec::with_capacity(9 << 20)), std::mem::replace(&mut idx, Vec::with_capacity(1 << 16)));
+                    rtx.send(b).map_err(|_| "表のスレッドが止まった".to_string())?;
+                }
+                Ok(())
+            }, &mlog)?;
+            if !idx.is_empty() {
+                rtx.send((buf, idx)).map_err(|_| "表のスレッドが止まった".to_string())?;
+            }
+            Ok(n)
+        });
+        // 表（このスレッド）
+        let mut tb = TableBuilder::new(&pf, root_tbl);
+        let mut rec: Vec<u8> = Vec::with_capacity(1 << 16);
+        let mut rowid: i64 = 0;
+        let mut err: Option<String> = None;
+        for (buf, idx) in rrx.iter() {
+            let mut keys: Vec<i64> = Vec::with_capacity(idx.len() * 2);
+            for &(o, cn, off, len) in &idx {
+                rowid += 1;
+                let gid = ids[o as usize];
+                rec.clear();
+                record(&mut rec, &[Col::Int(gid), Col::Int(cn), Col::Blob(&buf[off as usize..(off + len) as usize])], fmt4);
+                if let Err(e) = tb.add(&mut pf, rowid, &rec) {
+                    err = Some(e);
+                    break;
+                }
+                keys.push(gid);
+                keys.push(cn);
+            }
+            if err.is_some() {
+                break;
+            }
+            if ktx.send(keys).is_err() {
+                err = Some("索引のスレッドが止まった".into());
+                break;
+            }
+        }
+        drop(rrx);
+        drop(ktx);
+        let n = mh.join().map_err(|_| "merge panicked".to_string())??;
+        let (tp, tail) = ih.join().map_err(|_| "index panicked".to_string())??;
+        if let Some(e) = err {
+            return Err(e);
+        }
+        if n != rowid as u64 {
+            return Err(format!("併合した行 {n} と書いた行 {rowid} が合わない"));
+        }
+        tb.finish(&mut pf)?;
+        let t_tbl = t.elapsed().as_secs_f64();
+        log(&format!("  node_reads {n} 行をページで {t_tbl:.1} s（{} ページ。索引の葉は並行して一時ファイルへ {} 枚）", pf.pages_added, tp.n));
+        let map = tp.copy_into(&mut pf)?;
+        tail.build(&mut pf, Some(&map))?;
+        Ok((n, t_tbl))
+    });
+    let (n, t_tbl) = res?;
     pf.finish()?;
-    let t_idx = t.elapsed().as_secs_f64();
-    log(&format!("  idx_node_reads をページで {t_idx:.1} s（{ip} ページ）"));
+    let t_idx = t.elapsed().as_secs_f64() - t_tbl;
+    log(&format!("  idx_node_reads（写して上の段）{t_idx:.1} s"));
     Ok((n, t_tbl, t_idx))
 }
 
