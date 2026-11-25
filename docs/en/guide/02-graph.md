@@ -75,8 +75,8 @@ Click a node to show its details in the Inspector on the right. What the Inspect
 
 | Section | Contents |
 |---|---|
-| 概要 (overview) | Length, type, position on the reference (reference name and exact, inferred or multiple), annotations (bands, regions, genes; click a gene name to outline that gene). グラフで寄せる (center the graph) and Linear で見る (show in Linear) |
-| 通る株 (haplotypes through the node) | Each haplotype through the node, how many times it passes, and the direction of each pass (→ forward, ← reverse). ⚠ marks haplotypes that pass twice or more, or in both directions. A checkbox adds or removes the haplotype from the selected haplotypes. すべて選ぶ (select all) adds every haplotype in the list; Paths で表示 makes the list the selection and opens Paths; Linear で表示 makes the list the selection, turns on Selected only in Linear, and moves Linear to this node |
+| 概要 (overview) | Length, type, position on the reference (reference name and exact, inferred or multiple), annotations (bands, regions, genes; click a gene name to outline that gene). グラフで寄せる (center the graph) and Linear で見る (move Linear to this node, keeping the Nodes or Bases stage if you are in one) |
+| 通る株 (haplotypes through the node) | Each haplotype through the node, how many times it passes, and the direction of each pass (→ forward, ← reverse). ⚠ marks haplotypes that pass twice or more, or in both directions. A checkbox adds or removes the haplotype from the selected haplotypes. すべて選ぶ (select all) adds every haplotype in the list; Paths で表示 makes the list the selection and opens Paths; Linear で表示 moves Linear to this node and outlines the rows of the listed haplotypes in orange, without changing the selected haplotypes, the ribbons or the Linear rows |
 | リード (reads) | Number of reads aligned to the node, per sample (databases with reads only) |
 | 配列 (sequence) | The bases (Copy copies them; long nodes show the first 100 kb, Load all loads the rest) |
 

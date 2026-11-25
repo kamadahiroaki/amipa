@@ -157,12 +157,12 @@ Queries go directly from your browser; the AMIPA server does not relay them. Eac
 Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 
 - Click a row name (right-click does the same) to select or clear one haplotype; click a tree branch (vertical line) to select or clear everything below it. This is the same set as the [selected haplotypes](02-graph.md#selected-haplotypes) in the top bar. Clear removes all.
-- Selected only: show only the selected haplotypes.
+- 選んだ株だけ (selected only): limit the Linear rows to the selected haplotypes. Off by default, so Linear shows all haplotypes. While it is on, the bar button reads Haplotypes: 選んだ株だけ.
 - 選んだ株を上に写す (copy selected haplotypes to the top): put a copy of each selected haplotype's row just below the header (the row also stays in place). On by default.
 - 参照の株を上に写す (copy reference haplotypes to the top): always copy the reference haplotypes (GRCh38, CHM13 and the seed of the consensus coordinates) just below the header, whether selected or not. On by default.
 - Find haplotype: search by part of a name. Enter jumps to the next match; Select selects all matches.
 - Load…: read an attribute table (TSV or CSV; first column is the sample or haplotype name). The file is not sent to the server. Its columns then appear under Group by to group rows. Only haplotypes in table shows only haplotypes listed in the table.
-- Group by: Selected first (selected haplotypes first), a column of the attribute table, or gene presence.
+- Group by: Selected first (selected haplotypes first), Emphasized first (haplotypes outlined by the Inspector's Linear で表示), a column of the attribute table, or gene presence.
 - Order: Tree or Name.
 - Collapse similar: merge close branches of the tree and show one representative (`+n` before the name). Useful with many rows.
 

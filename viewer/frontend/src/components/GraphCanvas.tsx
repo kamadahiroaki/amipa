@@ -3223,6 +3223,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       const cy = ((viewport.y1 + viewport.y2) / 2).toFixed(6)
       const vw = (viewport.x2  - viewport.x1).toFixed(6)
       const params = new URLSearchParams(window.location.search)
+      if (params.get('db') && params.get('db') !== dbFile) return   // 11-25: DB を切り替えた後に前の DB の位置を書かない（遅れて来た書き込み）
       params.set('cx', cx); params.set('cy', cy); params.set('vw', vw)
       window.history.replaceState(null, '', '?' + params.toString())
     }

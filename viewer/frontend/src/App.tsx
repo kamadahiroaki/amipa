@@ -10,6 +10,7 @@ import AlignmentView, { AlignRow, MoveDest } from './components/AlignmentView'
 import { naReason, naTag, AvailMap } from './avail'
 import TravPanel from './components/TravPanel'
 import type { TravHandle } from './components/travRender'
+import type { Target } from './components/worklist'
 import { matchHapToKey } from './components/hapKey'
 import { segName, segSetDb, onSegNames } from './segNames'
 import { API_LEVEL_REQUIRED, fetchBlockBbox, fetchStats, fetchMaxHb, fetchCnv, fetchNodeInfo, NodeInfo, fetchLeafSeq, fetchLeafBases, fetchVersion, searchNodes, fetchExpandNode, saveSession, loadSession, searchReads, fetchNodesByName, fetchPathGroups, fetchRibbon, fetchRoute, RouteResp, fetchRefContigs, fetchGoto, saveEdits, fetchFlood, fetchAnnotDicts, fetchNodeFeatures, fetchGeneFeatures, fetchGeneExons, fetchBlockAncestors, Rect, NodeData, LeafSeq, VersionInfo, ReadAlignment, PathGroup, RibbonLevel, RefContig, BandDictEntry, RegionDictEntry, NodeFeature, GeneFeature, GeneExon, EditGesture, StatsResult, fetchPrewarm, PrewarmInfo } from './api/client'
@@ -1145,17 +1146,26 @@ export default function App() {
     const nm = names.filter(x => /^n\d+$/.test(x)); if (!nm.length) { setTrvHov(null); return }
     void fetchBlockAncestors(selectedDb, mapLayer, nm).then(up => { if (my !== trvHovReq.current) return; setTrvHov(new Set([...nm, ...up])) })   // グラフが粗い層なら祖先も光らせる
   }, [selectedDb, mapLayer])
+  // 11-25: DB の切り替え。前の DB の位置・選択の URL の引数（グラフの cx・cy・vw、Linear の範囲・段・地点・道筋、focus・haps、保存した状態 s・st）を消して、
+  //   新しい DB は全体表示で開く。DB に依らない表示の好み（trav・dev・sync・fadepx など）は残す。URL に cx・cy・vw を書いて開いたときは今までどおりその位置（切り替えのときだけ消す）
+  const DB_SCOPED = ['cx', 'cy', 'vw', 'go', 'list', 'view', 'mode', 'base', 'bz', 'route', 'rhap', 'rax', 'rwin', 'rgap', 'gpres', 'focus', 'haps', 's', 'st', 'shot']
+  const switchDb = (d: string) => {
+    if (!d || d === selectedDb) return
+    const p = new URLSearchParams(window.location.search); for (const k of DB_SCOPED) p.delete(k); p.set('db', d)
+    window.history.replaceState(null, '', '?' + p.toString())
+    sel.clearFocus(); sel.clearStrains(); setSelectedDb(d)
+  }
   // inspector から Linear へ（11-25）: 閉じていれば開き、準備ができてから渡す。onlySel＝Selected only を入れる
   const waitTrav = async () => { for (let i = 0; i < 80 && !travApiRef.current; i++) await new Promise(ok => setTimeout(ok, 250)); return travApiRef.current }
-  const openLinearAt = (names: string[], onlySel = false) => {
+  // 11-25 改: emph＝その株の行を一時的に強調（選んだ株・リボン・行の絞り込みは変えない）
+  const openLinearAt = (names: string[], emph?: { haps: string[]; label: string }) => {
     if (naTrav) return; if (trvH === 0) setTrvH(360)
     void waitTrav().then(h => { if (!h) return
-      if (onlySel) { const el = document.getElementById('tv_onlysel') as HTMLInputElement | null; if (el && !el.checked) { el.checked = true; el.dispatchEvent(new Event('change')) } }
-      h.locateNodes(names) })
+      h.locateNodes(names); if (emph) setTimeout(() => h.emphasize(emph.haps, emph.label), 50) })
   }
-  const openLinearRange = (x0: number, x1: number) => {
+  const goLinear = (t: Target) => {
     if (naTrav) return; if (trvH === 0) setTrvH(360)
-    const pad = Math.max(2, Math.round((x1 - x0) * 0.1)); void waitTrav().then(h => h?.setState({ view: [Math.max(0, x0 - pad), x1 + pad] }))
+    void waitTrav().then(async h => { if (!h) return; for (let i = 0; i < 40 && !(await h.goTo(t).catch(() => false)); i++) { if (i === 0 && sel.get().focus == null) return; await new Promise(ok => setTimeout(ok, 500)) } })
   }
   const onTravGraphRange = useCallback(() => {
     const names = graphRef.current?.getVisibleNames?.() ?? []
@@ -1534,7 +1544,7 @@ export default function App() {
         <img className="ui-brand-mark is-light" src="./brand/amipa-mark-small.svg" alt="" aria-hidden="true" />
         <span className="ui-brand fit-opt">AMIPA</span>
         <label htmlFor="db-select" className="ui-sr">データベース</label>
-        <select id="db-select" className="ui-select" value={selectedDb ?? ''} onChange={e => setSelectedDb(e.target.value)}
+        <select id="db-select" className="ui-select" value={selectedDb ?? ''} onChange={e => switchDb(e.target.value)}
           title="表示するデータベース">
           {databases.map(db => <option key={db} value={db}>{db}</option>)}
         </select>
@@ -2663,14 +2673,14 @@ export default function App() {
                 )}
                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 8 }}>
                       <button className="ui-btn ui-btn-sm" onClick={() => graphRef.current?.navigateTo(selectedNode.xCoord, selectedNode.yCoord, selectedNode.id, selectedNode.layer)} title="グラフをこのノードに寄せる">グラフで寄せる</button>
-                      {!naTrav && <button className="ui-btn ui-btn-sm" onClick={() => openLinearAt([selectedNode.node_name])} title="Linear を開いて、このノードの合意座標へ移る">Linear で見る</button>}
+                      {!naTrav && <button className="ui-btn ui-btn-sm" onClick={() => goLinear({ kind: 'node', names: [selectedNode.node_name] })} title="Linear を開いて、このノードの合意座標の前後へ範囲を移す（今の段が Nodes・Bases ならその段で）">Linear で見る</button>}
                     </div>
                   </Section>
                   {nodePaths?.available && selectedNode.id != null && selectedDb && (
                     <Section id="strains" extra={`${nodePaths.haps.length} 株（コンティグ ${nodePaths.total} 本）`}>
                       <NodeStrains db={selectedDb} nodeId={selectedNode.id} strains={selState.strains}
                         onShowPaths={haps => { sel.replace(haps); setShowPaths(true); setRibbonHidden(false) }}
-                        onShowLinear={haps => { sel.replace(haps); openLinearAt([selectedNode.node_name], true) }} />
+                        onShowLinear={haps => openLinearAt([selectedNode.node_name], { haps, label: `${segName(selectedNode.node_name)} を通る株` })} />
                     </Section>
                   )}
                   {!naReads && selectedNode.id != null && selectedDb && (
@@ -2728,7 +2738,7 @@ export default function App() {
                       ...(focus.x0 != null && focus.x1 != null ? [['合意座標', `${focus.x0.toLocaleString()}–${focus.x1.toLocaleString()}`] as [string, string]] : []),
                     ]} />
                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 8 }}>
-                      {!naTrav && focus.x0 != null && <button className="ui-btn ui-btn-sm" onClick={() => openLinearRange(focus.x0!, focus.x1!)} title="Linear をこの区間の合意座標の範囲へ">Linear で見る</button>}
+                      {!naTrav && <button className="ui-btn ui-btn-sm" onClick={() => goLinear({ kind: 'path', path: focus.path, start: focus.start, end: focus.end })} title="Linear をこの区間の合意座標の範囲へ（今の段が Nodes・Bases ならその段で）">Linear で見る</button>}
                       {!naTrav && <button className="ui-btn ui-btn-sm" onClick={() => { if (trvH === 0) setTrvH(360); setTimeout(() => travApiRef.current?.openRoute(focus.path), trvH === 0 ? 1500 : 0) }} title="このコンティグの道筋のパネルを Linear の右に開く（参照・ほかの株との対応）">道筋を見る</button>}
                     </div>
                     <div style={{ color: 'var(--ui-muted)', fontSize: 11, marginTop: 8 }}>参照の位置・遺伝子・配列は次の段階で足す</div>
