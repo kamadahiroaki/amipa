@@ -29,33 +29,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 #   「たまたま動く」ぶん厄介＝**ホスト側のコードを黙って読む**）。リポ相対で解決する。
 sys.path.insert(0, os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "scripts"))
-from balanced_expand import ExpandModel, log
+from balanced_expand import ExpandModel, csr_group, log
 from divisive_core import Stats, divisive_build, tree_stats
-from infomap_supernode import build_super_map, build_quotient
+from infomap_supernode import build_super_map, build_quotient_arr
 from components import labels_from_edges, classify_labels
-
-
-def compute_top(M):
-    """flubble -> root-ancestor flubble(top-level)。build_super_map と同じ union-find。"""
-    parent = M.parent
-    F = M.F
-    top = np.full(F, -1, np.int64)
-
-    def root_of(fi):
-        path = []
-        while top[fi] < 0 and parent[fi] >= 0:
-            path.append(fi)
-            fi = parent[fi]
-        r = fi if top[fi] < 0 else int(top[fi])
-        for p in path:
-            top[p] = r
-        top[r] = r
-        return r
-
-    for fi in range(F):
-        if top[fi] < 0:
-            root_of(fi)
-    return top
 
 
 class BubbleExpander:
@@ -72,36 +49,45 @@ class BubbleExpander:
         self.small = small           # LOD② small-n cutoff(0=無効)
         self.large = large           # LOD③ large-n cutoff(0=無効)
         self.chain_ratio = chain_ratio  # chain-aware 分割(0.0=無効)。連続バブルを Infomap 省き posf 分割
-        self.edge_hapw = edge_hapw   # None=L行多重度 / dict(ekey->相異ハプロ数)=ハプロ重み
+        self.edge_hapw = edge_hapw   # None=L行多重度 / True=ハプロ重み(M.adj.weight に隣接の要素ごとに付けてある)
+        # 引くたびに numpy の要素を作らないよう memoryview で持つ（値は Python の int）
+        self._claim = memoryview(M.claim)
+        self._bo = memoryview(M.bo)
+        self._par = memoryview(M.parent)
         self.dstats = Stats()
         self.n_bubble = 0
         self.n_bubble_big = 0        # 直接子 >B で divisive をかけたバブル数
         self.max_direct_children = 0  # 生の直接子数(縮約前)の最大 = 旧 fan-out 相当
 
+    def release(self):
+        """木を作り終えたらモデル（バブル・隣接の配列）への参照を外す（統計の数だけ残す）。"""
+        self.M = None
+        self._claim = self._bo = self._par = None
+
     # ---- 直接子(直接葉ノード + 子バブル) ----
     def direct_children(self, F):
         M = self.M
         kids = [("n", nd) for nd in M.direct_leaves.get(F, ())]
-        kids += [("f", int(c)) for c in M.kids[F] if M.ndesc[c] > 0]
+        nde = M.ndesc
+        kids += [("f", c) for c in M.kids[F] if nde[c] > 0]
         return kids
 
     def _direct_child(self, F, node, cache):
         """F 内部ノード node が属す F の直接子を返す。("n",node) or ("f",child_flubble)。"""
-        M = self.M
-        f = M.claim.get(node)
-        if f is None:
-            f = M.boundary_owner.get(node)
-        if f is None:
-            return None
+        f = self._claim[node]
+        if f < 0:
+            f = self._bo[node]
+            if f < 0:
+                return None
         if f == F:
             return ("n", node)                 # F の直接葉/境界
         hit = cache.get(f)                      # 同 deepest-flubble は同じ直接子
         if hit is not None:
             return hit
         a = f
-        par = M.parent
+        par = self._par
         while par[a] != F:
-            a = int(par[a])
+            a = par[a]
             if a < 0:
                 cache[f] = None
                 return None                     # F の subtree 外(通常起きない)
@@ -127,19 +113,28 @@ class BubbleExpander:
         App B もクラスタをメタノード化しないので概ね1)。edge_hapw があれば、その生辺の
         『相異ハプロタイプ数』(事前計算・保存済)を重みにする(未計上辺は floor=1)。"""
         ke = defaultdict(lambda: defaultdict(float))
-        nadj = self.M.nadj
-        ew = self.edge_hapw
+        adj = self.M.adj
+        off = adj.off_mv
+        nb = adj.nb_mv
+        if self.edge_hapw is None:
+            for k, nodes in cm.items():
+                row = ke[k]
+                for nd in nodes:
+                    for m in nb[off[nd]:off[nd + 1]].tolist():
+                        k2 = member_kid.get(m)
+                        if k2 is not None and k2 != k:
+                            row[k2] += 1.0
+            return ke
+        wt = adj.weight_mv                 # 生辺の相異ハプロ数（パスが通らない辺は 1）
         for k, nodes in cm.items():
             row = ke[k]
             for nd in nodes:
-                for m in nadj.get(nd, ()):
-                    k2 = member_kid.get(m)
+                o0 = off[nd]
+                ms = nb[o0:off[nd + 1]].tolist()
+                for i in range(len(ms)):
+                    k2 = member_kid.get(ms[i])
                     if k2 is not None and k2 != k:
-                        if ew is None:
-                            row[k2] += 1.0
-                        else:
-                            e = (nd << 32) | m if nd < m else (m << 32) | nd
-                            row[k2] += ew.get(e, 1.0)
+                        row[k2] += wt[o0 + i]
         return ke
 
     def _posf(self, cm):
@@ -367,24 +362,54 @@ def main():
     log(f"layer0 supernodes = {nsuper}")
 
     log("build quotient graph")
-    w, miss, n_self = build_quotient(args.gfa, super_of, distill=args.distill)
+    w, miss, n_self = build_quotient_arr(M.la, M.lb, super_of, nsuper)
     edge_hapw = None
     if args.edge_weight == "hap":
         # App A(super-edge 再重み) と App B(生edge hapw) を融合1パスで同時計算。
         # 旧 build_quotient_hap + build_edge_hapw を2回走査していたのを1回に。出力は厳密一致
         # (chr22 で w/edge_w とも dict== 検証済; verify_fuse_chr22.py)。GFA 読み+parse を半減。
-        from infomap_supernode import build_quotient_hap_and_edgew, build_quotient_hap_and_edgew_np
+        # lod-mem: App B の重みは辞書（全ゲノムで 1 億辺超）にせず、隣接の要素ごとの int32 の配列にする
+        # （L 行の辺ごとの数 → 無い・0 なら 1。以前の edge_w.get(e, 1.0) と同じ値）。
+        from infomap_supernode import build_quotient_hap_and_edgew, build_quotient_hap_np_arrays
+        lkeys = M.lkeys
         if args.distill and not args.py_hapw:
             # パスごとの numpy 処理(結果は下と同じ。scale, 11-21)
-            w, npath, nhap, edge_hapw, _nh = build_quotient_hap_and_edgew_np(
-                super_of, set(w.keys()), args.distill, floor=1, workers=args.hapw_workers)
+            w, npath, nhap, lkeys, cnt, x_cnt = build_quotient_hap_np_arrays(
+                super_of, set(w.keys()), args.distill, floor=1, workers=args.hapw_workers, lkeys=lkeys)
+            n_ew = int(np.count_nonzero(cnt)) + len(x_cnt)
+            del x_cnt
         else:
-            w, npath, nhap, edge_hapw, _nh = build_quotient_hap_and_edgew(
-                args.gfa, super_of, set(w.keys()), floor=1, distill=args.distill)
+            sod = {int(k): int(v) for k, v in zip(np.flatnonzero(super_of >= 0).tolist(),
+                                                  super_of[super_of >= 0].tolist())}
+            w, npath, nhap, ew_d, _nh = build_quotient_hap_and_edgew(
+                args.gfa, sod, set(w.keys()), floor=1, distill=args.distill)
+            del sod
+            n_ew = len(ew_d)
+            cnt = np.fromiter((ew_d.get(k, 0) for k in lkeys.tolist()), np.int64, lkeys.size)
+            del ew_d
+        la = M.la.astype(np.int64); lb = M.lb.astype(np.int64)
+        lk = (np.minimum(la, lb) << 32) | np.maximum(la, lb)
+        nself = la == lb
+        del la, lb
+        if lkeys.size:
+            ix = np.searchsorted(lkeys, lk)
+            ix[ix >= lkeys.size] = 0
+            c = np.where(lkeys[ix] == lk, cnt[ix], 0)
+        else:
+            c = np.zeros(lk.size, np.int64)
+        del lk
+        line_w = np.where(nself | (c <= 0), 1, c).astype(np.int32)
+        del c, nself, cnt
+        M.adj.set_weights(line_w)
+        del line_w
+        edge_hapw = True
         log(f"edge-weight=hap: App A/B 融合1パス — quotient reweighted (paths={npath} "
             f"distinct-haplotypes(PanSN-aware)={nhap}, {len(w)} edges in-place, floor=1)")
-        log(f"edge-weight=hap: App B 用 per-edge hapw = {len(edge_hapw)} raw edges "
-            f"(融合1パスで同時計算; GFA/parse 2走査→1走査, App B は辞書引きのみ)")
+        log(f"edge-weight=hap: App B 用 per-edge hapw = {n_ew} raw edges "
+            f"(融合1パスで同時計算; GFA/parse 2走査→1走査, App B は隣接の配列を引くだけ)")
+    else:
+        M.adj.drop_line()
+    M.drop_edge_lists()
     adj = defaultdict(list)
     for (a, b), c in w.items():
         adj[a].append((b, float(c)))
@@ -392,18 +417,19 @@ def main():
     log(f"quotient edges = {len(w)} (self={n_self}, unmapped={miss})")
 
     log("node -> top-level flubble")
-    top = compute_top(M)
-    nodes_by_topflub = defaultdict(list)
-    for nd, f in M.claim.items():
-        nodes_by_topflub[int(top[f])].append(nd)
-    for nd, f in M.boundary_owner.items():
-        nodes_by_topflub[int(top[f])].append(nd)
+    top = M.top
+    co = M.claim_order
+    nodes_by_topflub = csr_group(
+        np.concatenate([top[M.claim[co]], top[M.bo_fi]]).astype(np.int64),
+        np.concatenate([co, M.bo_nodes.astype(co.dtype)]), M.F)
+    del top, co
 
     # ---- §8: 連結成分の分類(major=本体 / debris=孤立ノード・微小成分) ----
     qei = np.fromiter((a for (a, b) in w.keys()), np.int64, len(w))
     qej = np.fromiter((b for (a, b) in w.keys()), np.int64, len(w))
     sup_lab = labels_from_edges(nsuper, qei, qej)
-    snsize = np.bincount([super_of[nd] for nd in super_of], minlength=nsuper)
+    snsize = np.bincount(super_of[super_of >= 0], minlength=nsuper)
+    del super_of
     cls = classify_labels(sup_lab, tau=args.min_comp, weight=snsize)
     major_super = [j for j in range(nsuper) if cls.is_major_elem[j]]
     debris_by_comp = defaultdict(list)
@@ -465,12 +491,16 @@ def main():
         f"chain={exp.dstats.n_chain}(maxn={exp.dstats.max_chain_n}) "
         f"infomap_time={exp.dstats.infomap_time:.1f}s")
 
-    info = tree_stats(root)
+    # lod-mem: 木ができたらバブル・隣接の配列は要らない（木の書き出しの間に持たない）
+    exp.release()
+    del M, nodes_by_topflub, l0, adj, w
 
+    # 葉の行（path<TAB>node）は貯めずに書く（以前は全部の葉の行を文字列のリストにしてから書いていた）
     if args.out:
         with open(args.out, "w") as o:
-            for path, nd in info["lines"]:
-                o.write(f"{path}\t{nd}\n")
+            info = tree_stats(root, out=o)
+    else:
+        info = tree_stats(root, out=False)
 
     B = args.B
     print(f"\n=== 統一 LOD 木 (App A + App B, B={B}) ===")

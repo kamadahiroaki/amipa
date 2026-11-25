@@ -17,14 +17,15 @@ unit 表現: (0,nodeid)=葉ノード / (1,F)=flubble / (2,members_list,D)=連続
 import argparse
 import bisect
 import os
+import re
 import sys
 import time
-from collections import defaultdict
+from array import array
+from collections import deque
 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from bubble_membership import parse_pvst, compute_depth
 
 OR = {"+": 1, "-": 0}
 
@@ -33,63 +34,117 @@ def log(*a):
     print(f"[{time.strftime('%H:%M:%S')}]", *a, file=sys.stderr, flush=True)
 
 
-def read_gfa(path):
-    """S/L を読み、無向隣接 nadj と有向 sideadj((node,end)->neighbors) を返す。"""
-    nadj = defaultdict(list)
-    sideadj = defaultdict(list)
-    nodes = set()
+# ---------------------------------------------------------------------------
+# グラフ（S/L）は numpy の配列で持つ（lod-mem, 2026-11-25）
+#
+# 以前はノードごとの Python の辞書・リスト（無向の隣接 nadj、端ごとの隣接 sideadj、ノードの集合）を作っていて、
+# 全ゲノムでは lod のメモリの大半を占めていた（v1 で約 107 GB、v2 で約 180 GB）。ここでは
+#   off[u]..off[u+1]  : ノード u の隣接の区間（CSR）
+#   nb[i]             : 隣のノード（L 行の順。以前の nadj[u] のリストと同じ並び）
+#   side[i]           : その L 行での u の端（以前の sideadj[(u, end)] は side[i] == end の要素を同じ順に拾ったもの）
+#   line[i]           : その L 行の番号（App B の辺の重みを付けるまでの間だけ持つ）
+# の 4 本にする。並びは以前のリストと同じなので、フラッドの訪問順・割り当ての順も以前と同じ。
+# ---------------------------------------------------------------------------
+def read_gfa_arrays(path):
+    """GFA の S/L から (s_id, l_a, l_b, l_oa, l_ob) を返す（l_oa/l_ob は 1=`+`, 0=`-`）。"""
+    sid = array("q"); la = array("q"); lb = array("q"); oa = bytearray(); ob = bytearray()
     with open(path) as f:
         for line in f:
             c = line[0]
             if c == "S":
-                p = line.split("\t")
-                nodes.add(int(p[1]))
+                sid.append(int(line.split("\t", 2)[1]))
             elif c == "L":
                 p = line.split("\t")
-                a_, oa, b_, ob = int(p[1]), p[2], int(p[3]), p[4]
-                nadj[a_].append(b_)
-                nadj[b_].append(a_)
-                aex = 1 if oa == "+" else 0          # a の出口側 end
-                ben = 0 if ob == "+" else 1          # b の入口側 end
-                sideadj[(a_, aex)].append(b_)
-                sideadj[(b_, ben)].append(a_)
-    return nodes, nadj, sideadj
+                la.append(int(p[1])); lb.append(int(p[3]))
+                oa.append(1 if p[2] == "+" else 0); ob.append(1 if p[4] == "+" else 0)
+    return (np.frombuffer(sid, np.int64).copy(), np.frombuffer(la, np.int64).copy(),
+            np.frombuffer(lb, np.int64).copy(), np.frombuffer(bytes(oa), np.uint8).copy(),
+            np.frombuffer(bytes(ob), np.uint8).copy())
 
 
-def read_distill(distill):
-    """distill_gfa.py 出力の S/L 配列(dense id, file order)から read_gfa と同一の
-    (nodes, nadj, sideadj) を作る。GFA テキストを走査しない版。
+def read_distill_arrays(distill):
+    """distill の S/L 配列（dense id, file order）。read_gfa_arrays と同じ形。"""
+    ld = lambda n: np.load(os.path.join(distill, n))
+    return ld("s_id.npy"), ld("l_a.npy"), ld("l_b.npy"), ld("l_oa.npy"), ld("l_ob.npy")
 
-    l_oa/l_ob は distill 規約(1=`+`, 0=`-`)。read_gfa の aex/ben を配列で再現し、
-    append 順は L 行 file order = 配列 index 順ゆえ nadj/sideadj のリストまで byte 一致。
-    id は dense(chr22 は identity ゆえ元 id と同値)。"""
-    s_id = np.load(os.path.join(distill, "s_id.npy"))
-    l_a = np.load(os.path.join(distill, "l_a.npy"))
-    l_b = np.load(os.path.join(distill, "l_b.npy"))
-    l_oa = np.load(os.path.join(distill, "l_oa.npy"))
-    l_ob = np.load(os.path.join(distill, "l_ob.npy"))
-    nodes = set(int(x) for x in s_id)
-    nadj = defaultdict(list)
-    sideadj = defaultdict(list)
-    la = l_a.tolist(); lb = l_b.tolist()
-    loa = l_oa.tolist(); lob = l_ob.tolist()
-    for i in range(len(la)):
-        a_ = la[i]; b_ = lb[i]
-        nadj[a_].append(b_)
-        nadj[b_].append(a_)
-        aex = 1 if loa[i] else 0                     # a の出口側 end(1=`+`)
-        ben = 0 if lob[i] else 1                      # b の入口側 end
-        sideadj[(a_, aex)].append(b_)
-        sideadj[(b_, ben)].append(a_)
-    return nodes, nadj, sideadj
+
+def set_order(ids):
+    """`set(int(x) for x in ids)` を回したときの順（以前はノードの集合をこの順で回していた）。
+    0 以上の相異なる整数で最大値が個数以下なら、集合の表の大きさが最大値を超えるので衝突がなく昇順になる
+    （distill の dense id 1..N はこれ）。それ以外は実際に集合を作って順を写す。"""
+    ids = np.asarray(ids)
+    u = np.unique(ids)
+    if u.size == 0 or (u[0] >= 0 and u[-1] <= u.size):
+        return u.astype(np.int64)
+    s = set(ids.tolist())
+    return np.fromiter(s, np.int64, len(s))
+
+
+class Adjacency:
+    """無向の隣接（CSR）。並びは L 行の順（以前の nadj / sideadj のリストと同じ）。"""
+
+    def __init__(self, l_a, l_b, l_oa, l_ob, nid):
+        E = int(l_a.size)
+        it = np.int32 if nid < 2 ** 31 else np.int64
+        src = np.empty(2 * E, it); src[0::2] = l_a; src[1::2] = l_b
+        order = np.argsort(src, kind="stable")             # 同じノードの中は L 行の順（a 側→b 側）
+        deg = np.bincount(src, minlength=nid)
+        del src
+        self.off = np.zeros(nid + 1, np.int64)
+        np.cumsum(deg, out=self.off[1:])
+        del deg
+        dst = np.empty(2 * E, it); dst[0::2] = l_b; dst[1::2] = l_a
+        self.nb = dst[order]
+        del dst
+        sd = np.empty(2 * E, np.int8)
+        sd[0::2] = (np.asarray(l_oa) != 0)                  # a の出口側 end（1=`+`）
+        sd[1::2] = (np.asarray(l_ob) == 0)                  # b の入口側 end
+        self.side = sd[order]
+        del sd
+        self.line = (order >> 1).astype(np.int32 if E < 2 ** 31 else np.int64)
+        del order
+        self.nid = nid
+        self.weight = None                                 # App B の辺の重み（set_weights で付ける）
+        self._mv()
+
+    def _mv(self):
+        self.off_mv = memoryview(self.off)
+        self.nb_mv = memoryview(self.nb)
+        self.side_mv = memoryview(self.side)
+
+    def neighbors(self, u):
+        if not 0 <= u < self.nid:
+            return []
+        return self.nb_mv[self.off_mv[u]:self.off_mv[u + 1]].tolist()
+
+    def set_weights(self, line_w):
+        """L 行ごとの重み（int）を隣接の要素ごとに写す。line は以後要らないので捨てる。"""
+        self.weight = np.asarray(line_w)[self.line].astype(np.int32)
+        self.line = None
+        self.weight_mv = memoryview(self.weight)
+
+    def drop_line(self):
+        self.line = None
+
+    def nbytes(self):
+        return sum(a.nbytes for a in (self.off, self.nb, self.side, self.line, self.weight) if a is not None)
+
+
+def edge_keys(l_a, l_b):
+    """自己ループを除く L 行の無向の辺のキー（(min<<32)|max）を並べて一意にしたもの。"""
+    la = np.asarray(l_a, np.int64); lb = np.asarray(l_b, np.int64)
+    keep = la != lb
+    lo = np.minimum(la[keep], lb[keep]); hi = np.maximum(la[keep], lb[keep])
+    return np.unique((lo << 32) | hi)
 
 
 FLOOD_MODES = ("through", "legacy")
 
 
-def flood_claim(A, Z, AS, ZS, depth, nadj, sideadj, leak_cap=200000, mode="through"):
+def flood_claim(A, Z, AS, ZS, depth, adj, leak_cap=200000, mode="through"):
     """深さ降順の有界フラッドで各ノードを、それを内部に含む最も深いバブルに割り当てる（claim）。
-    返り値: claim(node->F), n_members(F), leak(F)。
+    返り値: claim（int32 の配列。ノード→バブル、無い = -1）、claim_order（割り当てた順のノード列）、
+    n_members(F), leak(F)。claim_order は以前の claim 辞書の挿入順で、直接の葉の並びを決める。
 
     mode="through"（既定）: 外側のバブルのフラッドは、内側のバブルが割り当て済みのノードも**通り抜けて**辿り
       （割り当て直しはしない）、まだ割り当てのないノードだけを自分に割り当てる。各ノードは入れ子の深さの回数だけ
@@ -97,20 +152,36 @@ def flood_claim(A, Z, AS, ZS, depth, nadj, sideadj, leak_cap=200000, mode="throu
       割り当ては完全に一致し、外周の管理の分だけ遅かった（5.0 秒）ので採らなかった（2026-11-16）。
     mode="legacy": 割り当て済みのノードでフラッドを止める旧動作。外側のバブルが内側のバブルの先へ届かず、
       その先の内部ノードが背骨扱いになる（chrY で 13 %、chr22 pggb で 6 %。2026-11-16 実測）。
-      旧 DB を再現するときだけ使う。"""
-    if mode == "legacy":
-        return _flood_claim_legacy(A, Z, AS, ZS, depth, nadj, sideadj, leak_cap)
-    if mode != "through":
+      旧 DB を再現するときだけ使う。
+
+    フラッドの中の訪問済み集合は以前と同じ Python の set のまま（割り当てる順＝その set を回す順を変えないため）。"""
+    if mode not in FLOOD_MODES:
         raise ValueError(f"unknown flood mode: {mode}")
+    legacy = mode == "legacy"
     F = A.size
-    claim = {}
+    nid = adj.nid
+    claim = np.full(nid, -1, np.int32)
+    cl = memoryview(claim)
+    corder = array("i" if nid < 2 ** 31 else "q")
     n_members = np.zeros(F, np.int64)
     leak = np.zeros(F, np.int8)
-    for fi in np.argsort(-depth, kind="stable"):
-        a_, z_ = int(A[fi]), int(Z[fi])
-        aex = 1 if AS[fi] == "+" else 0
+    off = adj.off_mv; nb = adj.nb_mv; sd = adj.side_mv
+    Al = A.tolist(); Zl = Z.tolist()
+    aplus = (np.asarray(AS) == "+").tolist()
+    order = np.argsort(-depth) if legacy else np.argsort(-depth, kind="stable")
+    for fi in order.tolist():
+        a_, z_ = Al[fi], Zl[fi]
+        aex = 1 if aplus[fi] else 0
         seen = set()
-        stack = [s for s in sideadj.get((a_, aex), ()) if s != a_ and s != z_]
+        if 0 <= a_ < nid:
+            if legacy:
+                stack = [nb[i] for i in range(off[a_], off[a_ + 1])
+                         if sd[i] == aex and nb[i] != a_ and nb[i] != z_ and cl[nb[i]] < 0]
+            else:
+                stack = [nb[i] for i in range(off[a_], off[a_ + 1])
+                         if sd[i] == aex and nb[i] != a_ and nb[i] != z_]
+        else:
+            stack = []
         capped = False
         while stack:
             u = stack.pop()
@@ -120,62 +191,216 @@ def flood_claim(A, Z, AS, ZS, depth, nadj, sideadj, leak_cap=200000, mode="throu
             if len(seen) > leak_cap:
                 capped = True
                 break
-            for v in nadj.get(u, ()):
-                if v == a_ or v == z_ or v in seen:
-                    continue
-                stack.append(v)
+            if legacy:
+                for v in nb[off[u]:off[u + 1]].tolist():
+                    if v == a_ or v == z_ or cl[v] >= 0 or v in seen:
+                        continue
+                    stack.append(v)
+            else:
+                for v in nb[off[u]:off[u + 1]].tolist():
+                    if v == a_ or v == z_ or v in seen:
+                        continue
+                    stack.append(v)
         if capped:
             leak[fi] = 1
             continue
-        new = [u for u in seen if u not in claim]
+        if legacy:
+            new = list(seen)
+        else:
+            new = [u for u in seen if cl[u] < 0]
         for u in new:
-            claim[u] = fi
+            cl[u] = fi
+        corder.extend(new)
         n_members[fi] = len(new)
-    return claim, n_members, leak
+    claim_order = np.frombuffer(corder, np.int32 if corder.typecode == "i" else np.int64).copy()
+    del corder
+    return claim, claim_order, n_members, leak
 
 
-def _flood_claim_legacy(A, Z, AS, ZS, depth, nadj, sideadj, leak_cap=200000):
-    """旧動作（割り当て済みのノードで止まる）。flood_claim(mode="legacy") からだけ呼ぶ。"""
-    F = A.size
-    claim = {}
-    n_members = np.zeros(F, np.int64)
-    leak = np.zeros(F, np.int8)
-    order = np.argsort(-depth)
-    for fi in order:
-        a_, z_ = int(A[fi]), int(Z[fi])
-        aex = 1 if AS[fi] == "+" else 0
-        seen = set()
-        stack = [s for s in sideadj.get((a_, aex), ())
-                 if s != a_ and s != z_ and s not in claim]
-        capped = False
-        while stack:
-            u = stack.pop()
-            if u in seen:
-                continue
-            seen.add(u)
-            if len(seen) > leak_cap:
-                capped = True
-                break
-            for v in nadj.get(u, ()):
-                if v == a_ or v == z_ or v in claim or v in seen:
+def parse_pvst_csr(paths):
+    """bubble_membership.parse_pvst と同じ結果を、子のリストを CSR（kid_off, kid_val）で返す。
+    返り値: A, Z, AS, ZS, kid_off, kid_val, root_children(list)。
+    ファイルは 2 回読む（1 回目で番号を振り、2 回目で子をつなぐ。行を全部持たない）。"""
+    A = array("q"); Z = array("q"); AS = []; ZS = []
+    own = array("q"); kid = array("q"); own_row = array("q")
+    root_children = []
+    OR_ = {">": "+", "<": "-"}
+    BND = re.compile(r"([<>])(\d+)")
+    row_no = 0
+    last_row = None
+    for path in paths:
+        base = len(A)
+        idxs = array("q"); gl = array("q")       # この pvst の idx → 通し番号（flubble の行だけ）
+        with open(path) as f:
+            f.readline()
+            for line in f:
+                p = line.rstrip("\n").split("\t")
+                if len(p) < 4:
                     continue
-                stack.append(v)
-        if capped:
-            leak[fi] = 1
-            continue
-        for u in seen:
-            claim[u] = fi
-        n_members[fi] = len(seen)
-    return claim, n_members, leak
+                fam = p[0]
+                if fam == "D":
+                    continue
+                m = BND.findall(p[2])
+                if len(m) != 2:
+                    continue
+                idxs.append(int(p[1])); gl.append(len(A))
+                (oa, ida), (oz, idz) = m
+                A.append(int(ida)); Z.append(int(idz)); AS.append(OR_[oa]); ZS.append(OR_[oz])
+        # 同じ idx が複数あれば後の行が勝つ（以前の dict の上書きと同じ）
+        ia = np.frombuffer(idxs, np.int64); ga = np.frombuffer(gl, np.int64)
+        local = {}
+        if ia.size and ia.min() >= 0 and ia.max() <= 8 * ia.size + 1024:
+            lmap = np.full(int(ia.max()) + 1, -1, np.int64); lmap[ia] = ga
+            lmv = memoryview(lmap); lmax = lmap.size
+
+            def loc(k):
+                return lmv[k] if 0 <= k < lmax else -1
+        else:
+            local = dict(zip(ia.tolist(), ga.tolist()))
+
+            def loc(k):
+                return local.get(k, -1)
+        del idxs, gl
+        with open(path) as f:
+            f.readline()
+            for line in f:
+                p = line.rstrip("\n").split("\t")
+                if len(p) < 4:
+                    continue
+                fam, idx_s, ch = p[0], p[1], p[3]
+                ks = [] if ch == "." else [int(x) for x in ch.split(",") if x.strip()]
+                gks = [g for g in (loc(k) for k in ks) if g >= 0]
+                if fam == "D":
+                    root_children.extend(gks)
+                    continue
+                g = loc(int(idx_s))
+                if g < 0:
+                    continue
+                for c in gks:
+                    own.append(g); kid.append(c); own_row.append(row_no)
+                if last_row is None:
+                    last_row = {}
+                last_row[g] = row_no
+                row_no += 1
+        del local
+    F = len(A)
+    own_a = np.frombuffer(own, np.int64); kid_a = np.frombuffer(kid, np.int64)
+    if own_a.size:
+        lr = np.full(F, -1, np.int64)
+        if last_row:
+            lr[np.fromiter(last_row.keys(), np.int64, len(last_row))] = \
+                np.fromiter(last_row.values(), np.int64, len(last_row))
+        keep = lr[own_a] == np.frombuffer(own_row, np.int64)
+        own_a = own_a[keep]; kid_a = kid_a[keep]
+    o = np.argsort(own_a, kind="stable")
+    kid_val = kid_a[o].astype(np.int32 if F < 2 ** 31 else np.int64)
+    kid_off = np.zeros(F + 1, np.int64)
+    np.cumsum(np.bincount(own_a, minlength=F), out=kid_off[1:])
+    return (np.frombuffer(A, np.int64).copy(), np.frombuffer(Z, np.int64).copy(),
+            np.array(AS), np.array(ZS), kid_off, kid_val, root_children)
+
+
+def compute_depth_csr(F, kids, root_children):
+    """bubble_membership.compute_depth と同じ（root の子を深さ 1 とした BFS）。kids は CSRLists。"""
+    depth = np.zeros(F, np.int32)
+    parent = np.full(F, -1, np.int64)
+    dv = memoryview(depth); pv = memoryview(parent)
+    ko = kids.off_mv; kv = kids.val_mv
+    dq = deque()
+    for k in root_children:
+        dv[k] = 1; dq.append(k)
+    while dq:
+        u = dq.popleft()
+        du = dv[u] + 1
+        for v in kv[ko[u]:ko[u + 1]].tolist():
+            if dv[v] == 0:
+                dv[v] = du
+                pv[v] = u
+                dq.append(v)
+    return depth, parent
+
+
+class CSRLists:
+    """CSR（off, val）を「リストの列」に見せる。[i]・.get(i, 既定) はその区間の Python のリスト。"""
+
+    def __init__(self, off, val):
+        self.off = off
+        self.val = val
+        self.off_mv = memoryview(off)
+        self.val_mv = memoryview(val)
+        self.n = off.size - 1
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, i):
+        return self.val_mv[self.off_mv[i]:self.off_mv[i + 1]].tolist()
+
+    def get(self, i, default=()):
+        if 0 <= i < self.n:
+            return self.val_mv[self.off_mv[i]:self.off_mv[i + 1]].tolist()
+        return default
+
+    def nbytes(self):
+        return self.off.nbytes + self.val.nbytes
+
+
+def csr_group(keys, vals, n):
+    """keys の順に vals をまとめた CSR（同じキーの中は元の順）。"""
+    o = np.argsort(keys, kind="stable")
+    off = np.zeros(n + 1, np.int64)
+    np.cumsum(np.bincount(keys, minlength=n), out=off[1:])
+    return CSRLists(off, np.ascontiguousarray(vals[o]))
+
+
+def flubble_top(parent):
+    """flubble -> 根の祖先（親の無い flubble）。以前の union-find（root_of）と同じ値をポインタの跳躍で。"""
+    F = parent.size
+    top = np.where(parent >= 0, parent, np.arange(F, dtype=np.int64))
+    while True:
+        nxt = top[top]
+        if np.array_equal(nxt, top):
+            return top
+        top = nxt
+
+
+class Layer0:
+    """層 0 の unit の列（ExpandModel.layer0 が作る）。j 番目を以前の group_consecutive と同じタプル
+    （(0, node) / (1, flubble) / (2, [メンバのタプル], D)）で返す。メンバは配列で持ち、タプルは引くときに作る。"""
+
+    def __init__(self, kind, val, D, off, mem):
+        self.kind, self.val, self.D, self.off, self.mem = kind, val, D, off, mem
+
+    def __len__(self):
+        return self.off.size - 1
+
+    def _unit(self, u):
+        return (int(self.kind[u]), int(self.val[u]))
+
+    def __getitem__(self, j):
+        a, b = int(self.off[j]), int(self.off[j + 1])
+        if b - a == 1:
+            return self._unit(self.mem[a])
+        ms = self.mem[a:b]
+        return (2, [self._unit(u) for u in ms.tolist()], int(self.D[ms].sum()))
+
+    def unit_super(self):
+        """unit 番号 → 層 0 の番号。"""
+        j = np.empty(self.val.size, np.int64)
+        j[self.mem] = np.repeat(np.arange(len(self)), np.diff(self.off))
+        return j
 
 
 class ExpandModel:
     """GFA + バブル木（pvst）から balanced expansion の unit 操作を提供する。
 
-    主な属性: nodes, N, A/Z/AS/ZS, kids, root_children, depth, claim, leak,
-              direct_leaves, pure_backbone, ndesc, half, nsplit。
+    主な属性（すべて numpy の配列。lod-mem で辞書・リストから置き換えた）:
+      A/Z/AS/ZS, kids（CSRLists）, root_children, depth, parent, top,
+      adj（Adjacency）, nid（ノード id の上限+1）, node_order（以前のノード集合を回す順）, N,
+      claim（ノード→内部に含む最も深いバブル、-1=無し）, claim_order, bo（境界の持ち主、-1=無し）,
+      bo_nodes/bo_fi（境界の持ち主を決めた順）, direct_leaves（CSRLists）, pure_backbone, ndesc, lkeys。
     主なメソッド: D_of/ports_of/expandable/group_consecutive/four_split/
-                 raw_expand/expand_once/root_children_units。
+                 raw_expand/expand_once/root_children_units/layer0。
     """
 
     def __init__(self, gfa, pvst_list, half=0.5, nsplit=4, leak_cap=200000,
@@ -185,9 +410,10 @@ class ExpandModel:
         self.verbose = verbose
 
         self._log("parse pvst")
-        A, Z, AS, ZS, kids, root_children = parse_pvst(list(pvst_list))
+        A, Z, AS, ZS, kid_off, kid_val, root_children = parse_pvst_csr(list(pvst_list))
         F = A.size
-        depth, parent = compute_depth(F, kids, root_children)
+        kids = CSRLists(kid_off, kid_val)
+        depth, parent = compute_depth_csr(F, kids, root_children)
         self._log(f"flubbles={F} max_nesting_depth={int(depth.max()) if F else 0} "
                   f"root_children={len(root_children)}")
         self.A, self.Z, self.AS, self.ZS = A, Z, AS, ZS
@@ -196,57 +422,156 @@ class ExpandModel:
 
         if distill is not None:
             self._log(f"read distill S/L arrays ({distill})")
-            nodes, nadj, sideadj = read_distill(distill)
+            s_id, l_a, l_b, l_oa, l_ob = read_distill_arrays(distill)
         else:
             self._log("read gfa")
-            nodes, nadj, sideadj = read_gfa(gfa)
-        self.nodes, self.nadj, self.sideadj = nodes, nadj, sideadj
-        self.N = len(nodes)
-        self._log(f"nodes={self.N} edges(adj built)")
+            s_id, l_a, l_b, l_oa, l_ob = read_gfa_arrays(gfa)
+        mx = [int(x.max()) for x in (s_id, l_a, l_b, A, Z) if x.size]
+        nid = (max(mx) + 1) if mx else 1
+        self.nid = nid
+        self.node_order = set_order(s_id)
+        del s_id
+        self.N = int(self.node_order.size)
+        self.adj = Adjacency(l_a, l_b, l_oa, l_ob, nid)
+        del l_oa, l_ob
+        self.lkeys = edge_keys(l_a, l_b)
+        it = np.int32 if nid < 2 ** 31 else np.int64
+        self.la = l_a.astype(it, copy=False); self.lb = l_b.astype(it, copy=False)   # 商グラフを作るまで
+        del l_a, l_b
+        self._log(f"nodes={self.N} edges(adj built) adj={self.adj.nbytes() / 2**30:.2f} GB")
 
         self._log(f"bounded flood (deepest-first, mode={flood})")
-        claim, n_members, leak = flood_claim(A, Z, AS, ZS, depth, nadj, sideadj,
-                                             leak_cap, mode=flood)
-        self.claim, self.n_members, self.leak = claim, n_members, leak
-        self._log(f"claimed={len(claim)} leaks={int(leak.sum())}")
+        claim, claim_order, n_members, leak = flood_claim(A, Z, AS, ZS, depth, self.adj,
+                                                          leak_cap, mode=flood)
+        self.claim, self.claim_order, self.n_members, self.leak = claim, claim_order, n_members, leak
+        self._log(f"claimed={claim_order.size} leaks={int(leak.sum())}")
 
-        # direct_leaves[F] = このflubbleが deepest claim した素ノード列
-        direct_leaves = defaultdict(list)
-        for u, fi in claim.items():
-            direct_leaves[fi].append(u)
-        claimed_set = set(claim.keys())
-        unclaimed = [u for u in nodes if u not in claimed_set]
-        self._log(f"unclaimed (backbone/boundary nodes)={len(unclaimed)}")
+        unclaimed = self.node_order[claim[self.node_order] < 0]
+        self._log(f"unclaimed (backbone/boundary nodes)={unclaimed.size}")
 
         # 境界ノードの二重表現を解消: 未claim な flubble 境界(a/z)は、その flubble の
         # owned-leaf に1回だけ計上(展開時に枠として露出)。どの flubble 境界でもない
         # 未claim ノードのみ「純背骨ノード」として単独 leaf にする。
-        boundary_owner = {}
-        for fi in range(F):
-            for nd in (int(A[fi]), int(Z[fi])):
-                if nd not in claimed_set and nd not in boundary_owner:
-                    boundary_owner[nd] = fi
-        for nd, fi in boundary_owner.items():
-            direct_leaves[fi].append(nd)
-        pure_backbone = [u for u in unclaimed if u not in boundary_owner]
-        self.direct_leaves = direct_leaves
-        self.boundary_owner = boundary_owner
-        self.pure_backbone = pure_backbone
-        self._log(f"boundary-owned={len(boundary_owner)} "
-                  f"pure_backbone={len(pure_backbone)}")
+        # 以前の「fi の順に A[fi], Z[fi] を見て、未 claim で未登録なら登録」と同じ順・同じ持ち主を配列で。
+        seq = np.empty(2 * F, np.int64); seq[0::2] = A; seq[1::2] = Z
+        cand = np.flatnonzero(claim[seq] < 0)
+        _, first = np.unique(seq[cand], return_index=True)
+        pos = np.sort(cand[first])
+        self.bo_nodes = seq[pos].astype(it)
+        self.bo_fi = (pos >> 1).astype(np.int32 if F < 2 ** 31 else np.int64)
+        del seq, cand, first, pos
+        bo = np.full(nid, -1, np.int32 if F < 2 ** 31 else np.int64)
+        bo[self.bo_nodes] = self.bo_fi
+        self.bo = bo
+        self.pure_backbone = unclaimed[bo[unclaimed] < 0]
+        del unclaimed
+        # direct_leaves[F] = このflubbleが deepest claim した素ノード列（claim の順）＋持ち主の境界（登録の順）
+        self.direct_leaves = csr_group(
+            np.concatenate([claim[claim_order].astype(np.int64), self.bo_fi.astype(np.int64)]),
+            np.concatenate([claim_order.astype(it), self.bo_nodes]), F)
+        self._log(f"boundary-owned={self.bo_nodes.size} "
+                  f"pure_backbone={self.pure_backbone.size}")
 
         # ndesc[F] = 部分木の内部メンバ総数(深さ降順=子が先に確定; owned境界含む)
-        ndesc = np.zeros(F, np.int64)
-        for fi in np.argsort(-depth):
-            s = len(direct_leaves.get(fi, ()))
-            for c in kids[fi]:
-                s += ndesc[c]
-            ndesc[fi] = s
+        dl_cnt = np.diff(self.direct_leaves.off).tolist()
+        nd = [0] * F
+        ko = kids.off_mv; kv = kids.val_mv
+        for fi in np.argsort(-depth).tolist():
+            s = dl_cnt[fi]
+            for c in kv[ko[fi]:ko[fi + 1]].tolist():
+                s += nd[c]
+            nd[fi] = s
+        ndesc = np.array(nd, np.int64)
+        del nd, dl_cnt
         self.ndesc = ndesc
+        self.top = flubble_top(parent)
         rc_sum = sum(int(ndesc[c]) for c in root_children)
         self._log(f"ndesc[root_children] sum={rc_sum} + pure_backbone "
-                  f"{len(pure_backbone)} = {rc_sum+len(pure_backbone)} "
+                  f"{self.pure_backbone.size} = {rc_sum + self.pure_backbone.size} "
                   f"(==N? {self.N})")
+
+    def drop_edge_lists(self):
+        """L 行の端点（la/lb）と辺のキー（lkeys）を捨てる（商グラフ・辺の重みを作った後は要らない）。"""
+        self.la = self.lb = self.lkeys = None
+
+    def has_edge(self, x, e):
+        """x[i]–e[i] の間に L 行があるか（向きは問わない。x==e は呼ぶ側で）。"""
+        x = np.asarray(x, np.int64); e = np.asarray(e, np.int64)
+        k = (np.minimum(x, e) << 32) | np.maximum(x, e)
+        lk = self.lkeys
+        if lk.size == 0:
+            return np.zeros(k.size, bool)
+        ix = np.searchsorted(lk, k)
+        ix[ix >= lk.size] = 0
+        return lk[ix] == k
+
+    # ---- 層 0（root の子の連続チェーン化）を配列で ----
+    def layer0(self):
+        """group_consecutive(base_units) と同じまとまりを配列で作る（base_units は背骨ノード→root の子の順）。
+        返り値 Layer0（j 番目の unit を以前と同じタプルで返す列。メンバは配列で持つ）。"""
+        rc = np.asarray(self.root_children, np.int64)
+        rc = rc[self.ndesc[rc] > 0] if rc.size else rc
+        pb = self.pure_backbone.astype(np.int64)
+        kind = np.concatenate([np.zeros(pb.size, np.int8), np.ones(rc.size, np.int8)])
+        val = np.concatenate([pb, rc])
+        p0 = np.concatenate([pb, self.A[rc]]); p1 = np.concatenate([pb, self.Z[rc]])
+        D = np.concatenate([np.ones(pb.size, np.int64), self.ndesc[rc]])
+        n = val.size
+        if n <= 1:
+            return Layer0(kind, val, D, np.arange(n + 1, dtype=np.int64), np.arange(n, dtype=np.int64))
+
+        def chain(units, reverse):
+            """_chain と同じ: units（unit 番号の列）を source で（安定に）並べ、前の sink と次の source が
+            同じか隣り合えば同じ連鎖に。返り値 (並べた unit 番号, 連鎖の頭の位置)。"""
+            o = units[np.argsort(-p0[units] if reverse else p0[units], kind="stable")]
+            x = p1[o[:-1]]; e = p0[o[1:]]
+            conn = (x == e)
+            t = np.flatnonzero(~conn)
+            if t.size:
+                conn[t] = self.has_edge(x[t], e[t])
+            starts = np.concatenate([[0], np.flatnonzero(~conn) + 1])
+            return o, starts
+
+        o1, s1 = chain(np.arange(n, dtype=np.int64), False)
+        len1 = np.diff(np.append(s1, o1.size))
+        single_seg = np.flatnonzero(len1 == 1)
+        singles = o1[s1[single_seg]]                        # g1 の順
+        res_off = None
+        if singles.size > 1:
+            o2, s2 = chain(singles, True)
+            len2 = np.diff(np.append(s2, o2.size))
+            grp2 = np.flatnonzero(len2 >= 2)
+            if grp2.size:
+                # 逆向きの strip は、そのメンバのうち g1 で最初に現れる位置へ 1 回だけ置く
+                rank = np.empty(n, np.int64); rank[singles] = np.arange(singles.size)
+                seg2 = np.repeat(np.arange(s2.size), len2)  # o2 の各位置 → 逆向きの連鎖の番号
+                absorbed = np.full(singles.size, -1, np.int64)
+                isg = len2[seg2] >= 2
+                absorbed[rank[o2[isg]]] = seg2[isg]
+                firstpos = np.full(s2.size, np.iinfo(np.int64).max, np.int64)
+                np.minimum.at(firstpos, seg2[isg], rank[o2[isg]])
+                # 出力: g1 の連鎖を順に。連鎖（2 個以上）はそのまま、単独は吸収されていなければそのまま、
+                # 吸収先の逆向きの連鎖の最初のメンバなら逆向きの連鎖、それ以外は出さない
+                srank = np.full(s1.size, -1, np.int64); srank[single_seg] = np.arange(single_seg.size)
+                is_s = srank >= 0
+                g = np.full(s1.size, -1, np.int64); g[is_s] = absorbed[srank[is_s]]
+                e1 = ~is_s | (g < 0)
+                gg = np.where(g >= 0, g, 0)
+                e2 = is_s & (g >= 0) & (firstpos[gg] == srank)
+                keep = e1 | e2
+                e1 = e1[keep]; gk = gg[keep]
+                st = np.where(e1, s1[keep], s2[gk]); ln = np.where(e1, len1[keep], len2[gk])
+                res_off = np.zeros(ln.size + 1, np.int64); np.cumsum(ln, out=res_off[1:])
+                ent = np.repeat(np.arange(ln.size), ln)
+                pos = st[ent] + (np.arange(int(res_off[-1])) - res_off[:-1][ent])
+                f1 = e1[ent]
+                mem = np.empty(pos.size, np.int64)
+                mem[f1] = o1[pos[f1]]; mem[~f1] = o2[pos[~f1]]
+                del ent, pos, f1
+        if res_off is None:
+            mem = o1
+            res_off = np.append(s1, o1.size).astype(np.int64)
+        return Layer0(kind, val, D, res_off, mem)
 
     def _log(self, *a):
         if self.verbose:
@@ -289,9 +614,9 @@ class ExpandModel:
     def _connected(self, x_exit, e_next):
         if x_exit == e_next:
             return True
-        if e_next in self.nadj.get(x_exit, ()):
+        if e_next in self.adj.neighbors(x_exit):
             return True
-        if x_exit in self.nadj.get(e_next, ()):
+        if x_exit in self.adj.neighbors(e_next):
             return True
         return False
 
@@ -426,7 +751,7 @@ class ExpandModel:
         return frontier
 
     def root_children_units(self):
-        cu = [(0, x) for x in self.pure_backbone] + \
+        cu = [(0, x) for x in self.pure_backbone.tolist()] + \
              [(1, c) for c in self.root_children if self.ndesc[c] > 0]
         return self.group_consecutive(cu)
 

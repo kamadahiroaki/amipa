@@ -34,47 +34,42 @@ from balanced_expand import ExpandModel, log
 
 def build_super_map(M):
     """各 original node -> layer0 supernode index。layer0 = group_consecutive(base_units)。
-    返り値: super_of(dict node->j), nsuper, l0(layer0 units)。"""
-    parent = M.parent
-    top = np.full(M.F, -1, np.int64)
-
-    def root_of(fi):
-        path = []
-        while top[fi] < 0 and parent[fi] >= 0:
-            path.append(fi)
-            fi = parent[fi]
-        r = fi if top[fi] < 0 else int(top[fi])
-        for p in path:
-            top[p] = r
-        top[r] = r
-        return r
-
-    for fi in range(M.F):
-        if top[fi] < 0:
-            root_of(fi)
-
-    # base units(root_children_units の入力)と layer0 grouping
-    base_units = [(0, x) for x in M.pure_backbone] + \
-                 [(1, c) for c in M.root_children if M.ndesc[c] > 0]
-    l0 = M.group_consecutive(base_units)
-    key2super = {}
-    for j, u in enumerate(l0):
-        if u[0] == 2:
-            for m in u[1]:
-                key2super[m] = j
-        else:
-            key2super[u] = j
+    返り値: super_of（int32 の配列。ノード id → 層 0 の番号、無い = -1）, nsuper, l0（Layer0。j 番目は以前と同じタプル）。
+    以前は node -> super の辞書だった（全ゲノムで数十 GB）。値は同じ。"""
+    l0 = M.layer0()
     nsuper = len(l0)
-
-    # node -> base unit key -> super
-    super_of = {}
-    for nd, fi in M.claim.items():
-        super_of[nd] = key2super[(1, int(top[fi]))]
-    for nd, fi in M.boundary_owner.items():
-        super_of[nd] = key2super[(1, int(top[fi]))]
-    for nd in M.pure_backbone:
-        super_of[nd] = key2super[(0, nd)]
+    uj = l0.unit_super()
+    isf = l0.kind == 1
+    sup_flub = np.full(M.F, -1, np.int64)
+    sup_flub[l0.val[isf]] = uj[isf]
+    super_of = np.full(M.nid, -1, np.int32 if nsuper < 2 ** 31 else np.int64)
+    co = M.claim_order
+    s_c = sup_flub[M.top[M.claim[co]]]
+    s_b = sup_flub[M.top[M.bo_fi]]
+    if (s_c < 0).any() or (s_b < 0).any():
+        raise KeyError("層 0 に無いバブルに割り当てられたノードがある")
+    super_of[co] = s_c
+    super_of[M.bo_nodes] = s_b
+    isn = ~isf
+    super_of[l0.val[isn]] = uj[isn]
     return super_of, nsuper, l0
+
+
+def build_quotient_arr(la, lb, super_of, nsuper):
+    """build_quotient の配列版（L 行の端点の配列と super の配列から）。w の挿入順は以前と同じ（L 行で初めて現れた順）。"""
+    sa = super_of[la].astype(np.int64); sb = super_of[lb].astype(np.int64)
+    miss = (sa < 0) | (sb < 0)
+    same = ~miss & (sa == sb)
+    keep = ~miss & ~same
+    lo = np.minimum(sa[keep], sb[keep]); hi = np.maximum(sa[keep], sb[keep])
+    del sa, sb
+    key = lo * nsuper + hi
+    del lo, hi
+    uk, first, cnt = np.unique(key, return_index=True, return_counts=True)
+    o = np.argsort(first, kind="stable")
+    ns = int(nsuper)
+    w = {(k // ns, k % ns): c for k, c in zip(uk[o].tolist(), cnt[o].tolist())}
+    return w, int(miss.sum()), int(same.sum())
 
 
 def _iter_edges(gfa, distill):
@@ -298,18 +293,20 @@ def build_quotient_hap_and_edgew(gfa, super_of, struct_edges, floor=1, distill=N
     return w, npath, len(all_haps), edge_w, len(hid)
 
 
-def _hapw_np_prep(super_of, distill):
-    """build_quotient_hap_and_edgew_np の前処理（親で 1 回）: パス名・hap 番号・L 行の辺の表・super の配列。"""
-    names = open(os.path.join(distill, "p_names.txt")).read().split("\n")
-    if names and names[-1] == "":
-        names = names[:-1]
-    p_off = np.load(os.path.join(distill, "p_off.npy"))
-    la = np.load(os.path.join(distill, "l_a.npy")).astype(np.int64)
-    lb = np.load(os.path.join(distill, "l_b.npy")).astype(np.int64)
-    keep = la != lb
-    lo = np.minimum(la[keep], lb[keep]); hi = np.maximum(la[keep], lb[keep])
-    lkeys = np.unique((lo << 32) | hi)
-    del la, lb, keep, lo, hi
+def _sup_table(super_of, distill):
+    """super の表（ノード id → super、無い = -1）と nsup。大きさは max(覆う最大の id, M+1)+1（未知の id は dense で M+1 になりうる）。
+    super_of は辞書（以前の形）でも配列（lod-mem、無い = -1）でもよい。値は同じ。"""
+    meta = json.load(open(os.path.join(distill, "meta.json")))
+    if isinstance(super_of, np.ndarray):
+        cov = np.flatnonzero(super_of >= 0)
+        kmax = int(cov[-1]) if cov.size else 0
+        nsup = int(super_of[cov].max()) + 1 if cov.size else 1
+        del cov
+        top = max(kmax, int(meta.get("M", meta.get("N", 0))) + 1)
+        sup = np.full(top + 1, -1, np.int32 if nsup < 2 ** 31 else np.int64)
+        n = min(super_of.size, top + 1)
+        sup[:n] = super_of[:n]
+        return sup, nsup
     if super_of:
         kmax = max(super_of)
         sk = np.fromiter(super_of.keys(), np.int64, len(super_of))
@@ -317,11 +314,26 @@ def _hapw_np_prep(super_of, distill):
     else:
         kmax = 0; sk = sv = np.empty(0, np.int64)
     nsup = int(sv.max()) + 1 if sv.size else 1
-    meta = json.load(open(os.path.join(distill, "meta.json")))
-    top = max(int(kmax), int(meta.get("M", meta.get("N", 0))) + 1)   # 未知の id は dense で M+1 になりうる
+    top = max(int(kmax), int(meta.get("M", meta.get("N", 0))) + 1)
     sup = np.full(top + 1, -1, np.int32 if nsup < 2 ** 31 else np.int64)
     sup[sk] = sv
-    del sk, sv
+    return sup, nsup
+
+
+def _hapw_np_prep(super_of, distill, lkeys=None):
+    """build_quotient_hap_and_edgew_np の前処理（親で 1 回）: パス名・hap 番号・L 行の辺の表・super の配列。"""
+    names = open(os.path.join(distill, "p_names.txt")).read().split("\n")
+    if names and names[-1] == "":
+        names = names[:-1]
+    p_off = np.load(os.path.join(distill, "p_off.npy"))
+    if lkeys is None:
+        la = np.load(os.path.join(distill, "l_a.npy")).astype(np.int64)
+        lb = np.load(os.path.join(distill, "l_b.npy")).astype(np.int64)
+        keep = la != lb
+        lo = np.minimum(la[keep], lb[keep]); hi = np.maximum(la[keep], lb[keep])
+        lkeys = np.unique((lo << 32) | hi)
+        del la, lb, keep, lo, hi
+    sup, nsup = _sup_table(super_of, distill)
     # hap の番号は「パスの順に初めて現れた順」（以前の逐次の hid と同じ）を親で先に決める
     hid = {}; hp = np.empty(len(names), np.int64)
     for k, nm in enumerate(names):
@@ -408,7 +420,23 @@ def build_quotient_hap_and_edgew_np(super_of, struct_edges, distill, floor=1, wo
     パスの順につなぐ（cnt += 区間の cnt − [それまでの last == 区間の first]）ので、App B の数は逐次と同じ。
     App A は (辺, hap) の集合なので区間の順に依らない。子は numpy の配列だけを読む（gc.freeze で
     親の Python のオブジェクトに触らない＝fork の写しが増えない）。"""
-    P = _hapw_np_prep(super_of, distill)
+    w, npath, nhap, lkeys, cnt, x_cnt = build_quotient_hap_np_arrays(
+        super_of, struct_edges, distill, floor=floor, workers=workers)
+    nz = np.flatnonzero(cnt)
+    edge_w = dict(zip(lkeys[nz].tolist(), cnt[nz].tolist()))
+    # 以前は L 行に無い辺の数も同じ辞書に入れていた（数は以前の逐次と同じ。挿入順は辞書を引く側に効かない）
+    edge_w.update(x_cnt)
+    return w, npath, nhap, edge_w, nhap
+
+
+def build_quotient_hap_np_arrays(super_of, struct_edges, distill, floor=1, workers=1, lkeys=None):
+    """build_quotient_hap_and_edgew_np の本体。App B の辺の重みを辞書にせず配列で返す（lod-mem）。
+    返り値 (w, npath, n_hap, lkeys, cnt, x_cnt):
+      lkeys : 自己ループを除く L 行の辺のキー（並べて一意）。lkeys を渡せばそれを使う
+      cnt   : lkeys の各辺の相異ハプロ数（int32、0 = パスが通らない）
+      x_cnt : L 行に無い辺の数（辞書。App B は L 行の辺しか引かないので lod では使わない）
+    super_of は配列（ノード id → super、無い = -1）でも辞書でもよい。"""
+    P = _hapw_np_prep(super_of, distill, lkeys=lkeys)
     names = P["names"]; p_off = P["p_off"]; lkeys = P["lkeys"]; nsup = P["nsup"]
     npath = len(names)
     W = max(1, min(int(workers), npath or 1))
@@ -448,11 +476,7 @@ def build_quotient_hap_and_edgew_np(super_of, struct_edges, distill, floor=1, wo
         uk, uc = np.unique(K, return_counts=True)
         cntA = {(int(q) // nsup, int(q) % nsup): int(c) for q, c in zip(uk.tolist(), uc.tolist())}
     w = {k: max(floor, cntA.get(k, 0)) for k in struct_edges}
-    nz = np.flatnonzero(cnt)
-    edge_w = dict(zip(lkeys[nz].tolist(), cnt[nz].tolist()))
-    # 以前は L 行に無い辺の数も同じ辞書に入れていた（数は以前の逐次と同じ。挿入順は辞書を引く側に効かない）
-    edge_w.update(x_cnt)
-    return w, npath, P["nhap"], edge_w, P["nhap"]
+    return w, npath, P["nhap"], lkeys, cnt, x_cnt
 
 
 def _hapw_worker(spec_path):
@@ -534,7 +558,10 @@ def main():
     M = ExpandModel(args.gfa, args.pvst, nsplit=args.nsplit)
 
     log("build super map (node -> layer0 unit)")
-    super_of, nsuper, l0 = build_super_map(M)
+    sup_arr, nsuper, l0 = build_super_map(M)
+    cov = np.flatnonzero(sup_arr >= 0)
+    super_of = dict(zip(cov.tolist(), sup_arr[cov].tolist()))
+    del sup_arr, cov
     log(f"supernodes(layer0 units) = {nsuper}  covered nodes = {len(super_of)} / N={M.N}")
 
     # supernode サイズ(内部 original node 数)分布
