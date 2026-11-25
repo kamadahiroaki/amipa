@@ -157,9 +157,9 @@ for x in h:
     if a not in seen: seen.append(a)
 print(" ".join(seen[:20]))' 2>/dev/null)
     GACC=""; GFF1=""
-    for a in $GACCS; do GFF1=$(curl -sS --max-time 120 "$API/trav/gff?db=$DB&acc=$a" | head -c 200 | head -1); if [ "$GFF1" = "##gff-version 3" ]; then GACC=$a; break; fi; done
+    for a in $GACCS; do GFF1=$(curl -sS --max-time 120 "$API/trav/gff?db=$DB&acc=$a" | head -c 200 | head -1); if [ "$GFF1" = "##gff-version 3" ] || [ "$(printf '%s' "$GFF1" | awk -F'\t' '{print NF}')" = 9 ]; then GACC=$a; break; fi; done   # release-2612: GTF の元（fly16 の dm6.gtf）は見出しが無く 1 行目から 9 列の行
     if [ -n "$GACCS" ]; then
-      if [ -n "$GACC" ]; then PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "/trav/gff" "$GACC の 1 行目が ##gff-version 3"; else FAIL=$((FAIL+1)); FAILED+=("/trav/gff"); echo "  NG   /trav/gff                      検索結果の株（$GACCS）のどれも GFF を返さない: ${GFF1:0:80}"; fi
+      if [ -n "$GACC" ]; then PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "/trav/gff" "$GACC の 1 行目が ##gff-version 3 か 9 列の行"; else FAIL=$((FAIL+1)); FAILED+=("/trav/gff"); echo "  NG   /trav/gff                      検索結果の株（$GACCS）のどれも GFF を返さない: ${GFF1:0:80}"; fi
     fi
   fi
   # rel-fixes: Linear の見出しの参照位置（x → 参照の bp、/trav/refpts）が参照座標と合うか。直線の補いは長い行で 0.8〜1.9 Mb ずれていた
