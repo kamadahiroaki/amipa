@@ -1697,6 +1697,9 @@ def main():
     add_common(p_run)
     p_run.add_argument("--from", dest="from_stage", choices=STAGES, help="この段以降をやり直す")
     p_run.add_argument("--only", dest="only_stage", choices=STAGES, help="この段だけ実行")
+    p_run.add_argument("--redo", action="append", choices=STAGES, default=[],
+                       help="この段の記録を消してから実行する（繰り返し可）。段の鍵に出ない変更（コードの既定値など）で作り直すとき。"
+                            "その段の出力が変われば、それに依る段だけが続けて走り直す（--from と違い、依らない段はやり直さない）")
 
     p_st = sub.add_parser("status", help="段の状態を表示")
     p_st.add_argument("--out", required=True, type=Path)
@@ -1820,6 +1823,13 @@ def main():
         return
 
     # run
+    if getattr(a, "redo", None):
+        state = b.load_state()
+        for name in a.redo:
+            state["stages"].pop(name, None)
+        b.mkdirs()
+        b.save_state(state)
+        log(f"--redo: {', '.join(a.redo)} の記録を消した（鍵が同じでも走らせる）")
     want = list(STAGES)
     if a.only_stage:
         want = [a.only_stage]

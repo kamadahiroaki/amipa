@@ -88,6 +88,7 @@ All subcommands except `status`, `relabel` and `rename` accept the same set of o
 | Option | Meaning |
 |---|---|
 | `--from STAGE` | Redo that stage and everything after it (their records are cleared first) |
+| `--redo STAGE` | Clear only that stage's record, then run (repeatable). Use it when a change does not show in the stage key (a changed default in the code, for example). If the stage's output changes, only the stages that depend on it run again |
 | `--only STAGE` | Run only that stage (followed by `bundle`) |
 | `--force` | Redo all stages |
 | `--dry-run` | Print the commands only |
