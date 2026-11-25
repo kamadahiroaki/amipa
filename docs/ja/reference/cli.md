@@ -32,8 +32,9 @@
 | `add-tiled` | 描画用のタイル索引を作り直す（本体は作り直さない） | tiled, bundle |
 | `relabel --out DIR` | 表示名と出所（`manifest.json` の `label`・`provenance`）だけを書き換える。DB とサイドカーには触らない。`--show` で今の値を表示する | — |
 | `rename --out DIR --name NEW` | DB の名前を付け替える（下記） | — |
+| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）と、`.genes` の索引の統計（`ANALYZE`）。`--only atoms,analyze` で片方だけ、`--force` でやり直す。どちらも無くても画面は動く（その場で計算する） | — |
 
-`status`・`relabel`・`rename` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる段に関係しない選択肢は効かない。段の中身は [前処理の各段](pipeline.md) にある。
+`status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる段に関係しない選択肢は効かない。段の中身は [前処理の各段](pipeline.md) にある。
 
 ## 選択肢
 

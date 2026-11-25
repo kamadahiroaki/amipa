@@ -32,8 +32,9 @@ Without containers, call `python3 prep/amipa_prep/cli.py` instead of `amipa prep
 | `add-tiled` | Rebuild the tile index for drawing (the main DB is not rebuilt) | tiled, bundle |
 | `relabel --out DIR` | Change only the display name and provenance (`label` and `provenance` in `manifest.json`). The DB and sidecars are not touched. `--show` prints the current values | — |
 | `rename --out DIR --name NEW` | Rename a DB (see below) | — |
+| `upgrade --out DIR` | Add only the precomputations that make the viewer faster to an existing DB: the per-atom counts in `.travx` (used when Linear opens) and index statistics for `.genes` (`ANALYZE`). `--only atoms,analyze` runs one of them, `--force` redoes them. The viewer works without either (it computes them on the fly) | — |
 
-All subcommands except `status`, `relabel` and `rename` accept the same set of options; options unrelated to the stages a subcommand runs have no effect. The stages are described in [Preprocessing stages](pipeline.md).
+All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the same set of options; options unrelated to the stages a subcommand runs have no effect. The stages are described in [Preprocessing stages](pipeline.md).
 
 ## Options
 

@@ -17,7 +17,7 @@ graph.amipa/
   graph.db.annot       optional: reference annotations mapped onto nodes (bands, genes, regions)
   graph.db.reads       optional: read alignment index (append-only chunks; samples can be added later)
   graph.db.trav        optional: Linear index (anchors, consensus coordinates, traversals, boundaries); built by default when there are paths
-  graph.db.travx       optional, built with .trav: range index over consensus coordinates (plus the array file .travx.arr)
+  graph.db.travx       optional, built with .trav: range index over consensus coordinates (plus the array file .travx.arr) and per-atom counts (atom_stats)
   graph.db.xtiles      optional, built with .trav: traversals grouped by consensus-coordinate tile
   graph.db.anc         optional, built with .trav: original node → ancestors on each layer
   graph.db.refx        optional, built with .trav: anchor points between path coordinates and consensus coordinates (coordinate jumps, BED export)
