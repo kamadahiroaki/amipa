@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useCallback, useId, useMemo, Fragment, useSyncExternalStore } from 'react'
 import { sel, focusFromParam, focusToParam, intervalLabel, strainKey, type Focus } from './selection'
 import Inspector, { Section, KV, NodeStrains, NodeReads, CopyBtn } from './components/Inspector'
+import { EdgeSections, useEdgeInfo } from './components/EdgePanel'
 import ChipsBar from './components/ChipsBar'
 import { SeqBox } from './components/ExtMenu'
 import { IntervalSections, PairPick, IntervalForm, refSpecies as refSpeciesOf } from './components/IntervalPanel'
@@ -2194,6 +2195,8 @@ export default function App() {
                   onHeavyView={glyphs => setHeavyModal(prev => prev ?? glyphs)}
                   onRibbonEdited={() => { ribbonEditedRef.current = true }}
                   onNodesEdited={g => setPendingEdits(prev => [...prev, g])}
+                  onEdgeSelect={(e, layer) => { setPairPick(null); sel.setFocus({ kind: 'edge', source: e.source, target: e.target, layer }) }}
+                  focusEdge={focus?.kind === 'edge' ? { source: focus.source, target: focus.target } : null}
                   onNodeSelect={(node, shift) => {
                     const cur = selectedNodeRef.current
                     if (shift && node && !editMode && cur && cur.id != null && node.id != null && cur.node_name !== node.node_name && sel.get().focus?.kind === 'node') {   // 11-25: Shift＋クリック → P → Q の株の区間
@@ -2718,6 +2721,12 @@ export default function App() {
                   )}
                 </>) : <div style={{ padding: 14, color: 'var(--ui-muted)' }}>読み込み中…</div>}
               </Inspector>
+            ) : focus?.kind === 'edge' && selectedDb ? (
+              <EdgeInspector key={`${focus.source}-${focus.target}@${focus.layer}`} db={selectedDb} f={focus} strains={selState.strains}
+                onNode={name => { fetchNodesByName(selectedDb, [name]).then(ns => { if (ns[0]) focusNode(ns[0]) }).catch(() => {}) }}
+                onShowPaths={haps => { sel.replace(haps); setShowPaths(true); setRibbonHidden(false) }}
+                onShowLinear={haps => openLinearAt([focus.source, focus.target], { haps, label: `辺 ${segName(focus.source)} — ${segName(focus.target)} を通る株` })}
+                onGoLinear={naTrav ? undefined : haps => { goLinear({ kind: 'node', names: [focus.source, focus.target] }); void waitTrav().then(h => setTimeout(() => h?.emphasize(haps, `辺 ${segName(focus.source)} — ${segName(focus.target)} を通る株`), 1500)) }} />
             ) : focus?.kind === 'interval' ? (() => { const iv = intervalLabel(focus)
               return (
                 <Inspector kind="株の区間" title={<>{focus.hap} <span style={{ fontWeight: 400 }}>{iv.ctg}:{iv.range}</span></>} copy={`${focus.hap}\t${iv.ctg}:${focus.start + 1}-${focus.end}`}
@@ -2877,3 +2886,17 @@ export default function App() {
     </div>
   )
 }
+
+// 11-26（段階 3）: 辺の Inspector（見出しと節。中身は components/EdgePanel.tsx）
+function EdgeInspector({ db, f, strains, onNode, onShowPaths, onShowLinear, onGoLinear }: { db: string; f: Extract<Focus, { kind: 'edge' }>; strains: Map<string, import('./selection').Strain>
+  onNode: (n: string) => void; onShowPaths: (h: string[]) => void; onShowLinear: (h: string[]) => void; onGoLinear?: (h: string[]) => void }) {
+  const info = useEdgeInfo(db, f.layer, f.source, f.target)
+  return (
+    <Inspector kind={info && info.layer >= info.leafLayer ? '辺（葉）' : '辺'} title={`${segName(f.source)} — ${segName(f.target)}`} copy={`${segName(f.source)}\t${segName(f.target)}`}
+      sub={info && !info.error ? `層 ${info.layer}` : undefined} onClear={() => sel.clearFocus()}>
+      {!info ? <div style={{ padding: 14, color: 'var(--ui-muted)' }}>読み込み中…</div>
+        : info.error ? <div style={{ padding: 14, color: 'var(--ui-warn, #b45309)' }}>{info.error}</div>
+        : <EdgeSections db={db} info={info} strains={strains} label={segName} onNode={onNode} onShowPaths={onShowPaths} onShowLinear={onShowLinear} onGoLinear={onGoLinear} />}
+    </Inspector>)
+}
+

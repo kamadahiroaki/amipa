@@ -1021,7 +1021,9 @@ export function travNodeOri(t: Trav, name: string): any {
   if (!ensureCols(t)) return { kind: 'none', note: 'distill か x_of_dense が無い', haps: [] }
   const d = denseOf(t)(Number(m[1])); if (d < 0) return { kind: 'none', note: '.trav に無い葉', haps: [] }
   const X = t.xOfDense!; let x = X[d]
-  if (x < 0) { const r = arrRow(t.db, 'x_fill'); const XF = (t as any).__xfill !== undefined ? (t as any).__xfill as Int32Array | null : (r ? new Int32Array(r.blob.buffer.slice(r.blob.byteOffset, r.blob.byteOffset + r.blob.byteLength)) : null); (t as any).__xfill = XF; if (XF && XF[d] >= 0) x = XF[d] }
+  if (x < 0) {   // 11-26: x_fill は 1 回だけ読む（以前は呼ぶたびに配列を丸ごと読み直していた。全ゲノムで 1 回 約 250 ms・326 MB）
+    let XF = (t as any).__xfill as Int32Array | null | undefined; if (XF === undefined) { const r = arrRow(t.db, 'x_fill'); XF = r ? new Int32Array(r.blob.buffer.slice(r.blob.byteOffset, r.blob.byteOffset + r.blob.byteLength)) : null; (t as any).__xfill = XF }
+    if (XF && XF[d] >= 0) x = XF[d] }
   if (x < 0) return { kind: 'none', note: '合意座標の無いノード', haps: [] }
   const xt = t.xt; const tc = x >> xt.S; const t0 = Math.max(0, tc - 1), t1 = Math.min(xt.ntile - 1, tc + 1)
   const tiles = readTiles(xt, t0, t1)

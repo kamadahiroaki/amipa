@@ -17,6 +17,7 @@ import { getDbDir } from '../db'
 import path from 'path'
 import { callTrav } from '../travClient'
 import { readsSourceFor } from '../msaReads'
+import { edgeInfo } from '../edgeinfo'
 
 export const pathsRouter = Router()
 
@@ -1098,3 +1099,10 @@ pathsRouter.get('/node_paths', async (req, res) => {
     res.json(out)
   } catch (e) { res.status(500).json({ error: String(e) }) }
 })
+
+// 11-26（段階 3、api_level 6）: 辺を調べる。GET /api/edge_info?db&layer&source&target（両端の名前と層。rowid は DB を作り直すと変わるので使わない）
+pathsRouter.get('/edge_info', (req, res) => {
+  const q = req.query as Record<string, string>; if (!q.db || !q.source || !q.target || q.layer == null) { res.status(400).json({ error: 'db・layer・source・target が要る' }); return }
+  try { const T0 = Date.now(); const r = edgeInfo(getDb(q.db), q.db, q); if (r.error) { res.status(404).json(r); return } r.ms = Date.now() - T0; res.json(r) } catch (e) { res.status(500).json({ error: String(e) }) }
+})
+

@@ -87,6 +87,21 @@ Click a node to show its details in the Inspector on the right. What the Inspect
 - What you are inspecting is stored in the URL as `focus=` (for example `focus=n:80957609`).
 - While inspecting a node, Shift+click another node to make a haplotype interval between the two ([Make a haplotype interval](03-linear.md#make-a-haplotype-interval)).
 
+## Inspect an edge
+
+Click an edge (a line joining nodes) where there is no node, and the Inspector shows that edge. Clicking near the line is enough (4 px on screen, or half the drawn width plus 2 px for thick edges). A node under the pointer takes priority.
+
+![Inspecting an edge. The selected edge is drawn thick in orange](../../images/guide/inspector-edge.png)
+
+| Section | Contents |
+|---|---|
+| 概要 (overview) | Layer, the two end nodes (click to inspect one) and their lengths. For leaf edges, the orientation pairs of the passes (for example `n80957657+ → n80957658+`) and their counts. For upper-layer edges, the number of leaf edges it stands for, with examples. Cycle hints (a haplotype passes twice or more, in both directions, or returns to the same edge nearby). Linear で見る (show in Linear) moves Linear to the edge and outlines the rows of the haplotypes through it |
+| 通る株 (haplotypes through the edge) | The haplotypes that pass through this edge (exact; haplotypes that reach the two ends from elsewhere are excluded). For leaf edges, per-haplotype counts and directions (→ from the first end to the second, ← the reverse). A checkbox adds the haplotype to the selected haplotypes. 座標を見る (show coordinates) fetches the contig position of each pass only when pressed (up to 200 passes or 3 seconds) |
+| リード (reads) | The number of reads spanning the edge, per sample (leaf edges in databases with reads) |
+
+- Counts and directions cover the passes near the edge's consensus position. Passes through distant copies are not counted, so a haplotype may show "? 回" or a smaller count (the set of haplotypes is exact).
+- The edge being inspected is stored in the URL as `focus=e:<end 1>,<end 2>@<layer>`.
+
 ## Link with Linear
 
 While Linear is open, the graph nodes on screen are colored by where they fall in the Linear range (Link › Color), and the graph follows when you move the Linear range (Link › Follow). See [Viewing Linear](03-linear.md#link-with-the-graph).

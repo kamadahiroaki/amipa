@@ -14,6 +14,7 @@ Graph:
 | Wheel | zoom |
 | Double-click | zoom 2× at that point |
 | Click a node | inspect it in the Inspector on the right |
+| Click an edge (a line, away from nodes) | inspect it in the Inspector on the right |
 | Shift+click another node while inspecting a node | make a haplotype interval between the two (pick a haplotype) |
 | Click empty space | stop inspecting and clear the read highlight (the selected haplotypes stay) |
 | Esc | close an open menu; otherwise stop inspecting |

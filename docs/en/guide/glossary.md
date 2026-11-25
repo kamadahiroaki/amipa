@@ -20,6 +20,10 @@ The set of haplotypes selected in the Paths list, on Linear row names, or in the
 
 The one thing whose details the Inspector on the right shows: a node, a haplotype interval, or a read. × in the Inspector heading, Esc, or a click on empty space in the graph or Linear clears it; the selected haplotypes stay.
 
+## Edge
+
+A line joining two nodes in the graph: a place where a haplotype's path passes the two nodes one after the other. An upper-layer edge stands for the leaf edges between the leaves its two end nodes merge. Click an edge to inspect it.
+
 ## Haplotype interval
 
 A range on one contig, given by haplotype, contig and range. Made by clicking a piece or an insertion box in Linear, Shift+dragging over a row in Linear, Shift+clicking a second node in the graph, or entering contig or reference coordinates. Ranges on screen are 1-based with both ends included. The Japanese labels call it 株の区間.

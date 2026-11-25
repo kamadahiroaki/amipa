@@ -195,7 +195,7 @@ export interface VersionInfo {
          avail?: import('../avail').AvailMap }
 }
 // この画面が要求する backend の API 段階。3 = 木の根（meta.tree/genes）・接合（junction/junctions/junction_base）・genes_cols
-export const API_LEVEL_REQUIRED = 5   // 4（11-25）: inspector の通る株・リード。5（11-25）: 株の区間と配列（/api/trav/interval・/api/seq/path）
+export const API_LEVEL_REQUIRED = 6   // 6（11-26）: 辺（/api/edge_info・/api/trav/edgepasses・edgecoords）。4（11-25）: inspector の通る株・リード。5（11-25）: 株の区間と配列（/api/trav/interval・/api/seq/path）
 export async function fetchVersion(dbFile?: string): Promise<VersionInfo> {
   const p = new URLSearchParams()
   if (dbFile) p.set('db', dbFile)

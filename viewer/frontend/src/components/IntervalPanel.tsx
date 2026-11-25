@@ -72,7 +72,7 @@ function IntervalSeq({ db, f, ext, useExtSeq }: { db: string; f: IvFocus; ext: E
 /** グラフで ノード P を調べている間に Q を Shift＋クリック → 両方を通る株 → 株（何回目）→ 区間（§5.1） */
 export function PairPick({ db, a, b, onCancel }: { db: string; a: { name: string; id: number }; b: { name: string; id: number }; onCancel: () => void }) {
   // 11-25 改: 両方を通る株（node_paths の積）ごとに区間を先に作ってみて、区間の出る株だけを出す（以前は選んでから「作れない」になることがあった）
-  const [haps, setHaps] = useState<{ hap: string; list: Cand[] }[] | null>(null); const [why, setWhy] = useState<Record<string, string>>({})
+  const [haps, setHaps] = useState<{ hap: string; n: number }[] | null>(null); const [busy, setBusy] = useState(''); const [why, setWhy] = useState<Record<string, string>>({})
   const [cands, setCands] = useState<{ hap: string; list: Cand[] } | null>(null); const [showWhy, setShowWhy] = useState(false)
   useEffect(() => {
     let dead = false; setHaps(null); setCands(null); setWhy({})
@@ -80,11 +80,14 @@ export function PairPick({ db, a, b, onCancel }: { db: string; a: { name: string
       .then(async ([x, y]) => { const sb = new Set((y.haps || []).map((h: any) => h.hap)); const both = ((x.haps || []) as any[]).map(h => h.hap as string).filter(h => sb.has(h))
         if (!both.length) { if (!dead) setHaps([]); return }
         const j = await (await fetch('/api/trav/interval?' + q({ db, mode: 'nodes', a: a.name, b: b.name, haps: both.join(',') }))).json()
-        if (dead) return; const by = j.byHap || {}; setHaps(both.filter(h => by[h]?.length).map(h => ({ hap: h, list: by[h] }))); setWhy(j.why || {}) })
+        if (dead) return; const by = j.byHap || {}; setHaps(both.filter(h => by[h] > 0).map(h => ({ hap: h, n: by[h] }))); setWhy(j.why || {}) })
       .catch(() => { if (!dead) setHaps([]) })
     return () => { dead = true }
   }, [db, a.id, b.id, a.name, b.name])
-  const pick = (h: { hap: string; list: Cand[] }) => { if (h.list.length === 1) { sel.setFocus(candToFocus(h.list[0], 'graph', `${a.name} → ${b.name}`)); return } setCands(h) }
+  const pick = async (h: { hap: string; n: number }) => {   // 株を選んだら、その株だけ bp に直した候補を取る
+    setBusy(h.hap); try { const j = await (await fetch('/api/trav/interval?' + q({ db, hap: h.hap, mode: 'nodes', a: a.name, b: b.name }))).json(); const list: Cand[] = j.cands || []
+      if (list.length === 1) { sel.setFocus(candToFocus(list[0], 'graph', `${a.name} → ${b.name}`)); return }
+      setCands({ hap: h.hap, list }); if (!list.length) setWhy(w => ({ ...w, [h.hap]: (j.notes || []).join(' ') || '区間にできない' })) } finally { setBusy('') } }
   const nWhy = Object.keys(why).length
   return (
     <div data-testid="pair-pick" style={{ padding: '8px 14px', userSelect: 'text' }}>
@@ -92,12 +95,12 @@ export function PairPick({ db, a, b, onCancel }: { db: string; a: { name: string
       <div style={{ color: 'var(--ui-muted)', fontSize: 11, margin: '2px 0 6px' }}>両方を同じコンティグの上で通る株を選ぶ（Esc でやめて {a.name} に戻る）</div>
       {!haps && <div style={{ color: 'var(--ui-muted)' }}>両方を通る株と区間を調べている…</div>}
       {haps && !haps.length && <div style={{ color: 'var(--ui-muted)' }}>両方を同じコンティグの上で通る株が無い</div>}
-      {!cands && haps && haps.map(h => <button key={h.hap} className="ui-menu-item" style={{ minHeight: 20, padding: '1px 6px' }} onClick={() => pick(h)}>{h.hap}{h.list.length > 1 ? `（${h.list.length} か所）` : ''}</button>)}
+      {!cands && haps && haps.map(h => <button key={h.hap} className="ui-menu-item" style={{ minHeight: 20, padding: '1px 6px' }} disabled={!!busy} onClick={() => void pick(h)}>{h.hap}{h.n > 1 ? `（${h.n} か所）` : ''}{busy === h.hap ? ' …' : ''}</button>)}
       {!cands && nWhy > 0 && (<div style={{ marginTop: 6, fontSize: 11, color: 'var(--ui-muted)' }}>
         <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => setShowWhy(v => !v)}>{showWhy ? '▼' : '▶'} 除いた株 {nWhy}</button>
         {showWhy && Object.entries(why).slice(0, 100).map(([h, w]) => <div key={h}>{h}: {w}</div>)}</div>)}
       {cands && (<div>
-        <div style={{ margin: '4px 0' }}>{cands.hap}: 何回目かを選ぶ</div>
+        <div style={{ margin: '4px 0' }}>{cands.hap}: {cands.list.length ? '何回目かを選ぶ' : `区間にできない（${why[cands.hap] ?? ''}）`}</div>
         {cands.list.map((c, i) => <button key={i} className="ui-menu-item" style={{ minHeight: 20, padding: '1px 6px' }} onClick={() => sel.setFocus(candToFocus(c, 'graph', `${a.name} → ${b.name}、${i + 1} 回目`))}>{i + 1} 回目 {intervalLabel(c).ctg}:{intervalLabel(c).range}（{(c.end - c.start).toLocaleString()} bp）</button>)}
         <button className="ui-btn ui-btn-sm" style={{ marginTop: 4 }} onClick={() => setCands(null)}>株を選び直す</button>
       </div>)}

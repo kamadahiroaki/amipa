@@ -8,7 +8,7 @@ export interface Cand { path: string; pid: number; hap: string; start: number; e
 const MAXC = 20
 
 const pStartOf = (t: Trav, pid: number): number => { if (!ensureCols(t)) return 0; const ps = t.dist!.pStart(); return ps ? ps[pid] ?? 0 : 0 }
-function hidOfHap(t: Trav, hap: string): number {
+export function hidOfHap(t: Trav, hap: string): number {
   const k = (h: string) => h.replace(/#0$/, '')
   let i = t.haps.findIndex(h => h === hap); if (i < 0) i = t.haps.findIndex(h => k(h) === k(hap)); if (i < 0) i = t.haps.findIndex(h => k(h).replace(/#\d+$/, '') === k(hap)); return i
 }
@@ -21,37 +21,76 @@ function bpAtX(t: Trav, r: TravRow, x: number): number {
   const off = (r.bp0 ?? 0) + (r.dir >= 0 ? f : 1 - f) * r.bp; return Math.round(pst + off)
 }
 
+// 11-26: 1 要求の読みの上限（設計 §7.3）。distill を直接読むのは、.xtiles に載らないトークン（通過の行の間の継ぎ目）を探すときと、トークンの位置を bp に直すときだけ。
+//   どちらも合意座標の近くの狭い窓だけを読み、要求ごとの合計に上限を置く（越えたら「遠すぎる」と答える）。io に読んだトークンの数を返す
+const FB_WINS = [256, 4096, 32768]    // 11-26: 3 段目を足した（chr20-22 の逆位の端の辺で、錨から 4,096 トークンより離れた通過があった）。 継ぎ目を探す窓: 近くの錨のトークンの前後 256、無ければ 4096（その株のパスごと）。全ゲノム v1 の報告例は錨から 10 トークン
+const BP_MAX = 65_536          // bp に直すとき .refx の点から歩くトークンの上限（他の株の点は 16 kb ごと）
+const FB_SEARCH_MAX = 128       // 継ぎ目を探す回数（株×端）の上限。冷えたノードで 1 回 約 20 ms（全ゲノム v2、446 株×2 端を強制で探すと 20.7 秒だった）
+const FB_MS_MAX = 3000          // 継ぎ目を探す時間の上限（ミリ秒、1 要求）
+const REQ_TOK_MAX = 1_048_576  // 1 要求で distill から読むトークンの合計の上限（p_tok の int32 で 4 MB。株をまとめた要求も含めて）
+type Io = { fbTok: number; bpTok: number; tiles: number; over: boolean; tm?: Record<string, number>; forceFb?: boolean; fbN?: number; fbMs?: number }
+export let io: Io = { fbTok: 0, bpTok: 0, tiles: 0, over: false }
+export function ioReset(fb = false) { io = { fbTok: 0, bpTok: 0, tiles: 0, over: false, forceFb: fb } }
+const ioLeft = () => REQ_TOK_MAX - io.fbTok - io.bpTok
 /** パス pid のトークン ti のコンティグの位置（ti の手前まで）。.refx の点（ti つき）から distill の bp を足す。通過の行に入っていないトークン（行の間の継ぎ目）でも引ける */
-function bpOfToken(t: Trav, pid: number, ti: number): number | null {
+export function bpOfToken(t: Trav, pid: number, ti: number): number | null {
   if (!ensureCols(t)) return null; const R = refxOf(t); const dist = t.dist!, BP = t.bpOfDense!
   const pi = dist.names[pid] === t.paths[pid].path ? pid : dist.pidx.get(t.paths[pid].path); if (pi == null) return null
   let t0 = 0, pos = pStartOf(t, pid)
   if (R) { const p = R.db.prepare('SELECT bp, ti FROM refx WHERE pid = ? AND ti <= ? ORDER BY ti DESC LIMIT 1').get(pid, ti) as { bp: number; ti: number } | undefined; if (p && p.ti != null) { t0 = p.ti; pos = p.bp } }
-  if (ti - t0 > 2_000_000) return null
+  const n = ti - t0; if (n > BP_MAX || n > ioLeft()) { io.over = true; return null }
+  io.bpTok += n
   for (let k = t0; k < ti; k += 65536) { const tk = dist.read(pi, k, Math.min(ti, k + 65536)); for (let i = 0; i < tk.length; i++) pos += BP[tk[i]] || 0 }
   return pos
 }
-/** 葉 name のその株の通過のトークン。.xtiles（travNodeOri）で拾えないとき（通過の行の間の継ぎ目にあるトークン）は、近くの通過の行のパスを distill で探す */
-function nodeToks(t: Trav, hid: number, name: string, ori: any): { pid: number; ti: number }[] {
-  const h = (ori.haps || []).find((x: any) => x.hid === hid)
-  if (h) return h.pid.map((pid: number, i: number) => ({ pid, ti: h.ti[i] }))
-  const x = Number(ori.x); if (!Number.isFinite(x) || x < 0 || !ensureCols(t)) return []
+/** 葉 name のその株の通過のトークン。.xtiles（travNodeOri）で拾えないとき（通過の行の間の継ぎ目にあるトークン）は、
+ *  x の前後のタイルにあるその株の通過の行の錨のうち x に最も近いもののトークン番号の前後 FB_WIN だけを distill で探す（パス全体・行全体は読まない） */
+export function nodeToks(t: Trav, hid: number, name: string, ori: any): { pid: number; ti: number; ori: number }[] {
+  const h = io.forceFb ? null : (ori.haps || []).find((x: any) => x.hid === hid)   // forceFb: 計測用（.xtiles で見つかっても distill の窓で探す）
+  if (h) return h.pid.map((pid: number, i: number) => ({ pid, ti: h.ti[i], ori: h.ori[i] }))
+  const x = Number(ori.x); const xt = t.xt; if (!Number.isFinite(x) || x < 0 || !xt || !ensureCols(t)) return []
+  if ((io.fbN ?? 0) >= FB_SEARCH_MAX || (io.fbMs ?? 0) >= FB_MS_MAX) { io.over = true; return [] }
+  io.fbN = (io.fbN ?? 0) + 1; const tf0 = Date.now()
   const m = /^n(\d+)$/.exec(name); if (!m) return []
   const dense = denseOf(t)(Number(m[1])); if (dense < 0) return []
-  const dist = t.dist!; const out: { pid: number; ti: number }[] = []
-  const rows = rowsOfHap(t, hid, x - 64, x + 64); const byPid = new Map<number, [number, number]>()
-  for (const r of rows) { const e = byPid.get(r.pid); byPid.set(r.pid, e ? [Math.min(e[0], r.i0), Math.max(e[1], r.i1)] : [r.i0, r.i1]) }
-  for (const [pid, [i0, i1]] of byPid) {
-    const pi = dist.names[pid] === t.paths[pid].path ? pid : dist.pidx.get(t.paths[pid].path); if (pi == null) continue
-    const a = Math.max(0, i0 - 20000), b = Math.min(dist.ntok(pi), i1 + 20000); if (b - a > 400_000) continue
-    const tk = dist.read(pi, a, b); for (let i = 0; i < tk.length; i++) if (tk[i] === dense) out.push({ pid, ti: a + i })
+  const dist = t.dist!; const out: { pid: number; ti: number; ori: number }[] = []
+  const tc = Math.max(0, Math.min(xt.ntile - 1, x >> xt.S)); const tA = Math.max(0, tc - 1), tB = Math.min(xt.ntile - 1, tc + 1)
+  const tiles = readTiles(xt, tA, tB); io.tiles += tB - tA + 1
+  const near = new Map<number, number>()   // pid → x に最も近い錨のトークン番号
+  const best = new Map<number, number>()
+  for (const r of rowsOfHap(t, hid, x - 64, x + 64)) {
+    const T = rowTokens(xt, tiles, tA, r.id)
+    for (let k = 0; k < T.n; k++) if (T.anchor[k]) { const d = Math.abs(T.x[k] - x); if (d < (best.get(r.pid) ?? Infinity)) { best.set(r.pid, d); near.set(r.pid, T.ti[k]) } }
   }
+  for (const [pid, ti0] of near) {
+    const pi = dist.names[pid] === t.paths[pid].path ? pid : dist.pidx.get(t.paths[pid].path); if (pi == null) continue
+    let done = -1
+    for (const w of FB_WINS) {   // 狭い窓で見つからなければ広げる（広げた分だけ読む）
+      const a = Math.max(0, ti0 - w), b = Math.min(dist.ntok(pi), ti0 + w + 1); const a2 = done < 0 ? a : Math.max(a, 0), n0 = out.length
+      const need = b - a; if (need > ioLeft()) { io.over = true; break }
+      io.fbTok += need
+      const tk = dist.read(pi, a2, b); for (let i = 0; i < tk.length; i++) if (tk[i] === dense && !out.some(o => o.pid === pid && o.ti === a2 + i)) out.push({ pid, ti: a2 + i, ori: dist.readOri(pi, a2 + i, a2 + i + 1)[0] ? 1 : -1 })
+      done = b - a; if (out.length > n0) break
+    }
+  }
+  io.fbMs = (io.fbMs ?? 0) + Date.now() - tf0
   return out
 }
 /** 株 hid が葉 a・b の両方を同じパスの上で通る組 → 候補。向き（a が後ろでも）・何回目（2 回以上通る）を扱う */
-function nodesPair(t: Trav, hid: number, a: string, b: string, oa: any, ob: any): { cands: Cand[]; notes: string[] } {
+/** 同じパスの上の組（パス番号・トークン番号の範囲）だけ。bp に直さない（株をまとめた問い合わせの一覧用。株ごとの読みはタイルと継ぎ目の窓だけ） */
+function pairsOf(t: Trav, hid: number, a: string, b: string, oa: any, ob: any): { pairs: { pid: number; t0: number; t1: number }[]; note?: string } {
   const ta = nodeToks(t, hid, a, oa), tb = nodeToks(t, hid, b, ob)
-  if (!ta.length || !tb.length) return { cands: [], notes: [`${t.haps[hid]} の通過に ${!ta.length ? a : b} が見つからない`] }
+  if (!ta.length || !tb.length) return { pairs: [], note: io.over ? `1 要求で継ぎ目を探す上限（${FB_SEARCH_MAX} 回・${FB_MS_MAX / 1000} 秒・${REQ_TOK_MAX.toLocaleString()} トークン）に達したので調べていない（株を絞ってもう一度）` : `${t.haps[hid]} の通過に ${!ta.length ? a : b} が見つからない（合意座標の近くでは）` }
+  const pairs: { pid: number; t0: number; t1: number }[] = []
+  for (const x of ta) { let best: { pid: number; ti: number } | null = null, bd = Infinity
+    for (const y of tb) if (y.pid === x.pid) { const dd = Math.abs(y.ti - x.ti); if (dd < bd) { bd = dd; best = y } }
+    if (best) pairs.push({ pid: x.pid, t0: Math.min(x.ti, best.ti), t1: Math.max(x.ti, best.ti) }) }
+  const uniq = [...new Map(pairs.map(p => [`${p.pid}:${p.t0}:${p.t1}`, p])).values()]
+  return uniq.length ? { pairs: uniq } : { pairs: [], note: '両方を通るが、同じコンティグ（パス）の上に無い' }
+}
+function nodesPair(t: Trav, hid: number, a: string, b: string, oa: any, ob: any): { cands: Cand[]; notes: string[] } {
+  const tq1 = Date.now(); const ta = nodeToks(t, hid, a, oa), tb = nodeToks(t, hid, b, ob); if (io.tm) io.tm.toks = (io.tm.toks || 0) + Date.now() - tq1; const tq2 = Date.now()
+  if (!ta.length || !tb.length) return { cands: [], notes: [io.over ? `読みの上限（1 要求 ${REQ_TOK_MAX.toLocaleString()} トークン）に達したので ${t.haps[hid]} は調べていない` : `${t.haps[hid]} の通過に ${!ta.length ? a : b} が見つからない（合意座標の近くでは）`] }
   const pairs: { pid: number; t0: number; t1: number }[] = []
   for (const x of ta) { let best: { pid: number; ti: number } | null = null, bd = Infinity
     for (const y of tb) if (y.pid === x.pid) { const dd = Math.abs(y.ti - x.ti); if (dd < bd) { bd = dd; best = y } }
@@ -69,11 +108,14 @@ function nodesPair(t: Trav, hid: number, a: string, b: string, oa: any, ob: any)
     const row = t.db.prepare('SELECT dir FROM trav WHERE pid = ? AND i0 <= ? ORDER BY i0 DESC LIMIT 1').get(p.pid, p.t1) as { dir: number } | undefined; if (row) c.dir = row.dir
     out.push(c)
   })
+  if (io.tm) io.tm.bp = (io.tm.bp || 0) + Date.now() - tq2
+  if (!out.length) return { cands: [], notes: [io.over ? `読みの上限（1 要求 ${REQ_TOK_MAX.toLocaleString()} トークン・.refx の点から ${BP_MAX.toLocaleString()} トークン）を越えるので区間にしない` : '位置を bp に直せない'] }
   return { cands: out, notes: uniq.length > 1 ? [`この株は 2 か所以上で両方を通る（${uniq.length} 通り）。何回目かを選ぶ`] : [] }
 }
 
 /** GET /api/trav/interval?db&hap&mode=nodes|x|path|ref … → { cands, notes } */
 export function travInterval(t: Trav, q: Record<string, any>): any {
+  io = { fbTok: 0, bpTok: 0, tiles: 0, over: false, forceFb: q.fb === '1' }; const T0 = Date.now()
   const notes: string[] = []; const mode = String(q.mode || '')
   const hap = q.hap ? String(q.hap) : ''
   const hid = hap ? hidOfHap(t, hap) : -1
@@ -135,15 +177,16 @@ export function travInterval(t: Trav, q: Record<string, any>): any {
     const a = String(q.a || ''), b = String(q.b || ''); if (!a || !b) return { cands: [], notes: ['a・b（ノード名）が要る'] }
     const leaf = (n: string) => /^n\d+$/.test(n)
     if (leaf(a) && leaf(b)) {   // 葉どうし: 両端のトークン（パス番号・トークン番号）を拾い、同じパスの組を作る
-      const oa: any = travNodeOri(t, a), ob: any = travNodeOri(t, b)
+      const tq0 = Date.now(); const oa: any = travNodeOri(t, a), ob: any = travNodeOri(t, b); io.tm = { nodeori: Date.now() - tq0 }
       // 11-25 改: haps＝株の一覧（カンマ区切り）を渡すと株ごとの候補をまとめて返す（グラフの 2 ノードの手順は、候補の出る株だけを出す）
       if (q.haps != null) {
-        const by: Record<string, Cand[]> = {}; const why: Record<string, string> = {}
-        for (const h of String(q.haps).split(',').filter(Boolean).slice(0, 400)) { const hd = hidOfHap(t, h); if (hd < 0) { why[h] = '.trav に無い株'; continue }
-          const r = nodesPair(t, hd, a, b, oa, ob); if (r.cands.length) by[h] = r.cands; else why[h] = r.notes.join(' ') }
-        return { byHap: by, why, cands: [], notes }
+        const by: Record<string, number> = {}; const why: Record<string, string> = {}
+        // 11-26: まとめた問い合わせは組の数だけを返す（bp に直すのは株を選んだときの 1 株の問い合わせで。全ゲノム v2 の 446 株で bp に直すと冷えたノードで 20 秒かかった）
+        for (const h of String(q.haps).split(',').filter(Boolean).slice(0, 2000)) { const hd = hidOfHap(t, h); if (hd < 0) { why[h] = '.trav に無い株'; continue }
+          const r = pairsOf(t, hd, a, b, oa, ob); if (r.pairs.length) by[h] = r.pairs.length as any; else why[h] = r.note ?? '' }
+        return { byHap: by, why, cands: [], notes, io: { ...io, ms: Date.now() - T0 } }
       }
-      const r = nodesPair(t, hid, a, b, oa, ob); return { cands: r.cands, notes: [...notes, ...r.notes] }
+      const r = nodesPair(t, hid, a, b, oa, ob); return { cands: r.cands, notes: [...notes, ...r.notes], io: { ...io, ms: Date.now() - T0 } }
     }
     // 上の層のノードを含む: 合意座標（super 表の x）の間を、その株の通過で
     const loc: any = travLocate(t, [a, b]); const xs = (loc.nodes || []).map((n: any) => n.x).filter((x: number) => x >= 0)

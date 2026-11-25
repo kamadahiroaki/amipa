@@ -102,6 +102,9 @@ if [ -n "$GID" ]; then
   NID=$(get "nodes?db=$DB&layer=$L&$R&nx=fast&sel=$GID" | "$PY" -c 'import sys,json; d=json.load(sys.stdin); d=d.get("nodes", d) if isinstance(d, dict) else d; print(d[0]["id"] if d else "")' 2>/dev/null)
   [ -n "$NID" ] && hit "/node_paths"   "node_paths?db=$DB&id=$NID"
   [ -n "$NID" ] && hit "/node_paths 向き・リード（api 4）" "node_paths?db=$DB&id=$NID&ori=1&reads=1"   # 11-25: inspector の通る株・リード
+  # 11-26（api 6）: 辺。見えている辺を 1 本（/edges の最初の行）
+  EQ=$(get "edges?db=$DB&layer=$L&$R" | "$PY" -c 'import sys,json,urllib.parse as u; d=json.load(sys.stdin); d=d.get("edges", d) if isinstance(d, dict) else d; e=next((x for x in d if x.get("source") and x.get("target")), None); print("layer=%s&source=%s&target=%s" % (sys.argv[1], u.quote(e["source"]), u.quote(e["target"])) if e else "")' "$L" 2>/dev/null)
+  [ -n "$EQ" ] && hit "/edge_info（api 6）" "edge_info?db=$DB&$EQ"
 fi
 hit "/max_coverage"        "max_coverage?db=$DB"
 hit "/max_hb"              "max_hb?db=$DB"

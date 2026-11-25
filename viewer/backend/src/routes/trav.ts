@@ -13,7 +13,7 @@ import { insannRange, insannAllele, insannSeq } from '../insann'
 export const travRouter = Router()
 
 // 11-04: 計算は travWorker（travOps.ts）で。メインは要求を渡して返事をそのまま返すだけ
-for (const op of ['root', 'range', 'path', 'atoms', 'chroms', 'nodes', 'cols', 'nleaf', 'reads', 'genes', 'nodeset', 'locate', 'genedensity', 'readname', 'refx', 'refpts', 'pair', 'nodeori', 'interval'])
+for (const op of ['root', 'range', 'path', 'atoms', 'chroms', 'nodes', 'cols', 'nleaf', 'reads', 'genes', 'nodeset', 'locate', 'genedensity', 'readname', 'refx', 'refpts', 'pair', 'nodeori', 'interval', 'edgepasses'])
   travRouter.get('/trav/' + op, (req, res) => sendTrav(res, op, req.query as Record<string, string>))
 // 11-12: 遺伝子検索は索引 <db>.gsearch をメインスレッドで直接引く（worker の列に並ばない）。索引が無い DB だけ従来どおり worker へ
 travRouter.get('/trav/findgene', (req, res) => {
@@ -27,6 +27,7 @@ travRouter.get('/trav/genecopies', (req, res) => {
   const r = geneCopies(q.db, Number(q.sid)); if (!r) { res.status(404).json({ error: 'no .gsearch' }); return } res.json(r)
 })
 travRouter.post('/trav/pathbp', (req, res) => { const b = (req.body ?? {}) as Record<string, unknown>; if (!b.db) { res.status(400).json({ error: 'Missing db' }); return } sendTrav(res, 'pathbp', { db: String(b.db), items: b.items as any, x0: String(b.x0 ?? 0), x1: String(b.x1 ?? 0) } as any) })   // 11-16: トークン番号 → コンティグ上の位置
+travRouter.post('/trav/edgecoords', (req, res) => { const b = (req.body ?? {}) as Record<string, unknown>; if (!b.db) { res.status(400).json({ error: 'Missing db' }); return } sendTrav(res, 'edgecoords', { db: String(b.db), items: Array.isArray(b.items) ? b.items : [] }) })
 travRouter.get('/seq/path', (req, res) => sendTrav(res, 'seqpath', req.query as Record<string, string>))   // 11-25: 株の区間の配列 {name, seq, len, exact}
 travRouter.post('/trav/locate', (req, res) => { const b = (req.body ?? {}) as Record<string, unknown>; if (!b.db) { res.status(400).json({ error: 'Missing db' }); return } sendTrav(res, 'locate', { db: String(b.db), names: Array.isArray(b.names) ? b.names : [] }) })
 

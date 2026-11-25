@@ -6,6 +6,7 @@ import fs from 'fs'
 import { getDbDir } from './db'
 import { TravCancelled } from './travCancel'
 import { travInterval, pathSeq } from './interval'
+import { edgePasses, edgeCoords } from './edgeinfo'
 import { dataAvail } from './availability'
 import { insannPathOf } from './insann'
 import { travContigPair } from './contigPair'
@@ -50,6 +51,9 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   nodeori: q => withT(q, t => travNodeOri(t, String(q.name || ''))),
   // 11-25（段階 2）: 株の区間を決める（mode=nodes|x|path|ref）と、区間の配列（JSON。1 Mb まで、越えたら 413）
   interval: q => withT(q, t => travInterval(t, q)),
+  // 11-26（段階 3）: 葉の辺の株ごとの通過（回数・向き）と、通過ごとの座標（押したときだけ、200 件・3 秒）
+  edgepasses: q => withT(q, t => edgePasses(t, q)),
+  edgecoords: q => withT(q, t => edgeCoords(t, q)),
   seqpath: q => { if (!q.db) return bad('Missing db'); const t = loadTrav(String(q.db)); if (!t) return { status: 404, json: { error: 'no .trav sidecar' } }; return pathSeq(t, q) },
   findgene: q => withT(q, t => travFindGene(t, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60)))),
   msa: q => withT(q, t => { const t0 = Date.now(); const o: any = travMsa(t, q.req || {}, { label: q.label, flank: q.flank != null ? Number(q.flank) : 0, cap: q.cap != null ? Number(q.cap) : null, maxLeaves: q.maxLeaves != null ? Number(q.maxLeaves) : null, maxTokens: q.maxTokens ? Number(q.maxTokens) : undefined }); if (o && !o.error) o.ms = Date.now() - t0; return o }),
