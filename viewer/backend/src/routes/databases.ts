@@ -96,13 +96,14 @@ databasesRouter.get('/databases', (_req, res) => {
 // ── 表示名と出所（manifest.json の label・provenance。prep の relabel / rename で書く）─────────────
 // 出力一式のディレクトリの manifest.json を読む。配信用のディレクトリが各出力一式のファイルへのリンクを並べている
 // ときは、リンクの先（実体のあるディレクトリ）の manifest.json を見る。manifest の db が開いた DB の名前と合うものだけ使う
-// （別の出力一式の manifest を取り違えない）。ファイルの更新時刻で覚えておくので、2 回目からは stat 1 回。
+// （別の出力一式の manifest を取り違えない）。DB の本体だけをノードローカルへ複製して配るときは、横に <db>.manifest.json
+// （出力一式の manifest.json へのリンクか複製）を置けばそれを先に見る。ファイルの更新時刻で覚えておくので、2 回目からは stat 1 回。
 type Manifest = { db?: string; name?: string; label?: string | null; provenance?: any; emitter_rev?: string; db_built_at?: string; total_bytes?: number; files?: unknown[]; manifest_built_at?: string }
 const manCache = new Map<string, { mtimeMs: number; man: Manifest | null }>()
 function manifestFor(dbFile: string): Manifest | null {
   const dir = getDbDir()
   const p = path.join(dir, dbFile)
-  const cands: string[] = []
+  const cands: string[] = [p + '.manifest.json']
   try { cands.push(path.join(path.dirname(fs.realpathSync(p)), 'manifest.json')) } catch { /* */ }
   cands.push(path.join(dir, 'manifest.json'))
   let real = dbFile; try { real = path.basename(fs.realpathSync(p)) } catch { /* */ }

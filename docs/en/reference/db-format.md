@@ -73,7 +73,7 @@ Terms:
 | `reads` | Read samples, number of alignments, file names of the input GAFs | `.reads`, stage command lines |
 | `renamed_from` | Names before renaming (oldest first) | `amipa prep rename` |
 
-The viewer returns these through `GET /api/dbinfo` (display names for the list) and `GET /api/dbinfo?db=<file name>` (provenance). When the serving directory holds links to each DB's files, the `manifest.json` in the directory the links point to is read (only if its `db` field matches).
+The viewer returns these through `GET /api/dbinfo` (display names for the list) and `GET /api/dbinfo?db=<file name>` (provenance). When the serving directory holds links to each DB's files, the `manifest.json` in the directory the links point to is read (only if its `db` field matches). When only the main DB is copied elsewhere for serving, place `<db file name>.manifest.json` (a link to or copy of the DB's `manifest.json`) next to it; it is read first.
 
 ## Main DB
 

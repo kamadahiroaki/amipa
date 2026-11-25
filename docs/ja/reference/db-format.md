@@ -73,7 +73,7 @@ graph.amipa/
 | `reads` | リードのサンプル、整列の数、入力の GAF のファイル名 | `.reads`、段のコマンド行 |
 | `renamed_from` | 付け替える前の名前（古い順） | `amipa prep rename` |
 
-閲覧側は `GET /api/dbinfo`（一覧の表示名）と `GET /api/dbinfo?db=<ファイル名>`（出所）でこれを返す。配信用のディレクトリが各 DB のファイルへのリンクを並べている場合は、リンクの先のディレクトリの `manifest.json` を読む（`db` の欄が合うものだけ）。
+閲覧側は `GET /api/dbinfo`（一覧の表示名）と `GET /api/dbinfo?db=<ファイル名>`（出所）でこれを返す。配信用のディレクトリが各 DB のファイルへのリンクを並べている場合は、リンクの先のディレクトリの `manifest.json` を読む（`db` の欄が合うものだけ）。本体だけを別の場所へ複製して配るときは、横に `<db のファイル名>.manifest.json`（出力一式の `manifest.json` へのリンクか複製）を置くとそれを先に読む。
 
 ## 本体
 
