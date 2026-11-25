@@ -25,25 +25,39 @@ function worker(): Worker {
 //   行・遺伝子・リードなどの重い要求の後ろで数十秒待った。軽い要求を先に回し、接続が切れた要求（画面が範囲を変えて取り消した fetch）は計算せずに捨てる
 // 11-12: locate（グラフ連動）は範囲の行（range）より後に。初回のスーパーノードの引きが重く、範囲の表示が後ろで待った
 const PRIO: Record<string, number> = { root: 0, chroms: 0, atoms: 0, nodes: 1, nleaf: 1, readname: 0, range: 2, path: 2, locate: 3 }   // 無いものは 3
-type TJob = { id: number; op: string; q: Record<string, any>; res: Response; gone: boolean; t0: number; pr: number }
+// 11-25: 返し先を関数に（Express の応答に書く sendTrav と、Promise で受ける callTrav の両方から使う）
+type TJob = { id: number; op: string; q: Record<string, any>; gone: boolean; t0: number; pr: number; alive: () => boolean; done: (status: number, body: string) => void; fail: (e: unknown) => void }
 const tqueue: TJob[] = []; let tbusy = false
 function tpump(): void {
   while (!tbusy && tqueue.length) {
     let bi = 0; for (let i = 1; i < tqueue.length; i++) if (tqueue[i].pr < tqueue[bi].pr) bi = i
     const j = tqueue.splice(bi, 1)[0]
-    if (j.gone || j.res.destroyed) continue
+    if (j.gone || !j.alive()) continue
     tbusy = true; const tw = Date.now() - j.t0; running = j.id
     new Promise<any>((resolve, reject) => { pending.set(j.id, { resolve, reject }); worker().postMessage({ id: j.id, op: j.op, q: j.q }) })
-      .then(m => { if (!(j.res.writableEnded || j.res.destroyed)) j.res.status(m.status).type('application/json').send(m.body); if (m.status === 499) console.log(`[travworker] ${j.op} 取り消し（待ち ${tw} ms 計算 ${m.ms} ms で止めた）`); else if (tw + (m.ms || 0) > 2000) console.log(`[travworker] ${j.op} 待ち ${tw} ms 計算 ${m.ms} ms`) })
-      .catch(e => { if (!j.res.headersSent) j.res.status(500).json({ error: String(e) }) })
+      .then(m => { j.done(m.status, m.body); if (m.status === 499) console.log(`[travworker] ${j.op} 取り消し（待ち ${tw} ms 計算 ${m.ms} ms で止めた）`); else if (tw + (m.ms || 0) > 2000) console.log(`[travworker] ${j.op} 待ち ${tw} ms 計算 ${m.ms} ms`) })
+      .catch(e => j.fail(e))
       .finally(() => { tbusy = false; running = 0; tpump() })
   }
 }
 export function sendTrav(res: Response, op: string, q: Record<string, any>): void {
   if (!USE_WORKER) { const r = runTravOp(op, q); res.status(r.status).json(r.json); return }
-  const j: TJob = { id: nextId++, op, q, res, gone: false, t0: Date.now(), pr: PRIO[op] ?? 3 }
+  const j: TJob = { id: nextId++, op, q, gone: false, t0: Date.now(), pr: PRIO[op] ?? 3, alive: () => !res.destroyed,
+    done: (st, body) => { if (!(res.writableEnded || res.destroyed)) res.status(st).type('application/json').send(body) },
+    fail: e => { if (!res.headersSent) res.status(500).json({ error: String(e) }) } }
   res.on('close', () => { if (res.writableEnded) return; j.gone = true; if (running === j.id) Atomics.store(cancelFlag, 0, j.id) })
   tqueue.push(j); tpump()
+}
+
+/** worker の計算を Promise で受ける（11-25: 別の API の中で Traversals の計算を使う。/api/node_paths?ori=1）。列の順番は sendTrav と同じ */
+export function callTrav(op: string, q: Record<string, any>): Promise<{ status: number; json: any }> {
+  if (!USE_WORKER) return Promise.resolve(runTravOp(op, q))
+  return new Promise(resolve => {
+    const j: TJob = { id: nextId++, op, q, gone: false, t0: Date.now(), pr: PRIO[op] ?? 3, alive: () => true,
+      done: (st, body) => { try { resolve({ status: st, json: JSON.parse(body) }) } catch (e) { resolve({ status: 500, json: { error: String(e) } }) } },
+      fail: e => resolve({ status: 500, json: { error: String(e) } }) }
+    tqueue.push(j); tpump()
+  })
 }
 
 /** 起動時に worker を立てておく（初回の要求で ts-node の読み込みを待たないように） */

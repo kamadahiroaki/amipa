@@ -15,6 +15,8 @@ import { openDistill } from '../distill'
 import { distillFor } from './bubbleMsa'
 import { getDbDir } from '../db'
 import path from 'path'
+import { callTrav } from '../travClient'
+import { readsSourceFor } from '../msaReads'
 
 export const pathsRouter = Router()
 
@@ -1020,13 +1022,16 @@ pathsRouter.get('/leaf_seq', (req, res) => {
 
 // ノードを通るパスの一覧（11-11。右パネルのノードの詳細）: node_contig_cov の blob から contig を取り出し、ハプロタイプごとにまとめる。
 //   copies は node_hap_mult があればそのハプロタイプの通過回数。GET /api/node_paths?db&id=<node rowid>
-pathsRouter.get('/node_paths', (req, res) => {
-  const { db, id } = req.query as Record<string, string>
+// 11-25（api_level 4）: &ori=1 で株ごとの通過の向き（travNodeOri、.trav・.xtiles。無い DB は ori を出さない）、&reads=1 でリードの本数とサンプル別の内訳（.reads の転置索引。葉だけ）
+pathsRouter.get('/node_paths', async (req, res) => {
+  const { db, id, ori, reads } = req.query as Record<string, string>
   const rid = Number(id)
   if (!db || !Number.isFinite(rid)) { res.status(400).json({ error: 'Missing db/id' }); return }
   try {
     const d = getDb(db)
     if (!hasContigcovSchema(d) || !covKind(d)) { res.json({ haps: [], total: 0, available: false }); return }
+    // 11-25: パスの無いグラフ（ecoli50np）は索引の表はあっても contig_dict が空。通る株の節を出さないので available=false
+    try { if (!d.prepare('SELECT 1 FROM contig_dict LIMIT 1').get()) { res.json({ haps: [], total: 0, available: false }); return } } catch { /* 表が無ければ下で例外 */ }
     const fmt = covFmt(d)
     let ids: number[]
     if (covKind(d) === 'hapcov1') {
@@ -1064,7 +1069,32 @@ pathsRouter.get('/node_paths', (req, res) => {
         else if (mult && h >= 0 && multDefault) e.copies = multDefault }
       e.contigs.push(r.contig)
     }
-    const haps = [...by.values()].sort((a, b) => a.hap.localeCompare(b.hap))
-    res.json({ haps, total: ids.length, available: true })
+    const haps: any[] = [...by.values()].sort((a, b) => a.hap.localeCompare(b.hap))
+    const out: any = { haps, total: ids.length, available: true }
+    const nm = (ori === '1' || reads === '1') ? (d.prepare('SELECT node_name FROM nodes WHERE rowid = ?').get(rid) as { node_name: string } | undefined)?.node_name : undefined
+    if (nm) out.name = nm
+    if (ori === '1' && nm) {
+      const r = await callTrav('nodeori', { db, name: nm })
+      if (r.status === 200 && r.json && Array.isArray(r.json.haps)) {
+        // .trav の株の名前（GRCh38#0）と contig_dict の名前（GRCh38）を同じ規則で突き合わせる（frontend/src/components/hapKey.ts と同じ候補）
+        const cands = (h: string) => { const noHap = h.replace(/#\d+$/, ''), sample = h.split('#')[0]; return [...new Set([h, noHap, sample, sample.replace(/\.\d+$/, '')])] }
+        const keyOf = new Map<string, any>(); for (const h of haps) keyOf.set(h.hap, h)
+        for (const o of r.json.haps as { hap: string; ori: number[] }[]) { const c = cands(o.hap).find(k => keyOf.has(k)); if (c) { const e = keyOf.get(c); if (!e.ori) e.ori = o.ori; else e.ori = e.ori.concat(o.ori) } }
+        out.oriKind = r.json.kind; if (r.json.note) out.oriNote = r.json.note
+      } else out.oriNote = r.json?.error ? String(r.json.error) : '向きを出せない'
+    }
+    if (reads === '1') {
+      const m = nm ? /^n(\d+)$/.exec(nm) : null
+      const RS = m ? readsSourceFor(path.join(getDbDir(), path.basename(db))) : null
+      if (!nm) out.reads = null
+      else if (!m) out.reads = { leaf: false }
+      else if (!RS) out.reads = null
+      else {
+        const al = RS.nodeAlnIds(Number(m[1])); const by: Record<string, number> = {}
+        for (const a of al) { const sn = RS.sampleOf(a); const k = RS.sampleName.get(sn) ?? (sn >= 0 ? `#${sn}` : '?'); by[k] = (by[k] || 0) + 1 }
+        out.reads = { leaf: true, n: al.length, bySample: by }
+      }
+    }
+    res.json(out)
   } catch (e) { res.status(500).json({ error: String(e) }) }
 })

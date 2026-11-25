@@ -993,6 +993,49 @@ export function travLocate(t: Trav, names: string[]): any {
   return { nodes, R: t.R, hasSuper, hasFill: !!XF, late }
 }
 
+// ---- ノードの通過の向き（11-25、inspector の「通る株」。設計 amipa-lab/plans/selection-inspector.md §7.1）----
+//   葉: 合意座標 x（錨の x か x_fill）→ .xtiles のその x のタイルと前後 1 枚（連続した 1 回の読み）から、その葉のトークンを全部拾う。
+//       向きはトークンの rev（＝distill の p_ori が 0）。株ごとに通過の順（パス番号・トークン番号）で並べる。x から 2 タイルより離れた所での通過は拾えない（partial）
+//   上の層（スーパーノード）: super 表の xmin–xmax に掛かる .trav の行の dir（合意座標の向きに対して逆なら -1）を株ごとに。葉の向きではないので kind='trav'
+//   1 要求の読み: タイル 3 枚＋.travx のビン数回（葉）／super 表 1 行＋.travx のビン（上の層）
+export function travNodeOri(t: Trav, name: string): any {
+  const out = (kind: string, per: Map<number, { ori: number[]; pid: number[]; ti: number[] }>, extra: any = {}) => ({
+    kind, ...extra,
+    haps: [...per.entries()].map(([hid, v]) => ({ hid, hap: t.haps[hid], ori: v.ori, pid: v.pid, ti: v.ti, paths: [...new Set(v.pid.map(p => t.paths[p]?.path ?? ''))] })),
+  })
+  const rowsIn = (x0: number, x1: number): TravRow[] => t.tx ? txRows(t, x0, x1) : t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ?').all(x1, x0) as TravRow[]
+  const m = /^n(\d+)$/.exec(name)
+  if (!m) {
+    const hasSuper = !!(t.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='super'").get())
+    const r = hasSuper ? t.db.prepare('SELECT x, xmin, xmax FROM super WHERE name = ?').get(name) as { x: number; xmin: number; xmax: number } | undefined : undefined
+    if (!r || r.x < 0) return { kind: 'none', note: '合意座標の無いノード', haps: [] }
+    const a = Math.min(r.xmin ?? r.x, r.x), b = Math.max(r.xmax ?? r.x, r.x)
+    const per = new Map<number, { ori: number[]; pid: number[]; ti: number[] }>()
+    for (const row of rowsIn(r.x, r.x).sort((p, q) => p.hid - q.hid || p.pid - q.pid || p.i0 - q.i0)) {
+      let e = per.get(row.hid); if (!e) { e = { ori: [], pid: [], ti: [] }; per.set(row.hid, e) }
+      e.ori.push(row.dir >= 0 ? 1 : -1); e.pid.push(row.pid); e.ti.push(row.i0)
+    }
+    return out('trav', per, { x: r.x, xmin: a, xmax: b })
+  }
+  if (!t.xt) return { kind: 'none', note: '.xtiles の無い DB では向きを出さない', haps: [] }
+  if (!ensureCols(t)) return { kind: 'none', note: 'distill か x_of_dense が無い', haps: [] }
+  const d = denseOf(t)(Number(m[1])); if (d < 0) return { kind: 'none', note: '.trav に無い葉', haps: [] }
+  const X = t.xOfDense!; let x = X[d]
+  if (x < 0) { const r = arrRow(t.db, 'x_fill'); const XF = (t as any).__xfill !== undefined ? (t as any).__xfill as Int32Array | null : (r ? new Int32Array(r.blob.buffer.slice(r.blob.byteOffset, r.blob.byteOffset + r.blob.byteLength)) : null); (t as any).__xfill = XF; if (XF && XF[d] >= 0) x = XF[d] }
+  if (x < 0) return { kind: 'none', note: '合意座標の無いノード', haps: [] }
+  const xt = t.xt; const tc = x >> xt.S; const t0 = Math.max(0, tc - 1), t1 = Math.min(xt.ntile - 1, tc + 1)
+  const tiles = readTiles(xt, t0, t1)
+  const hits = new Map<string, { row: number; ti: number; rev: number }>()
+  for (const T of tiles) for (let i = 0; i < T.nseg; i++) { const st = T.start[i]; for (let k = 0; k < T.n[i]; k++) if (T.d[st + k] === d) { const ti = T.ti[i] + k; const key = T.row[i] + ':' + ti; if (!hits.has(key)) hits.set(key, { row: T.row[i], ti, rev: (T.xf[st + k] >> 14) & 1 }) } }
+  const rows = new Map<number, TravRow>(); for (const r of rowsIn(t0 << xt.S, ((t1 + 1) << xt.S) - 1)) rows.set(r.id, r)
+  const seen = new Set<string>(); const list: { hid: number; pid: number; ti: number; rev: number }[] = []
+  for (const h of hits.values()) { const r = rows.get(h.row); if (!r) continue; const k = r.pid + ':' + h.ti; if (seen.has(k)) continue; seen.add(k); list.push({ hid: r.hid, pid: r.pid, ti: h.ti, rev: h.rev }) }
+  list.sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.ti - b.ti)
+  const per = new Map<number, { ori: number[]; pid: number[]; ti: number[] }>()
+  for (const v of list) { let e = per.get(v.hid); if (!e) { e = { ori: [], pid: [], ti: [] }; per.set(v.hid, e) } e.ori.push(v.rev ? -1 : 1); e.pid.push(v.pid); e.ti.push(v.ti) }
+  return out('leaf', per, { x, tiles: [t0, t1] })
+}
+
 // ---- 遺伝子名の検索（Traversals パネルの検索欄）: 名前・locus の前方一致、産物の部分一致。見つかった遺伝子ごとに座標（両端 1,500 トークンの錨の x）----
 export function travFindGene(t: Trav, q: string, limit = 60): any {
   const gdb = genesDbOf(t); if (!gdb) return { error: 'この DB には .genes サイドカーが無い', hits: [] }
