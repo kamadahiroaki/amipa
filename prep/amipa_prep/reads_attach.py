@@ -831,7 +831,17 @@ def _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_
     C = args.comp_threads or max(1, min(6, -(-(T - W) // max(1, W))))   # 残りのスレッドを圧縮に（切り上げ。読み手と解析は待ちがあるので少し重ねてよい）
     print(f"  並列: サンプル {W} 本 × 圧縮 {C} 本（--threads {T}、メモリの見積り 共有 {shared:.1f} GiB＋1 本 {per:.1f} GiB、使える {avail:.0f} GiB）",
           file=sys.stderr)
-    run_dir = tempfile.mkdtemp(prefix="reads_runs.", dir=args.tmp)
+    # チャンクの run（≒ node_reads の大きさ。全ゲノム HiFi で GAF.gz の約 0.33 倍）。node-local に入らなければ出力先の隣（Lustre）に置く
+    gz = sum(os.path.getsize(g) for _, gs in samples for g in gs)
+    need = 0.45 * gz + 2e9
+    rd_base = args.tmp
+    try:
+        if shutil.disk_usage(args.tmp).free < need:
+            rd_base = os.path.dirname(os.path.abspath(sidecar))
+            print(f"  一時領域 {args.tmp} の空き {shutil.disk_usage(args.tmp).free / 1e9:.0f} GB < 見込み {need / 1e9:.0f} GB → run は {rd_base} に置く", file=sys.stderr)
+    except OSError:
+        pass
+    run_dir = tempfile.mkdtemp(prefix="reads_runs.", dir=rd_base)
     os.environ["SQLITE_TMPDIR"] = run_dir   # 索引の並べ替えの一時ファイルも node-local に
     try:
         t1 = time.time()
@@ -858,15 +868,22 @@ def _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_
         con.commit()
         # 座標の深さの控え（サンプルごと）。行の作り方は reads_xdepth.py と同じ関数
         if xd:
+            # サンプルごとに段の平均と zlib（numpy と zlib は GIL を外すのでスレッドで並ぶ。1 本 ≈ 座標数×20 バイト）
             import reads_xdepth as XD
-            R = xd["R"]
-            for sn, sid, p in zip(sample_nos, sample_ids, xd_paths):
-                if not p: continue
+            from concurrent.futures import ThreadPoolExecutor
+            R = xd["R"]; t2 = time.time()
+            keys = {sn: XD.sample_key(con, sn, xd["sig"]) for sn in sample_nos}
+            def one(job):
+                sn, sid, p = job
                 a = np.fromfile(p, dtype=np.uint32, count=2 * R)
                 rows, st = XD.depth_rows(a[:R].astype(np.int64), a[R:], R, sn)
-                XD.write_cache(args.xdepth_cache, sn, sid, XD.sample_key(con, sn, xd["sig"]), rows, st)
+                XD.write_cache(args.xdepth_cache, sn, sid, keys[sn], rows, st)
                 os.remove(p)
-            print(f"  座標の深さの控え: {len(sample_ids)} サンプル → {args.xdepth_cache}", file=sys.stderr)
+            jobs = [(sn, sid, p) for sn, sid, p in zip(sample_nos, sample_ids, xd_paths) if p]
+            nt = max(1, min(len(jobs), W, int(max(1.0, avail * 0.5) // max(0.1, R * 24 / 2**30))))
+            with ThreadPoolExecutor(max_workers=nt) as ex:
+                list(ex.map(one, jobs))
+            print(f"  座標の深さの控え: {len(jobs)} サンプル → {args.xdepth_cache}（{nt} 本、{time.time()-t2:.1f}s）", file=sys.stderr)
         con.close()
     finally:
         shutil.rmtree(run_dir, ignore_errors=True)

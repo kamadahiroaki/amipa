@@ -796,6 +796,11 @@ def build_stages(b: Bundle, a) -> dict:
             rcmd += ["--no-name-index"]
         if getattr(a, "reads_force_mismatch", False):
             rcmd += ["--force-mismatch"]
+        # reads-fast（11-26）: サンプル単位の並列（--threads）。一時領域（チャンクの run ≒ node_reads の大きさ）は node-local に。
+        #   trav があれば、座標の深さ（xdepth 段）の材料も GAF を読む 1 回の中で作って work/xdepth_cache に置く（xdepth 段はそれを使う）
+        rcmd += ["--threads", str(a.threads), "--tmp", str(tmp)]
+        if "trav" in st:
+            rcmd += ["--xdepth-cache", str(b.work / "xdepth_cache"), "--trav", str(b.trav)]
         ins = [b.db]
         for spec in a.reads:
             if "=" not in spec:
@@ -805,6 +810,7 @@ def build_stages(b: Bundle, a) -> dict:
             ins += [Path(g) for g in gafs.split(",") if g]
         st["reads"] = Stage(
             "reads", [rcmd], inputs=ins, outputs=[b.reads_dir], env=thread_env(1),
+            key_exclude=["--threads", "--tmp", "--xdepth-cache", "--trav"],   # 並列の本数・一時領域・控えの場所は出力を変えない
             note=f"リード整列（{len({s.split('=', 1)[0] for s in a.reads})} サンプル, オンデマンド索引"
                  + ("・追記" if getattr(a, "reads_append", False) else "") + "）",
         )
@@ -825,9 +831,9 @@ def build_stages(b: Bundle, a) -> dict:
     if (a.reads or reads_side.exists()) and "trav" in st:
         st["xdepth"] = Stage(
             "xdepth",
-            [[py, str(PKG / "reads_xdepth.py"), "--db", str(b.db), "--tmp", str(tmp)]],
+            [[py, str(PKG / "reads_xdepth.py"), "--db", str(b.db), "--tmp", str(tmp), "--cache", str(b.work / "xdepth_cache")]],
             inputs=[b.trav, reads_side], outputs=[b.xdepth], env=thread_env(1),
-            key_exclude=["--tmp"],   # 一時領域の場所は出力を変えない（emit と同じ）
+            key_exclude=["--tmp", "--cache"],   # 一時領域・控えの場所は出力を変えない（控えが合わないサンプルは node_reads から数える）
             note="座標ごとのリードの深さ（Traversals 用）",
         )
 
@@ -1808,7 +1814,9 @@ def main():
         if not a.reads:
             die("--reads SAMPLE=GAF を指定する")
         # リード支持は edges_t に焼き込んであるので、タイル索引も作り直す（無ければ作る）
-        execute(b, a, ["reads", "rcompact", "tiled", "bundle"])
+        # reads-fast（11-26）: 座標の深さ（xdepth）も作り直す（以前は追記したサンプルが .xdepth に入らなかった）。
+        #   前のサンプルは work/xdepth_cache の控えを使うので、数え直すのは足したサンプルだけ
+        execute(b, a, ["reads", "xdepth", "rcompact", "tiled", "bundle"])
         return
     if a.cmd == "add-read-labels":
         if not getattr(a, "read_labels", None):

@@ -682,8 +682,9 @@ pub fn merge_into(
     sample_nos: &[i64],
     base_aln_id: i64,
     base_chunk_no: i64,
+    skip_node_reads: bool,
     log: &dyn Fn(&str),
-) -> Res<MergeStats> {
+) -> Res<(MergeStats, Vec<i64>)> {
     let ids = cfg.ids;
     let mut st = MergeStats { t_aln: 0.0, t_nr: 0.0, nr_rows: 0 };
     // サンプルの起点
@@ -747,49 +748,111 @@ pub fn merge_into(
                 .map_err(e2s("update read_src"))?;
         }
     }
-    // node_reads: run を k-way で併合（鍵 = (葉序数, チャンク番号)）
-    let t = Instant::now();
-    {
-        let mut rs: Vec<RunReader> = Vec::new();
-        for (k, so) in outs.iter().enumerate() {
-            for (j, ch) in so.chunks.iter().enumerate() {
-                let mut f = File::open(&so.run_path).map_err(e2s("open run"))?;
-                use std::io::Seek;
-                f.seek(std::io::SeekFrom::Start(so.run_offs[j])).map_err(e2s("seek run"))?;
-                rs.push(RunReader { r: BufReader::with_capacity(1 << 20, f), left: ch.rows, chunk_no: cbase[k] + j as i64, cur_ord: 0, cur: Vec::new() });
-            }
-        }
-        let mut heap: BinaryHeap<Reverse<(u32, i64, usize)>> = BinaryHeap::new();
-        for (i, r) in rs.iter_mut().enumerate() {
-            if r.next()? {
-                heap.push(Reverse((r.cur_ord, r.chunk_no, i)));
-            }
-        }
+    // node_reads: SQLite の INSERT で（ページを直接書くときは呼び側が merge_runs を使い、ここは飛ばす）
+    if !skip_node_reads {
+        let t = Instant::now();
         let mut ins = conn
             .prepare("INSERT INTO node_reads(gfa_id,chunk_no,postings) VALUES(?,?,?)")
             .map_err(e2s("prepare node_reads"))?;
-        let mut n: u64 = 0;
-        while let Some(Reverse((o, cn, i))) = heap.pop() {
+        let n = merge_runs(outs, &cbase, |o, cn, blob| {
             ins.raw_bind_parameter(1, ids[o as usize]).map_err(e2s("bind"))?;
             ins.raw_bind_parameter(2, cn).map_err(e2s("bind"))?;
-            ins.raw_bind_parameter(3, &rs[i].cur[..]).map_err(e2s("bind"))?;
+            ins.raw_bind_parameter(3, blob).map_err(e2s("bind"))?;
             ins.raw_execute().map_err(e2s("insert node_reads"))?;
-            n += 1;
-            if n % 100_000_000 == 0 {
-                log(&format!("  node_reads {n} 行 ({:.1} s)", t.elapsed().as_secs_f64()));
-            }
-            if rs[i].next()? {
-                heap.push(Reverse((rs[i].cur_ord, rs[i].chunk_no, i)));
-            }
-        }
+            Ok(())
+        }, log)?;
         st.nr_rows = n;
-        for so in outs {
-            let _ = std::fs::remove_file(&so.run_path);
+        st.t_nr = t.elapsed().as_secs_f64();
+        log(&format!("  node_reads {} 行 {:.1} s", st.nr_rows, st.t_nr));
+    }
+    Ok((st, cbase))
+}
+
+/// 全サンプルの run を k-way で併合し、(葉序数, チャンク番号) の昇順に f を呼ぶ。済んだ run は消す
+pub fn merge_runs<F: FnMut(u32, i64, &[u8]) -> Res<()>>(outs: &[SampleOut], cbase: &[i64], mut f: F, log: &dyn Fn(&str)) -> Res<u64> {
+    let t = Instant::now();
+    let mut rs: Vec<RunReader> = Vec::new();
+    for (k, so) in outs.iter().enumerate() {
+        for (j, ch) in so.chunks.iter().enumerate() {
+            let mut fh = File::open(&so.run_path).map_err(e2s("open run"))?;
+            use std::io::Seek;
+            fh.seek(std::io::SeekFrom::Start(so.run_offs[j])).map_err(e2s("seek run"))?;
+            rs.push(RunReader { r: BufReader::with_capacity(1 << 20, fh), left: ch.rows, chunk_no: cbase[k] + j as i64, cur_ord: 0, cur: Vec::new() });
         }
     }
-    st.t_nr = t.elapsed().as_secs_f64();
-    log(&format!("  node_reads {} 行 {:.1} s", st.nr_rows, st.t_nr));
-    Ok(st)
+    let mut heap: BinaryHeap<Reverse<(u32, i64, usize)>> = BinaryHeap::new();
+    for (i, r) in rs.iter_mut().enumerate() {
+        if r.next()? {
+            heap.push(Reverse((r.cur_ord, r.chunk_no, i)));
+        }
+    }
+    let mut n: u64 = 0;
+    while let Some(Reverse((o, cn, i))) = heap.pop() {
+        f(o, cn, &rs[i].cur)?;
+        n += 1;
+        if n % 100_000_000 == 0 {
+            log(&format!("  node_reads {n} 行 ({:.1} s)", t.elapsed().as_secs_f64()));
+        }
+        if rs[i].next()? {
+            heap.push(Reverse((rs[i].cur_ord, rs[i].chunk_no, i)));
+        }
+    }
+    drop(rs);
+    for so in outs {
+        let _ = std::fs::remove_file(&so.run_path);
+    }
+    Ok(n)
+}
+
+/// node_reads（表）と idx_node_reads（索引）のページを直接書く（btree.rs）。表を先に全部、索引は後に続けて書く
+/// （詰め直した形と同じく、それぞれのページが続く）。索引の項目 (gfa_id, chunk_no, rowid) は一時ファイルに貯めて流す
+pub fn write_node_reads_pages(db_path: &str, root_tbl: u32, root_idx: u32, cfg: &Cfg, outs: &[SampleOut], cbase: &[i64],
+                              log: &dyn Fn(&str)) -> Res<(u64, f64, f64)> {
+    use crate::btree::{record, Col, IndexBuilder, PageFile, TableBuilder};
+    let ids = cfg.ids;
+    let t = Instant::now();
+    let mut pf = PageFile::open(db_path)?;
+    let fmt4 = pf.fmt4;
+    let kpath = format!("{}/idx_keys.bin", cfg.run_dir);
+    let mut kw = BufWriter::with_capacity(8 << 20, File::create(&kpath).map_err(e2s("create keys"))?);
+    let mut tb = TableBuilder::new(&pf, root_tbl);
+    let mut rec: Vec<u8> = Vec::with_capacity(1 << 16);
+    let mut rowid: i64 = 0;
+    let n = merge_runs(outs, cbase, |o, cn, blob| {
+        rowid += 1;
+        let gid = ids[o as usize];
+        rec.clear();
+        record(&mut rec, &[Col::Int(gid), Col::Int(cn), Col::Blob(blob)], fmt4);
+        tb.add(&mut pf, rowid, &rec)?;
+        kw.write_all(&gid.to_le_bytes()).map_err(e2s("keys"))?;
+        kw.write_all(&cn.to_le_bytes()).map_err(e2s("keys"))?;
+        Ok(())
+    }, log)?;
+    tb.finish(&mut pf)?;
+    kw.flush().map_err(e2s("keys"))?;
+    drop(kw);
+    let t_tbl = t.elapsed().as_secs_f64();
+    log(&format!("  node_reads {n} 行をページで {t_tbl:.1} s（{} ページ）", pf.pages_added));
+    let t = Instant::now();
+    let p0 = pf.pages_added;
+    let mut ib = IndexBuilder::new(&pf, root_idx);
+    let mut kr = BufReader::with_capacity(8 << 20, File::open(&kpath).map_err(e2s("open keys"))?);
+    let mut h = [0u8; 16];
+    for r in 1..=n as i64 {
+        kr.read_exact(&mut h).map_err(e2s("keys read"))?;
+        let gid = i64::from_le_bytes(h[0..8].try_into().unwrap());
+        let cn = i64::from_le_bytes(h[8..16].try_into().unwrap());
+        rec.clear();
+        record(&mut rec, &[Col::Int(gid), Col::Int(cn), Col::Int(r)], fmt4);
+        ib.add(&mut pf, &rec)?;
+    }
+    ib.finish(&mut pf)?;
+    let _ = std::fs::remove_file(&kpath);
+    let ip = pf.pages_added - p0;
+    pf.finish()?;
+    let t_idx = t.elapsed().as_secs_f64();
+    log(&format!("  idx_node_reads をページで {t_idx:.1} s（{ip} ページ）"));
+    Ok((n, t_tbl, t_idx))
 }
 
 /// 共有の集計を作る（追記なら既存の leaf_cov・edge_reads を読み戻す）
@@ -970,4 +1033,121 @@ pub fn write_aux(conn: &mut Connection, cfg: &Cfg, sh: &Shared, no_cov: bool, re
         }
     }
     Ok((max_depth, depth_p99))
+}
+
+/// 詰め直し（reads_compact.py）の速い経路: 元の node_reads を rowid の順に 1 回見て「(gfa_id, chunk_no) の昇順の連なり（run）」に分け、
+/// run ごとの順読みを k-way で併合して、新しいファイルの node_reads・idx_node_reads をページで直接書く。
+/// 以前は INSERT … SELECT … ORDER BY（索引で引く＝チャンクの数だけ離れた所を読む）＋CREATE INDEX（全行の並べ替え）だった。
+/// 新しいファイルには他の表を入れ、空の node_reads と idx_node_reads を作っておく（根のページ root_tbl・root_idx）。
+/// 返り値 (行数, run の数, 表の秒, 索引の秒)
+pub fn compact_node_reads(src: &str, dst: &str, root_tbl: u32, root_idx: u32, run_dir: &str, max_runs: usize,
+                          log: &dyn Fn(&str)) -> Res<(u64, usize, f64, f64)> {
+    use crate::btree::{record, Col, IndexBuilder, PageFile, TableBuilder};
+    let t = Instant::now();
+    let conn = Connection::open_with_flags(src, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI)
+        .map_err(e2s("open src"))?;
+    conn.execute_batch("PRAGMA cache_size=-200000;").map_err(e2s("pragma"))?;
+    // 1. run に分ける（gfa_id・chunk_no だけを読む。postings はページ内の後ろの列なので、あふれページは読まない）
+    let mut runs: Vec<(i64, i64)> = Vec::new();
+    {
+        let mut st = conn.prepare("SELECT rowid, gfa_id, chunk_no FROM node_reads ORDER BY rowid").map_err(e2s("scan"))?;
+        let mut rows = st.query([]).map_err(e2s("scan"))?;
+        let mut prev: Option<(i64, i64)> = None;
+        let (mut lo, mut last) = (0i64, 0i64);
+        while let Some(r) = rows.next().map_err(e2s("scan"))? {
+            let rid: i64 = r.get(0).map_err(e2s("scan"))?;
+            let g: i64 = r.get(1).map_err(e2s("scan"))?;
+            let c: i64 = r.get(2).map_err(e2s("scan"))?;
+            match prev {
+                None => lo = rid,
+                Some(p) => {
+                    if (g, c) <= p {
+                        runs.push((lo, last));
+                        lo = rid;
+                        if runs.len() > max_runs {
+                            return Err(format!("run が多すぎる（> {max_runs}）"));
+                        }
+                    }
+                }
+            }
+            prev = Some((g, c));
+            last = rid;
+        }
+        if prev.is_some() {
+            runs.push((lo, last));
+        }
+    }
+    log(&format!("  node_reads の run {} 本（{:.1} s）", runs.len(), t.elapsed().as_secs_f64()));
+    // 2. 併合してページで書く
+    let t = Instant::now();
+    let mut pf = PageFile::open(dst)?;
+    let fmt4 = pf.fmt4;
+    let kpath = format!("{run_dir}/idx_keys.bin");
+    let mut kw = BufWriter::with_capacity(8 << 20, File::create(&kpath).map_err(e2s("create keys"))?);
+    let mut tb = TableBuilder::new(&pf, root_tbl);
+    let mut rec: Vec<u8> = Vec::with_capacity(1 << 16);
+    let mut n: u64 = 0;
+    {
+        let mut stmts: Vec<rusqlite::Statement> = Vec::with_capacity(runs.len());
+        for _ in &runs {
+            stmts.push(conn.prepare("SELECT gfa_id, chunk_no, postings FROM node_reads WHERE rowid BETWEEN ?1 AND ?2 ORDER BY rowid").map_err(e2s("prepare run"))?);
+        }
+        let mut cur: Vec<rusqlite::Rows> = Vec::with_capacity(runs.len());
+        for (s, &(a, b)) in stmts.iter_mut().zip(&runs) {
+            cur.push(s.query(params![a, b]).map_err(e2s("query run"))?);
+        }
+        let mut heads: Vec<Option<(i64, i64, Vec<u8>)>> = Vec::with_capacity(runs.len());
+        let mut heap: BinaryHeap<Reverse<(i64, i64, usize)>> = BinaryHeap::new();
+        for (i, r) in cur.iter_mut().enumerate() {
+            let h = match r.next().map_err(e2s("run read"))? {
+                Some(row) => Some((row.get::<_, i64>(0).map_err(e2s("g"))?, row.get::<_, i64>(1).map_err(e2s("c"))?, row.get::<_, Vec<u8>>(2).map_err(e2s("p"))?)),
+                None => None,
+            };
+            if let Some((g, c, _)) = &h {
+                heap.push(Reverse((*g, *c, i)));
+            }
+            heads.push(h);
+        }
+        while let Some(Reverse((g, c, i))) = heap.pop() {
+            let (_, _, blob) = heads[i].take().unwrap();
+            n += 1;
+            rec.clear();
+            record(&mut rec, &[Col::Int(g), Col::Int(c), Col::Blob(&blob)], fmt4);
+            tb.add(&mut pf, n as i64, &rec)?;
+            kw.write_all(&g.to_le_bytes()).map_err(e2s("keys"))?;
+            kw.write_all(&c.to_le_bytes()).map_err(e2s("keys"))?;
+            if n % 100_000_000 == 0 {
+                log(&format!("  node_reads {n} 行 ({:.1} s)", t.elapsed().as_secs_f64()));
+            }
+            if let Some(row) = cur[i].next().map_err(e2s("run read"))? {
+                let ng: i64 = row.get(0).map_err(e2s("g"))?;
+                let nc: i64 = row.get(1).map_err(e2s("c"))?;
+                heads[i] = Some((ng, nc, row.get::<_, Vec<u8>>(2).map_err(e2s("p"))?));
+                heap.push(Reverse((ng, nc, i)));
+            }
+        }
+    }
+    tb.finish(&mut pf)?;
+    kw.flush().map_err(e2s("keys"))?;
+    drop(kw);
+    let t_tbl = t.elapsed().as_secs_f64();
+    log(&format!("  node_reads {n} 行をページで {t_tbl:.1} s"));
+    let t = Instant::now();
+    let mut ib = IndexBuilder::new(&pf, root_idx);
+    let mut kr = BufReader::with_capacity(8 << 20, File::open(&kpath).map_err(e2s("open keys"))?);
+    let mut h = [0u8; 16];
+    for r in 1..=n as i64 {
+        kr.read_exact(&mut h).map_err(e2s("keys read"))?;
+        let g = i64::from_le_bytes(h[0..8].try_into().unwrap());
+        let c = i64::from_le_bytes(h[8..16].try_into().unwrap());
+        rec.clear();
+        record(&mut rec, &[Col::Int(g), Col::Int(c), Col::Int(r)], fmt4);
+        ib.add(&mut pf, &rec)?;
+    }
+    ib.finish(&mut pf)?;
+    let _ = std::fs::remove_file(&kpath);
+    pf.finish()?;
+    let t_idx = t.elapsed().as_secs_f64();
+    log(&format!("  idx_node_reads をページで {t_idx:.1} s"));
+    Ok((n, runs.len(), t_tbl, t_idx))
 }

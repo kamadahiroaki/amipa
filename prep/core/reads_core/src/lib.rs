@@ -40,6 +40,7 @@ use std::error::Error;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 
+mod btree;
 mod par;
 
 const SKIPPABLE_MAGIC: u32 = 0x184D_2A5E; // zstd skippable frame(素の zstd は読み飛ばす)
@@ -634,7 +635,7 @@ fn build_reads(
 #[pyo3(signature = (db_path, sample_nos, sample_ids, gaf_paths, out_dir, leaf_ids, leaf_sizes,
                     no_cov, frame_bytes, level, drop_tags, chunk_visits, name_index, append,
                     base_aln_id, base_chunk_no, workers, comp_threads, run_dir,
-                    csr_off=None, csr_tgt=None, xd_x=None, xd_r=0, xd_gap=200, presort_index=false))]
+                    csr_off=None, csr_tgt=None, xd_x=None, xd_r=0, xd_gap=200, presort_index=false, page_writer=true))]
 fn build_reads_par(
     db_path: String,
     sample_nos: Vec<i64>,
@@ -661,6 +662,7 @@ fn build_reads_par(
     xd_r: usize,
     xd_gap: i64,
     presort_index: bool,
+    page_writer: bool,
 ) -> PyResult<(Vec<i64>, i64, i64, f64, i64, f64, Vec<Option<String>>, String)> {
     let t0 = std::time::Instant::now();
     let log = |m: &str| eprintln!("[reads_core {:8.1}s] {m}", t0.elapsed().as_secs_f64());
@@ -737,6 +739,8 @@ fn build_reads_par(
         log(&format!("サンプルの処理 {t_par:.1} s（{w} 本並列）"));
         // ---- SQLite へ ----
         let tm = std::time::Instant::now();
+        // 新規で page_writer なら node_reads と idx_node_reads はページを直接書く（btree.rs）。追記は SQLite の INSERT
+        let pw = page_writer && !append;
         if !append {
             // 詰め直し済みの形と同じ sqlite_master の並び: 表（…, edge_reads, leaf_cov）→ idx_node_reads → idx_read_aln_name
             conn.execute_batch(
@@ -749,25 +753,45 @@ fn build_reads_par(
                  CREATE TABLE leaf_cov(gfa_id INTEGER PRIMARY KEY, depth REAL, cov_bases INTEGER);",
                 ).map_err(|e| e.to_string())?;
             }
-            if presort_index {
-                // node_reads は索引の順に挿入するので、索引を先に張っても右端への追記になる（後で張ると全行の並べ替え）
+            if presort_index || pw {
+                // 空の索引を先に作る（根のページを割り当てる）。page_writer ならそこへ差し込む
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
             }
         }
-        let ms = {
+        let (ms, cbase) = {
             let tx = conn.transaction().map_err(|e| e.to_string())?;
-            let ms = par::merge_into(&tx, &cfg, &v, &sample_nos, base_aln_id, base_chunk_no, &log)?;
+            let r = par::merge_into(&tx, &cfg, &v, &sample_nos, base_aln_id, base_chunk_no, pw, &log)?;
             tx.commit().map_err(|e| e.to_string())?;
-            ms
+            r
         };
-        // 表の行（edge_reads・leaf_cov まで）を書いてから索引を張る（reads_compact.py と同じ並び＝表のページが続き、索引のページも続く）
+        // 表の行（edge_reads・leaf_cov まで）を書いてから索引を張る（reads_compact.py と同じく、表のページが続き、索引のページも続く）
         let t1 = std::time::Instant::now();
         let (max_depth, depth_p99) = par::write_aux(&mut conn, &cfg, &sh, no_cov, append)?;
         let t_aux = t1.elapsed().as_secs_f64();
         log(&format!("  edge_reads・leaf_cov {t_aux:.1} s"));
-        let t1 = std::time::Instant::now();
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
-        let t_idx_nr = t1.elapsed().as_secs_f64();
+        let (mut nr_rows, mut t_nr, mut t_idx_nr) = (ms.nr_rows, ms.t_nr, 0f64);
+        if pw {
+            let root = |name: &str| -> Result<u32, String> {
+                let r: i64 = conn.query_row("SELECT rootpage FROM sqlite_master WHERE name=?1", [name], |r| r.get(0)).map_err(|e| e.to_string())?;
+                let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {name}"), [], |r| r.get(0)).map_err(|e| e.to_string())?;
+                if n != 0 { return Err(format!("{name} が空でない（{n} 行）")); }
+                Ok(r as u32)
+            };
+            let rt = root("node_reads")?;
+            let ri: i64 = conn.query_row("SELECT rootpage FROM sqlite_master WHERE name='idx_node_reads'", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+            drop(conn);
+            let (n, a, b) = par::write_node_reads_pages(&db_path, rt, ri as u32, &cfg, &v, &cbase, &log)?;
+            nr_rows = n; t_nr = a; t_idx_nr = b;
+            conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
+            conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-2000000; PRAGMA threads=4;")
+                .map_err(|e| e.to_string())?;
+            let c: i64 = conn.query_row("SELECT count(*) FROM node_reads", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+            if c as u64 != nr_rows { return Err(format!("差し込んだ node_reads の行数が合わない（{c} / {nr_rows}）")); }
+        } else {
+            let t1 = std::time::Instant::now();
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
+            t_idx_nr = t1.elapsed().as_secs_f64();
+        }
         let t1 = std::time::Instant::now();
         if !append && name_index {
             conn.execute("CREATE INDEX idx_read_aln_name ON read_aln(read_name)", []).map_err(|e| e.to_string())?;
@@ -784,8 +808,8 @@ fn build_reads_par(
             "{{\"sample\":\"{}\",\"wall\":{:.2},\"read_wait\":{:.2},\"send_wait\":{:.2},\"comp\":{:.2},\"close\":{:.2},\"bytes_in\":{},\"tot\":{},\"post_mem\":{}}}",
             sample_ids[i].replace('"', ""), s.t_wall, s.t_read_wait, s.t_send_wait, s.t_comp, s.t_close, s.bytes_in, s.tot, s.post_mem)).collect();
         let stats = format!(
-            "{{\"t_par\":{t_par:.2},\"workers\":{w},\"t_aln\":{:.2},\"t_nr\":{:.2},\"nr_rows\":{},\"t_idx_nr\":{t_idx_nr:.2},\"t_idx_name\":{t_idx_nm:.2},\"t_aux\":{t_aux:.2},\"t_sql\":{t_sql:.2},\"samples\":[{}]}}",
-            ms.t_aln, ms.t_nr, ms.nr_rows, samples_json.join(","));
+            "{{\"t_par\":{t_par:.2},\"workers\":{w},\"t_aln\":{:.2},\"t_nr\":{:.2},\"nr_rows\":{},\"t_idx_nr\":{t_idx_nr:.2},\"page_writer\":{pw},\"t_idx_name\":{t_idx_nm:.2},\"t_aux\":{t_aux:.2},\"t_sql\":{t_sql:.2},\"samples\":[{}]}}",
+            ms.t_aln, t_nr, nr_rows, samples_json.join(","));
         Ok((per, tot, miss, max_depth, nch, depth_p99, xd, stats))
     };
     run().map_err(PyRuntimeError::new_err)
@@ -850,10 +874,20 @@ fn precheck_par(paths: Vec<String>, leaf_ids: PyReadonlyArray1<i64>, max_lines: 
     Ok(out)
 }
 
+/// 詰め直しの速い経路（reads_compact.py から）。par::compact_node_reads を参照
+#[pyfunction]
+#[pyo3(signature = (src, dst, root_tbl, root_idx, run_dir, max_runs=256))]
+fn compact_node_reads(src: String, dst: String, root_tbl: u32, root_idx: u32, run_dir: String, max_runs: usize) -> PyResult<(u64, usize, f64, f64)> {
+    let t0 = std::time::Instant::now();
+    let log = |m: &str| eprintln!("[reads_core {:8.1}s] {m}", t0.elapsed().as_secs_f64());
+    par::compact_node_reads(&src, &dst, root_tbl, root_idx, &run_dir, max_runs, &log).map_err(PyRuntimeError::new_err)
+}
+
 #[pymodule]
 fn reads_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(build_reads, m)?)?;
     m.add_function(wrap_pyfunction!(build_reads_par, m)?)?;
     m.add_function(wrap_pyfunction!(precheck_par, m)?)?;
+    m.add_function(wrap_pyfunction!(compact_node_reads, m)?)?;
     Ok(())
 }
