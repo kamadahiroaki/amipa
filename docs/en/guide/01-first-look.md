@@ -2,7 +2,7 @@
 
 [日本語](../../ja/guide/01-first-look.md)
 
-Open the demo and try the graph and Linear once each. This page uses the small databases (chrY and chr202122v2) as examples.
+Open the demo and try the graph and Linear once each. This page uses the small databases (hprc-v1.1-mc-grch38-chrY and hprc-v1.0-mc-grch38-chr20-22) as examples.
 
 ## Open the demo
 
@@ -14,18 +14,18 @@ Databases in the demo:
 
 | Database | Contents |
 |---|---|
-| chrY | Human chromosome Y (19 samples). A good place to start |
-| chr202122v2 | Human chromosomes 20, 21 and 22 (90 haplotypes), with per-haplotype genes, repeats and reads (HG002, HG003, HG004) |
+| hprc-v1.1-mc-grch38-chrY | Human chromosome Y (19 samples). A good place to start |
+| hprc-v1.0-mc-grch38-chr20-22 | Human chromosomes 20, 21 and 22 (90 haplotypes), with per-haplotype genes, repeats and reads (HG002, HG003, HG004) |
 | ecoli50 | 50 E. coli strains, with many inversions and rearrangements |
-| mc-grch38-v1 | Human whole genome (HPRC release 1 Minigraph-Cactus graph, GRCh38-based, 90 haplotypes), with genes (GENCODE v46), repeats and reads |
-| hprc-v2-grch38 | Human whole genome (HPRC release 2, 464 haplotypes). Being prepared |
+| hprc-v1.0-mc-grch38 | Human whole genome (HPRC release 1 Minigraph-Cactus graph, GRCh38-based, 90 haplotypes), with genes (GENCODE v46), repeats and reads |
+| hprc-v2.0-mc-grch38 | Human whole genome (HPRC release 2, 464 haplotypes). Being prepared |
 
 
 ## Parts of the screen
 
 ![Parts of the screen](../../images/guide/first-screen.png)
 
-1. Database selector
+1. Database selector. The list shows each DB's display name (e.g. HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes); the URL parameter `db=` uses the file name. The ⓘ next to it shows which graph the DB was built from (name, size and origin of the input GFA, builder, reference, number of haplotypes, annotation and read inputs, prep version). It can also be opened from About in the settings (gear)
 2. Search (Find). The selector on the left chooses what to search for (Node, Locus, Gene, Read)
 3. Menus: Graph (how the graph is drawn), Annotations (coloring and labels from annotations), Export
 4. Panel switches: Paths (path list on the left), Linear (the Linear panel at the bottom), Edit (move nodes). At the right end: settings (gear) and a link to this documentation (?)
@@ -53,9 +53,9 @@ Linear and the graph move to the gene together. Below each row, that haplotype's
 
 - To go to a position, choose Locus in the top Find and type e.g. `chr22:42,126,000`.
 
-In databases whose graph carries gene annotations (mc-grch38-v1 in the demo), you can also choose Gene in the top Find. The graph moves to the gene and outlines it (the legend at the bottom left gives the exon and intron colors; × removes it).
+In databases whose graph carries gene annotations (hprc-v1.0-mc-grch38 in the demo), you can also choose Gene in the top Find. The graph moves to the gene and outlines it (the legend at the bottom left gives the exon and intron colors; × removes it).
 
-![Top Find › Gene with MAPT on mc-grch38-v1](../../images/guide/find-gene-graph.png)
+![Top Find › Gene with MAPT on hprc-v1.0-mc-grch38](../../images/guide/find-gene-graph.png)
 
 ## What to read next
 

@@ -8,7 +8,7 @@ AMIPA の DB は 1 つのディレクトリで、本体（多層の SQLite）と
 
 ```
 graph.amipa/
-  manifest.json        目録（版・入っているもの・各ファイルの大きさと sha256）
+  manifest.json        目録（版・入っているもの・各ファイルの大きさと sha256・表示名・出所）
   graph.db             本体（多層 SQLite）
   graph.db.tiled       必須: 描画用のタイル索引（閲覧側の唯一の空間の索引）
   graph.db.ncov        被覆: どのハプロタイプ・コンティグがノードを通るか（cov_format=hapcov1 の DB。下記）
@@ -47,11 +47,33 @@ graph.amipa/
 
 - サイドカーは本体と 1 対 1 で、ファイル名 `<本体のファイル名>.<種類>` で対応づける。別のビルドのものを混ぜると、索引が別の場所を指して黙って壊れる。移すときは DB のディレクトリ単位で丸ごと移す。名前を変えるときはサイドカーも同じ名前に揃える。
 - `manifest.json` に各ファイルの sha256 を記録してあるので、取り違えは検出できる（`--hash-limit-gb` を超えるファイルは省く）。
+- 名前は `amipa prep rename` で付け替える（ファイル名だけを変えると、`.reads` などが記録している場所と食い違う）。
 - `.distill` はシンボリックリンクではなく、ディレクトリの実体として置く。リンクだと別のマシンへ移した時点で切れる。
 - リードの実体（`reads/`）は索引から相対的に探すので、DB ごと移しても追随する。
 - リードの実体は入力の GAF そのままではない。行単位で取り出せるように zstd の独立した塊へ詰め直し、表示に使わないタグ（既定で塩基クオリティ `bq:Z`）を落としてある。何を落としたかは索引の `read_meta.dropped_tags` に記録される。`zstd -d` でそのまま伸長できる（末尾の位置の表は読み飛ばされる）。
 - `.tiled` は必須。無い・古い形式（v4 より前）・空のときは閲覧できない（`amipa prep add-tiled` で作り直す）。
 - 本体の名前は `<name>.db`。古い DB の `<name>.layered.db` もそのまま読める。
+
+## manifest.json の表示名と出所
+
+`label` は閲覧側の DB の一覧に出す名前（無ければ `null`。一覧にはファイル名を出す）。`provenance` はどのグラフから・何を加えて・どの版で作ったかの記録で、閲覧側の DB の情報（一覧の横の ⓘ）に出る。`amipa prep relabel` で書き換える（DB は作り直さない）。
+
+| 項目 | 中身 | 出どころ |
+|---|---|---|
+| `source.gfa`・`bytes`・`mtime` | 入力の GFA のファイル名・大きさ・更新時刻（絶対パスは入れない） | `run --gfa` のとき自動。古い DB は `.distill/meta.json` の記録から |
+| `source.url`・`md5`・`note`・`variant` | 入手元、md5、自由な記述、グラフの種類（full・clip など） | `--source-url`・`--source-md5`・`--source-note`・`--variant` |
+| `source.header` | GFA の H 行（先頭の数行） | 自動 |
+| `graph.builder`・`builder_basis` | グラフを作った方法と、その根拠（`given`＝指定、`file name`＝ファイル名から推定） | `--builder` か推定 |
+| `graph.reference` | 参照にしたパスの sample | 段のコマンド行 |
+| `graph.n_haplotypes`・`n_samples`・`n_paths` | ハプロタイプ（PanSN の sample と hap の組）・サンプル・パスの数 | `.distill` のパス名 |
+| `graph.n_segments`・`n_links` | セグメントと辺の数 | `.distill/meta.json` |
+| `prep.emitter_rev`・`stage_revs`・`manifest_rev` | 本体を作った prep の版、各段を走らせた prep の版、manifest を書いた prep の版 | 自動 |
+| `built_at`・`updated_at` | 本体を作った日時、最後の段を終えた日時 | 自動 |
+| `annotations` | 注釈の入力のファイル名（`gene`・`band`・`region`・`gff_index`・`rmsk`・`vcf`・`bed`・`insann_lib`）と、挿入配列の分類に使った道具と版（`insann_sources`） | 段のコマンド行、`.insann` の `sources` 表 |
+| `reads` | リードのサンプル、整列の数、入力の GAF のファイル名 | `.reads`、段のコマンド行 |
+| `renamed_from` | 付け替える前の名前（古い順） | `amipa prep rename` |
+
+閲覧側は `GET /api/dbinfo`（一覧の表示名）と `GET /api/dbinfo?db=<ファイル名>`（出所）でこれを返す。配信用のディレクトリが各 DB のファイルへのリンクを並べている場合は、リンクの先のディレクトリの `manifest.json` を読む（`db` の欄が合うものだけ）。本体だけを別の場所へ複製して配るときは、横に `<db のファイル名>.manifest.json`（出力一式の `manifest.json` へのリンクか複製）を置くとそれを先に読む。
 
 ## 本体
 

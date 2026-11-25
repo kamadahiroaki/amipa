@@ -8,7 +8,7 @@ An AMIPA DB is one directory: the main DB (multi-layer SQLite) and companion fil
 
 ```
 graph.amipa/
-  manifest.json        inventory (version, contents, size and sha256 of each file)
+  manifest.json        inventory (version, contents, size and sha256 of each file, display name, provenance)
   graph.db             main DB (multi-layer SQLite)
   graph.db.tiled       required: tile index for drawing (the viewer's only spatial index)
   graph.db.ncov        coverage: which haplotypes and contigs pass each node (DBs with cov_format=hapcov1; below)
@@ -47,11 +47,33 @@ Terms:
 
 - Sidecars belong to one main DB and are matched by file name, `<main DB file name>.<kind>`. Mixing files from different builds makes indexes point to the wrong places and break silently. Move the whole DB directory. When renaming, rename the sidecars to match.
 - `manifest.json` records the sha256 of each file, so mix-ups can be detected (files larger than `--hash-limit-gb` are skipped).
+- Rename a DB with `amipa prep rename` (renaming only the files leaves the locations recorded in `.reads` and elsewhere out of date).
 - `.distill` must be a real directory, not a symbolic link; a link breaks as soon as the DB is moved to another machine.
 - Read records (`reads/`) are located relative to the index, so they follow when the DB is moved.
 - Read records are not the input GAF as is. They are repacked into independent zstd blocks so that single lines can be extracted, and tags not used for display (base qualities `bq:Z` by default) are dropped. Dropped tags are recorded in the index as `read_meta.dropped_tags`. `zstd -d` decompresses them directly (the trailing position table is skipped).
 - `.tiled` is required. If it is missing, older than v4 or empty, the DB cannot be viewed (rebuild with `amipa prep add-tiled`).
 - The main DB is named `<name>.db`. Older DBs named `<name>.layered.db` are still read.
+
+## Display name and provenance in manifest.json
+
+`label` is the name shown in the viewer's DB list (`null` if unset; the list then shows the file name). `provenance` records which graph the DB was built from, what was added and with which version; the viewer shows it in the DB info (the ⓘ next to the list). Change it with `amipa prep relabel` (the DB is not rebuilt).
+
+| Field | Content | Source |
+|---|---|---|
+| `source.gfa`, `bytes`, `mtime` | File name, size and modification time of the input GFA (no absolute path) | Automatic with `run --gfa`; for older DBs from the record in `.distill/meta.json` |
+| `source.url`, `md5`, `note`, `variant` | Where it came from, md5, free text, graph variant (full, clip, ...) | `--source-url`, `--source-md5`, `--source-note`, `--variant` |
+| `source.header` | H lines of the GFA (first few lines) | Automatic |
+| `graph.builder`, `builder_basis` | How the graph was built and on what basis (`given` = specified, `file name` = guessed from the file name) | `--builder` or guessed |
+| `graph.reference` | Sample of the reference path | Stage command lines |
+| `graph.n_haplotypes`, `n_samples`, `n_paths` | Number of haplotypes (PanSN sample and hap pairs), samples and paths | Path names in `.distill` |
+| `graph.n_segments`, `n_links` | Number of segments and links | `.distill/meta.json` |
+| `prep.emitter_rev`, `stage_revs`, `manifest_rev` | prep version that built the main DB, that ran each stage, and that wrote the manifest | Automatic |
+| `built_at`, `updated_at` | When the main DB was built; when the last stage finished | Automatic |
+| `annotations` | File names of annotation inputs (`gene`, `band`, `region`, `gff_index`, `rmsk`, `vcf`, `bed`, `insann_lib`) and the tools and versions used to classify insertions (`insann_sources`) | Stage command lines, `sources` table of `.insann` |
+| `reads` | Read samples, number of alignments, file names of the input GAFs | `.reads`, stage command lines |
+| `renamed_from` | Names before renaming (oldest first) | `amipa prep rename` |
+
+The viewer returns these through `GET /api/dbinfo` (display names for the list) and `GET /api/dbinfo?db=<file name>` (provenance). When the serving directory holds links to each DB's files, the `manifest.json` in the directory the links point to is read (only if its `db` field matches). When only the main DB is copied elsewhere for serving, place `<db file name>.manifest.json` (a link to or copy of the DB's `manifest.json`) next to it; it is read first.
 
 ## Main DB
 

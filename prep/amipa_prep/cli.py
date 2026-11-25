@@ -14,6 +14,11 @@
     amipa prep add-annot --out mygraph.amipa --gene gencode.v50.gtf.gz
     amipa prep add-reads --out mygraph.amipa --reads HG002=HG002.gaf
 
+    # 表示名と出所（manifest.json の label・provenance。DB は作り直さない）・名前の付け替え
+    amipa prep relabel --out mygraph.amipa --label "HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes" \
+        --source-url https://... --source-note "full graph, not clip"
+    amipa prep rename --out mygraph.amipa --name hprc-v1.0-mc-grch38   # → hprc-v1.0-mc-grch38.amipa/hprc-v1.0-mc-grch38.db*
+
     # 途中から・一段だけやり直す
     amipa prep status --out mygraph.amipa
     amipa prep run --out mygraph.amipa --from layout      # layout 以降を作り直す
@@ -40,6 +45,7 @@ from __future__ import annotations   # 型注釈を遅延評価（Python 3.9 で
 
 import argparse
 import glob
+import sqlite3
 import hashlib
 import json
 import os
@@ -53,6 +59,7 @@ from pathlib import Path
 PKG = Path(__file__).resolve().parent                  # …/prep/amipa_prep
 sys.path.insert(0, str(PKG))
 from pathnames import resolve_ref_distill   # noqa: E402  参照の選び方（11-17）
+import provenance as prov                    # noqa: E402  表示名・素性・名前の付け替え
 DEFAULT_TEMPLATE = PKG / "templates" / "schema.db"
 # バブル分解器（既定 bubblefinder）。コンテナは /opt/bubblefinder/bin/BubbleFinder・/usr/local/bin/billi
 # （AMIPA_BUBBLEFINDER / AMIPA_BILLI）。povu は 2026-11-16 に外した（時間とメモリがグラフの構造で超線形に膨れる）。
@@ -73,6 +80,7 @@ if DEFAULT_DECOMPOSER not in DECOMPOSERS:
 STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "tiled", "bundle"]
 
 STATE_VERSION = 1
+PREP_REV = prov.prep_version()   # 段の記録と manifest の provenance に残す（分からなければ None）
 
 
 # ───────────────────────────── 小道具 ─────────────────────────────
@@ -378,11 +386,15 @@ class Stage:
         self.env = env or {}
         self.note = note
 
-    def key(self) -> str:
+    def key(self, pairs=None, sig_alias=None) -> str:
+        """段の鍵。pairs / sig_alias は名前を付け替えた出力一式で「付け替える前の書き方」に戻して比べるため
+        （rename_aliases）。pairs = 文字列のパスの置き換え、sig_alias(path, sig) = 付け替えで書き直したファイルの署名を前の値へ"""
         h = hashlib.sha1()
         for c in self.cmds:
             norm, skip = [], False
             for tok in map(str, c):
+                if pairs:
+                    tok = prov._remap(tok, pairs)
                 if skip:                      # 直前が除外オプション → その値も飛ばす
                     skip = False
                     continue
@@ -394,7 +406,10 @@ class Stage:
         for k in sorted(self.env):
             h.update(f"{k}={self.env[k]}\n".encode())
         for p in self.inputs:
-            h.update(f"{p}:{sig(Path(p))}\n".encode())
+            sg = sig(Path(p))
+            if sig_alias:
+                sg = sig_alias(str(p), sg)
+            h.update(f"{prov._remap(str(p), pairs) if pairs else p}:{sg}\n".encode())
         return h.hexdigest()[:16]
 
     def outputs_ok(self) -> bool:
@@ -960,10 +975,12 @@ def write_manifest(b: Bundle, hash_limit_gb: float, a=None) -> None:
             tot = sum(f.stat().st_size for f in d.rglob("*") if f.is_file())
             files.append({"name": d.name, "kind": "dir", "bytes": tot})
 
+    state = b.load_state()
     man = {
         "bundle_version": 1,
         "name": b.name,
         "db": b.db.name,
+        "label": prov.label_of(state),   # 画面の DB の一覧に出す名前（無ければファイル名）。prep relabel で変える
         "schema_version": int(meta.get("schema_version", 0)),
         "maxlayer": row[0] if row else None,
         "features": [x for x in meta.get("features", "").split(",") if x],
@@ -975,15 +992,60 @@ def write_manifest(b: Bundle, hash_limit_gb: float, a=None) -> None:
         "total_bytes": sum(f["bytes"] for f in files),
         "built_by": "amipa-prep",
         "manifest_built_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        # どの GFA から・どの注釈とリードで・どの版で作ったか（provenance.collect。段の鍵には入らない）
+        "provenance": prov.collect(b.root, b.name, state, meta),
     }
     out = b.root / "manifest.json"
     out.write_text(json.dumps(man, indent=2, ensure_ascii=False) + "\n")
     log(f"manifest.json: {len(files)} files / {human(man['total_bytes'])}")
 
 
+def rename_aliases(state: dict, b: Bundle) -> list:
+    """名前を付け替えた出力一式で、段の鍵を「付け替える前の書き方」で計算し直すための (pairs, sig_alias) の列。
+    新しい付け替えから順に 1 つ、2 つ…と戻したもの。付け替えの後で走り直した段は今の書き方の鍵と一致するので使わない"""
+    recs = list(reversed(state.get("renames") or []))
+    out = []
+    pairs_acc: list = []
+    steps = []
+    nxt_from = None
+    for i, r in enumerate(recs):
+        cands = {r["to_root"]} | ({str(b.root)} if i == 0 else set()) | ({nxt_from} if nxt_from else set())
+        pr = prov.path_pairs(sorted(c for c in cands if c), r["to_name"], r["from_root"], r["from_name"])
+        steps.append((sorted(c for c in cands if c), r, pr))
+        pairs_acc = pairs_acc + pr
+        nxt_from = r["from_root"]
+        st_now = list(steps)
+
+        def alias(path: str, sg: str, _steps=st_now) -> str:
+            for roots, rec, pr2 in _steps:
+                rel = next((path[len(c) + 1:] for c in roots if path.startswith(c + "/")), None)
+                old_new = (rec.get("sigs") or {}).get(rel) if rel else None
+                if old_new and sg == old_new[1]:
+                    sg = old_new[0]
+                path = prov._remap(path, pr2)
+            return sg
+        out.append((list(pairs_acc), alias))
+    return out
+
+
 def execute(b: Bundle, a, want: list[str]) -> None:
     b.mkdirs()
     state = b.load_state()
+    # 入力の GFA の名前・大きさ・時刻と、利用者の表示名・出所（段の鍵には入らない。manifest の provenance へ）
+    if getattr(a, "gfa", None):
+        src = prov.gfa_source_info(a.gfa)
+        hdr = prov.gfa_header(a.gfa)
+        if hdr:
+            src["header"] = hdr[:5]
+        if {k: v for k, v in (state.get("source") or {}).items()} != src:
+            state["source"] = src
+    try:
+        prov.set_user(state, {k: getattr(a, k, None) for k in prov.USER_KEYS})
+    except ValueError as e:
+        die(str(e))
+    if not a.dry_run:
+        b.save_state(state)
+    aliases = rename_aliases(state, b)
     stages = build_stages(b, a)
 
     # 走らせる対象を決める（存在しない段＝入力が指定されていない任意段は飛ばす）
@@ -995,8 +1057,12 @@ def execute(b: Bundle, a, want: list[str]) -> None:
 
     def is_fresh(name: str, s: Stage) -> bool:
         rec = state["stages"].get(name, {})
-        return (rec.get("status") == "done" and rec.get("key") == s.key()
-                and s.outputs_ok() and not a.force and name != "bundle")
+        if not (rec.get("status") == "done" and s.outputs_ok() and not a.force and name != "bundle"):
+            return False
+        if rec.get("key") == s.key():
+            return True
+        # 名前を付け替えた出力一式: 付け替える前の書き方で計算した鍵と比べる（prep rename。どの段もやり直しにならない）
+        return any(rec.get("key") == s.key(pr, al) for pr, al in aliases)
 
     # 計画表示（★あくまで「今の時点での見込み」。前段が出力を書き換えれば後段は run に変わる）
     log(f"バンドル: {b.root}  (name={b.name})")
@@ -1059,6 +1125,7 @@ def execute(b: Bundle, a, want: list[str]) -> None:
         state["stages"][name] = {
             "status": "done", "key": s.key(), "secs": round(time.time() - t0, 1), "usage": usage,   # 資源の実測（run_cmd の注記）
             "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+            "prep_rev": PREP_REV,
             "outputs": [str(o) for o in s.outputs],
             "cmds": [[str(x) for x in c] for c in s.cmds],
         }
@@ -1070,6 +1137,194 @@ def execute(b: Bundle, a, want: list[str]) -> None:
     log("完了。viewer で開く例:")
     print(f"  docker run --rm -v {b.root}:/data:ro ghcr.io/kamadahiroaki/amipa-viewer check")
     print(f"  apptainer exec --cleanenv -B {b.root}:/data:ro amipa-viewer.sif amipa check")
+
+
+# ─────────────────────── 表示名・出所・名前の付け替え ───────────────────────
+
+def cmd_relabel(a) -> None:
+    """表示名と出所だけを書き換える。state.json の provenance と manifest.json の label・provenance。DB とサイドカーには触らない"""
+    b = Bundle(a.out)
+    if not b.db.exists():
+        die(f"本体 {b.db.name} が無い: {b.root}")
+    state = b.load_state()
+    if a.show:
+        man = {}
+        try:
+            man = json.loads((b.root / "manifest.json").read_text())
+        except (OSError, ValueError):
+            pass
+        print(json.dumps({"name": b.name, "label": man.get("label", prov.label_of(state)),
+                          "provenance": man.get("provenance") or prov.collect(b.root, b.name, state)}, indent=2, ensure_ascii=False))
+        return
+    if a.gfa:
+        g = Path(a.gfa).resolve()
+        if not g.exists():
+            die(f"--gfa が無い: {g}")
+        src = prov.gfa_source_info(g)
+        hdr = prov.gfa_header(g)
+        if hdr:
+            src["header"] = hdr[:5]
+        state["source"] = src
+    try:
+        changed = prov.set_user(state, {k: getattr(a, k, None) for k in prov.USER_KEYS})
+    except ValueError as e:
+        die(str(e))
+    b.save_state(state)
+    if prov.patch_manifest(b.root, b.name, state):
+        log(f"manifest.json の label・provenance を書き直した（変えた項目: {', '.join(changed + (['source'] if a.gfa else [])) or 'なし'}）")
+    else:
+        log("manifest.json がまだ無い。state.json にだけ記録した（bundle 段で manifest に入る）")
+    log(f"label: {prov.label_of(state) or '（なし。画面にはファイル名を出す）'}")
+
+
+def cmd_rename(a) -> None:
+    """出力一式の名前を付け替える。
+
+    1. <旧名>.db* を <新名>.db* に（.distill などのディレクトリも）、出力一式のディレクトリも（--new-out か <新名>.amipa）
+    2. 名前や絶対パスを記録している場所を書き直す: 本体の db_meta（作ったときのコマンド行・入力）、サイドカーのメタ表
+       （.reads の read_src.path・read_meta、.tiled・.trav の meta、ほか）、state.json（段の出力とコマンド行）、manifest.json
+    3. .reads の大きさが変わったら .rlabel の reads_size を合わせる（viewer は大きさで組を確かめる）
+    4. 書き直したファイルの署名の前後を state.json の renames に残す。段の鍵はそれで「付け替える前の書き方」に戻して比べるので、
+       付け替えた後の prep run / add-* はどの段もやり直さない
+    viewer で配信している間は使わない（開いている DB のファイルが動く）。"""
+    b = Bundle(a.out)
+    old, new = b.name, a.name
+    if not prov.NAME_RE.match(new):
+        die(f"--name に使えない文字がある（英数字と . _ + -、先頭は英数字）: {new}")
+    if new.endswith(".db"):
+        die(f"--name は .db を付けない名前で: {new}")
+    if new == old and not a.new_out:
+        die(f"今の名前と同じ: {old}")
+    old_root = b.root
+    if not b.db.is_file():
+        die(f"本体 {b.db.name} が無い（旧名 *.layered.db の出力一式は付け替えられない）: {old_root}")
+    if a.new_out:
+        new_root = Path(a.new_out).resolve()
+    elif old_root.name == f"{old}.amipa":
+        new_root = old_root.parent / f"{new}.amipa"
+    else:
+        new_root = old_root
+    if new_root != old_root:
+        if new_root.exists():
+            die(f"付け替え先が既にある: {new_root}")
+        if old_root in new_root.parents or new_root in old_root.parents:
+            die(f"付け替え先が今のディレクトリの中か外側: {new_root}")
+    targets = sorted(p for p in old_root.iterdir() if p.name == f"{old}.db" or p.name.startswith(f"{old}.db."))
+    busy = [p.name for p in targets if p.name.endswith(("-journal", "-wal", "-shm"))]
+    if busy:
+        die(f"書き込み中のファイルがある（prep や viewer の編集が動いていないか確かめる）: {', '.join(busy)}")
+    if new != old:
+        clash = [p.name for p in old_root.iterdir() if p.name == f"{new}.db" or p.name.startswith(f"{new}.db.")]
+        if clash:
+            die(f"新しい名前のファイルが既にある: {', '.join(clash[:5])}")
+
+    state = b.load_state()
+    rec_root = prov.recorded_root(state, old) or str(old_root)
+    old_roots = []
+    for r in (rec_root, str(old_root)):
+        if r not in old_roots:
+            old_roots.append(r)
+    # 新しい場所は、記録と同じ書き方で（コンテナで作った出力一式は /home/... のまま。書き方が違うだけの置き換えを増やさない）
+    try:
+        same_parent = Path(rec_root).parent.resolve() == new_root.parent.resolve()
+    except OSError:
+        same_parent = False
+    new_root_str = os.path.join(os.path.dirname(rec_root), new_root.name) if same_parent else str(new_root)
+    pairs = prov.path_pairs(old_roots, old, new_root_str, new)
+
+    sq = [p for p in targets if p.is_file() and prov._is_sqlite(p)]
+    log(f"付け替え: {old_root}（{old}）→ {new_root}（{new}）")
+    log(f"  ファイル {len(targets)} 個、メタ表を確かめる SQLite {len(sq)} 個。記録上の場所 {rec_root} → {new_root_str}")
+    if a.dry_run:
+        for p in sq:
+            ch = prov.rewrite_sqlite_meta(p, pairs, dry=True)
+            if ch:
+                print(f"    {p.name}: {', '.join(ch)}")
+        for p in targets:
+            print(f"    mv {p.name} → {new}{p.name[len(old):]}")
+        log("--dry-run なので変えない")
+        return
+
+    before = {p.name[len(old):]: sig(p) for p in sq}
+    reads_old = Path(str(b.db) + ".reads")
+    reads_sz0 = reads_old.stat().st_size if reads_old.exists() else None
+    rlabel_rs = None
+    rl0 = Path(str(b.db) + ".rlabel")
+    if rl0.exists():
+        try:
+            con = sqlite3.connect(f"file:{rl0}?mode=ro", uri=True)
+            r = con.execute("SELECT value FROM meta WHERE key='reads_size'").fetchone(); con.close()
+            rlabel_rs = int(r[0]) if r else None
+        except Exception:
+            pass
+
+    # 1. ファイルとディレクトリ
+    for p in targets:
+        if new != old:
+            p.rename(old_root / f"{new}{p.name[len(old):]}")
+    if new_root != old_root:
+        os.rename(old_root, new_root)
+    nb = Bundle(new_root, new)
+    # 2. SQLite のメタ表
+    changed_tabs = {}
+    for suf in before:
+        p = new_root / f"{new}{suf}"
+        ch = prov.rewrite_sqlite_meta(p, pairs)
+        if ch:
+            changed_tabs[p.name] = ch
+            log(f"  {p.name}: {', '.join(ch)}")
+    # 3. .rlabel の reads_size
+    reads_new = Path(str(nb.db) + ".reads")
+    if reads_sz0 is not None and reads_new.exists() and nb.rlabel.exists():
+        sz = reads_new.stat().st_size
+        if sz != reads_sz0 and rlabel_rs == reads_sz0:
+            con = sqlite3.connect(str(nb.rlabel))
+            con.execute("UPDATE meta SET value=? WHERE key='reads_size'", (str(sz),)); con.commit(); con.close()
+            changed_tabs.setdefault(nb.rlabel.name, []).append("meta.reads_size")
+            log(f"  {nb.rlabel.name}: reads_size {reads_sz0} → {sz}")
+    # 4. 署名の前後と state.json
+    sigs = {}
+    for suf, s0 in before.items():
+        s1 = sig(new_root / f"{new}{suf}")
+        if s1 != s0:
+            sigs[f"{new}{suf}"] = [s0, s1]
+    if "stages" in state:
+        state["stages"] = prov._remap_obj(state["stages"], pairs)
+    state.setdefault("renames", []).append({
+        "from_name": old, "from_root": rec_root, "to_name": new, "to_root": new_root_str,
+        "sigs": sigs, "at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "prep_rev": PREP_REV})
+    nb.save_state(state)
+    # 5. manifest.json（名前・ファイル名・書き直したファイルの大きさと sha256・provenance）
+    mp = new_root / "manifest.json"
+    if mp.exists():
+        man = json.loads(mp.read_text())
+        man["name"] = new
+        man["db"] = nb.db.name
+        for f in man.get("files") or []:
+            nm = f.get("name", "")
+            if nm == f"{old}.db" or nm.startswith(f"{old}.db."):
+                f["name"] = new + nm[len(old):]
+            fp = new_root / f["name"]
+            if f["name"] in sigs or f["name"] in changed_tabs:
+                f["bytes"] = fp.stat().st_size
+                if f["bytes"] <= a.hash_limit_gb * 1e9:
+                    f["sha256"] = prov.file_sha256(fp); f.pop("sha256_skipped", None)
+        man["total_bytes"] = sum(int(f.get("bytes") or 0) for f in man.get("files") or [])
+        man["label"] = prov.label_of(state)
+        meta = {}
+        try:
+            con = sqlite3.connect(f"file:{nb.db}?mode=ro", uri=True)
+            meta = dict(con.execute("SELECT key, value FROM db_meta")); con.close()
+        except sqlite3.Error:
+            pass
+        man["provenance"] = prov.collect(new_root, new, state, meta)
+        tmp = mp.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(man, indent=2, ensure_ascii=False) + "\n")
+        tmp.replace(mp)
+    with open(nb.logs / "rename.log", "a") if nb.logs.is_dir() else open(os.devnull, "w") as lf:
+        lf.write(json.dumps(state["renames"][-1], ensure_ascii=False) + "\n")
+    log(f"完了: {nb.db}")
+    log("  viewer の URL の db= は新しいファイル名になる。配信用のディレクトリにリンクを張っているなら張り直す")
 
 
 # ─────────────────────── 資源の見積り（plan） ───────────────────────
@@ -1416,6 +1671,20 @@ def add_common(p, need_gfa=False):
                    help="manifest.json に sha256 を記録するファイルの大きさの上限 GB（既定 2。これより大きいものは省く）")
     p.add_argument("--force", action="store_true", help="全段やり直す")
     p.add_argument("--dry-run", action="store_true", help="コマンドを表示するだけ")
+    add_prov_opts(p)
+
+
+def add_prov_opts(p):
+    """表示名と出所（manifest.json の label・provenance）。どれも段の鍵に入らない＝変えても段はやり直しにならない"""
+    g = p.add_argument_group("表示名と出所（manifest.json の label・provenance。段の鍵に入らない）")
+    g.add_argument("--label", default=None,
+                   help="画面の DB の一覧に出す名前（例 \"HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes\"）。"
+                        "URL の db= はファイル名のまま。\"\" で消す")
+    g.add_argument("--source-url", default=None, help="入力の GFA の入手元（配布元の URL・リリースのページ）")
+    g.add_argument("--source-note", default=None, help="入力についての自由な記述（例 \"full graph, not clip\"）")
+    g.add_argument("--source-md5", default=None, help="--source-url のファイルの md5（または sha256）。配布物を変換して GFA にした（例 GBZ → vg convert）ときは配布物の値で、変換は --source-note に書く。prep は計算しない")
+    g.add_argument("--variant", default=None, help="グラフの種類（例 full・clip・d9）")
+    g.add_argument("--builder", default=None, help="グラフを作った方法（例 Minigraph-Cactus・PGGB・Minigraph）。既定はファイル名から推定")
 
 
 def main():
@@ -1444,6 +1713,21 @@ def main():
     p_tl = sub.add_parser("add-tiled", help="既存バンドルに描画用タイル索引を足す（DB は作り直さない）")
     add_common(p_tl)
 
+    p_rl = sub.add_parser("relabel", help="表示名と出所を書き換える（manifest.json の label・provenance だけ。DB は作り直さない）")
+    p_rl.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
+    p_rl.add_argument("--gfa", type=Path, default=None,
+                      help="入力の GFA（名前・大きさ・更新時刻を記録し直す。中身は読まない。以前の出力一式で記録が無いとき用）")
+    p_rl.add_argument("--show", action="store_true", help="書き換えずに今の label と provenance を表示する")
+    add_prov_opts(p_rl)
+
+    p_rn = sub.add_parser("rename", help="出力一式の名前を付け替える（<name>.db* とディレクトリ、名前やパスの記録をすべて）")
+    p_rn.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
+    p_rn.add_argument("--name", required=True, help="新しい名前（<name>.db になる。英数字と . _ + -）")
+    p_rn.add_argument("--new-out", type=Path, default=None,
+                      help="新しいディレクトリ（既定: 今のディレクトリ名が <旧名>.amipa なら <新名>.amipa、そうでなければ同じ）")
+    p_rn.add_argument("--hash-limit-gb", type=float, default=2.0, help="書き直したファイルの sha256 を manifest に入れ直す大きさの上限 GB（既定 2）")
+    p_rn.add_argument("--dry-run", action="store_true", help="何を変えるかを表示するだけ")
+
     p_pl = sub.add_parser("plan", help="段ごとの資源の目安を出す（ジョブスクリプトは利用者が書く）")
     add_common(p_pl, need_gfa=True)
     p_pl.add_argument("--json", action="store_true", help="JSON で出す")
@@ -1465,6 +1749,13 @@ def main():
                   + (f"  RSS {u.get('maxrss_gb', 0)} GB / 仮想 {u.get('peak_vm_gb', 0)} GB / sys {u.get('sys_s', 0)} s" if u else ""))
         for extra in ("manifest.json",):
             print(f"  {extra}: {'あり' if (b.root / extra).exists() else 'なし'}")
+        return
+
+    if a.cmd == "relabel":
+        cmd_relabel(a)
+        return
+    if a.cmd == "rename":
+        cmd_rename(a)
         return
 
     if a.cmd == "plan" and getattr(a, "json", False):

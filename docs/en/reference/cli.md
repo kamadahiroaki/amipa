@@ -30,8 +30,10 @@ Without containers, call `python3 prep/amipa_prep/cli.py` instead of `amipa prep
 | `add-reads` | Add reads to an existing DB (`--reads` required). Rebuilds the tile index, which uses read counts for edge widths | reads, tiled, bundle |
 | `add-read-labels` | Label reads (`--read-labels` required). Alignments are not rebuilt | rlabel, bundle |
 | `add-tiled` | Rebuild the tile index for drawing (the main DB is not rebuilt) | tiled, bundle |
+| `relabel --out DIR` | Change only the display name and provenance (`label` and `provenance` in `manifest.json`). The DB and sidecars are not touched. `--show` prints the current values | — |
+| `rename --out DIR --name NEW` | Rename a DB (see below) | — |
 
-All subcommands except `status` accept the same set of options; options unrelated to the stages a subcommand runs have no effect. The stages are described in [Preprocessing stages](pipeline.md).
+All subcommands except `status`, `relabel` and `rename` accept the same set of options; options unrelated to the stages a subcommand runs have no effect. The stages are described in [Preprocessing stages](pipeline.md).
 
 ## Options
 
@@ -93,6 +95,39 @@ All subcommands except `status` accept the same set of options; options unrelate
 | `--no-tiled` | Do not build the tile index. The viewer cannot open the DB without it; use only for testing |
 
 Valid `STAGE` names: `distill`, `collapse`, `decompose`, `lod`, `layout`, `emit`, `trav`, `genes`, `ann`, `annot`, `reads`, `rlabel`, `xdepth`, `tiled`, `bundle` ([Preprocessing stages](pipeline.md)).
+
+### Display name and provenance
+
+Accepted by `run`, `add-*` and `relabel`. The values are kept in `state.json` and written to `label` and `provenance` in `manifest.json`. They are not part of the stage keys, so changing them never reruns a stage. Pass `""` to remove a value.
+
+| Option | Meaning |
+|---|---|
+| `--label TEXT` | Name shown in the viewer's DB list (e.g. `HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes`). URLs keep using the file name (`db=`). Without a label the list shows the file name |
+| `--source-url URL` | Where the input GFA came from (distribution URL or release page) |
+| `--source-note TEXT` | Free text about the input (e.g. `full graph, not clip`) |
+| `--source-md5 HEX` | md5 (or sha256) of the file at `--source-url`. If the GFA was converted from the distributed file (e.g. a GBZ with `vg convert`), give the value of the distributed file and describe the conversion in `--source-note`. prep does not compute it |
+| `--variant TEXT` | Graph variant (e.g. `full`, `clip`, `d9`) |
+| `--builder TEXT` | How the graph was built (e.g. `Minigraph-Cactus`, `PGGB`, `Minigraph`). If omitted, guessed from the file name (GFA headers do not record it) |
+
+The name, size and modification time of the input GFA are recorded automatically when `--gfa` is given to `run` (no content hash is computed). For older DBs without this record, `relabel --gfa FILE` adds it afterwards.
+
+Options of `relabel` only: `--gfa FILE` (above) and `--show` (print without changing anything).
+
+### Renaming (rename)
+
+```bash
+amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out DIR] [--dry-run]
+```
+
+Renames `<old>.db*` (including directories such as `.distill`) to `<new>.db*`, moves the DB directory to `--new-out` (default: `<new>.amipa` if the current directory is named `<old>.amipa`, otherwise unchanged), and rewrites every place that records the name or absolute paths:
+
+- `db_meta` of the main DB (the build command line and inputs), `read_src.path` (location of the read files) and `read_meta` in `.reads`, and the meta tables of `.tiled`, `.trav` and other sidecars
+- `state.json` (stage outputs and command lines) and `manifest.json` (name, file names, size and sha256 of rewritten files)
+- the pairing check of `.rlabel` (`reads_size`) when the size of `.reads` changed
+
+After renaming, `run` and `add-*` do not rerun any stage (keys are matched against the keys from before the rename; the record is `renames` in `state.json`). Applying `rename` to a DB copied as a whole to another place also updates the old location in these records (to keep the name, pass the current location to `--new-out`).
+
+Do not use it while a viewer has the DB open. After renaming, the URL parameter `db=` uses the new file name; if a serving directory holds links to the DB files, recreate them. `--dry-run` lists the tables and files that would change.
 
 ### Resources and temporary space
 

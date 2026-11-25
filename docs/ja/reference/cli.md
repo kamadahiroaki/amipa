@@ -30,8 +30,10 @@
 | `add-reads` | 既存の DB にリードを足す（`--reads` 必須）。線の太さに使うので、タイル索引も作り直す | reads, tiled, bundle |
 | `add-read-labels` | リードにラベルを付ける（`--read-labels` 必須）。整列は作り直さない | rlabel, bundle |
 | `add-tiled` | 描画用のタイル索引を作り直す（本体は作り直さない） | tiled, bundle |
+| `relabel --out DIR` | 表示名と出所（`manifest.json` の `label`・`provenance`）だけを書き換える。DB とサイドカーには触らない。`--show` で今の値を表示する | — |
+| `rename --out DIR --name NEW` | DB の名前を付け替える（下記） | — |
 
-`status` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる段に関係しない選択肢は効かない。段の中身は [前処理の各段](pipeline.md) にある。
+`status`・`relabel`・`rename` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる段に関係しない選択肢は効かない。段の中身は [前処理の各段](pipeline.md) にある。
 
 ## 選択肢
 
@@ -93,6 +95,39 @@
 | `--no-tiled` | 描画用のタイル索引を作らない。無いと閲覧で開けないので、試験の目的以外では付けない |
 
 `STAGE` に書ける段: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`bundle`（[前処理の各段](pipeline.md)）。
+
+### 表示名と出所
+
+`run`・`add-*`・`relabel` が受け取る。値は `state.json` に残り、`manifest.json` の `label` と `provenance` に入る。段の鍵には入らないので、変えてもどの段もやり直しにならない。値に `""` を渡すと消える。
+
+| 選択肢 | 意味 |
+|---|---|
+| `--label TEXT` | 閲覧側の DB の一覧に出す名前（例 `HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes`）。URL の `db=` はファイル名のまま。無ければ一覧にはファイル名を出す |
+| `--source-url URL` | 入力の GFA の入手元（配布元の URL やリリースのページ） |
+| `--source-note TEXT` | 入力についての自由な記述（例 `full graph, not clip`） |
+| `--source-md5 HEX` | `--source-url` のファイルの md5（または sha256）。配布物を変換して GFA にした（例 GBZ を `vg convert` で）ときは配布物の値を入れ、変換の手順は `--source-note` に書く。prep は計算しない |
+| `--variant TEXT` | グラフの種類（例 `full`・`clip`・`d9`） |
+| `--builder TEXT` | グラフを作った方法（例 `Minigraph-Cactus`・`PGGB`・`Minigraph`）。指定しなければファイル名から推定する（GFA のヘッダには書かれていない） |
+
+入力の GFA の名前・大きさ・更新時刻は `run` に `--gfa` を渡したときに自動で記録する（中身のハッシュは計算しない）。記録の無い古い DB には `relabel --gfa FILE` で後から入れられる。
+
+`relabel` だけの選択肢: `--gfa FILE`（上記）、`--show`（書き換えずに表示）。
+
+### 名前の付け替え（rename）
+
+```bash
+amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out DIR] [--dry-run]
+```
+
+`<旧名>.db*`（`.distill` などのディレクトリも）を `<新名>.db*` に、DB のディレクトリを `--new-out`（既定は、今のディレクトリ名が `<旧名>.amipa` なら `<新名>.amipa`、そうでなければ同じ）に付け替え、名前や絶対パスを記録している場所をすべて書き直す。
+
+- 本体の `db_meta`（作ったときのコマンド行と入力）、`.reads` の `read_src.path`（リードの実体の場所）と `read_meta`、`.tiled`・`.trav` などのメタ表
+- `state.json`（段の出力とコマンド行）と `manifest.json`（名前・ファイル名、書き直したファイルの大きさと sha256）
+- `.reads` の大きさが変わったときは `.rlabel` の組の確認（`reads_size`）
+
+付け替えた後の `run`・`add-*` は、どの段もやり直さない（付け替える前の鍵と照合する。付け替えの記録は `state.json` の `renames`）。別の場所へ丸ごとコピーした DB に `rename` を掛けると、記録の中の古い場所も新しい場所に揃う（同じ名前のままなら `--new-out` に今の場所を渡す）。
+
+閲覧サーバが開いている間は使わない。付け替えた後は URL の `db=` が新しいファイル名になるので、配信用のディレクトリにリンクを並べているなら張り直す。`--dry-run` で書き直す表とファイルの一覧だけを表示する。
 
 ### 資源と一時領域
 

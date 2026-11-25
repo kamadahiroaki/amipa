@@ -6,7 +6,7 @@ Before using your own data, go once through the whole path with a small human ch
 
 | | |
 |---|---|
-| Input GFA | 83 MB (chrY part of HPRC Minigraph-Cactus GRCh38 v1.0) |
+| Input GFA | 83 MB (the per-chromosome graph chrY.vg of HPRC Minigraph-Cactus GRCh38 v1.1, converted to GFA) |
 | Time | 2–4 min (8 threads) |
 | Output | about 250 MB |
 | Memory | 8 GB is enough |
@@ -30,11 +30,14 @@ ls HG002.gaf.gz
 
 ### Extracting the input GFA
 
-To take one chromosome out of a whole-genome GFA, keep only the segments and links on that chromosome's paths. With `vg`:
+HPRC also distributes the Minigraph-Cactus graphs per chromosome. The GFA in this example is the v1.1 chrY converted as follows (vg 1.56.0 reproduces it byte for byte).
 
 ```bash
-vg chunk -x hprc-v1.0-mc-grch38.gbz -p GRCh38#0#chrY -c 0 | vg view - > chrY.gfa
+curl -O https://s3-us-west-2.amazonaws.com/human-pangenomics/pangenomes/freeze/freeze1/minigraph-cactus/hprc-v1.1-mc-grch38/hprc-v1.1-mc-grch38.chroms/chrY.vg
+vg convert -f -W chrY.vg > chrY.gfa     # -W: write haplotypes as P lines instead of W lines
 ```
+
+To take one chromosome out of a whole-genome graph, keep only the segments and links on that chromosome's paths (e.g. `vg chunk -x <graph>.gbz -p GRCh38#0#chrY -c 0 | vg view - > chrY.gfa`).
 
 If you also want reads, the node IDs in the GAF must match this GFA. Renumbering IDs during extraction breaks that, so align to the same GFA (same IDs).
 

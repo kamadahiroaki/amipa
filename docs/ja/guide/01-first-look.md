@@ -2,7 +2,7 @@
 
 [English](../../en/guide/01-first-look.md)
 
-デモを開いて、グラフと Linear を一度ずつ動かす。ここでは小さな DB（chrY と chr202122v2）を例にする。
+デモを開いて、グラフと Linear を一度ずつ動かす。ここでは小さな DB（hprc-v1.1-mc-grch38-chrY と hprc-v1.0-mc-grch38-chr20-22）を例にする。
 
 ## デモを開く
 
@@ -14,17 +14,17 @@
 
 | DB | 中身 |
 |---|---|
-| chrY | ヒトの Y 染色体（19 サンプル）。最初に触るのに向く |
-| chr202122v2 | ヒトの 20・21・22 番染色体（90 ハプロタイプ）。株ごとの遺伝子、反復、リード（HG002・HG003・HG004）が入っている |
+| hprc-v1.1-mc-grch38-chrY | ヒトの Y 染色体（19 サンプル）。最初に触るのに向く |
+| hprc-v1.0-mc-grch38-chr20-22 | ヒトの 20・21・22 番染色体（90 ハプロタイプ）。株ごとの遺伝子、反復、リード（HG002・HG003・HG004）が入っている |
 | ecoli50 | 大腸菌 50 株。逆位や並びの入れ替わりが多い |
-| mc-grch38-v1 | ヒト全ゲノム（HPRC 第 1 版の Minigraph-Cactus グラフ、GRCh38 基準、90 ハプロタイプ）。遺伝子（GENCODE v46）、反復、リードが入っている |
-| hprc-v2-grch38 | ヒト全ゲノム（HPRC 第 2 版、464 ハプロタイプ）。準備中 |
+| hprc-v1.0-mc-grch38 | ヒト全ゲノム（HPRC 第 1 版の Minigraph-Cactus グラフ、GRCh38 基準、90 ハプロタイプ）。遺伝子（GENCODE v46）、反復、リードが入っている |
+| hprc-v2.0-mc-grch38 | ヒト全ゲノム（HPRC 第 2 版、464 ハプロタイプ）。準備中 |
 
 ## 画面の部分
 
 ![画面の各部分](../../images/guide/first-screen.png)
 
-1. DB の選択
+1. DB の選択。一覧には DB の表示名（例 HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes）が出る。URL の `db=` はファイル名。横の ⓘ で、その DB をどのグラフから作ったか（元の GFA の名前・大きさ・入手元、作り方、参照、ハプロタイプの数、注釈とリードの入力、作った版）を見られる。設定（歯車）の About からも開ける
 2. 検索（Find）。左の選択欄で、何を探すか（Node・Locus・Gene・Read）を選ぶ
 3. 上部のメニュー。Graph（グラフの描き方）、Annotations（注釈の塗りと名前）、Export（書き出し）
 4. パネルの切り替え。Paths（左のパスの一覧）、Linear（下の Linear パネル）、Edit（ノードを動かす）。右端は設定（歯車）と、このドキュメントへのリンク（?）
@@ -52,9 +52,9 @@ Linear とグラフが、その遺伝子の範囲へ一緒に移る。株の行�
 
 - 位置で移動するときは、上部の Find で Locus を選び `chr22:42,126,000` のように入れる。
 
-グラフに遺伝子の注釈が入っている DB（デモでは mc-grch38-v1）では、上部の Find で Gene を選んでも移動できる。グラフがその遺伝子へ寄り、遺伝子の範囲が囲まれる（左下の凡例で exon・intron の色。× で外す）。
+グラフに遺伝子の注釈が入っている DB（デモでは hprc-v1.0-mc-grch38）では、上部の Find で Gene を選んでも移動できる。グラフがその遺伝子へ寄り、遺伝子の範囲が囲まれる（左下の凡例で exon・intron の色。× で外す）。
 
-![mc-grch38-v1 で上部の Find › Gene に MAPT を入れたところ](../../images/guide/find-gene-graph.png)
+![hprc-v1.0-mc-grch38 で上部の Find › Gene に MAPT を入れたところ](../../images/guide/find-gene-graph.png)
 
 ## 次に読むもの
 
