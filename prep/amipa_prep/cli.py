@@ -796,6 +796,11 @@ def build_stages(b: Bundle, a) -> dict:
             rcmd += ["--no-name-index"]
         if getattr(a, "reads_force_mismatch", False):
             rcmd += ["--force-mismatch"]
+        # reads-fast（11-26）: サンプル単位の並列（--threads）。一時領域（チャンクの run ≒ node_reads の大きさ）は node-local に。
+        #   trav があれば、座標の深さ（xdepth 段）の材料も GAF を読む 1 回の中で作って work/xdepth_cache に置く（xdepth 段はそれを使う）
+        rcmd += ["--threads", str(a.threads), "--tmp", str(tmp)]
+        if "trav" in st:
+            rcmd += ["--xdepth-cache", str(b.work / "xdepth_cache"), "--trav", str(b.trav)]
         ins = [b.db]
         for spec in a.reads:
             if "=" not in spec:
@@ -805,6 +810,7 @@ def build_stages(b: Bundle, a) -> dict:
             ins += [Path(g) for g in gafs.split(",") if g]
         st["reads"] = Stage(
             "reads", [rcmd], inputs=ins, outputs=[b.reads_dir], env=thread_env(1),
+            key_exclude=["--threads", "--tmp", "--xdepth-cache", "--trav"],   # 並列の本数・一時領域・控えの場所は出力を変えない
             note=f"リード整列（{len({s.split('=', 1)[0] for s in a.reads})} サンプル, オンデマンド索引"
                  + ("・追記" if getattr(a, "reads_append", False) else "") + "）",
         )
@@ -825,9 +831,9 @@ def build_stages(b: Bundle, a) -> dict:
     if (a.reads or reads_side.exists()) and "trav" in st:
         st["xdepth"] = Stage(
             "xdepth",
-            [[py, str(PKG / "reads_xdepth.py"), "--db", str(b.db), "--tmp", str(tmp)]],
+            [[py, str(PKG / "reads_xdepth.py"), "--db", str(b.db), "--tmp", str(tmp), "--cache", str(b.work / "xdepth_cache")]],
             inputs=[b.trav, reads_side], outputs=[b.xdepth], env=thread_env(1),
-            key_exclude=["--tmp"],   # 一時領域の場所は出力を変えない（emit と同じ）
+            key_exclude=["--tmp", "--cache"],   # 一時領域・控えの場所は出力を変えない（控えが合わないサンプルは node_reads から数える）
             note="座標ごとのリードの深さ（Traversals 用）",
         )
 
@@ -1481,8 +1487,12 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         # 実測: GAF.gz 60.1GB / 葉 8140 万 / のべ通過 52.8 億回 → 28.3G・1.1h。
         # v2(チャンク型): メモリは「固定床(葉数比例)＋1 チャンク」で頭打ち＝リード量に非依存。
         # 実測: WG トリオ(GAF.gz 60GB) ピーク RSS 16.2GiB。--reads-chunk-visits で下げられる。
-        "reads":     dict(slots=1, total=clamp(0.3 * g + 8, 8, 48),
-                          hours=0.2 + q / 50),
+        # reads-fast（11-26）: サンプルを並列に。メモリ ≈ 共有（葉数比例）＋同時に処理するサンプルの数 ×（1 チャンク分の postings ≈ 3.3 GB＋葉数比例）。
+        #   同時に処理する数は reads_attach.py がメモリ（s_vmem）から決めるので、ここは --threads の半分（上限 8）が載る量を見込む。
+        #   実測（全ゲノム v1、GAF.gz 118 GB・5 サンプル、16 スロット）: 最大 RSS 18.3 GB、サンプルの処理 191 s（CPU 約 22 s / GAF.gz 1 GB）、
+        #   SQLite に書く直列の部分 約 2〜4 s / GAF.gz 1 GB
+        "reads":     dict(slots=t, total=clamp(2 + 0.08 * g + min(max(1, t // 2), 8) * (3.5 + 0.03 * g), 8, 400),
+                          hours=0.1 + (q * 22 / t + q * 4) / 3600),
         # trav は 11-02 の実測: 全ゲノム MC(GFA 48GB・44 億トークン) 最大 RSS 43GB・2.9h / chr20-22(250M トークン) 2.9GB。
         "trav":      dict(slots=1, total=clamp(1.0 * g + 4, 8, 160), hours=0.1 + g / 16),
         # genes（11-17）: GFF のうちグラフのパスにある seqid の行だけを載せる。上限は「全行がグラフにある」とき:
@@ -1499,6 +1509,7 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         "xdepth":    dict(slots=1, total=clamp(0.3 * g + 8, 8, 48), hours=0.1 + g / 50),
         "rlabel":    dict(slots=1, total=8, hours=0.1),
         # rcompact（11-21）: SQLite の頁キャッシュ 2 GB＋Python。時間は .reads の大きさに比例（実測は sequential-io.md §7.7）
+        #   reads-fast（11-26）: 新規の reads は詰め直した形で書くので何もしない。追記の後は run の併合でページを直接書く（写さない）
         "rcompact":  dict(slots=1, total=8, hours=0.1 + g / 100),
         "bundle":    dict(slots=1, total=8, hours=0.1),
     }
@@ -1844,7 +1855,9 @@ def main():
         if not a.reads:
             die("--reads SAMPLE=GAF を指定する")
         # リード支持は edges_t に焼き込んであるので、タイル索引も作り直す（無ければ作る）
-        execute(b, a, ["reads", "rcompact", "tiled", "bundle"])
+        # reads-fast（11-26）: 座標の深さ（xdepth）も作り直す（以前は追記したサンプルが .xdepth に入らなかった）。
+        #   前のサンプルは work/xdepth_cache の控えを使うので、数え直すのは足したサンプルだけ
+        execute(b, a, ["reads", "xdepth", "rcompact", "tiled", "bundle"])
         return
     if a.cmd == "add-read-labels":
         if not getattr(a, "read_labels", None):

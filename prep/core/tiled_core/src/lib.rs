@@ -559,7 +559,64 @@ fn build(
             // 葉層のリード支持: (sid,tid) → support（重複は最大）
             let mut rs_map: Vec<(u64, i64)> = Vec::new();
             let leaf_rs = rs_mode == "sidecar" && l == max_l;
-            if leaf_rs {
+            // 形式 2 は葉の GFA id で引く（reads-fast 11-26）: 層のノード名のうち正準な "n<数字>" を id → 添字の表にし、
+            //   edge_reads(a, b) を文字列を作らずに解く。鍵は以前と同じ (find("n"||a) の rowid, find("n"||b) の rowid) の両向き。
+            //   同じ名前のノードが層に 2 つ以上あるときは以前の経路（名前の二分探索）に戻す
+            let mut rs_done = false;
+            if leaf_rs && rs_v2 {
+                let nn = ln.rowid.len();
+                let mut idv: Vec<(i64, u32)> = Vec::with_capacity(nn);
+                for i in 0..nn as u32 {
+                    let nm = ln.names.name(i);
+                    if nm.len() >= 2 && nm[0] == b'n' && nm[1..].iter().all(|c| c.is_ascii_digit()) && (nm.len() == 2 || nm[1] != b'0') && nm.len() <= 19 {
+                        let mut v: i64 = 0;
+                        for &c in &nm[1..] { v = v * 10 + (c - b'0') as i64 }
+                        idv.push((v, i));
+                    }
+                }
+                idv.sort_unstable();
+                let dup = idv.windows(2).any(|w| w[0].0 == w[1].0);
+                let names_unique = { let o = &ln.names.order; (1..o.len()).all(|k| ln.names.name(o[k - 1]) != ln.names.name(o[k])) };
+                if !dup && names_unique {
+                    let (lo, hi) = if idv.is_empty() { (0, -1) } else { (idv[0].0, idv[idv.len() - 1].0) };
+                    let dense = hi >= lo && ((hi - lo + 1) as usize) <= 2 * idv.len() + 1024;
+                    let mut dmap: Vec<u32> = Vec::new();
+                    if dense { dmap = vec![u32::MAX; (hi - lo + 1) as usize]; for &(v, i) in &idv { dmap[(v - lo) as usize] = i } }
+                    let look = |v: i64| -> Option<u32> {
+                        if v < lo || v > hi { return None }
+                        if dense { let i = dmap[(v - lo) as usize]; if i == u32::MAX { None } else { Some(i) } }
+                        else { idv.binary_search_by_key(&v, |e| e.0).ok().map(|p| idv[p].1) }
+                    };
+                    let mut st = src.prepare("SELECT a, b, support FROM rd.edge_reads").map_err(|e| err("ers", e))?;
+                    let mut rows = st.query([]).map_err(|e| err("ers", e))?;
+                    let mut nrs = 0u64;
+                    while let Some(r) = rows.next().map_err(|e| err("ers", e))? {
+                        // 'n' || a は a の値の文字列化。整数でない値（NULL・文字列）は以前の経路と同じく名前で引けない限り外れる
+                        let a: Option<i64> = r.get::<_, Option<i64>>(0).ok().flatten();
+                        let b: Option<i64> = r.get::<_, Option<i64>>(1).ok().flatten();
+                        let v: i64 = r.get::<_, Option<i64>>(2).map_err(|e| err("ers", e))?.unwrap_or(0);
+                        nrs += 2;
+                        if let (Some(a), Some(b)) = (a, b) {
+                            if let (Some(ia), Some(ib)) = (look(a), look(b)) {
+                                let (ra, rb) = (ln.rowid[ia as usize] as u64, ln.rowid[ib as usize] as u64);
+                                rs_map.push((ra * (n_ids as u64 + 1) + rb, v));
+                                rs_map.push((rb * (n_ids as u64 + 1) + ra, v));
+                            }
+                        }
+                    }
+                    drop(rows); drop(st);
+                    rs_map.sort_unstable();
+                    let mut w = 0usize;
+                    for i in 0..rs_map.len() {
+                        if w > 0 && rs_map[w - 1].0 == rs_map[i].0 { if rs_map[i].1 > rs_map[w - 1].1 { rs_map[w - 1].1 = rs_map[i].1 } }
+                        else { rs_map[w] = rs_map[i]; w += 1 }
+                    }
+                    rs_map.truncate(w);
+                    log(&t0, &format!("  read_support {nrs} 行を読み、葉名で解けた鍵 {}（id で引いた）", rs_map.len()));
+                    rs_done = true;
+                }
+            }
+            if leaf_rs && !rs_done {
                 // 形式 2 は形式 1 と同じ「名前・両向き」の行に直して流す（以降の処理と結果は同じ）
                 let q = if rs_v2 {
                     "SELECT 'n' || a, 'n' || b, support FROM rd.edge_reads UNION ALL SELECT 'n' || b, 'n' || a, support FROM rd.edge_reads"

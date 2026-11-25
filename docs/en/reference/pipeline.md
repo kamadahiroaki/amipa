@@ -132,6 +132,8 @@ Stage: `reads`
 
 Repacks the GAF as seekable zstd (independent compressed blocks of 256 KiB plus a table of their positions) and stores only the index in `<db>.reads`. For display, only the needed block is decompressed to extract a line. Tags not used for display (`bq:Z` by default) are not stored, so the same content fits in 1/8 of BGZF. Before importing, the match rate between GAF node names and the DB is checked.
 
+Samples (GAF files) are processed in parallel within `--threads`. Within a sample, gzip decompression, parsing and zstd compression also run side by side. The number of samples processed at the same time is chosen from the available memory (about 4 GB per sample for a human whole-genome graph). The temporary directory (`--tmp`) holds intermediate files about the size of the index (if they do not fit, they are placed next to the output). When the Linear index exists, the material for the read depth (`xdepth`) is produced in the same pass, so the `xdepth` stage reads neither the GAF nor the index again.
+
 ## Labelling reads
 
 Stage: `rlabel`
