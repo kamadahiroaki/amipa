@@ -3756,7 +3756,11 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       canvas.style.cursor = 'grab'
       if (Math.hypot(e.clientX - mouseDownPos.x, e.clientY - mouseDownPos.y) < 5) {
         const rect = el.getBoundingClientRect()
-        const hit = findNodeAt(e.clientX - rect.left, e.clientY - rect.top)
+        const sx0 = e.clientX - rect.left, sy0 = e.clientY - rect.top
+        let hit = findNodeAt(sx0, sy0)
+        // 11-25: Shift＋クリック（株の区間の終点）は、当たらなければ画面で 6 px 以内の最も近いノード（1 bp の葉は小さくて外しやすい。外すと何も無い所のクリック＝解除になっていた）
+        if (!hit && e.shiftKey) { let bd = 36; for (const v of visibleNodes) { if (hiddenNodeIds.has(v.id)) continue; const dx = v.xCoord * world.scale.x + world.position.x - sx0, dy = v.yCoord * world.scale.y + world.position.y - sy0; const d2 = dx * dx + dy * dy; if (d2 <= bd) { bd = d2; hit = v } } }
+        ;(window as any).__amipaLastClick = { sx: sx0, sy: sy0, hit: hit?.node_name ?? null }   // 試験用
         onNodeSelectRef.current?.(hit, e.shiftKey)
       }
     }
