@@ -45,7 +45,7 @@ if [ "$AMIPA_WITH_INSANN" = 1 ]; then
     -c conda-forge -c bioconda perl python h5py "rmblast=${RMBLAST_VERSION}" trf "minimap2=${MINIMAP2_VERSION}"
   rm -rf /opt/insann/pkgs
   mkdir -p /opt/insann/share
-  curl -sSfL "https://www.repeatmasker.org/RepeatMasker/RepeatMasker-${REPEATMASKER_VERSION}.tar.gz" | tar -xz --no-same-owner -C /opt/insann/share
+  curl -sSfL --retry 5 --retry-delay 10 "https://www.repeatmasker.org/RepeatMasker/RepeatMasker-${REPEATMASKER_VERSION}.tar.gz" | tar -xz --no-same-owner -C /opt/insann/share
   RMDIR=/opt/insann/share/RepeatMasker
   # ★configure は走らせない: 4.1.6 の configure は famdb の root 区画（Dfam 3.8 で 71 GB）が無いと止まる（取りに行くか尋ねる）。
   #   insann は -lib の FASTA だけを使うので famdb は要らない。configure がしていたことのうち要るのは
@@ -70,8 +70,8 @@ PY
   mkdir -p "$RMDIR/Libraries/famdb" "$RMDIR/Libraries/general"   # 空でよい（famdb は Taxonomy が場所の実在だけを見る。general があれば -lib のとき famdb から is.lib を作りに行かない。-no_is なので is.lib は使わない）
   export RMBLAST_DIR=/opt/insann/bin TRF_PRGM=/opt/insann/bin/trf LIBDIR=$RMDIR/Libraries
   mkdir -p /opt/dfam
-  curl -sSfL -o /opt/dfam/Dfam_curatedonly.embl.gz "https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz"
-  curl -sSfL -o /opt/dfam/Dfam_3.8_relnotes.txt "https://www.dfam.org/releases/Dfam_3.8/relnotes.txt"
+  curl -sSfL --retry 5 --retry-delay 10 -o /opt/dfam/Dfam_curatedonly.embl.gz "https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz"
+  curl -sSfL --retry 5 --retry-delay 10 -o /opt/dfam/Dfam_3.8_relnotes.txt "https://www.dfam.org/releases/Dfam_3.8/relnotes.txt"
   echo "${DFAM_CURATED_MD5}  /opt/dfam/Dfam_curatedonly.embl.gz" | md5sum -c -
   # 試し: 小さな配列を同梱の Dfam から作ったライブラリで RepeatMasker にかける（famdb の区画が無くても -lib で動くこと）
   python3 "$SRC/prep/amipa_prep/insann_lib.py" --embl /opt/dfam/Dfam_curatedonly.embl.gz \
