@@ -23,29 +23,34 @@ let t = Date.now(); while (Date.now() - t < 60000 && !($('info') && /通過 \d/.
 if (!$('info')) { console.log('NG: パネルが mount されない（#tv_info が無い）'); for (const e of errors.slice(0, 3)) console.log('  ' + String(e).split('\n').slice(0, 6).join('\n    ')); process.exit(1) }
 console.log('[root]', $('info').textContent.slice(0, 160))
 const cv = $('cv'); const fire = (type, x, y) => cv.dispatchEvent(new W.MouseEvent(type, { bubbles: true, clientX: x, clientY: y }))
-// 行の固定（11-13）: 行ラベルの右クリックで株を固定 → 写しの行が先頭に、固定域が出る、見出しの帯の固定の切り替え、固定域の上の操作が本体へ渡る
-const rowsBefore = () => W.document.getElementById('tv_cuttxt')?.textContent
+// 行の写し（11-25）: 固定は「選んだ株を上に写す」（tv_pinsel）と「参照の株を上に写す」（tv_pinref）から決まる（以前の右クリックの固定は無くした）。
+//   行ラベルの右クリック＝左クリックと同じ（選んだ株の切り替え）→ 写しの行が増える。切り替えを外すと写しが消える。見出しの帯の固定（右クリック）はそのまま
 const ctx = (x, y) => cv.dispatchEvent(new W.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: x, clientY: y }))
-const pin = $('pin'); const wrap = $('wrap')
-console.log('[pins at start] display=', pin.style.display, 'strips pinned default?')
+const pin = $('pin'); const wrap = $('wrap'); const fails = []
 const H0 = () => pin.style.display === 'none' ? 0 : parseFloat(pin.style.height)
 const at = async sc => { Object.defineProperty(wrap, 'scrollTop', { value: sc, writable: true, configurable: true }); wrap.dispatchEvent(new W.Event('scroll')); await sleep(80); return H0() }
-console.log('[既定] 固定域の高さ scroll 0/300:', await at(0), await at(300))
-await at(0); ctx(100, 200); await sleep(150)
-console.log('[株を固定] scroll 0/300:', await at(0), await at(300), ' cuttxt', rowsBefore())
-await at(0); ctx(100, 200); await sleep(150)   // y=200 は今は写しの行の後ろの行（同じ株とは限らない）
-console.log('[2 つ目] scroll 300:', await at(300))
-await at(0); ctx(100, 5); await sleep(150)   // 合意列の固定を外す
-console.log('[合意列を外す] scroll 300:', await at(300))
-await at(0); ctx(100, 5); await sleep(150)
-console.log('[合意列を戻す] scroll 300:', await at(300))
-wrap.scrollTop = 0; wrap.dispatchEvent(new W.Event('scroll')); await sleep(100)
-console.log('[scroll 0] pin display', pin.style.display, 'h', pin.style.height)
-Object.defineProperty(wrap, 'scrollTop', { value: 120, writable: true }); wrap.dispatchEvent(new W.Event('scroll')); await sleep(100)
-console.log('[scroll 120] pin display', pin.style.display, 'h', pin.style.height, 'mb', pin.style.marginBottom)
-// 固定域の上のホバー・右クリックを送る
+const chk = async (id, on) => { const el = $(id); el.checked = on; el.dispatchEvent(new W.Event('change')); await sleep(150) }
+const selinfo = () => $('selinfo').textContent
+console.log('[既定] pinsel', $('pinsel').checked, 'pinref', $('pinref').checked, '固定域 scroll 300:', await at(300), selinfo())
+if (!$('pinsel').checked || !$('pinref').checked) fails.push('既定で写しの切り替えが入っていない')
+const h0 = await at(300)
+await at(0); ctx(100, 200); await sleep(200)
+const h1 = await at(300); console.log('[行ラベルの右クリック＝株を選ぶ] 固定域', h1, selinfo())
+if (!/1 selected/.test(selinfo())) fails.push('右クリックで株が選ばれない: ' + selinfo())
+if (!(h1 > h0)) fails.push(`選んだ株の写しが出ない（${h0} → ${h1}）`)
+await chk('pinsel', false); const h2 = await at(300); console.log('[選んだ株を上に写す を外す] 固定域', h2)
+if (!(h2 < h1)) fails.push(`写しが消えない（${h1} → ${h2}）`)
+await at(0); ctx(100, 200); await sleep(200); console.log('[同じ行をもう一度右クリック＝外す]', selinfo())   // 写しを外したので行の並びは最初と同じ
+if (!/None selected/.test(selinfo())) fails.push('右クリックで株が外れない: ' + selinfo())
+await chk('pinref', false); const h3 = await at(300); console.log('[参照の株も外す] 固定域', h3)
+if (!(h3 < h2)) fails.push(`参照の株の写しが消えない（${h2} → ${h3}）`)
+await chk('pinsel', true); await chk('pinref', true)
+W.amipaLinear.pin([], true)   // 何にも当たらない呼び出しで例外が出ないこと
+await at(0); ctx(100, 5); await sleep(150); console.log('[合意列の固定を外す] scroll 300:', await at(300))
+await at(0); ctx(100, 5); await sleep(150); console.log('[合意列を戻す] scroll 300:', await at(300))
 for (const t of ['mousemove', 'mousedown', 'click', 'contextmenu']) pin.dispatchEvent(new W.MouseEvent(t, { bubbles: true, cancelable: true, clientX: 300, clientY: 5 }))
 await sleep(100)
 console.log('[after fwd] pin display', pin.style.display, 'h', pin.style.height)
+for (const f of fails) errors.push('期待と違う: ' + f)
 console.log(errors.length ? 'NG\n' + errors.slice(0, 5).map(e => String(e).split('\n').slice(0, 5).join('\n  ')).join('\n') : 'OK 例外なし')
 process.exit(errors.length ? 1 : 0)

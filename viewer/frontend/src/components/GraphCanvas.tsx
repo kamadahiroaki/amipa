@@ -18,11 +18,8 @@ import {
 } from '../cache/tileCache'
 
 // Colors for up to 12 simultaneously selected CTG paths
-export const PATH_COLORS = [
-  0xe03131, 0x2f9e44, 0x1971c2, 0xe67700,
-  0x7048e8, 0x099268, 0xc2255c, 0x5c7cfa,
-  0x862e9c, 0x66a80f, 0xe8590c, 0x0c8599,
-]
+import { PATH_COLORS } from '../selection'   // 11-25: 選んだ株の色と同じ表（selection.ts に移した）
+export { PATH_COLORS }
 
 // 1本のリボン = ある群が現在 layer で通過する super-node の中心列（x 昇順）。
 // 画面に見えているノード（Traversals へ渡す）。loc ＝ /nodes に載ってきた合意座標（<db>.tiledx。無ければ undefined → Traversals が /trav/locate で引く）
@@ -3256,6 +3253,14 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       return null
     }
 
+    // 試験・撮影用（11-25）: 描いているノードのうち、クリックで当たる画面上の点（canvas の左上から CSS px）。葉を先に
+    ;(window as any).__amipaNodesOnScreen = (n = 20) => {
+      const out: { name: string; layer: number; sx: number; sy: number; cx: number; cy: number }[] = []; const W = el.clientWidth, H = el.clientHeight
+      const cand = [...visibleNodes].sort((a, b) => Number(/^n\d+$/.test(b.node_name)) - Number(/^n\d+$/.test(a.node_name)))
+      for (const v of cand) { if (out.length >= n) break; const sx = v.xCoord * world.scale.x + world.position.x, sy = v.yCoord * world.scale.y + world.position.y
+        if (sx < 20 || sy < 20 || sx > W - 20 || sy > H - 20) continue; const hit = findNodeAt(sx, sy); if (hit && hit.node_name === v.node_name) { const r = el.getBoundingClientRect(); out.push({ name: v.node_name, layer: v.layer ?? -1, sx, sy, cx: r.left + sx, cy: r.top + sy }) } }
+      return out
+    }
     function nodesInBox(sx1: number, sy1: number, sx2: number, sy2: number): NodeData[] {
       const minSx = Math.min(sx1, sx2), maxSx = Math.max(sx1, sx2)
       const minSy = Math.min(sy1, sy2), maxSy = Math.max(sy1, sy2)

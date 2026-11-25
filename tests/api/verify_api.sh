@@ -101,6 +101,7 @@ if [ -n "$GID" ]; then
   [ -n "$GCSV" ] && hit "/ribbon θ=0.3"   "ribbon?db=$DB&layer=$L&$R&groups=$GCSV&theta=0.3"
   NID=$(get "nodes?db=$DB&layer=$L&$R&nx=fast&sel=$GID" | "$PY" -c 'import sys,json; d=json.load(sys.stdin); d=d.get("nodes", d) if isinstance(d, dict) else d; print(d[0]["id"] if d else "")' 2>/dev/null)
   [ -n "$NID" ] && hit "/node_paths"   "node_paths?db=$DB&id=$NID"
+  [ -n "$NID" ] && hit "/node_paths 向き・リード（api 4）" "node_paths?db=$DB&id=$NID&ori=1&reads=1"   # 11-25: inspector の通る株・リード
 fi
 hit "/max_coverage"        "max_coverage?db=$DB"
 hit "/max_hb"              "max_hb?db=$DB"

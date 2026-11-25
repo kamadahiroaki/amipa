@@ -195,7 +195,7 @@ export interface VersionInfo {
          avail?: import('../avail').AvailMap }
 }
 // この画面が要求する backend の API 段階。3 = 木の根（meta.tree/genes）・接合（junction/junctions/junction_base）・genes_cols
-export const API_LEVEL_REQUIRED = 3
+export const API_LEVEL_REQUIRED = 4   // 4（11-25）: inspector の通る株・リード（/api/node_paths の ori=1・reads=1）
 export async function fetchVersion(dbFile?: string): Promise<VersionInfo> {
   const p = new URLSearchParams()
   if (dbFile) p.set('db', dbFile)
