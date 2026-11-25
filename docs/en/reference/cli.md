@@ -99,6 +99,8 @@ Valid `STAGE` names: `distill`, `collapse`, `decompose`, `lod`, `layout`, `emit`
 | Option | Default | Meaning |
 |---|---|---|
 | `--threads N` | visible CPUs | Parallelism; affects bubble decomposition and layout. The hierarchy stage always uses one thread for reproducibility |
+| `--par-workers N` | 0 | Child processes for lod hap weights and the emit ribbon scan together (0 = lod min(--threads, 4), emit min(--threads, 8)) |
+| `--hapw-workers N`, `--ribbon-workers N`, `--cascade-workers N`, `--trav-workers N`, `--genes-readers N`, `--insann-rm-procs N` | 0 (stage default) | Per-stage child processes or threads. They do not change the output and are not part of the stage keys. When one job runs every stage, lower the parallelism of short stages so that the largest stage's virtual memory fits the job limit (s_vmem × slots on AGE) |
 | `--tmp DIR` | env `AMIPA_TMP`, else the first of `$TMPDIR` → `/tmp` → `<out>/work/tmp` with enough space | Where the main DB is assembled. A fast node-local disk is best |
 | `--spill DIR` | env `AMIPA_SPILL`, else same as `--tmp` | Where haplotype ribbons and similar data spill to disk. Sequential writes, so a shared filesystem is fine, but it can need far more space than the DB |
 | `--mem-gib N` | 60% of available memory | Memory budget for layout |

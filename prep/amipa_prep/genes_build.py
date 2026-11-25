@@ -60,6 +60,7 @@ ap.add_argument("--gff-attrs", choices=["full", "compact"], default="full", help
 ap.add_argument("--gff-skip-types", default="", help="読まない第 3 列の型（カンマ区切り。例 intron,start_codon,stop_codon）")
 ap.add_argument("--ref-key", default="", help="参照の sample（既定は pathnames.resolve_ref の規則）。他の注釈の source_gene をこの注釈の遺伝子に対応づける")
 ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "1") or 1), help="注釈ファイルを読むプロセスの数（1 ファイル 1 プロセス。既定 $NSLOTS）")
+ap.add_argument("--readers", type=int, default=0, help="読む子の数を直に（0 = --threads を仮想メモリの上限の 6 割で抑えた数）")
 ap.add_argument("--tmp", default=os.environ.get("TMPDIR", ""), help="塊と SQLite の一時ファイルの置き場（ノードローカル。既定 $TMPDIR）")
 ap.add_argument("--project", action="store_true", help="続けて注釈の無いパスへ参照の遺伝子を写す（genes_project.py と同じ。出力はそのまま最終の .genes）")
 ap.add_argument("--into-annotated", action="store_true", help="--project のとき、注釈のあるパスにも写す（gene.gset = 2。cli の --gene-sets annot,proj）")
@@ -651,7 +652,7 @@ con.commit()   # ATTACH はトランザクションの外で
 W = max(1, min(A.threads, len(order)))
 # release-2612: 読む子は fork なので、AGE はジョブの全プロセスの仮想メモリを足す（子 1 本 約 15 GB。v2 全ゲノムで 16 本 ≒ 240 GB）。
 #   ジョブの仮想メモリの上限（RLIMIT_AS = s_vmem × スロット）の 6 割に収まる本数に抑える。AMIPA_GENES_READERS で直に、AMIPA_GENES_READER_VMEM_GB で 1 本の見積りを変える
-_rd = os.environ.get("AMIPA_GENES_READERS")
+_rd = (str(A.readers) if A.readers > 0 else "") or os.environ.get("AMIPA_GENES_READERS")
 if _rd:
     W = max(1, min(int(_rd), len(order)))
 else:

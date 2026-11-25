@@ -538,7 +538,7 @@ def build_stages(b: Bundle, a) -> dict:
           "--B", "10", "--threads", "1", "--min-comp", str(a.min_comp),
           "--edge-weight", "hap", "--chain-ratio", "0", "--flood", getattr(a, "flood", "through"),
           "--out", str(b.tree), "--dump-typed", str(b.typed),
-          "--hapw-workers", str(_par_workers(a, threads, default_cap=4))]],   # release-2612: lod は既定 4 本（lod がジョブのメモリの山。v2 で親 150〜200 GB＋子 8 本 約 45 GB。L1 は遅くない）
+          "--hapw-workers", str(getattr(a, "hapw_workers", 0) or _par_workers(a, threads, default_cap=4))]],   # release-2612: lod は既定 4 本（lod がジョブのメモリの山。v2 で親 150〜200 GB＋子 8 本 約 45 GB。L1 は遅くない）
         inputs=[b.distill, bubble_dir],
         outputs=[b.typed],
         env=thread_env(1),
@@ -606,9 +606,9 @@ def build_stages(b: Bundle, a) -> dict:
     # 帯の走査の子（spawn）の本数。出力は 1 本と同じなので鍵から外す（v2-speed）
     # release-2612: --ribbon-disk の有無に依らず渡す（hapcov1 は --ribbon-disk が無くても disk の cascade 経路を通るので、
     #   以前は --ribbon-disk を付けない小さいグラフで帯の走査も cascade も 1 本で走っていた）
-    emit_cmd += ["--ribbon-workers", str(_par_workers(a, threads))]
+    emit_cmd += ["--ribbon-workers", str(getattr(a, "ribbon_workers", 0) or _par_workers(a, threads))]
     # cascade（層の集約）のスレッドの数＝スロットの数（1 本 数百 MB。12-xx e4）。出力は 1 本と同じなので鍵から外す
-    emit_cmd += ["--cascade-workers", str(max(1, int(threads)))]
+    emit_cmd += ["--cascade-workers", str(getattr(a, "cascade_workers", 0) or max(1, int(threads)))]
     st["emit"] = Stage(
         "emit", [emit_cmd],
         inputs=[b.typed, b.npz, b.distill, a.template],
@@ -631,7 +631,7 @@ def build_stages(b: Bundle, a) -> dict:
             "trav",
             [["rm", "-f", str(tmp_trav)],
              [py, str(PKG / "trav_build.py"), "--distill", str(b.distill), "--seed-ref", ref, "--out", str(tmp_trav),
-              "--workers", str(trav_workers(threads))],
+              "--workers", str(getattr(a, "trav_workers", 0) or trav_workers(threads))],
              [py, str(PKG / "trav_xfill.py"), str(tmp_trav), str(b.distill)],
              [py, str(PKG / "trav_super.py"), str(b.db), str(tmp_trav), str(b.distill)],
              # 11-12: 葉 → 各層の祖先の配列（/route が本体の親をたどらない）。trav_super.py が work/ に残した本体の nodes の表を使う
@@ -682,7 +682,7 @@ def build_stages(b: Bundle, a) -> dict:
              # 11-24 genes-fast: 注釈ファイルを --threads のプロセスで並列に読み、書き手 1 つが最終の .genes と gcol を主キーの順に 1 回で書く
              #   （以前は genes_build.py → genes.raw → genes_project.py が表を丸ごと写し直し、gcol のために全行を読み直していた。中身は同じ）
              [py, str(PKG / "genes_build.py"), "--distill", str(b.distill)] + gopt + ["--out", str(b.genes) + ".tmp", "--project", "--gcol-out", str(b.work / "genes.gcol"),
-              "--tmp", str(tmp), "--threads", str(a.threads)] + (["--into-annotated"] if "proj" in gene_sets else []),
+              "--tmp", str(tmp), "--threads", str(a.threads), "--readers", str(getattr(a, "genes_readers", 0) or 0)] + (["--into-annotated"] if "proj" in gene_sets else []),
              # 11-04: viewer が初回に計算していた遺伝子の座標・密度の印・名前の表を前計算（genes_index.py）。.trav の座標を使うので trav を入力に
              # 11-25 genes-down: gene ⋈ gene_tok は gcol から、パスのトークンは --threads のスレッドで
              [py, str(PKG / "genes_index.py"), str(b.genes) + ".tmp", str(b.trav), str(b.distill), "--gcol", str(b.work / "genes.gcol"), "--threads", str(a.threads)],
@@ -702,7 +702,7 @@ def build_stages(b: Bundle, a) -> dict:
             + ([] if getattr(a, "genes_keep_gcol", False) else [["rm", "-f", str(b.work / "genes.gcol")]]),
             inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex], env=thread_env(1),
             cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz", b.work / "genes.gcol"],
-            key_exclude=["--tmp", "--threads"],   # 一時領域の場所と読むプロセスの数は出力を変えない
+            key_exclude=["--tmp", "--threads", "--readers"],   # 一時領域の場所と読むプロセスの数は出力を変えない
             note="株ごとの遺伝子（GFF → パスのトークン範囲、参照の注釈を写す）",
         )
 
@@ -730,8 +730,9 @@ def build_stages(b: Bundle, a) -> dict:
         #   バッチの境に合わせるので、当たりは 1 本で走らせたものと同じ。v2 chr20 で 534 → 180 s）。
         #   ノードを越えて分けるときは insann_build.py の --step rm-split / rm-chunk（アレイジョブ）/ rm-merge を先に流しておく
         icmd += ["--chunks", str(getattr(a, "insann_rm_chunks", 0) or max(1, 2 * a.threads))]
+        if getattr(a, "insann_rm_procs", 0): icmd += ["--rm-procs", str(a.insann_rm_procs)]
         st["insann"] = Stage("insann", [icmd], inputs=[b.distill, Path(a.insann_lib)] + ([b.trav] if "trav" in st else []), outputs=[b.insann],
-                             env=thread_env(a.threads), key_exclude=["--threads", "--work", "--tmp", "--chunks"], note="株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、手元で）")
+                             env=thread_env(a.threads), key_exclude=["--threads", "--work", "--tmp", "--chunks", "--rm-procs"], note="株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、手元で）")
 
     # アノテ（任意）: <db>.annot サイドカーへ書き、被覆索引を張る。DB 本体は不変。
     #   11-17: 参照のパスに写すので、パスの無いグラフ（minigraph の rGFA・de Bruijn）では作らない（rGFA の SN/SO の参照座標は未対応）
@@ -1320,6 +1321,14 @@ def add_common(p, need_gfa=False):
                         "無いと viewer で開けない。試験目的以外では付けない）")
     p.add_argument("--threads", type=int, default=len(os.sched_getaffinity(0)),
                    help="並列度。バブル分解とレイアウトに効く（lod は再現性のため常に 1）")
+    # release-2612: 段ごとの子・スレッドの数（0 = 既定）。どれも出力を変えないので段の鍵に入らない。1 本のジョブで全段を流すとき、
+    #   ジョブの s_vmem×スロットはいちばん大きい段で決まるので、短い段の並列を絞って山を下げる（amipa-lab notes demo-rebuild-2026-12 §12）
+    p.add_argument("--hapw-workers", type=int, default=0, help="lod の hap 重みの子（spawn）の数（既定 min(--threads, 4)）")
+    p.add_argument("--ribbon-workers", type=int, default=0, help="emit の帯の走査の子（spawn）の数（既定 min(--threads, 8)）")
+    p.add_argument("--cascade-workers", type=int, default=0, help="emit の cascade のスレッドの数（既定 --threads）")
+    p.add_argument("--trav-workers", type=int, default=0, help="trav_build の走査の数（既定 AMIPA_TRAV_WORKERS か min(--threads, 8)）")
+    p.add_argument("--genes-readers", type=int, default=0, help="genes 段で注釈ファイルを読む子（fork）の数（既定 --threads を仮想メモリの上限の 6 割で抑えた数）")
+    p.add_argument("--insann-rm-procs", type=int, default=0, help="insann で同時に走らせる RepeatMasker の数（既定 --threads）")
     p.add_argument("--par-workers", type=int, default=int(os.environ.get("AMIPA_PAR_WORKERS", "0") or 0),
                    help="トークンを流す段（lod の hap 重み・emit の帯の走査）の子プロセスの本数（既定 0 = lod は min(--threads, 4)、emit は min(--threads, 8)）。"
                         "出力は本数に依らない。子 1 本あたりの仮想メモリは全ゲノム v2 で約 5〜6 GB（s_vmem はジョブの全プロセスの和で効く）")
