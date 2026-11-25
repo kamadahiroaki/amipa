@@ -1682,7 +1682,7 @@ def add_prov_opts(p):
                         "URL の db= はファイル名のまま。\"\" で消す")
     g.add_argument("--source-url", default=None, help="入力の GFA の入手元（配布元の URL・リリースのページ）")
     g.add_argument("--source-note", default=None, help="入力についての自由な記述（例 \"full graph, not clip\"）")
-    g.add_argument("--source-md5", default=None, help="入力の GFA の md5（または sha256）。配布元が公開している値を写す（prep は計算しない）")
+    g.add_argument("--source-md5", default=None, help="--source-url のファイルの md5（または sha256）。配布物を変換して GFA にした（例 GBZ → vg convert）ときは配布物の値で、変換は --source-note に書く。prep は計算しない")
     g.add_argument("--variant", default=None, help="グラフの種類（例 full・clip・d9）")
     g.add_argument("--builder", default=None, help="グラフを作った方法（例 Minigraph-Cactus・PGGB・Minigraph）。既定はファイル名から推定")
 

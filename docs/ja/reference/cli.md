@@ -105,7 +105,7 @@
 | `--label TEXT` | 閲覧側の DB の一覧に出す名前（例 `HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes`）。URL の `db=` はファイル名のまま。無ければ一覧にはファイル名を出す |
 | `--source-url URL` | 入力の GFA の入手元（配布元の URL やリリースのページ） |
 | `--source-note TEXT` | 入力についての自由な記述（例 `full graph, not clip`） |
-| `--source-md5 HEX` | 入力の GFA の md5（または sha256）。配布元が公開している値を写す。prep は計算しない |
+| `--source-md5 HEX` | `--source-url` のファイルの md5（または sha256）。配布物を変換して GFA にした（例 GBZ を `vg convert` で）ときは配布物の値を入れ、変換の手順は `--source-note` に書く。prep は計算しない |
 | `--variant TEXT` | グラフの種類（例 `full`・`clip`・`d9`） |
 | `--builder TEXT` | グラフを作った方法（例 `Minigraph-Cactus`・`PGGB`・`Minigraph`）。指定しなければファイル名から推定する（GFA のヘッダには書かれていない） |
 

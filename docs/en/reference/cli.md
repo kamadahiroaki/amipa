@@ -105,7 +105,7 @@ Accepted by `run`, `add-*` and `relabel`. The values are kept in `state.json` an
 | `--label TEXT` | Name shown in the viewer's DB list (e.g. `HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes`). URLs keep using the file name (`db=`). Without a label the list shows the file name |
 | `--source-url URL` | Where the input GFA came from (distribution URL or release page) |
 | `--source-note TEXT` | Free text about the input (e.g. `full graph, not clip`) |
-| `--source-md5 HEX` | md5 (or sha256) of the input GFA, copied from the value the distributor publishes. prep does not compute it |
+| `--source-md5 HEX` | md5 (or sha256) of the file at `--source-url`. If the GFA was converted from the distributed file (e.g. a GBZ with `vg convert`), give the value of the distributed file and describe the conversion in `--source-note`. prep does not compute it |
 | `--variant TEXT` | Graph variant (e.g. `full`, `clip`, `d9`) |
 | `--builder TEXT` | How the graph was built (e.g. `Minigraph-Cactus`, `PGGB`, `Minigraph`). If omitted, guessed from the file name (GFA headers do not record it) |
 
