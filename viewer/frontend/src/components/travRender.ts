@@ -35,6 +35,7 @@ import { naReason, naTag, AvailMap } from '../avail'
 import { mountOverview, computePeaks, OvBand, OvPoint, OvPeak, OverviewHandle } from './travOverview'
 import { buildTree, compareTrees, medoid, Clade } from './travTree'
 import { fitBar } from '../fitBar'
+import { placeNearSoon, fitDown } from '../floatPos'
 import { type InsItem, type InsSource, insColor, insLabel, insTooltip, extResults, useSource, usedSources, sourcesText, openExtPanel, closeExtPanel, alnToVcf, CITE, INS_LEGEND, saveFile } from './extAnnot'
 type VEvt = [number, number, number, number, number, number]   // [種類, x, 参照のアミノ酸位置, ref, alt, 印]（genevar_build.py の事象。種類は VEV_NAME の順）
 type Vfx = { a: string; aty: string | null; aaa: number; b: string; baa: number; ref: number; cnt: number[] | null; cat: string | null; pair: number | null; ev?: VEvt[] }
@@ -1549,7 +1550,7 @@ function treadsHover(e: MouseEvent): boolean {
   const x = xOfPx(e.offsetX); const c = Math.floor((x - T.x0) / (T.x1 - T.x0 + 1) * T.ncol); const ok = c >= 0 && c < T.ncol; const lines = [`${B.s < 0 ? '全サンプル' : T.samples[B.s]}  座標 ${fmt(Math.floor(x))}  深さ ${ok ? (B.s < 0 ? T.depAll![c] : T.dep[B.s][c]) : 0}（${T.src === 'xdepth' ? 'この列をまたぐリードの数' : 'この列で標本した錨 1 個を通る整列の数'}）${T.zf && ok && B.s >= 0 ? `  リードが通らない錨 ${Math.round(100 * T.zf[B.s][c] / 255)}%（そのサンプルに無いアレルなど）` : ''}`]
   if (B.detail && T.reads && oy(e) >= B.laneY) { const li = Math.floor((oy(e) - B.laneY) / TR_LANE); const lane = B.lanes[li]
     if (lane) for (const i of lane) { const r = T.reads[i]; if (c >= r.p[0] - 1 && c <= r.p[r.p.length - 1] + 1) { if (!r.n) { r.n = '…'; void readNameOf(r) } lines.push(`リード ${r.n}（${T.samples[r.s] ?? ''}・整列 #${r.a}）  座標 ${fmt(Math.floor(trColX(T, r.p[0])))}–${fmt(Math.floor(trColX(T, r.p[r.p.length - 1] + 1)))}${r.p.length > 2 ? `  ${r.p.length / 2} 片（間は錨を外れた所）` : ''}`); break } } }
-  tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = lines.join('\n'); return true
+  tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY); tip.textContent = lines.join('\n'); return true
 }
 function drawCore() {
   if (base && root) { drawBaseCore(); return }
@@ -2084,11 +2085,11 @@ cv.addEventListener('mousemove', e => {
   if (treadsHover(e)) return
   const k = rowAt(oy(e)); const x = xOfPx(e.offsetX)
   { const ih = insHitAt(e.offsetX, oy(e)); if (ih) { const hap = root.haps[ih.hid]?.hap ?? '?'; const pn = rows.find(r => r.pid === ih.pid)?.pn ?? ''
-      tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = insTooltip(ih, hap, contigOf(pn) || pn, insSources, extResults.get('ins:' + ih.id)).join('\n'); return } }
+      tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY); tip.textContent = insTooltip(ih, hap, contigOf(pn) || pn, insSources, extResults.get('ins:' + ih.id)).join('\n'); return } }
   if (oy(e) < TOP && e.offsetX >= LAB) {
     if (ogroups.length && showGenes() && oy(e) >= TOP - 12 - ogTH && oy(e) < TOP - 12) {   // 見出しの遺伝子トラック
       const hits = ogHits.filter(h => h.pa <= e.offsetX && h.pb >= e.offsetX && (ogTH === OGH || (oy(e) >= h.ly - 1 && oy(e) < h.ly + h.lh))); if (!hits.length) { tip.style.display = 'none'; return }
-      const H2 = root!.H; tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'
+      const H2 = root!.H; tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY)
       tip.textContent = hits.slice(0, 4).map(({ o }) => { const mem = genes.filter(gn => gn.og === o.og); const names = [...new Set(mem.map(gn => gn.name || gn.locus).filter(Boolean))].slice(0, 4).join(' / '); const prod = mem.find(gn => gn.product)?.product || ''
         // 11-22: 1 行目に要点（何株が持つか・違う株の数）、2 行目以降に違う株の名前。座標・向き・遺伝子数は外した
         const P = o.pres; const hn = (hs: number[]) => hs.slice(0, 6).map(h => root!.haps[h].hap).join(', ') + (hs.length > 6 ? ` ほか ${hs.length - 6}` : '')
@@ -2102,7 +2103,7 @@ cv.addEventListener('mousemove', e => {
     }
     const b = blocks[topBlockAt(e.offsetX)]; if (!b) { tip.style.display = 'none'; return }
     const multi: string[] = []; for (let a = b.a0; a <= b.a1; a++) { const st = atomStats[a]; if (!st || st.tangled) continue; for (const [h, n] of Object.entries(st.counts)) if (n >= 2) multi.push(`${root!.haps[Number(h)].hap} ×${n}`) }
-    tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'
+    tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY)
     { // 11-22: 1 行目に要点（何株が通るか・もつれ）、2 行目に長さと参照の位置、3 行目以降に 2 回以上通る株
       const miss = root.H - b.nhap; const uniq = [...new Set(multi)]; const dh = [...new Set(dups.filter(d => d.x1 >= b.x0 && d.x0 <= b.x1).map(d => root!.haps[d.hid].hap))]
       const out = [`ブロック ${b.id + 1}/${blocks.length}: ${b.nhap}/${root.H} 株が通る${miss > 0 ? `（${miss} 株に無い）` : ''}${b.tangled ? '・もつれ（順序が一直線にならない）' : ''}`, `  ${fmtbp(b.bp)}${refPos(b.x0) ? `  ${refPos(b.x0)}〜` : ''}`]
@@ -2117,8 +2118,8 @@ cv.addEventListener('mousemove', e => {
   const rhit = inRows ? [] : reps.filter(r => r.hid === hid && r.x0 <= x && r.x1 >= x)
   const pxTol = (view[1] - view[0] + 1) / Math.max(1, bodyPx()) * 2   // 狭い印にも乗れるように 2 px ぶん広げる
   const dhit = inRows || !($('showdup') as HTMLInputElement).checked ? [] : dups.filter(d => d.hid === hid && d.x0 - pxTol <= x && d.x1 + pxTol >= x)
-  if (!hit.length && !rhit.length && !dhit.length) { if (inRows) { tip.style.display = 'none'; return } tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = `${root.haps[hid].hap}: ここを通らない（欠失か、コンティグの切れ目）`; return }
-  tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'
+  if (!hit.length && !rhit.length && !dhit.length) { if (inRows) { tip.style.display = 'none'; return } tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY); tip.textContent = `${root.haps[hid].hap}: ここを通らない（欠失か、コンティグの切れ目）`; return }
+  tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY)
   // 11-22: 1 行目＝その株のその場所で起きていること（逆位・転座・欠失・挿入・少数派アレル…）。2 行目以降に短い補足（コンティグ・遺伝子）。内部の番号（pid・トークン）は出さない
   let xx = x   // カーソルの座標（各行の並びでは片の中の比例から）
   if (inRows) { const p = (lastPieces.get(hid) || []).find(p => Math.min(p.px0, p.px1) <= e.offsetX && Math.max(p.px0, p.px1) >= e.offsetX); if (p) { const f = (e.offsetX - Math.min(p.px0, p.px1)) / Math.max(1, Math.abs(p.px1 - p.px0)); const ft = p.fwd ? f : 1 - f; let lo = p.c0, hi = p.c1 + 1; for (let it = 0; it < 30; it++) { const m = (lo + hi) / 2; if (fracOf(p, m) < ft) lo = m; else hi = m } xx = lo } }
@@ -2239,7 +2240,7 @@ cv.addEventListener('contextmenu', e => { if (e.offsetX >= LAB || !root) return;
     const init: MouseEventInit = { bubbles: true, cancelable: true, clientX: e.clientX, clientY: cy, screenX: e.screenX, screenY: e.screenY, button: e.button, buttons: e.buttons, detail: e.detail, shiftKey: e.shiftKey, ctrlKey: e.ctrlKey, altKey: e.altKey, metaKey: e.metaKey }
     const ev = e instanceof WheelEvent ? new WheelEvent(e.type, { ...init, deltaX: e.deltaX, deltaY: e.deltaY, deltaZ: e.deltaZ, deltaMode: e.deltaMode }) : new MouseEvent(e.type, init)
     if (!cv.dispatchEvent(ev)) e.preventDefault()
-    if (tip.style.display === 'block') tip.style.top = (e.clientY + 12) + 'px' }   // 吹き出しは指している所に
+    if (tip.style.display === 'block') placeNearSoon(tip, e.clientX, e.clientY) }   // 吹き出しは指している所に
   for (const t of ['mousedown', 'mousemove', 'click', 'dblclick', 'contextmenu']) pc.addEventListener(t, e => fwd(e as MouseEvent))
   pc.addEventListener('wheel', e => fwd(e), { passive: false })
   pc.addEventListener('mouseleave', () => cv.dispatchEvent(new MouseEvent('mouseleave')))
@@ -2254,7 +2255,7 @@ cv.addEventListener('contextmenu', e => { if (e.offsetX >= LAB || !root) return;
     else if (e.offsetX >= TREEW) { const k = rowAt(oy(e)); const hid = k < 0 ? -1 : base ? base.lines[k]?.hid ?? -1 : rowHids[k] ?? -1
       if (hid >= 0) { const hp = root.haps[hid].hap; t = `${hp}\nクリック: 主画面でこの株のパスを選ぶ\n右クリック: ${pinnedHaps.has(hp) ? '固定を解除' : '固定（見出しの下に写しを置き、本来の位置にも残す）'}` } }
     if (!t) return; const prev = tip.style.display === 'block' && tip.textContent !== lastPinTip ? tip.textContent : ''   // 前の処理が出した説明があれば、その後ろに足す
-    tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = prev ? prev + '\n' + t : t; lastPinTip = tip.textContent })
+    tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY); tip.textContent = prev ? prev + '\n' + t : t; lastPinTip = tip.textContent })
 }
 // 群・属性表・株の検索の操作（11-13）
 let grpOptSig = '', grpGeneSig = ''
@@ -2347,7 +2348,7 @@ async function findGene(q: string, enter: boolean) {
     return h
   }
   box.innerHTML = `<div class="hd">「${gfEsc(q)}」 ${genes.length}${j.truncated ? '+' : ''} 遺伝子 · ${ms} ms${j.index ? '' : '（索引なし）'} · クリックで移動</div>` + genes.slice(0, 80).map(row).join('')
-  box.style.display = 'block'
+  box.style.display = 'block'; fitDown(box, 120)
   box.querySelectorAll('.it').forEach(el => el.addEventListener('click', () => { const d = (el as HTMLElement).dataset; const g = gfLast[Number(d.i)]; if (!g) return; goGene(g, d.p != null ? Number(d.p) : undefined); box.style.display = 'none' }))
 }
 function goGene(g: GGene, place?: number) {
@@ -2446,7 +2447,7 @@ function baseHover(e: MouseEvent) {
     const BE = ensureEffects(); if (BE) { const EC = BE.code.get(ln.mi); const ec = EC ? (it.kind === 'col' ? EC[it.ci] : effMaxIn(EC, it.ci0, it.ci1)) : 0; const EI = BE.info.get(ln.mi)?.get(ci)
       if (ec) head.push(`  ${EFF[ec]}${EI ? ` p.${AA3[EI.ac] || EI.ac}${EI.k + 1}${AA3[EI.ar] || EI.ar}（${EI.gene}）` : ''}`)
       for (const L of BE.loci) { if (ci < L.cA || ci > L.cB) continue; const S = L.rows.get(ln.mi); if (!S || S.absent) continue; const cnt = ([['非同義', S.mis], ['終止獲得', S.nonsense], ['終止喪失', S.stopLost], ['開始喪失', S.startLost], ['フレームシフト', S.fs], ['インフレーム indel', S.inframe]] as [string, number][]).filter(([, n]) => n > 0).map(([t, n]) => `${t} ${n}`).join('・'); head.push(`  ${L.name}: ${S.lof ? '★機能喪失の目安・' : ''}${cnt || '同義のみ'}`) } } }
-  tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = [...head, ...lines].join('\n')
+  tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY); tip.textContent = [...head, ...lines].join('\n')
   if (B.hoverCi !== ci) { B.hoverCi = ci; draw() }
 }
 $('minanch').addEventListener('change', () => { loadAtoms().then(loadRange) }); $('nblk').addEventListener('change', () => { blocks = makeBlocks(); if (($('order') as HTMLSelectElement).value === 'tree') hapOrder = treeOrder(); draw() })
@@ -2466,7 +2467,7 @@ function renderReadSel() {
   const list = box.querySelector('.tv-rslist') as HTMLElement; const sel = new Set(readSel)
   list.innerHTML = all.filter(sm => !q || sm.toLowerCase().includes(q)).map(sm => `<label style="display:block;white-space:nowrap"><input type="checkbox" data-s="${sm}"${sel.has(sm) ? ' checked' : ''}> ${sm}</label>`).join('') || '<i>リードが無い</i>'
 }
-$('rsamp').addEventListener('click', e => { e.stopPropagation(); const box = $('rsbox'); if (box.style.display === 'none') { box.style.display = 'block'; renderReadSel() } else box.style.display = 'none' })
+$('rsamp').addEventListener('click', e => { e.stopPropagation(); const box = $('rsbox'); if (box.style.display === 'none') { box.style.display = 'block'; renderReadSel(); fitDown(box, 120) } else box.style.display = 'none' })
 $('rsbox').addEventListener('click', e => { e.stopPropagation(); const a = (e.target as HTMLElement).dataset?.a; if (a) { readSel = []; renderReadSel(); applyReadSel() } })
 $('rsbox').addEventListener('input', e => { if ((e.target as HTMLElement).matches('input[type=search]')) renderReadSel() })
 $('rsbox').addEventListener('change', e => { const el = e.target as HTMLInputElement; const sm = el.dataset?.s; if (!sm) return; const st = new Set(readSel); if (el.checked) st.add(sm); else st.delete(sm); const all: string[] = (root as any)?.readSamples || []; readSel = all.filter(x => st.has(x)); applyReadSel() })
@@ -2490,12 +2491,7 @@ $('lgd').addEventListener('click', () => { const l = $('legend'); l.style.displa
 // ---- 11-06 UI 見直し: バーの開くメニュー（株・グラフ連動）、並びの切り替え、表示する帯の欄 ----
 // 11-16: 開いたメニューの下端を画面の見える所に収める（Windows のタスクバーの裏に回り込んで List の下側が隠れた）。
 //   見える下端 = ブラウザの表示域と、画面の使える領域（タスクバーを除く）の小さい方。収まらなければメニューの中をスクロール
-function fitPop(el: HTMLElement) {
-  const sc = window.screen as any; const chrome = Math.max(0, window.outerHeight - window.innerHeight)
-  const availBottom = sc && sc.availHeight ? (sc.availTop ?? 0) + sc.availHeight - window.screenY - chrome : window.innerHeight
-  const bottom = Math.min(window.innerHeight, availBottom > 100 ? availBottom : window.innerHeight)
-  const top = el.getBoundingClientRect().top; el.style.maxHeight = Math.max(160, bottom - top - 12) + 'px'; el.style.overflowY = 'auto'
-}
+function fitPop(el: HTMLElement) { fitDown(el) }
 for (const b of host.querySelectorAll<HTMLButtonElement>('[data-pop]')) b.addEventListener('click', e => { e.stopPropagation(); const id = b.dataset.pop!; for (const p of host.querySelectorAll<HTMLElement>('.tv-pop')) if (p.id !== id) p.style.display = 'none'; const el = document.getElementById(id)!; el.style.display = el.style.display === 'none' ? 'flex' : 'none'; if (el.style.display !== 'none') fitPop(el) })
 const onPopDoc = (e: MouseEvent) => { for (const p of host.querySelectorAll<HTMLElement>('.tv-pop')) if (p.style.display !== 'none' && !p.parentElement!.contains(e.target as Node)) p.style.display = 'none' }
 document.addEventListener('mousedown', onPopDoc)

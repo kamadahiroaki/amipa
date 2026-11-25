@@ -1,3 +1,4 @@
+import { placeNear } from '../floatPos'
 // 外部の注釈との接続（2026-11-24）。
 //  1. 前処理で手元で付けた挿入配列の分類（<db>.insann、RepeatMasker＋Dfam・minimap2）の札・色・ツールチップ
 //  2. 利用者のブラウザから直接外部のサービスに問い合わせる窓（サーバは中継しない）
@@ -201,7 +202,7 @@ export function openExtPanel(host: HTMLElement, clientX: number, clientY: number
     <div data-a="confirm" style="display:none;margin-top:6px;padding:6px;background:#fff8e1;border:1px solid #f0d48a;border-radius:4px"></div>
     <div data-a="status" style="color:#555;margin-top:6px;white-space:pre-wrap"></div>`
   host.appendChild(el)
-  const r = el.getBoundingClientRect(); el.style.left = Math.max(4, Math.min(window.innerWidth - r.width - 8, clientX + 8)) + 'px'; el.style.top = Math.max(4, Math.min(window.innerHeight - r.height - 8, clientY + 8)) + 'px'
+  placeNear(el, clientX, clientY, 8)
   const q = (a: string) => el.querySelector(`[data-a="${a}"]`) as HTMLElement
   const status = (t: string) => { q('status').textContent = t }
   let seqP: Promise<string> | null = null; const seq = () => (seqP ??= o.getSeq())
