@@ -588,11 +588,11 @@ def _cur_score():
     if _SCORE[0] is None: _SCORE[0] = _seg_score(X)
     return _SCORE[0]
 def _gate(order_new, cuts, what):
-    """order_new を採るか。通過の切り出しの片の数と跳びの数がどちらも増えないときだけ採る（参照の株を使わないより悪くしない）。採らないときは None"""
+    """order_new を採るか。通過の切り出しの片の数＋跳びの数が増えないときだけ採る（参照の株を使わないより悪くしない）。採らないときは None"""
     if not a.score_gate: _SCORE[0] = None; return order_new
     s0 = _cur_score(); Xn = X.copy(); Xn[order_new] = np.arange(order_new.size); s1 = _seg_score(Xn); del Xn
-    ok = s1[0] <= s0[0] and s1[1] <= s0[1]
-    log(f"{what}: 片 {s0[0]:,} → {s1[0]:,}・跳び {s0[1]:,} → {s1[1]:,} → {'採る' if ok else '採らない'}")
+    ok = s1[0] + s1[1] <= s0[0] + s0[1]   # 片の数＋跳びの数（どちらも株の行の切れ目）が増えないとき。両方を別々に求めると、片 −1,500・跳び +256 のような入れ替わりで全ゲノムの 3c が採られなかった
+    log(f"{what}: 片 {s0[0]:,} → {s1[0]:,}・跳び {s0[1]:,} → {s1[1]:,}（和 {s0[0] + s0[1]:,} → {s1[0] + s1[1]:,}）→ {'採る' if ok else '採らない'}")
     if ok: _SCORE[0] = s1
     return order_new if ok else None
 # ---- 3c. 大きな塊を種の順に並べ直す（11-02）: トポロジカル順は成分とつながりだけで決まるので、腕の共有配列で別の染色体とつながると
