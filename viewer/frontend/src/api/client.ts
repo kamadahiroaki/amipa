@@ -513,7 +513,7 @@ export interface PathGroup {
   key: string          // sample / haplotype / contig 名（level により）
   label: string
   n_contigs: number    // この群に畳まれた contig 数
-  total_cov: number    // layer0 被覆塩基の合計（並べ替え用）
+  total_cov: number    // 群のパスがグラフの中で辿る塩基の和（通るノードの長さ×通る回数。層に依らない。＝グラフに入っているパスの配列の長さ。並べ替え用）
   gids: number[]       // 含まれる contig 群 id（/api/ribbon に渡す）
 }
 

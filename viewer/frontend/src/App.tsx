@@ -1967,9 +1967,10 @@ export default function App() {
                     <input id="ribbon-q" type="text" className="ui-input ui-select-sm" placeholder="Filter" value={ribbonSearch}
                       onChange={e => setRibbonSearch(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
                     <label htmlFor="ribbon-sort" className="ui-sr">並び</label>
-                    <select id="ribbon-sort" className="ui-select ui-select-sm" value={ribbonSort} onChange={e => setRibbonSort(e.target.value as 'name' | 'cov')} title="一覧の並び">
+                    <select id="ribbon-sort" className="ui-select ui-select-sm" value={ribbonSort} onChange={e => setRibbonSort(e.target.value as 'name' | 'cov')}
+                      title="一覧の並び。Name＝名前順。Length＝グラフの中のパスの長さ（塩基）の長い順。長さは群に含まれる全パスについて、通るノードの長さを通る回数ぶん足したもの（＝グラフに入っている配列の長さ。同じノードを 2 回通れば 2 回数える）">
                       <option value="name">Name</option>
-                      <option value="cov">Coverage</option>
+                      <option value="cov">Length</option>
                     </select>
                   </div>
                   {(() => { const off = pathGroups.length === 0; const noSel = off || ribbonSel.size === 0
@@ -2015,6 +2016,7 @@ export default function App() {
                         const sel = ribbonSel.get(g.key)
                         return (
                           <button key={g.key} onClick={() => toggleRibbonGroup(g)} className="ui-menu-item" aria-pressed={!!sel}
+                            title={g.total_cov != null ? `${g.key}: グラフの中のパスの長さ ${g.total_cov >= 1e6 ? (g.total_cov / 1e6).toFixed(2) + ' Mb' : g.total_cov >= 1e3 ? (g.total_cov / 1e3).toFixed(1) + ' kb' : g.total_cov + ' bp'}${ribbonLevel !== 'contig' ? `（コンティグ ${g.n_contigs}）` : ''}` : undefined}
                             style={{ minHeight: 20, padding: '1px 8px', gap: 6, background: sel ? 'var(--ui-accent-weak)' : undefined }}>
                             <span style={{ width: 11, height: 11, borderRadius: 3, flex: '0 0 auto',
                               border: sel ? 'none' : '1px solid var(--ui-border-strong)',

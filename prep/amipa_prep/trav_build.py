@@ -22,6 +22,7 @@ ap.add_argument("--support-strong", type=float, default=0.5); ap.add_argument("-
 ap.add_argument("--eps", type=int, default=10); ap.add_argument("--J", type=int, default=2000); ap.add_argument("--min-anchors", type=int, default=10); ap.add_argument("--floor-bp", type=int, default=500)
 ap.add_argument("--contained", type=float, default=0.9, help="他コンティグとこの割合以上を共有するコンティグは冗長として一意性の計算から除く")
 ap.add_argument("--consist", type=float, default=0.1, help="順序一貫の選別: 後ろ向き・跳びがこの割合を超える株で起きる錨を外す"); ap.add_argument("--rounds", type=int, default=3); ap.add_argument("--reloc-rounds", type=int, default=10, help="挿入片の置き直しの最大回数（0 で無効）"); ap.add_argument("--seg-multi", type=int, default=1, help="通過の切り出しに、そのハプロタイプが 2 回以上通る錨も使う（11-02。0 で旧来の 1 回だけ。座標を作る段は常に 1 回だけ）。2 回通るハプロタイプの区間が通過として残らず、行が出なかった")
+ap.add_argument("--interp-gap", type=int, default=2000, help="補間で錨を置くのは、両隣の強い錨の順位の差がこれ以下のときだけ（0 で制限なし。11-25）")
 ap.add_argument("--workers", type=int, default=0, help="トークンの走査を並べる子プロセスの数（0 = 環境変数 AMIPA_TRAV_WORKERS、無ければ 1）。出力は数に依らず同じ（v2-speed）")
 ap.add_argument("--seg-anchors", default="strong", help="通過の切り出しに使う錨: strong（強い錨だけ）| all（補間で置いた錨も）"); ap.add_argument("--rep-gap", type=int, default=20); ap.add_argument("--rep-gap-bp", type=int, default=500); ap.add_argument("--rep-min-bp", type=int, default=500)
 a = ap.parse_args(); T0 = time.time()
@@ -405,7 +406,11 @@ def _interp_path(pi):
     j = np.searchsorted(si, ci); j0 = np.clip(j - 1, 0, si.size - 1); j1 = np.clip(j, 0, si.size - 1)
     i0, i1 = si[j0], si[j1]; r0, r1 = rank[t[i0]], rank[t[i1]]
     f = np.where(i1 > i0, (ci - i0) / np.maximum(1, i1 - i0), 0.5); pos = r0 + f * (r1 - r0)
-    inside = (ci > si[0]) & (ci < si[-1]); ci, pos = ci[inside], pos[inside]
+    inside = (ci > si[0]) & (ci < si[-1])
+    # 11-25: 両隣の強い錨が順位で遠い（株の跳び・置き違いの片の境目）ときは置かない。以前は跳びの全幅に一直線に並べ、後の並べ直しで片が動くと
+    #   その錨が合意座標の広い範囲に散った（全ゲノム v1 の GRCh38 chr8:12.29–12.38 Mb が chr8 の q 腕全体に、chr1 の動原体周辺 18 Mb が chr1 全体に）
+    if a.interp_gap > 0: inside &= np.abs(r1 - r0) <= a.interp_gap
+    ci, pos = ci[inside], pos[inside]
     return t[ci], pos
 for r_ in pmap(_interp_path, range(NP), ptok_w, "補間"):   # 浮動小数の和はパスの順に親で足す（以前と同じ順）
     if r_ is None: continue
