@@ -334,6 +334,10 @@ function xOfPx(px: number) { const b0 = bpOfX(view[0]), b1 = bpOfX(view[1] + 1);
 const cdirOf = (pid: number): number | undefined => { const c = (root as any)?.cdir as number[] | undefined; return c ? c[pid] : undefined }
 function refBpAt(x: number): number | null {
   const t = refTrav.find(t => t.x0 <= x && t.x1 >= x); if (!t || t.bp0 == null) return null
+  return refBpOfRow(t, x)
+}
+function refBpOfRow(t: Trav, x: number): number | null {   // 参照の行 t の上の、合意座標 x の参照位置（.refx の点があれば点の間を補う）
+  if (t.bp0 == null) return null
   const P = refPts.get(t.id)
   if (P && P.x.length && x >= P.x[0] && x <= P.x[P.x.length - 1]) {   // .refx の点（rel-fixes）: 行の両端からの直線の補いは長い行で最大 0.8 Mb ずれた
     let lo = 0, hi = P.x.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (P.x[m] <= x) lo = m; else hi = m - 1 }
@@ -811,6 +815,38 @@ function pushHist() {   // 範囲を変える前に、今の範囲と段を履�
   hist.push({ v: [view[0], view[1]], r: curRung() }); if (hist.length > 200) hist.shift()
   if (base) { base = null; $('basegrp').style.display = 'none'; $('bscroll').style.display = 'none'; sendHover(null) }
 }
+// 道具の行の範囲の表示（11-25）。以前は合意座標の bp（全染色体を通した累積。例「1793.965–1794.781 Mb」）だけを出していて、参照のどこかが読めなかった。
+//   参照の行（refTrav）を範囲で切り、染色体ごとに参照の位置の最小・最大と覆う長さを集める。主に覆う染色体の範囲と幅、合意座標での幅（錨の塩基の和）を出す
+function fmtRefRange(lo: number, hi: number): string {
+  const w = hi - lo
+  if (w < 100e3) return `${fmt(Math.round(lo) + 1)}–${fmt(Math.round(hi))}`
+  const d = w < 10e6 ? 3 : 2; return `${(lo / 1e6).toFixed(d)}–${(hi / 1e6).toFixed(d)} Mb`
+}
+function viewRangeText(): { text: string; title: string; short: string } {
+  if (!root) return { text: '', title: '', short: '' }
+  const v0 = view[0], v1 = view[1]; const full = v0 <= 0 && v1 >= root.R - 1
+  const c0 = bpOfX(v0), c1 = bpOfX(v1 + 1); const cons = Math.max(0, c1 - c0)
+  const leaf = cols?.nleaf != null && wantCols() ? `、葉 ${fmt(cols.nleaf)}` : ''
+  const rh = ((root as any).refHap as string | null) ?? null; const refName = rh ? rh.split('#')[0] : '参照'
+  const consLine = `合意座標 x ${fmt(Math.floor(v0))}–${fmt(Math.ceil(v1))}、幅 ${fmtbp(cons)}（錨の塩基の和。参照に無い配列を含み、錨でない配列を含まない）`
+  if (full) return { text: `All（合意 ${fmtbp(cons)}）`, short: 'All', title: `全体を表示中。${consLine}` }
+  const by = new Map<string, { lo: number; hi: number; cov: number }>()
+  for (const t of refTrav) {
+    if (t.x1 < v0 || t.x0 > v1 || t.bp0 == null || (t as any).fill) continue
+    const a = Math.max(v0, t.x0), b = Math.min(v1, t.x1); const pa = refBpOfRow(t, a), pb = refBpOfRow(t, b); if (pa == null || pb == null) continue
+    const band = bandAt((a + b) / 2); const nm = band?.name || (t.pn ? String(t.pn).split(/[#.]/).pop() || String(t.pn) : '?')
+    const lo = Math.min(pa, pb), hi = Math.max(pa, pb); const e = by.get(nm)
+    if (e) { e.lo = Math.min(e.lo, lo); e.hi = Math.max(e.hi, hi); e.cov += hi - lo } else by.set(nm, { lo, hi, cov: hi - lo })
+  }
+  const es = [...by.entries()].sort((p, q) => q[1].cov - p[1].cov)
+  if (!es.length) return { text: `${refName} に無い区間（合意 ${fmtbp(cons)}${leaf}）`, short: `${refName} に無い区間（合意 ${fmtbp(cons)}）`, title: `この範囲には参照（${refName}）の行が無い。\n${consLine}` }
+  const [nm, e] = es[0]; const more = es.length > 1 ? ` ほか ${es.length - 1} か所` : ''
+  const text = `${nm}:${fmtRefRange(e.lo, e.hi)}（${fmtbp(e.hi - e.lo)}${more}・合意 ${fmtbp(cons)}${leaf}）`
+  const lines = es.slice(0, 8).map(([n, r]) => `  ${n}:${fmtRefRange(r.lo, r.hi)}（${fmtbp(r.hi - r.lo)}）`)
+  const title = `参照（${refName}）の位置: 範囲に掛かる参照の行の最小と最大（染色体ごと、主に覆う順）\n${lines.join('\n')}${es.length > 8 ? `\n  ほか ${es.length - 8} か所` : ''}\n${consLine}` +
+    (e.hi - e.lo > 1.5 * cons + 50e3 ? `\n参照の幅が合意座標の幅より大きい: 範囲の中で参照の行が跳ぶ（参照だけの配列・合意座標の置き違い・逆位など）` : '')
+  return { text, title, short: `${nm}:${fmtRefRange(e.lo, e.hi)}（${fmtbp(e.hi - e.lo)}${more}）` }
+}
 function updateNav() {
   const el = document.getElementById('tv_crumb'); if (!el) return; const cur = curRung()
   el.innerHTML = RUNG_ORDER.filter(r => !walkMode || r === 'node' || r === 'base').map(r => {   // 歩みの段（パスの無いグラフ）は範囲の段が無い
@@ -819,7 +855,7 @@ function updateNav() {
   const i = RUNG_ORDER.indexOf(cur); const up = $('up') as HTMLButtonElement, dn = $('down') as HTMLButtonElement
   up.disabled = i <= 0; up.title = i > 0 ? `${RUNG_NAME[RUNG_ORDER[i - 1]]} の段へ` : 'いちばん浅い段'
   const nx = RUNG_ORDER[i + 1]; const why = nx ? rungWhy(nx) : 'いちばん深い段'; dn.disabled = !!why; dn.title = why ? why : `${RUNG_NAME[nx]} の段へ`
-  if (root) { const b0 = bpOfX(view[0]), b1 = bpOfX(view[1] + 1); const full = view[0] <= 0 && view[1] >= root.R - 1; const rg = document.getElementById('tv_rng'); if (rg) rg.textContent = `${full ? 'All' : b1 - b0 < 1e6 ? `${(b0 / 1e6).toFixed(3)}–${(b1 / 1e6).toFixed(3)} Mb` : `${fmtbp(b0)}–${fmtbp(b1)}`}（${fmtbp(b1 - b0)}${cols?.nleaf != null && wantCols() ? `・葉 ${fmt(cols.nleaf)}` : ''}）` }
+  if (root) { const rg = document.getElementById('tv_rng'); if (rg) { const t = viewRangeText(); rg.textContent = t.short; rg.title = `${t.text}\n${t.title}` } }
   ;($('back') as HTMLButtonElement).disabled = !hist.length && !base; ($('wide') as HTMLButtonElement).disabled = !!root && view[0] <= 0 && view[1] >= root.R - 1
 }
 function goRung(t: Rung) {
@@ -1609,7 +1645,11 @@ function drawCore() {
     const px = X(b.x); const h = 6 + 8 * Math.log10(1 + b.persistence / 1000)
     g.strokeStyle = b.support >= root.H * 0.5 ? '#c0392b' : b.support >= 2 ? '#7f8c8d' : '#d0d0d0'; g.lineWidth = 1; g.beginPath(); g.moveTo(px, TOP - 10); g.lineTo(px, TOP - 10 + h); g.stroke()
   }
-  g.fillStyle = '#666'; g.font = '10px system-ui'; g.fillText(`${fmtbp(bpOfX(v0))}  x ${fmt(Math.floor(v0))} ${refPos(v0)}`, LAB + 2, TOP - 2); const tt = `${refPos(v1)} x ${fmt(Math.ceil(v1))}  ${fmtbp(bpOfX(v1 + 1))}`; g.fillText(tt, W - g.measureText(tt).width - 4, TOP - 2)
+  // 11-25: 両端は参照の位置と合意座標 x（以前は先頭に合意座標の累積 bp「1793.96 Mb」を出していて、参照の位置と紛れた）。間に範囲の参照の幅と合意の幅
+  g.fillStyle = '#666'; g.font = '10px system-ui'; const tl = `${refPos(v0)}  x ${fmt(Math.floor(v0))}`, tt = `x ${fmt(Math.ceil(v1))}  ${refPos(v1)}`
+  g.fillText(tl, LAB + 2, TOP - 2); const wt = g.measureText(tt).width; g.fillText(tt, W - wt - 4, TOP - 2)
+  { const mid = viewRangeText().text; const wm = g.measureText(mid).width; const l0 = LAB + 2 + g.measureText(tl).width + 16, r0 = W - wt - 4 - 16
+    if (mid && r0 - l0 >= wm) { g.fillStyle = '#333'; g.fillText(mid, Math.max(l0, Math.min(r0 - wm, (LAB + W) / 2 - wm / 2)), TOP - 2) } }
 
   // 行: 通過をブロックごとの片に割る。合意座標モードは片をその座標の位置に、各行の並びモードはコンティグの順に詰める
   const byHap = mergedByHap
