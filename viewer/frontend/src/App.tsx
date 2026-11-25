@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useCallback, useId, useMemo, Fragment, useSyncExternalStore } from 'react'
 import { sel, focusFromParam, focusToParam, intervalLabel, strainKey, type Focus } from './selection'
-import Inspector, { Section, KV, NodeStrains, NodeReads } from './components/Inspector'
+import Inspector, { Section, KV, NodeStrains, NodeReads, CopyBtn } from './components/Inspector'
 import ChipsBar from './components/ChipsBar'
 import { SeqBox } from './components/ExtMenu'
 import { IntervalSections, PairPick, IntervalForm, refSpecies as refSpeciesOf } from './components/IntervalPanel'
@@ -547,6 +547,7 @@ export default function App() {
       if (e.key !== 'Escape' || e.defaultPrevented) return
       const t = e.target as HTMLElement | null; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
       if (editModeRef.current) return
+      if ((window.getSelection()?.toString() ?? '') !== '') return   // 11-25: 文字を選んでいる間の Esc は何もしない（選択を消さない・いま調べているものも外さない）
       const ext = document.querySelector('.tv-extpanel'); if (ext) return   // 挿入の窓は自分で閉じる
       const openPop = [...document.querySelectorAll<HTMLElement>('.tv-pop')].some(p => p.style.display !== 'none' && p.style.display !== '')
       if (showViewMenuRef.current || showLabelsMenuRef.current || showExportMenuRef.current || openPop) { setShowViewMenu(false); setShowLabelsMenu(false); setShowExportMenu(false); setShowChipList(false); document.querySelectorAll<HTMLElement>('.tv-pop').forEach(p => { p.style.display = 'none' }); return }
@@ -1994,6 +1995,7 @@ export default function App() {
                     return (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '0 12px 8px', flexWrap: 'wrap', fontSize: 'var(--ui-fs-sm)' }}>
                         <span style={{ color: 'var(--ui-muted)', marginRight: 'auto' }}>{ribbonSel.size ? `${ribbonSel.size} of ${pathGroups.length}` : `${pathGroups.length} haplotypes`}</span>
+                        <CopyBtn text={(ribbonSel.size ? [...ribbonSel.keys()] : sortedPathGroups.filter(g => !ribbonSearch || g.key.toLowerCase().includes(ribbonSearch.toLowerCase())).map(g => g.key)).join('\n')} title={ribbonSel.size ? '選んだ株の名前をコピー（1 行に 1 つ）' : '一覧の株の名前をコピー（絞り込みの結果、1 行に 1 つ）'} />
                         <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={selectAllRibbon} title="表示中（絞り込みの結果）を全部選ぶ">All</button>
                         <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={invertRibbon} title="表示中（絞り込みの結果）の選択を反転">Invert</button>
                         <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => { sel.clearStrains(); setRibbonHidden(false) }} disabled={noSel}
@@ -2526,7 +2528,7 @@ export default function App() {
         />
 
         {/* Right panel — node detail */}
-        <div style={{ width: rightW, flexShrink: 0, overflowY: 'auto', background: 'var(--ui-panel)', borderLeft: '1px solid var(--ui-border)' }}>
+        <div style={{ width: rightW, flexShrink: 0, overflowY: 'auto', background: 'var(--ui-panel)', borderLeft: '1px solid var(--ui-border)', userSelect: 'text', WebkitUserSelect: 'text' }}>   {/* 11-25: 右パネルの文字は選んでコピーできる（body は user-select: none） */}
           {rightW > 80 && (
             <>
             {/* 11-25: 調べる窓（inspector、設計 selection-inspector.md §4）。いま調べているもの（selection.ts の focus）を、決まった順の節で出す */}
@@ -2545,7 +2547,7 @@ export default function App() {
               </div>
             )}
             {focus?.kind === 'read' ? (
-              <Inspector kind="リード" title={selectedReadAln ? (selectedReadAln.read_name ?? `aln_id ${selectedReadAln.aln_id}`) : (focus.name ?? `aln_id ${focus.aln}`)}
+              <Inspector kind="リード" title={selectedReadAln ? (selectedReadAln.read_name ?? `aln_id ${selectedReadAln.aln_id}`) : (focus.name ?? `aln_id ${focus.aln}`)} copy={selectedReadAln?.read_name ?? focus.name ?? String(focus.aln)}
                 onClear={() => { clearReadFocus(); setReadResults(null) }}>
                 {selectedReadAln ? (<>
                   <Section id="overview">
@@ -2602,7 +2604,7 @@ export default function App() {
             ) : focus?.kind === 'node' && pairPick && selectedDb ? (
               <PairPick db={selectedDb} a={pairPick.a} b={pairPick.b} onCancel={() => setPairPick(null)} />
             ) : focus?.kind === 'node' ? (
-              <Inspector kind={/^n\d+$/.test(focus.name) ? 'ノード（葉）' : 'ノード'} title={segName(focus.name)} onClear={() => sel.clearFocus()}>
+              <Inspector kind={/^n\d+$/.test(focus.name) ? 'ノード（葉）' : 'ノード'} title={segName(focus.name)} copy={segName(focus.name)} onClear={() => sel.clearFocus()}>
                 {selectedNode && selectedNode.node_name === focus.name ? (<>
                   <Section id="overview">
                 <table style={{ width: '100%', borderCollapse: 'collapse' }}>
@@ -2638,7 +2640,7 @@ export default function App() {
                     {selectedNode.ref_bp != null && (
                       <KV rows={[['参照の位置', `${refContigs.get(Number(selectedNode.ref_contig_id))?.name ?? `#${selectedNode.ref_contig_id}`}:${Number(selectedNode.ref_bp).toLocaleString()}`
                         + (selectedNode.ref_bp_end != null && Number(selectedNode.ref_bp_end) !== Number(selectedNode.ref_bp) ? `–${Number(selectedNode.ref_bp_end).toLocaleString()}` : '')
-                        + `（${refKey ? refKey + '、' : ''}${selectedNode.ref_multi ? '複数・近似' : selectedNode.is_anchor ? '厳密' : '推定'}）`]]} />
+                        + `（${refKey ? refKey + '、' : ''}${selectedNode.ref_multi ? '複数・近似' : selectedNode.is_anchor ? '厳密' : '推定'}）`, `${refContigs.get(Number(selectedNode.ref_contig_id))?.name ?? selectedNode.ref_contig_id}:${Number(selectedNode.ref_bp)}${selectedNode.ref_bp_end != null && Number(selectedNode.ref_bp_end) !== Number(selectedNode.ref_bp) ? '-' + Number(selectedNode.ref_bp_end) : ''}`]]} />
                     )}
                 {(selectedNode.band_id != null || selectedNode.region_class != null || selectedNodeFeatures.length > 0) && (
                   <div style={{ marginTop: 10, borderTop: '1px solid var(--ui-border)', paddingTop: 8 }}>
@@ -2718,7 +2720,7 @@ export default function App() {
               </Inspector>
             ) : focus?.kind === 'interval' ? (() => { const iv = intervalLabel(focus)
               return (
-                <Inspector kind="株の区間" title={<>{focus.hap} <span style={{ fontWeight: 400 }}>{iv.ctg}:{iv.range}</span></>}
+                <Inspector kind="株の区間" title={<>{focus.hap} <span style={{ fontWeight: 400 }}>{iv.ctg}:{iv.range}</span></>} copy={`${focus.hap}\t${iv.ctg}:${focus.start + 1}-${focus.end}`}
                   sub={`${iv.len.toLocaleString()} bp${focus.dir != null ? `、合意座標の向きに対して ${focus.dir < 0 ? '←' : '→'}` : ''}`} onClear={() => sel.clearFocus()}>
                   {selectedDb && <IntervalSections db={selectedDb} f={focus} refHap={refHapDb}
                     getExt={async () => { const h = travApiRef.current; return h ? h.extFor(focus.path, focus.start, focus.end) : null }}

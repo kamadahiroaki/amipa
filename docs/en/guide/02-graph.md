@@ -81,7 +81,8 @@ Click a node to show its details in the Inspector on the right. What the Inspect
 | 配列 (sequence) | The bases (long nodes show the first 100 kb, Load all loads the rest). Copy, save FASTA, 外部で調べる ▾ ([Look things up in external services](03-linear.md#look-things-up-in-external-services)) |
 
 - For a circle in a coarse layer (several nodes merged), the direction in 通る株 is the direction in which the haplotype passes this place, not a node orientation. Reads are not counted. To see sequence, zoom in and pick a single node.
-- × in the Inspector heading, Esc, or a click on empty space in the graph or Linear stops inspecting. The selected haplotypes stay. If a menu is open, Esc closes the menu first.
+- × in the Inspector heading, Esc, or a click on empty space in the graph or Linear stops inspecting. The selected haplotypes stay. If a menu is open, Esc closes the menu first. While text is selected, Esc does nothing.
+- Text in the Inspector can be selected and copied (Ctrl+C or ⌘C). The ⧉ next to names, coordinates and reference positions copies that value. The ⧉ in the Paths list copies the names of the selected haplotypes (or of the listed ones if none is selected), one per line.
 - Open and close the Inspector with Inspector in the top bar. Drag its left edge to resize it.
 - What you are inspecting is stored in the URL as `focus=` (for example `focus=n:80957609`).
 - While inspecting a node, Shift+click another node to make a haplotype interval between the two ([Make a haplotype interval](03-linear.md#make-a-haplotype-interval)).

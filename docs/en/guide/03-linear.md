@@ -89,7 +89,7 @@ Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. It contains s
 A haplotype interval is a range on one contig ([glossary](glossary.md#haplotype-interval)). There are three ways to make one, and they all give the same Inspector contents.
 
 - Shift+drag over a haplotype's row in Linear. The same gesture works at every stage (Blocks, Anchors, Nodes, Bases). An orange band marks the row while you drag. A plain drag keeps its usual meaning at each stage (at the Bases stage it scrolls sideways). At the Blocks and Anchors stages the interval comes from the range of consensus coordinates; at the Nodes and Bases stages from the nodes at the two end columns.
-- While inspecting node P in the graph, Shift+click another node Q. The Inspector lists the haplotypes through both P and Q; pick one. If the haplotype passes through both in two or more places, pick which pass. Esc cancels and returns to P.
+- While inspecting node P in the graph, Shift+click another node Q. The Inspector lists the haplotypes that pass through both P and Q on the same contig; pick one (haplotypes that pass both but on different contigs are listed under 除いた株 (excluded) with the reason). If the haplotype passes through both in two or more places, pick which pass. Esc cancels and returns to P.
 - 区間を入力… (enter an interval) in the Inspector. Choose a haplotype and enter contig coordinates (for example `JAHKSE010000012.1:1,203,401-1,251,880`) or reference coordinates (for example `chr8:8.21M-8.26M`). Reference coordinates are first mapped onto the haplotype, and the result (end positions and length) is shown; press この区間にする (use this interval) to confirm. Coordinates are 1-based with both ends included.
 
 The Inspector for an interval:

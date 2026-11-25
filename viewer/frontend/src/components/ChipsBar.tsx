@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { sel, type Strain } from '../selection'
+import { CopyBtn } from './Inspector'
 
 // 上部バーの「選んだ株」（11-25、設計 selection-inspector.md §4.1）。チップのクリック＝その株の Linear の行へ、× で 1 つ外す、すべて解除。
 //   幅が足りなければ先頭の数個だけ出し、残りは「+k」で一覧を開く（各行に × とクリックで移動）。株が 1 つも無いときは「選んだ株なし」と薄く出す
@@ -44,7 +45,7 @@ export default function ChipsBar({ strains, open, setOpen, onReveal }: Props) {
       {list.length > 0 && <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => { sel.clearStrains(); setOpen(false) }} title="選んだ株をすべて外す" style={{ whiteSpace: 'nowrap' }}>すべて解除</button>}
       {open && (
         <div className="ui-menu" style={{ minWidth: 240, maxHeight: '60vh', overflow: 'auto', top: 'calc(100% + 6px)' }}>
-          <div className="ui-menu-title">選んだ株（{list.length}）</div>
+          <div className="ui-menu-title">選んだ株（{list.length}）<CopyBtn text={list.map(x => x.name).join('\n')} title="選んだ株の名前をコピー（1 行に 1 つ）" /></div>
           <div style={{ display: 'flex', flexDirection: 'column', gap: 3, padding: '2px 4px' }}>{list.map(s => chip(s, true))}</div>
         </div>
       )}

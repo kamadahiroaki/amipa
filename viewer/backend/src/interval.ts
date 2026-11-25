@@ -1,6 +1,6 @@
 // 株の区間（11-25、段階 2。設計 amipa-lab/plans/selection-inspector.md §7.3・§7.4）。trav の worker で動く（travOps.ts の interval・seqpath）。
 //   区間＝1 本のパス（pid）の上の範囲。start/end はコンティグの座標（0 始まり・終端を含まない。W 行の start を含む。.refx の bp・.trav の cs/ce と同じ）
-import { type Trav, type TravRow, refxOf, txRows, idOf, ensureCols, travRefX, travPathBp, travNodeOri, travLocate } from './trav'
+import { type Trav, type TravRow, refxOf, txRows, idOf, denseOf, ensureCols, travRefX, travPathBp, travNodeOri, travLocate } from './trav'
 import { getDb } from './db'
 import { readTiles, rowTokens } from './xtiles'
 
@@ -21,12 +21,63 @@ function bpAtX(t: Trav, r: TravRow, x: number): number {
   const off = (r.bp0 ?? 0) + (r.dir >= 0 ? f : 1 - f) * r.bp; return Math.round(pst + off)
 }
 
+/** パス pid のトークン ti のコンティグの位置（ti の手前まで）。.refx の点（ti つき）から distill の bp を足す。通過の行に入っていないトークン（行の間の継ぎ目）でも引ける */
+function bpOfToken(t: Trav, pid: number, ti: number): number | null {
+  if (!ensureCols(t)) return null; const R = refxOf(t); const dist = t.dist!, BP = t.bpOfDense!
+  const pi = dist.names[pid] === t.paths[pid].path ? pid : dist.pidx.get(t.paths[pid].path); if (pi == null) return null
+  let t0 = 0, pos = pStartOf(t, pid)
+  if (R) { const p = R.db.prepare('SELECT bp, ti FROM refx WHERE pid = ? AND ti <= ? ORDER BY ti DESC LIMIT 1').get(pid, ti) as { bp: number; ti: number } | undefined; if (p && p.ti != null) { t0 = p.ti; pos = p.bp } }
+  if (ti - t0 > 2_000_000) return null
+  for (let k = t0; k < ti; k += 65536) { const tk = dist.read(pi, k, Math.min(ti, k + 65536)); for (let i = 0; i < tk.length; i++) pos += BP[tk[i]] || 0 }
+  return pos
+}
+/** 葉 name のその株の通過のトークン。.xtiles（travNodeOri）で拾えないとき（通過の行の間の継ぎ目にあるトークン）は、近くの通過の行のパスを distill で探す */
+function nodeToks(t: Trav, hid: number, name: string, ori: any): { pid: number; ti: number }[] {
+  const h = (ori.haps || []).find((x: any) => x.hid === hid)
+  if (h) return h.pid.map((pid: number, i: number) => ({ pid, ti: h.ti[i] }))
+  const x = Number(ori.x); if (!Number.isFinite(x) || x < 0 || !ensureCols(t)) return []
+  const m = /^n(\d+)$/.exec(name); if (!m) return []
+  const dense = denseOf(t)(Number(m[1])); if (dense < 0) return []
+  const dist = t.dist!; const out: { pid: number; ti: number }[] = []
+  const rows = rowsOfHap(t, hid, x - 64, x + 64); const byPid = new Map<number, [number, number]>()
+  for (const r of rows) { const e = byPid.get(r.pid); byPid.set(r.pid, e ? [Math.min(e[0], r.i0), Math.max(e[1], r.i1)] : [r.i0, r.i1]) }
+  for (const [pid, [i0, i1]] of byPid) {
+    const pi = dist.names[pid] === t.paths[pid].path ? pid : dist.pidx.get(t.paths[pid].path); if (pi == null) continue
+    const a = Math.max(0, i0 - 20000), b = Math.min(dist.ntok(pi), i1 + 20000); if (b - a > 400_000) continue
+    const tk = dist.read(pi, a, b); for (let i = 0; i < tk.length; i++) if (tk[i] === dense) out.push({ pid, ti: a + i })
+  }
+  return out
+}
+/** 株 hid が葉 a・b の両方を同じパスの上で通る組 → 候補。向き（a が後ろでも）・何回目（2 回以上通る）を扱う */
+function nodesPair(t: Trav, hid: number, a: string, b: string, oa: any, ob: any): { cands: Cand[]; notes: string[] } {
+  const ta = nodeToks(t, hid, a, oa), tb = nodeToks(t, hid, b, ob)
+  if (!ta.length || !tb.length) return { cands: [], notes: [`${t.haps[hid]} の通過に ${!ta.length ? a : b} が見つからない`] }
+  const pairs: { pid: number; t0: number; t1: number }[] = []
+  for (const x of ta) { let best: { pid: number; ti: number } | null = null, bd = Infinity
+    for (const y of tb) if (y.pid === x.pid) { const dd = Math.abs(y.ti - x.ti); if (dd < bd) { bd = dd; best = y } }
+    if (best) pairs.push({ pid: x.pid, t0: Math.min(x.ti, best.ti), t1: Math.max(x.ti, best.ti) }) }
+  const uniq = [...new Map(pairs.map(p => [`${p.pid}:${p.t0}:${p.t1}`, p])).values()]
+  if (!uniq.length) return { cands: [], notes: ['両方を通るが、同じコンティグ（パス）の上に無い'] }
+  const BP = t.bpOfDense!; const dist = t.dist!
+  const out: Cand[] = []
+  uniq.slice(0, MAXC).forEach((p, k) => {
+    const s0 = bpOfToken(t, p.pid, p.t0), s1 = bpOfToken(t, p.pid, p.t1); if (s0 == null || s1 == null) return
+    const pi = dist.names[p.pid] === t.paths[p.pid].path ? p.pid : dist.pidx.get(t.paths[p.pid].path)
+    const lastLen = pi != null ? BP[dist.read(pi, p.t1, p.t1 + 1)[0]] || 1 : 1
+    const c: Cand = { path: t.paths[p.pid].path, pid: p.pid, hap: t.haps[hid], start: s0, end: s1 + lastLen, t0: p.t0, t1: p.t1, x0: -1, x1: -1, dir: 1, exact: true, occ: k + 1 }
+    const r: any = travRefX(t, { path: c.path, start: c.start, end: c.end }); if (r.ok) { c.x0 = r.x0; c.x1 = r.x1 }
+    const row = t.db.prepare('SELECT dir FROM trav WHERE pid = ? AND i0 <= ? ORDER BY i0 DESC LIMIT 1').get(p.pid, p.t1) as { dir: number } | undefined; if (row) c.dir = row.dir
+    out.push(c)
+  })
+  return { cands: out, notes: uniq.length > 1 ? [`この株は 2 か所以上で両方を通る（${uniq.length} 通り）。何回目かを選ぶ`] : [] }
+}
+
 /** GET /api/trav/interval?db&hap&mode=nodes|x|path|ref … → { cands, notes } */
 export function travInterval(t: Trav, q: Record<string, any>): any {
   const notes: string[] = []; const mode = String(q.mode || '')
   const hap = q.hap ? String(q.hap) : ''
   const hid = hap ? hidOfHap(t, hap) : -1
-  if (mode !== 'path' && hid < 0) return { cands: [], notes: [`株 ${hap || '（無し）'} が .trav に無い`] }
+  if (mode !== 'path' && !(mode === 'nodes' && q.haps != null) && hid < 0) return { cands: [], notes: [`株 ${hap || '（無し）'} が .trav に無い`] }
   // 端を bp の精度に: x の前後のタイル（.xtiles）からその通過の錨のうち x に最も近いものを取り、そのトークンのコンティグの位置（travPathBp、.refx の点から足す）
   const exactAt = (r: TravRow, x: number): { bp: number } | null => {
     const xt = t.xt; if (!xt) return null
@@ -83,27 +134,16 @@ export function travInterval(t: Trav, q: Record<string, any>): any {
   if (mode === 'nodes') {
     const a = String(q.a || ''), b = String(q.b || ''); if (!a || !b) return { cands: [], notes: ['a・b（ノード名）が要る'] }
     const leaf = (n: string) => /^n\d+$/.test(n)
-    if (leaf(a) && leaf(b)) {   // 葉どうし: 両端のトークン（パス番号・トークン番号）を .xtiles から拾い、同じパスの組を作る
+    if (leaf(a) && leaf(b)) {   // 葉どうし: 両端のトークン（パス番号・トークン番号）を拾い、同じパスの組を作る
       const oa: any = travNodeOri(t, a), ob: any = travNodeOri(t, b)
-      const pa = (oa.haps || []).find((h: any) => h.hid === hid), pb = (ob.haps || []).find((h: any) => h.hid === hid)
-      if (!pa || !pb) return { cands: [], notes: [`${t.haps[hid]} が ${!pa ? a : b} を通らない（合意座標の近くでは）`] }
-      const pairs: { pid: number; t0: number; t1: number }[] = []
-      for (let i = 0; i < pa.pid.length; i++) { let best = -1, bd = Infinity
-        for (let j = 0; j < pb.pid.length; j++) if (pb.pid[j] === pa.pid[i]) { const d = Math.abs(pb.ti[j] - pa.ti[i]); if (d < bd) { bd = d; best = j } }
-        if (best >= 0) pairs.push({ pid: pa.pid[i], t0: Math.min(pa.ti[i], pb.ti[best]), t1: Math.max(pa.ti[i], pb.ti[best]) }) }
-      const uniq = [...new Map(pairs.map(p => [`${p.pid}:${p.t0}:${p.t1}`, p])).values()]
-      if (!uniq.length) return { cands: [], notes: ['両方を通るが、同じコンティグ（パス）の上に無い'] }
-      const out: Cand[] = []
-      uniq.slice(0, MAXC).forEach((p, k) => {
-        const rows = t.db.prepare('SELECT * FROM trav WHERE pid = ? AND i0 <= ? AND i1 >= ?').all(p.pid, p.t1, p.t0) as TravRow[]
-        const xa = rows.length ? Math.min(...rows.map(r => r.x0)) : 0, xb = rows.length ? Math.max(...rows.map(r => r.x1)) : 0
-        const bp: any = travPathBp(t, [[p.pid, p.t0], [p.pid, p.t1]], xa, xb)
-        if (Array.isArray(bp) && bp[0].bp >= 0 && bp[1].bp >= 0) out.push({ path: t.paths[p.pid].path, pid: p.pid, hap: t.haps[hid], start: bp[0].bp, end: bp[1].bp + Math.max(1, bp[1].len), t0: p.t0, t1: p.t1, x0: xa, x1: xb, dir: rows[0]?.dir ?? 1, exact: bp[0].exact && bp[1].exact, occ: k + 1 })
-      })
-      // 区間の合意座標は refx で直す（行の範囲は広すぎる）
-      for (const c of out) { const r: any = travRefX(t, { path: c.path, start: c.start, end: c.end }); if (r.ok) { c.x0 = r.x0; c.x1 = r.x1 } }
-      if (uniq.length > 1) notes.push(`この株は 2 か所以上で両方を通る（${uniq.length} 通り）。何回目かを選ぶ`)
-      return { cands: out, notes }
+      // 11-25 改: haps＝株の一覧（カンマ区切り）を渡すと株ごとの候補をまとめて返す（グラフの 2 ノードの手順は、候補の出る株だけを出す）
+      if (q.haps != null) {
+        const by: Record<string, Cand[]> = {}; const why: Record<string, string> = {}
+        for (const h of String(q.haps).split(',').filter(Boolean).slice(0, 400)) { const hd = hidOfHap(t, h); if (hd < 0) { why[h] = '.trav に無い株'; continue }
+          const r = nodesPair(t, hd, a, b, oa, ob); if (r.cands.length) by[h] = r.cands; else why[h] = r.notes.join(' ') }
+        return { byHap: by, why, cands: [], notes }
+      }
+      const r = nodesPair(t, hid, a, b, oa, ob); return { cands: r.cands, notes: [...notes, ...r.notes] }
     }
     // 上の層のノードを含む: 合意座標（super 表の x）の間を、その株の通過で
     const loc: any = travLocate(t, [a, b]); const xs = (loc.nodes || []).map((n: any) => n.x).filter((x: number) => x >= 0)
