@@ -760,6 +760,16 @@ fn build_reads_par(
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
             }
         }
+        // 追記: 名前の索引は一度外して最後に張り直す（行ごとに索引へ入れると、名前の順がばらばらなので索引のページを
+        //   ランダムに読み書きする。サンプルが増えて索引がページキャッシュに入らなくなると桁で遅い。張り直しは並べ替え 1 回）
+        let mut name_idx_dropped = false;
+        if append && name_index {
+            let has: i64 = conn.query_row("SELECT count(*) FROM sqlite_master WHERE type='index' AND name='idx_read_aln_name'", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+            if has > 0 {
+                conn.execute_batch("DROP INDEX idx_read_aln_name;").map_err(|e| e.to_string())?;
+                name_idx_dropped = true;
+            }
+        }
         if pw && name_index {
             // 空の索引を作っておく（根のページ）。sqlite_master の並びは idx_node_reads → idx_read_aln_name
             conn.execute("CREATE INDEX idx_read_aln_name ON read_aln(read_name)", []).map_err(|e| e.to_string())?;
@@ -813,7 +823,7 @@ fn build_reads_par(
             conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
             t_idx_nr = t1.elapsed().as_secs_f64();
             let t1 = std::time::Instant::now();
-            if !append && name_index {
+            if (!append && name_index) || name_idx_dropped {
                 conn.execute("CREATE INDEX idx_read_aln_name ON read_aln(read_name)", []).map_err(|e| e.to_string())?;
             }
             t_idx_nm = t1.elapsed().as_secs_f64();
