@@ -24,7 +24,10 @@ function worker(): Worker {
 // 11-11: 要求をメイン側の列に溜め、worker へは 1 本ずつ渡す。以前は届いた順に worker へ投げていたので、全体図の山（locate・小さく速い）が
 //   行・遺伝子・リードなどの重い要求の後ろで数十秒待った。軽い要求を先に回し、接続が切れた要求（画面が範囲を変えて取り消した fetch）は計算せずに捨てる
 // 11-12: locate（グラフ連動）は範囲の行（range）より後に。初回のスーパーノードの引きが重く、範囲の表示が後ろで待った
-const PRIO: Record<string, number> = { root: 0, chroms: 0, atoms: 0, nodes: 1, nleaf: 1, readname: 0, range: 2, path: 2, locate: 3 }   // 無いものは 3
+const PRIO: Record<string, number> = { root: 0, chroms: 0, atoms: 0, nodes: 1, nleaf: 1, readname: 0, refx: 1, findgene: 1, locate: 1, range: 2, path: 2 }   // 無いものは 3
+// 11-25（linear-fast）: 画面が全体図・後回しの要求に pri=bg を付ける（全体表示の範囲・原子の集計・参照の株の通過・遺伝子の密度）。それらは最後に回し、
+//   From graph の locate（以前は 3＝範囲の後ろ）や狭い範囲を先にする。走り出した要求は取り消しの検査点（checkCancel）で止まる
+const BG = 5
 type TJob = { id: number; op: string; q: Record<string, any>; res: Response; gone: boolean; t0: number; pr: number }
 const tqueue: TJob[] = []; let tbusy = false
 function tpump(): void {
@@ -40,8 +43,8 @@ function tpump(): void {
   }
 }
 export function sendTrav(res: Response, op: string, q: Record<string, any>): void {
-  if (!USE_WORKER) { const r = runTravOp(op, q); res.status(r.status).json(r.json); return }
-  const j: TJob = { id: nextId++, op, q, res, gone: false, t0: Date.now(), pr: PRIO[op] ?? 3 }
+  if (!USE_WORKER) { const r = runTravOp(op, q); if (r.json && typeof r.json.__raw === 'string') res.status(r.status).type('application/json').send(r.json.__raw); else res.status(r.status).json(r.json); return }
+  const j: TJob = { id: nextId++, op, q, res, gone: false, t0: Date.now(), pr: q && q.pri === 'bg' ? BG : (PRIO[op] ?? 3) }
   res.on('close', () => { if (res.writableEnded) return; j.gone = true; if (running === j.id) Atomics.store(cancelFlag, 0, j.id) })
   tqueue.push(j); tpump()
 }

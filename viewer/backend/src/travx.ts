@@ -3,9 +3,12 @@
 //   .travx が無い・.trav と合わない（作り直した）ときは null を返し、呼び手は従来の経路を使う
 import Database from 'better-sqlite3'
 import fs from 'fs'
+import { checkCancel } from './travCancel'
 
 export interface TravX {
   db: Database.Database; R: number; shifts: number[]; offsets: number[]; cdir: number[]
+  tcols: string[]   // trav_b の列（bin を除く）。travRaw・travHidRaw の配列の並び
+  ccols: string[]   // copies_b の列（bin を除く）。copiesRaw の配列の並び
   arr: { fd: number; hdr: Record<string, [number, string, number]> } | null
   q: Record<string, Database.Statement>
 }
@@ -27,12 +30,21 @@ export function openTravX(travFile: string): TravX | null {
         if (fs.existsSync(f + '.arr')) { const fd = fs.openSync(f + '.arr', 'r'); const h = Buffer.alloc(4096); fs.readSync(fd, h, 0, 4096, 0); arr = { fd, hdr: JSON.parse(h.toString('utf8').trim()) } }
         const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map(c => c.name).filter(c => c !== 'bin')
         const tc = cols('trav_b'), cc = cols('copies_b')
-        r = { db, R: Number(m.R), shifts: JSON.parse(m.shifts), offsets: JSON.parse(m.offsets), cdir: JSON.parse(m.cdir), arr,
+        r = { db, R: Number(m.R), shifts: JSON.parse(m.shifts), offsets: JSON.parse(m.offsets), cdir: JSON.parse(m.cdir), arr, tcols: tc, ccols: cc,
           q: {
             trav: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?`),
             travHid: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? AND hid = ?`),
+            // 11-25: 錨の床を SQL で掛け、行は配列（raw）で受ける。全ゲノムのヒト v2 は窓に 104 万行あり、better-sqlite3 が行ごとに 23 列の物を作るだけで 15 秒かかった
+            //   （配列なら 2.9 秒、床で 42 万行に減らすとさらに減る。linear-perf/NOTES.md）
+            travRaw: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? AND nanch >= ?`).raw(true),
+            travAllRaw: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?`).raw(true),
+            travHidAllRaw: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? AND hid = ?`).raw(true),
+            travHidRaw: db.prepare(`SELECT ${tc.join(', ')} FROM trav_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? AND nanch >= ? AND hid = ?`).raw(true),
             copies: db.prepare(`SELECT ${cc.join(', ')} FROM copies_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?`),
             reps: db.prepare('SELECT id, pid, hid, i0, i1, bp, x0, x1, tnanch FROM reps_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?'),
+            // 11-25: 配列で受ける版（全体表示のコピー 39 万行を物で受けると数秒かかった）
+            copiesRaw: db.prepare(`SELECT ${cc.join(', ')} FROM copies_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?`).raw(true),
+            repsRaw: db.prepare('SELECT id, pid, hid, i0, i1, bp, x0, x1, tnanch FROM reps_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ?').raw(true),
             chroms: db.prepare('SELECT x0, x1, name, ref FROM chroms ORDER BY x0'),
           } }
       }
@@ -44,7 +56,7 @@ export function openTravX(travFile: string): TravX | null {
 /** 区間 [x0, x1] に掛かる行（段ごとにビンの範囲を 1 回ずつ読む） */
 export function binQuery<T>(X: TravX, stmt: Database.Statement, x0: number, x1: number, ...more: unknown[]): T[] {
   const out: T[] = []; const a = Math.max(0, Math.floor(x0)), b = Math.max(a, Math.floor(x1))
-  X.shifts.forEach((s, L) => { const o = X.offsets[L]; for (const r of stmt.all(o + (a >> s), o + (b >> s), b, a, ...more) as T[]) out.push(r) })
+  X.shifts.forEach((s, L) => { checkCancel(); const o = X.offsets[L]; for (const r of stmt.all(o + (a >> s), o + (b >> s), b, a, ...more) as T[]) out.push(r) })   // 11-25: 段ごとに取り消しを見る
   return out
 }
 

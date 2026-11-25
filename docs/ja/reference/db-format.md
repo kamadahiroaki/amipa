@@ -17,7 +17,7 @@ graph.amipa/
   graph.db.annot       任意: 参照の注釈をノードに写したもの（染色体バンド・遺伝子・領域）
   graph.db.reads       任意: リードの整列の索引（チャンク追記型。サンプルを後から足せる）
   graph.db.trav        任意: Linear の索引（錨・合意座標・通過・境界）。パスがあれば既定で作る
-  graph.db.travx       任意: .trav と一緒に作る。合意座標の範囲の索引（と配列のファイル .travx.arr）
+  graph.db.travx       任意: .trav と一緒に作る。合意座標の範囲の索引（と配列のファイル .travx.arr）と原子ごとの集計（atom_stats）
   graph.db.xtiles      任意: .trav と一緒に作る。通過を合意座標の区画ごとにまとめたもの
   graph.db.anc         任意: .trav と一緒に作る。元のノードから各層の祖先への対応
   graph.db.refx        任意: .trav と一緒に作る。パスの座標と合意座標の対応点（座標での移動・BED の書き出し）

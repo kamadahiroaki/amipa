@@ -97,6 +97,11 @@ function setHdr(B: { mode?: string } | null) {
 let TOP = 70; const TREEW = 70, LAB = 150 + TREEW, BLK = 8; let ROW = 13   // 左に木（TREEW）、ラベル、右に本体。TOP は錨の列の帯を出すとき広げる
 let db = '', root: Root | null = null, view: [number, number] = [0, 1], hist: { v: [number, number]; r: string }[] = [], restoreRung: string | null = null   // hist＝範囲とその時の段（戻るで両方を戻す）
 let rows: Trav[] = [], copies: Copy[] = [], reps: Rep[] = [], dups: Dup[] = [], perHap: Record<string, number> = {}, loading = 0
+// 11-25（linear-fast）: 広い窓の要約（backend travSummary.ts）。細い通過は株 × 画素の列の塗りの濃さ a と印 f（SF）だけで届く。rows は詳細の行（3 画素以上・反復の連なり）だけ
+type Summ = { ncopies: number; pxw: number; N: number; byHid: Map<number, { a: Uint8Array; f: Uint8Array; au: Uint8Array; fu: Uint8Array; ca: Uint8Array; ra: Uint8Array }>; ntrav: number; bx: number[] | null; bstate: Uint8Array | null }
+let summ: Summ | null = null
+const SF = { COV: 1, INV: 2, SPARSE: 4, DISP: 8, COMMON: 16, COPY: 32, REP: 64 }
+const NO_SUMM = PARAMS.get('summ') === '0'   // 比較・撮影用: 要約を使わず全行を取る
 let hapOrder: number[] = [], baseOrder: number[] = [], atomStats: AtomStat[] = [], refTrav: Trav[] = []
 let treeRoot: Clade | null = null   // 表示範囲の木（描画用）
 let atomCum: number[] = []        // 原子 i の開始 bp（root.atoms の順）
@@ -438,17 +443,30 @@ async function loadRoot() {
   bands = []; locCache.clear(); lastPeaks = []; lastPts = []; ovw.setMarker(null); ovw.setPoints([], [], '')
   try { const rb = await getJson(`/api/trav/chroms?db=${encodeURIComponent(db)}`); if (rb.ok) bands = (await rb.json()).bands || [] } catch { /* 区切りは無くてもよい */ }
   ovw.setBands(bands)
-  atomStats = []; await loadAtoms(); await loadRange(); $('busy').textContent = 'Computing…'
+  atomStats = []
+  // 11-25（linear-fast）: URL の地点（?go=）は全ゲノムの範囲を読む前に引き、最初の範囲をそこにする。以前は全体（ヒト v2 で通過 42 万行・応答 172 MB）と
+  //   遺伝子の密度を読み終えてから地点へ移っていた。地点を引けなければ従来どおり全体を開き、loadRange の最後の goTarget で案内を出す
+  const gq0 = PARAMS.get('go'); let goNote = ''
+  if (gq0 && !PARAMS.get('list') && !vq) {
+    const tg = parseTarget(gq0); const rr = tg ? await resolveTarget(tg) : null
+    if (tg && rr && rr.ok && rr.resolved) { const { x0, x1 } = rr.resolved; const pad = Math.max(200, 0.2 * (x1 - x0 + 1))
+      view = [Math.max(0, Math.floor(x0 - pad)), Math.min(root!.R - 1, Math.ceil(x1 + pad))]; located = [x0, x1]; userMoved = true; explicitFit = true; goAuto = true
+      goRef = tg.kind === 'ref' && !tg.ref ? { chrom: tg.chrom, start: tg.start, end: tg.end, v0: view[0], v1: view[1] } : null
+      goNote = `${targetText(tg)}: 座標 ${fmt(x0)}–${fmt(x1)}${rr.note ? '　' + rr.note : ''}` }   // goTarget と同じ案内
+  }
+  // 原子ごとの株の数（/atoms、ヒト v2 で 37 MB）はブロックの集計と札にだけ使うので、行を出した後で読む（無い間は原子の nhap で代える）
+  await loadRange(); $('busy').textContent = 'Computing…'; if (goNote) $('info').textContent = goNote
+  void loadAtoms().then(() => { if (root && !base) { blocks = makeBlocks(); draw() } })
   void loadRefTrav()   // 参照の株の通過（参照座標の札に使う）は行を出した後で
 }
 async function loadAtoms() {
   if (!root) return
-  const r = await getJson(`/api/trav/atoms?db=${encodeURIComponent(db)}&minanch=${numOf('minanch', 50)}`); atomStats = r.ok ? (await r.json()).atoms : []
+  const r = await getJson(`/api/trav/atoms?db=${encodeURIComponent(db)}&minanch=${numOf('minanch', 50)}&pri=bg`); atomStats = r.ok ? (await r.json()).atoms : []
 }
 async function loadRefTrav() {
   if (!root) return
   const rh = (root as any).refHid as number | undefined; const refH = rh != null && rh >= 0 ? root.haps[rh] : root.haps.find(h => /^(GRCh38|CHM13)/.test(h.hap)); refTrav = []; refPts = new Map(); refPtsKey = ''
-  if (refH) { const rr = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=0&x1=${root.R}&minanch=1000&hid=${refH.hid}`); if (rr.ok) { refTrav = ((await rr.json()).trav as Trav[]).filter(t => t.hid === refH.hid); refPtsKey = ''; draw(); void loadRefPts() } }
+  if (refH) { const rr = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=0&x1=${root.R}&minanch=1000&hid=${refH.hid}&pri=bg`); if (rr.ok) { refTrav = ((await rr.json()).trav as Trav[]).filter(t => t.hid === refH.hid); refPtsKey = ''; draw(); void loadRefPts() } }
 }
 let rangeTimer: any = null
 function scheduleRange(ms = 120) { if (rangeTimer) clearTimeout(rangeTimer); $('busy').style.display = 'inline'; rangeTimer = setTimeout(() => { rangeTimer = null; loadRange() }, ms) }
@@ -489,17 +507,23 @@ async function loadRange() {
   if (restoreRung === 'blocks' || restoreRung === 'cols') { ($('rung') as HTMLSelectElement).value = restoreRung; navKey = viewKey(); navNoAuto = true; restoreRung = null }   // 戻る: 浅い段だったなら自動で降りない
   const my = ++loading; $('busy').style.display = 'inline'
   try {
-    const r = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}${($('showdup') as HTMLInputElement).checked ? '&dups=1' : ''}`)
+    // 合意座標の並びでは本体の幅（画素）とブロックの境界を渡し、広い窓なら要約で受ける（各行の並びは片の並べ替えに全行が要るので渡さない）
+    const coordMode = ($('mode') as HTMLSelectElement).value === 'coord'; const bk0 = coordMode ? makeBlocks() : []
+    const bgq = root && view[0] <= 0 && view[1] >= root.R - 2 ? '&pri=bg' : ''   // 11-25: 全体表示は後回し（From graph・狭い範囲を先に）
+    const sq = coordMode && !NO_SUMM && bk0.length ? `&pxw=${bodyPx()}&bx=${[...bk0.map(b => b.x0), bk0[bk0.length - 1].x1 + 1].join(',')}` : ''
+    const r = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}${($('showdup') as HTMLInputElement).checked ? '&dups=1' : ''}${sq}${bgq}`)
     if (my !== loading) return
     const j = await r.json()
     if (!j || j.error || !Array.isArray(j.trav)) { $('info').textContent = `範囲を読めない: ${j?.error ?? '応答が空'}`; $('info').style.color = '#c0392b'; $('busy').style.display = 'none'; return }   // 11-17: エラーの応答で落ちていた（地点の一覧の範囲外の地点など）
-    rows = j.trav; copies = j.copies; reps = j.reps || []; dups = j.dups || []; perHap = j.perHap; sel = null; colsScan = j.colsScan || null; colsFail = ''; $('info').style.color = ''; void loadTReads()
+    rows = j.trav; copies = j.copies; reps = j.reps || []; dups = j.dups || []; perHap = j.perHap; sel = null
+    summ = null; if (j.sum) { const S = j.sum; const byHid = new Map<number, { a: Uint8Array; f: Uint8Array; au: Uint8Array; fu: Uint8Array; ca: Uint8Array; ra: Uint8Array }>(); for (const h of S.H) byHid.set(h.hid, { a: u8(h.a), f: u8(h.f), au: u8(h.au), fu: u8(h.fu), ca: u8(h.ca), ra: u8(h.ra) }); summ = { pxw: S.pxw, N: S.N, byHid, ntrav: j.ntrav ?? rows.length, ncopies: j.ncopies ?? copies.length, bx: S.bx, bstate: j.bstate ? u8(j.bstate) : null } }
+   ; colsScan = j.colsScan || null; colsFail = ''; $('info').style.color = ''; void loadTReads()
     // 反復でない重なり（backend の trim）: 錨を持たない側の通過からその区間を除く。残る側が 2 つに割れたら広い方（ε で吸われた端の数錨は捨てる）
     for (const t of rows as Trav[]) { if (!t.trim) continue; const [a, b] = t.trim; t.ox0 = t.x0; t.ox1 = t.x1; const lo = a - t.x0, hi = t.x1 - b; if (lo >= hi) t.x1 = Math.max(t.x0, a - 1); else t.x0 = Math.min(t.x1, b + 1) }
     blocks = makeBlocks()
     hapOrder = ($('order') as HTMLSelectElement).value === 'tree' ? treeOrder() : nameOrder()
     const nh2 = Object.values(perHap).filter(n => (n as number) >= 2).length
-    $('info').textContent = `${db}: 座標 ${fmt(Math.floor(view[0]))}–${fmt(Math.ceil(view[1]))} / ${fmt(root.R)}（${fmtbp(j.bp0)}–${fmtbp(j.bp1)}） ブロック ${blocks.length}（原子 ${root.atoms.length}） 通過 ${fmt(rows.length)} コピー ${fmt(copies.length)} 2 回以上通る株 ${nh2} | 錨 強 ${fmt(root.meta.strong)} 補間 ${fmt(root.meta.interp)}`
+    $('info').textContent = `${db}: 座標 ${fmt(Math.floor(view[0]))}–${fmt(Math.ceil(view[1]))} / ${fmt(root.R)}（${fmtbp(j.bp0)}–${fmtbp(j.bp1)}） ブロック ${blocks.length}（原子 ${root.atoms.length}） 通過 ${fmt(summ ? summ.ntrav : rows.length)} コピー ${fmt(summ ? summ.ncopies : copies.length)} 2 回以上通る株 ${nh2} | 錨 強 ${fmt(root.meta.strong)} 補間 ${fmt(root.meta.interp)}`
     cols = null; colsNote = ''
     const viewBp = bpOfX(view[1] + 1) - bpOfX(view[0])
     if ((wantCols() || viewBp <= 2_000_000) && !colsWhy()) {   // 錨の列（開けない範囲では取りに行かない）: まずブロックの段を描いてから取りに行く（ブロックの段でも 2 Mb 以下なら読み、欠失の切れ目に使う）
@@ -521,7 +545,7 @@ async function loadRange() {
       if (my !== loading) return
       const jg = await rg.json()
       if (jg.tooMany) genesNote = `遺伝子: 多すぎる（${fmt(jg.n)} > ${fmt(jg.max)}。範囲を狭める）`; else if (jg.error) genesNote = `遺伝子: ${jg.error}`; else { genesAll = jg.genes as Gene[]; applyGeneSrc(); ogroups = (jg.groups || []) as OGroup[]; srcPres = jg.srcPres || null } renderGpres()
-      if (jg.tooMany) { try { const rd = await getJson(`/api/trav/genedensity?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&nbin=400&minanch=${numOf('minanch', 50)}`); const jd = await rd.json(); if (my === loading && !jd.error) gdens = jd } catch { /* 密度は無くてもよい */ } }
+      if (jg.tooMany) { try { const rd = await getJson(`/api/trav/genedensity?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&nbin=400&minanch=${numOf('minanch', 50)}&pri=bg`); const jd = await rd.json(); if (my === loading && !jd.error) gdens = jd } catch { /* 密度は無くてもよい */ } }
       // 11-12: 遺伝子の返事に機能喪失の目安（前計算）が載っていればそれを使い、/genelof を出さない
       if (genesAll.some(gn => (gn as any).lof)) { lof = new Map(genesAll.filter(gn => (gn as any).lof).map(gn => [gn.gid, (gn as any).lof])) }
       else if (genesAll.length && genesAll.length <= 20000) { const gids = [...new Set(genesAll.filter(gn => geneKind(gn) === 'cds').map(gn => gn.gid))]; if (gids.length) void (async () => { try { const rl = await fetch('/api/trav/genelof', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, gids }) }); const jl = await rl.json(); if (my !== loading || !jl.genes) return; lof = new Map(Object.entries(jl.genes).map(([k, v]) => [Number(k), v as any])); renderGpres(); draw() } catch { /* 目安なので失敗は無視 */ } })() }
@@ -1352,8 +1376,11 @@ function treeOrder(): number[] {
     dist = (i, j) => { let diff = 0, both = 0; const bi = ids[i] * C.ncol, bj = ids[j] * C.ncol; for (let c = 0; c < C.ncol; c++) { const a = st[bi + c], b = st[bj + c]; if (a >= 0 && b >= 0) { both++; if (a !== b) diff++ } } return both ? diff / both : 1 }
   } else {   // ブロックの段: ブロックごとの状態（無し/順/逆/両方）の bp 重み不一致率
     const state = new Uint8Array(H * nb)
-    const dom = new Map<number, number>(); for (const r of rows) dom.set(r.pid, cdirOf(r.pid) ?? ((dom.get(r.pid) || 0) + r.dir * r.nanch))
-    for (const r of rows) { const d = (dom.get(r.pid) || 0) >= 0 ? r.dir : -r.dir; for (let bi = blockAt(r.x0); bi < nb && blocks[bi].x0 <= r.x1; bi++) { const k = r.hid * nb + bi; const nv = d >= 0 ? 1 : 2; state[k] = state[k] === 0 ? nv : (state[k] === nv ? nv : 3) } }
+    // 11-25: 要約で受けた窓は、全行から backend が作った状態（同じ規則、ブロックの境界も同じとき）
+    const sbx = summ?.bstate && summ.bx && summ.bx.length === nb + 1 && blocks.every((b, i) => b.x0 === summ!.bx![i]) && blocks[nb - 1].x1 + 1 === summ.bx[nb] ? summ.bstate : null
+    if (sbx && sbx.length === H * nb) state.set(sbx)
+    else { const dom = new Map<number, number>(); for (const r of rows) dom.set(r.pid, cdirOf(r.pid) ?? ((dom.get(r.pid) || 0) + r.dir * r.nanch))
+    for (const r of rows) { const d = (dom.get(r.pid) || 0) >= 0 ? r.dir : -r.dir; for (let bi = blockAt(r.x0); bi < nb && blocks[bi].x0 <= r.x1; bi++) { const k = r.hid * nb + bi; const nv = d >= 0 ? 1 : 2; state[k] = state[k] === 0 ? nv : (state[k] === nv ? nv : 3) } } }
     const w = blocks.map(b => Math.max(1, b.bp)); const wsum = w.reduce((a, b) => a + b, 0)
     dist = (i, j) => { let dsum = 0; const si = ids[i] * nb, sj = ids[j] * nb; for (let k = 0; k < nb; k++) { const a = state[si + k], b = state[sj + k]; if (a !== b) dsum += w[k] * (a === 0 || b === 0 ? 1 : 0.5) } return dsum / wsum }
   }
@@ -1602,6 +1629,23 @@ function treadsHover(e: MouseEvent): boolean {
     if (lane) for (const i of lane) { const r = T.reads[i]; if (c >= r.p[0] - 1 && c <= r.p[r.p.length - 1] + 1) { if (!r.n) { r.n = '…'; void readNameOf(r) } lines.push(`リード ${r.n}（${T.samples[r.s] ?? ''}・整列 #${r.a}）  座標 ${fmt(Math.floor(trColX(T, r.p[0])))}–${fmt(Math.floor(trColX(T, r.p[r.p.length - 1] + 1)))}${r.p.length > 2 ? `  ${r.p.length / 2} 片（間は錨を外れた所）` : ''}`); break } } }
   tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = lines.join('\n'); return true
 }
+// 11-25: 要約（細い通過）の列を描く。part＝fill（塗りと片の印）・rep（反復の帯）・copy（コピーの線）。各列は従来の 1 画素幅の片と同じ形で描く
+//   塗りは同じ色の矩形を重ねた合成（backend が 1−Π(1−aᵢ) を出す）、印は列ごと（逆位＝紫の枠、位置の定まらない片だけの列＝白く薄め＋橙の線、転座・置き違い＝破線）
+function paintSumm(hid: number, y: number, part: 'under' | 'fill' | 'rep' | 'copy', colBlk: Int32Array | null) {
+  const S = summ?.byHid.get(hid); if (!S || !summ) return
+  const sx = wPx() / summ.pxw; const yy = y + 2, hh = BLK; const N = S.a.length
+  const runs = (A: Uint8Array, key: (c: number) => number, fn: (c0: number, c1: number, v: number) => void) => { for (let c = 0; c < N;) { const v = A[c]; if (!v) { c++; continue } const k = key(c); let e = c; while (e + 1 < N && A[e + 1] === v && key(e + 1) === k) e++; fn(c, e, v); c = e + 1 } }
+  if (part === 'fill' || part === 'under') {   // under＝詳細の片の前に描く層（その列に後から詳細の片が掛かる細い片）、fill＝後に描く層
+    const Aa = part === 'fill' ? S.a : S.au, Ff = part === 'fill' ? S.f : S.fu
+    runs(Aa, c => (Ff[c] & SF.INV) ? -1 : colBlk ? colBlk[c] : 0, (c0, c1, v) => { if (Ff[c0] & SF.INV) return; g.globalAlpha = v / 255; g.fillStyle = `hsla(${hue(colBlk ? colBlk[c0] : 0)}, 70%, 46%, 1)`; g.fillRect(LAB + c0 * sx, yy, (c1 - c0 + 1) * sx, hh) }); g.globalAlpha = 1
+    for (let c = 0; c < N; c++) { const f = Ff[c]; if (!(f & (SF.COV | SF.SPARSE | SF.INV))) continue; const px0 = LAB + c * sx   // 印＝その列で最後に描いた細い片のもの（従来の 1 画素の片と同じ形）
+      if (f & SF.SPARSE) { g.fillStyle = 'rgba(255,255,255,.6)'; g.fillRect(px0, yy, sx, hh); g.fillStyle = '#e67e22'; g.fillRect(px0, yy, sx, 2) }
+      if (f & SF.INV) { g.fillStyle = '#8e44ad'; g.fillRect(px0, yy, sx, hh) }   // 細い逆位の片の紫の枠（線幅 2）は 3 画素の紫の帯に見える。backend が枠の覆う列に印を付ける
+      else if (f & SF.COMMON) { g.strokeStyle = '#9aa0a6'; g.lineWidth = 1; g.setLineDash([1, 2]); g.strokeRect(px0 + .5, yy + .5, Math.max(0, sx - 1), hh - 1); g.setLineDash([]) }
+      else if (f & SF.DISP) { g.strokeStyle = '#333'; g.lineWidth = 1; g.setLineDash([3, 2]); g.strokeRect(px0 + .5, yy + .5, Math.max(0, sx - 1), hh - 1); g.setLineDash([]) } }
+  } else if (part === 'rep') { runs(S.ra, () => 0, (c0, c1, v) => { g.globalAlpha = v / 255; g.fillStyle = 'rgb(120,20,20)'; g.fillRect(LAB + c0 * sx, y + 1, (c1 - c0 + 1) * sx, 2) }); g.globalAlpha = 1 }
+  else { runs(S.ca, () => 0, (c0, c1, v) => { g.globalAlpha = v / 255; g.strokeStyle = '#c0392b'; g.lineWidth = 2; g.beginPath(); g.moveTo(LAB + c0 * sx, y + BLK + 3); g.lineTo(LAB + (c1 + 1) * sx, y + BLK + 3); g.stroke() }); g.globalAlpha = 1 }
+}
 function drawCore() {
   if (base && root) { drawBaseCore(); return }
   const useCols = !!cols && wantCols(); const ogOn = (ogroups.length > 0 || !!gdens) && showGenes(); ogLayout(); TOP = 36 + (ogOn ? ogTH + 2 : 0)   // 11-10: 合意列（ブロックの帯）は最大 18 px → 11-17: 4〜10 px に細く（ユーザ要望）
@@ -1683,6 +1727,9 @@ function drawCore() {
           for (let i = 0; i < big.length; i++) { const r = big[i]; const nb = [big[i - 1], big[i + 1]].filter(Boolean) as Trav[]; if (!nb.length) continue
             if (nb.every(q => r.x0 > q.x1 + JFAR || r.x1 < q.x0 - JFAR)) { found.add(r); nbOf.set(r, nb); const k = Math.floor(r.x0 / 1000) + ':' + Math.floor(r.x1 / 1000); const e = byKey.get(k) || { rows: [], haps: new Set<number>(), x0: r.x0, x1: r.x1 }; e.rows.push(r); e.haps.add(h); byKey.set(k, e) } } } }
       return { byKey, found, nbOf } }
+    if (summ) {   // 11-25: 要約の窓は細い通過が手元に無いので、backend が全行で同じ規則で出した印（dx・dxi）を使う
+      for (const r of rows as (Trav & { dx?: number; dxi?: [number, number] })[]) if (r.dx) { dispRawAll.add(r); if (r.dx === 2) { dispCommonRaw.add(r); dispCommonInfo.set(r, r.dxi ?? [-1, -1]) } }
+    } else {
     const p1 = pass(new Set())
     for (const e of p1.byKey.values()) { if (e.haps.size < 3) continue
       const present = new Set<number>(); for (const r of rows) if (r.nanch >= 10 && r.x1 >= e.x0 && r.x0 <= e.x1) present.add(r.hid)
@@ -1697,7 +1744,7 @@ function drawCore() {
       if (!best) return null; const f = (x - best.x0) / Math.max(1, best.x1 - best.x0); return [best.pid, best.dir >= 0 ? best.bp0! + f * best.bp : best.bp0! + (1 - f) * best.bp] }
     for (const r of p2.found) { if (dispCommonRaw.has(r)) continue; const ends = [refAtX(r.x0), refAtX(r.x1)].filter(Boolean) as [number, number][]; if (!ends.length) continue
       const col = (p2.nbOf.get(r) || []).some(q => [refAtX(q.x0), refAtX(q.x1)].some(e => e && ends.some(f => f[0] === e[0] && Math.abs(f[1] - e[1]) <= 50_000)))
-      if (col) { dispCommonRaw.add(r); dispCommonInfo.set(r, [-1, -1]) } } }
+      if (col) { dispCommonRaw.add(r); dispCommonInfo.set(r, [-1, -1]) } } } }
   mrowsByHap = byHap
   const cpByHap = new Map<number, Copy[]>(); for (const c of copies) { if (!cpByHap.has(c.hid)) cpByHap.set(c.hid, []); cpByHap.get(c.hid)!.push(c) }
   const dpByHap = new Map<number, Dup[]>(); for (const c of dups) { if (!dpByHap.has(c.hid)) dpByHap.set(c.hid, []); dpByHap.get(c.hid)!.push(c) }
@@ -1818,6 +1865,9 @@ function drawCore() {
     for (const [hid, pcs] of piecesOf) for (const p of pcs) { if (p.disp && !dsp.has(p.tr)) { dsp.add(p.tr); if (ex.length < 12) ex.push(`${root.haps[hid].hap} ${p.tr.pn ?? ''} ${p.tr.cs ?? ''}-${p.tr.ce ?? ''} x${p.tr.x0}-${p.tr.x1} k${p.tr.k ?? 1}`) } if ((p.tr.k || 1) >= 2) mrg.add(p.tr); if ((p as any).sparse) spr.add(p.tr); if (p.common) cmn.add(p.tr) }
     ;(window as any).__amipaPieces = (hap: string) => { const h = root!.haps.findIndex(x => x.hap === hap); return (piecesOf.get(h) || []).map(p => ({ px0: Math.round(p.px0), px1: Math.round(p.px1), blk: p.blk, pn: p.tr.pn, cs: p.tr.cs, ce: p.tr.ce, x0: p.c0, x1: p.c1, dir: p.tr.dir, inv: p.inv, disp: p.disp, sparse: !!p.sparse })).sort((a, b) => Math.min(a.px0, a.px1) - Math.min(b.px0, b.px1)) }   // 検証用
     ;(window as any).__amipaPieceStats = { disp: dsp.size, merged: mrg.size, sparse: spr.size, common: cmn.size, breaks: [...rowBreaks.values()].reduce((a, b) => a + b.length, 0), breakEx: [...rowBreaks.values()].flat().slice(0, 6).map(b => b.text), dispEx: ex, sparseEx: [...spr].slice(0, 8).map(t => `${root!.haps[t.hid].hap} ${t.pn ?? ''} ${t.cs ?? ''}-${t.ce ?? ''} nanch ${t.nanch} x${t.x0}-${t.x1}`) } }
+  const summOn = !!summ && mode === 'coord' && !(useCols && cols)
+  let colBlk: Int32Array | null = null
+  if (summOn && blocks.length) { const sx = wPx() / summ!.pxw; colBlk = new Int32Array(summ!.N); for (let c = 0; c < summ!.N; c++) colBlk[c] = blocks[blockAt(xOfPx(LAB + (c + .5) * sx))].id }
   const genesByTr = new Map<number, Gene[]>(); if (genes.length && showGenes()) for (const gn of genes) { if (!genesByTr.has(gn.tr)) genesByTr.set(gn.tr, []); genesByTr.get(gn.tr)!.push(gn) }
   rowHids.forEach((hid, k) => {
     if (rowTop[k] + rowHgt[k] < curOff - 40 || rowTop[k] > curY1 + 40) return   // 窓の外の行は描かない（11-16）
@@ -1827,6 +1877,7 @@ function drawCore() {
     const grp = groupOf.get(hid); const mk = markOf(hap.hap); if (mk) { g.fillStyle = mk; g.beginPath(); g.arc(TREEW + 7, y + 7, 3.5, 0, Math.PI * 2); g.fill() }   // 主画面で選択中のパス群の丸
     g.fillStyle = oneBlk && n >= 2 ? '#b03a2e' : '#333'; g.font = '11px system-ui'; g.fillText(`${hap.hap}${grp && grp.length > 1 ? ` +${grp.length - 1}` : ''}${hap.nexcl ? ` +${hap.nexcl}冗長` : ''}${oneBlk && n >= 2 ? ` ×${n}` : (n > 1 ? ` (${n})` : '')}`, TREEW + (mk ? 13 : 4), y + 10)
     const pcs = piecesOf.get(hid) || []
+    if (summOn) paintSumm(hid, y, 'under', colBlk)
     for (const p of pcs) {
       const px0 = Math.max(LAB, Math.min(p.px0, p.px1)), px1 = Math.min(W, Math.max(p.px0, p.px1)); const w = Math.max(1, px1 - px0); const yy = y + 2, hh = BLK
       // 片の中は合意の向きに明→暗。画面上で左が合意の先頭なら明→暗、逆（逆位・逆鎖）なら暗→明
@@ -1845,6 +1896,7 @@ function drawCore() {
       else if (p.disp) { g.strokeStyle = '#333'; g.lineWidth = 1; g.setLineDash([3, 2]); g.strokeRect(px0 + .5, yy + .5, w - 1, hh - 1); g.setLineDash([]) }   // 転座（多数派の位置と違う所にある片）は各行の並びでも破線で
       { const mc = ctgMarkOf(p.tr.pn ?? p.tr.members?.find(m => m.pn)?.pn); if (mc) { g.fillStyle = mc; g.fillRect(px0, yy - 2, w, 2); g.fillRect(px0, yy + hh, w, 2) } }   // グラフに出しているコンティグ＝その色の上下の線（11-22）
     }
+    if (summOn) paintSumm(hid, y, 'fill', colBlk)
     for (const r of byHap.get(hid) || []) {   // 通過ごとの繰り返しの回数
       const ps = pcs.filter(p => p.tr === r); if (!ps.length) continue
       const lo = Math.max(LAB, Math.min(...ps.map(p => Math.min(p.px0, p.px1)))), hi = Math.min(W, Math.max(...ps.map(p => Math.max(p.px0, p.px1)))); if (hi - lo < 24) continue
@@ -1902,11 +1954,13 @@ function drawCore() {
         insHits.push({ a: q.a, b: q.b, y: yy0, it: q.it }) })
     }
     if (($('showreps') as HTMLInputElement).checked && mode === 'coord') for (const c of (rpByHap.get(hid) || [])) { const px0 = Math.max(LAB, X(c.x0)), px1 = Math.min(W, X(c.x1 + 1)); g.fillStyle = 'rgba(120,20,20,.9)'; g.fillRect(px0, y + 1, Math.max(1, px1 - px0), 2) }
+    if (summOn && ($('showreps') as HTMLInputElement).checked) paintSumm(hid, y, 'rep', null)
     if (($('showdup') as HTMLInputElement).checked && mode === 'coord') for (const c of (dpByHap.get(hid) || [])) {   // 行では見えない 2 回目: 冗長コンティグ＝紫の破線、通過の重なり＝紫の実線。狭くても 3 px で出す
       const px0 = Math.max(LAB, X(c.x0)), px1 = Math.min(W, X(c.x1 + 1)); if (px1 < LAB || px0 > W) continue; const w = Math.max(3, px1 - px0), xa = px1 - px0 < 3 ? (px0 + px1) / 2 - 1.5 : px0
       g.strokeStyle = '#7c3aed'; g.lineWidth = 2; g.setLineDash(c.kind === 'redund' ? [3, 2] : []); g.beginPath(); g.moveTo(xa, y + BLK + 3); g.lineTo(xa + w, y + BLK + 3); g.stroke(); g.setLineDash([])
     }
     if (($('showcopies') as HTMLInputElement).checked && mode === 'coord') for (const c of (cpByHap.get(hid) || [])) { const px0 = Math.max(LAB, X(c.x0)), px1 = Math.min(W, X(c.x1 + 1)); g.strokeStyle = '#c0392b'; g.lineWidth = 2; g.beginPath(); g.moveTo(px0, y + BLK + 3); g.lineTo(px1, y + BLK + 3); g.stroke() }
+    if (summOn && ($('showcopies') as HTMLInputElement).checked) paintSumm(hid, y, 'copy', null)
   })
   try { const w = window as any; w.__amipaIns = () => insHits.map(h => ({ id: h.it.id, a: Math.round(h.a), b: Math.round(h.b), y: h.y, hap: root!.haps[h.it.hid]?.hap, label: insLabel(h.it, extResults.get('ins:' + h.it.id)), bp: h.it.bp, kind: h.it.kind })); w.__amipaInsOpen = (id: number) => { const it = insItems.find(q => q.id === id); if (it) openInsPanel(it, 300, 200) }; w.__amipaInsTip = (id: number) => { const it = insItems.find(q => q.id === id); return it ? insTooltip(it, root!.haps[it.hid]?.hap ?? '', contigOf(rows.find(r => r.pid === it.pid)?.pn ?? ''), insSources, extResults.get('ins:' + it.id)).join('\n') : '' } } catch { /* 試験用 */ }   // 11-24: 撮影・検証用
   drawTReads(W)
@@ -2172,6 +2226,10 @@ cv.addEventListener('mousemove', e => {
   const rhit = inRows ? [] : reps.filter(r => r.hid === hid && r.x0 <= x && r.x1 >= x)
   const pxTol = (view[1] - view[0] + 1) / Math.max(1, bodyPx()) * 2   // 狭い印にも乗れるように 2 px ぶん広げる
   const dhit = inRows || !($('showdup') as HTMLInputElement).checked ? [] : dups.filter(d => d.hid === hid && d.x0 - pxTol <= x && d.x1 + pxTol >= x)
+  { const S = !inRows && summ ? summ.byHid.get(hid) : undefined; const c = S ? Math.floor((e.offsetX - LAB) * summ!.pxw / Math.max(1, wPx())) : -1; const f = S && c >= 0 && c < S.f.length ? S.f[c] : 0
+    if (!hit.length && f & (SF.COV | SF.SPARSE)) { const ev: string[] = []; if (f & SF.INV) ev.push('逆位を含む'); if (f & SF.DISP) ev.push('転座を含む'); if (f & SF.COMMON) ev.push('合意座標の置き違いを含む'); if ((f & SF.SPARSE) && !(f & SF.COV)) ev.push('位置の定まらない片だけ'); if (f & SF.COPY) ev.push('コピーあり'); if (f & SF.REP) ev.push('反復あり')
+      tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'
+      tip.textContent = `${root.haps[hid].hap}: 画面で 1 画素に満たない通過がこの列にある${ev.length ? `（${ev.join('・')}）` : ''}\n広い範囲では細い通過をまとめて描いている。拡大すると 1 本ずつ見られる`; return } }
   if (!hit.length && !rhit.length && !dhit.length) { if (inRows) { tip.style.display = 'none'; return } tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'; tip.textContent = `${root.haps[hid].hap}: ここを通らない（欠失か、コンティグの切れ目）`; return }
   tip.style.display = 'block'; tip.style.left = (e.clientX + 12) + 'px'; tip.style.top = (e.clientY + 12) + 'px'
   // 11-22: 1 行目＝その株のその場所で起きていること（逆位・転座・欠失・挿入・少数派アレル…）。2 行目以降に短い補足（コンティグ・遺伝子）。内部の番号（pid・トークン）は出さない
@@ -2506,6 +2564,7 @@ function baseHover(e: MouseEvent) {
 }
 $('minanch').addEventListener('change', () => { loadAtoms().then(loadRange) }); $('nblk').addEventListener('change', () => { blocks = makeBlocks(); if (($('order') as HTMLSelectElement).value === 'tree') hapOrder = treeOrder(); draw() })
 for (const id of ['showcopies', 'showbounds', 'showreps', 'mode', 'showlines', 'showctg', 'showclip']) $(id).addEventListener('change', draw)
+$('mode').addEventListener('change', () => { if (summ || ($('mode') as HTMLSelectElement).value === 'coord') scheduleRange(0) })   // 11-25: 要約は合意座標の並びだけ。各行の並びは全行を取り直す
 $('showdup').addEventListener('change', () => scheduleRange(0))   // 紫の印はサーバで計算するので取り直す（11-11: 既定では計算しない）
 $('order').addEventListener('change', () => { reorder(); draw() })
 $('onlysel').addEventListener('change', () => { reorder(); draw() }); $('onlyattr').addEventListener('change', () => { reorder(); draw() })
@@ -2580,7 +2639,7 @@ try { setLanesOpen(localStorage.getItem('amipa.trav.lanesOpen') === '1' || local
 window.addEventListener('resize', draw)
 // 11-11: Tracks の開け閉めなどで描画の枠の幅が変わったら描き直す（以前は窓の resize だけで、閉じても狭いまま空きが残った）
 let lastWrapW = -1, wrapRaf = 0
-const wrapRO = new ResizeObserver(() => { if (wrapRaf) return; wrapRaf = requestAnimationFrame(() => { wrapRaf = 0; const w = $('wrap').clientWidth; if (w !== lastWrapW) { lastWrapW = w; draw() } }) }); wrapRO.observe($('wrap'))
+const wrapRO = new ResizeObserver(() => { if (wrapRaf) return; wrapRaf = requestAnimationFrame(() => { wrapRaf = 0; const w = $('wrap').clientWidth; if (w !== lastWrapW) { lastWrapW = w; draw(); if (summ && Math.abs(wPx() - summ.pxw) > 2) scheduleRange(300) } }) }); wrapRO.observe($('wrap'))   // 11-25: 要約は画素の列なので幅が変わったら取り直す
 // 11-06: ブロックの数は設定の引き出し（App）から。保存した値を初めに入れる（URL の nblk があればそちらが勝つ）。錨の床は開発用（URL に ?dev=1）
 { try { const v = localStorage.getItem('amipa.trav.nblk'); if (v && Number(v) >= 1) ($('nblk') as HTMLInputElement).value = v } catch { /* 保存できない環境 */ } if (!new URLSearchParams(location.search).has('dev')) ($('minanchL') as HTMLElement).style.display = 'none' }
 for (const [k, id] of [['mode', 'mode'], ['order', 'order'], ['nblk', 'nblk'], ['minanch', 'minanch'], ['rung', 'rung'], ['cut', 'cut']] as [string, string][]) { const v = PARAMS.get(k); if (v != null) ($(id) as HTMLInputElement).value = v }

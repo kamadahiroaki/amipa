@@ -9,7 +9,6 @@
 //   broken  … ファイルはあるが開けない／中身の表が無い
 import fs from 'fs'
 import path from 'path'
-import Database from 'better-sqlite3'
 import { getDbDir } from './db'
 
 export type AvailWhy = 'none' | 'failed' | 'broken'
@@ -49,12 +48,12 @@ export function dataAvail(db: string): Record<string, Avail> {
     if (p) {
       a.ok = true
       try { if (fs.statSync(p).isFile() && fs.statSync(p).size === 0) { a.ok = false; a.why = 'broken'; a.detail = '空のファイル' } } catch { /* */ }
+      // 11-25（linear-fast）: ここでは開かない。以前は表があるかを見るために .reads（全ゲノム 44 GB）・.annot を SQLite で開き、
+      //   Linear の /root が cold の Lustre で数秒待った。SQLite の見出し（先頭 16 バイト）だけ確かめ、表の有無はその機能を使うときに分かる
       if (a.ok && k.table) {
-        try {
-          const d = new Database(p, { readonly: true, fileMustExist: true })
-          try { if (!d.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(k.table)) { a.ok = false; a.why = 'broken'; a.detail = `表 ${k.table} が無い` } }
-          finally { d.close() }
-        } catch (e) { a.ok = false; a.why = 'broken'; a.detail = String((e as Error).message) }
+        try { const fd = fs.openSync(p, 'r'); const h = Buffer.alloc(16); fs.readSync(fd, h, 0, 16, 0); fs.closeSync(fd)
+          if (h.toString('latin1') !== 'SQLite format 3\u0000') { a.ok = false; a.why = 'broken'; a.detail = 'SQLite のファイルでない' } }
+        catch (e) { a.ok = false; a.why = 'broken'; a.detail = String((e as Error).message) }
       }
     } else {
       const done = state?.stages?.[k.stage]?.status === 'done'

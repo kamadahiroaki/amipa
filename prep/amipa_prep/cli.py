@@ -1177,6 +1177,31 @@ def cmd_relabel(a) -> None:
     log(f"label: {prov.label_of(state) or '（なし。画面にはファイル名を出す）'}")
 
 
+def cmd_upgrade(a) -> None:
+    """既存の出力一式に、viewer を速くする前計算だけを足す（DB・サイドカーは作り直さない。11-25 linear-fast）:
+      atoms   … <db>.travx に原子ごとの株の通過の回数（atom_stats、trav_atoms.py。Linear の /atoms）
+      analyze … <db>.genes の gene の索引の統計（ANALYZE gene。遺伝子の密度の問い合わせの計画）
+    どちらも既にあれば飛ばす（--force でやり直す）。viewer はどちらが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
+    import sqlite3
+    sys.path.insert(0, str(PKG)); import trav_atoms
+    b = Bundle(a.out); want = set((a.only or "atoms,analyze").split(","))
+    if "atoms" in want:
+        if not (b.travx.exists() and b.trav.exists()): log("atoms: .travx か .trav が無いので飛ばす")
+        else:
+            c = sqlite3.connect(str(b.travx)); has = c.execute("SELECT 1 FROM sqlite_master WHERE name='atom_stats'").fetchone() is not None
+            has = has and c.execute("SELECT 1 FROM atom_stats WHERE minanch=?", (trav_atoms.ATOMS_MINANCH,)).fetchone() is not None; c.close()
+            if has and not a.force: log("atoms: 既にある")
+            else: t0 = time.time(); n = trav_atoms.write(str(b.travx), str(b.trav)); log(f"atoms: {b.travx.name} に atom_stats（{n:,} 文字）{time.time() - t0:.1f} s")
+    if "analyze" in want:
+        if not b.genes.exists(): log("analyze: .genes が無いので飛ばす")
+        else:
+            c = sqlite3.connect(str(b.genes))
+            has = c.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_stat1'").fetchone() is not None and c.execute("SELECT 1 FROM sqlite_stat1 WHERE tbl='gene'").fetchone() is not None
+            if has and not a.force: log("analyze: 既にある")
+            else: t0 = time.time(); c.execute("ANALYZE gene"); c.commit(); log(f"analyze: {b.genes.name} の gene {time.time() - t0:.1f} s")
+            c.close()
+
+
 def cmd_rename(a) -> None:
     """出力一式の名前を付け替える。
 
@@ -1723,6 +1748,11 @@ def main():
     p_rl.add_argument("--show", action="store_true", help="書き換えずに今の label と provenance を表示する")
     add_prov_opts(p_rl)
 
+    p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計。作り直さない）")
+    p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
+    p_up.add_argument("--only", default=None, help="atoms,analyze のどれか（既定は両方）")
+    p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
+
     p_rn = sub.add_parser("rename", help="出力一式の名前を付け替える（<name>.db* とディレクトリ、名前やパスの記録をすべて）")
     p_rn.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
     p_rn.add_argument("--name", required=True, help="新しい名前（<name>.db になる。英数字と . _ + -）")
@@ -1759,6 +1789,9 @@ def main():
         return
     if a.cmd == "rename":
         cmd_rename(a)
+        return
+    if a.cmd == "upgrade":
+        cmd_upgrade(a)
         return
 
     if a.cmd == "plan" and getattr(a, "json", False):
