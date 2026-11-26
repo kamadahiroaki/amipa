@@ -167,6 +167,9 @@ function attachHomol(db: Database.Database, dbPath: string): void {
     try {
       if (!fs.existsSync(p)) continue
       db.prepare('ATTACH DATABASE ? AS hm').run(p)
+      // ATTACH した DB の page cache は既定 2 MB（主 DB の cache_size は効かない）。全ゲノムの全景の層（L0 で約 49 MB）を
+      // 同じ接続で読み直すたびに OS から読み直していたので、触った分だけ確保する上限を付ける（AMIPA_HOMOL_CACHE_MB、既定 64）
+      try { const mb = Number(process.env.AMIPA_HOMOL_CACHE_MB); db.pragma(`hm.cache_size = -${Math.round((mb > 0 ? mb : 64) * 1024)}`) } catch { /* */ }
       return
     } catch (e) { console.warn('homol attach failed (Homology は無効で続行):', p, String(e)); return }
   }
