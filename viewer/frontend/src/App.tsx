@@ -372,6 +372,7 @@ export default function App() {
   const [multAvail, setMultAvail] = useState(false)        // A-2 node_hap_mult あり（CNV モード可）
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null)  // 上部バー版表示(viewer/db)
   // 描画の高速経路（R-Tree だけを読む）の状態。外れると全ゲノムの深層で桁が変わるので上部バーに出す。
+  // fastPath: 描画の高速経路を外しているか（Node bp・Read depth・Proximity）。11-26 ユーザ指示で上部の「Slow view」の札は出さない（切り替えは GraphCanvas 側でそのまま）
   const [fastPath, setFastPath] = useState<{ on: boolean; cause: 'nodebp' | 'readdepth' | 'proximity' | null }>(
     { on: true, cause: null })
   // 配信側で DB 書き換えを塞いである配信（AMIPA_READONLY=1）。編集操作そのものは許すが
@@ -1609,17 +1610,6 @@ export default function App() {
           <span className="ui-chip ui-chip-danger"
             title={`この画面は backend の API 段階 ${API_LEVEL_REQUIRED} 以上を要求しますが、繋いでいる配信は ${versionInfo.api_level ?? 0} です。古い配信に繋いでいるか、backend を再起動していません。ページを再読み込みしても直らなければ配信を上げ直してください`}>
             ⚠ Outdated server
-          </span>
-        )}
-        {/* ★速いときは何も出さない。遅くなる設定を自分で入れている間だけ、原因と戻し方を出す */}
-        {!fastPath.on && (
-          <span className="ui-chip ui-chip-warn"
-            title="この設定はノード 1 個ずつの詳細を読むので、大きいグラフの深い拡大では表示に時間がかかる。解除すると描画用の索引だけを読む速い経路に戻る">
-            Slow view: {fastPath.cause === 'nodebp' ? 'node bp' : fastPath.cause === 'readdepth' ? 'read depth' : 'proximity'}
-            <button className="ui-link" onClick={() => {
-              if (fastPath.cause === 'nodebp') setShowNodeBp(false)
-              else if (fastPath.cause === 'readdepth') setCoverageTextMode(false)
-              else { setFloodMode(false); setFloodResult(null); setFloodSeedComp(null) } }}>Off</button>
           </span>
         )}
         {annotLoading && <span className="ui-chip" title="注釈の辞書を取得している。全ゲノムでは十数秒かかることがある">Loading annotations…</span>}
