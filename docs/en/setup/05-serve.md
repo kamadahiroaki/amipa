@@ -108,7 +108,7 @@ Memory for the six demo DBs (chrY, ecoli50, fly16, chr20–22, and the HPRC v1 a
 | Item | Size |
 |---|---|
 | Shared arrays (after all six DBs were opened) | about 8.8 GB (5.6 GB of it HPRC v2) |
-| SQLite page cache (bounded by isolates × open DBs × `AMIPA_CACHE_MB`) | up to about 3.5 GB with the 8-core profile |
+| SQLite page cache (bounded by threads (main and workers) × open DBs × `AMIPA_CACHE_MB`) | up to about 3.8 GB with the 8-core profile (10 threads × 6 DBs × 64 MB) |
 | JavaScript heap (all workers) | under 1 GB |
 | The rest | OS page cache, which sets how fast the DB is read |
 

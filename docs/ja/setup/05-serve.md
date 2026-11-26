@@ -108,7 +108,7 @@ docker run --rm -p 3001:3001 -e AMIPA_PROFILE=demo-8c32g -e AMIPA_READONLY=1 \
 | 中身 | 大きさ |
 |---|---|
 | 共有の配列（6 DB を開いた後） | 約 8.8 GB（うち HPRC v2 が 5.6 GB） |
-| SQLite のページキャッシュ（isolate の数 × 開いた DB の数 × `AMIPA_CACHE_MB` が上限） | 8 コアの一式で最大 約 3.5 GB |
+| SQLite のページキャッシュ（スレッド（メインと worker）の数 × 開いた DB の数 × `AMIPA_CACHE_MB` が上限） | 8 コアの一式で最大 約 3.8 GB（10 スレッド × 6 DB × 64 MB） |
 | JavaScript のヒープ（全 worker の合計） | 1 GB 未満 |
 | 残り | OS のページキャッシュ。DB を読む速さはここで決まる |
 
