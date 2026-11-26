@@ -1142,11 +1142,11 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
       //   参照の株（無ければ最初の遺伝子の株）の遺伝子だけを索引（idx_gene_pid）で読む。棒の高さ＝1 株あたりの遺伝子数、赤＝株で違う遺伝子（var は前計算）
       const maxGid = Number((gdb.prepare('SELECT max(gid) AS m FROM gene_x').get() as { m: number | null })?.m ?? 0)
       const xs0: number[] = [], vf0: number[] = []; let nIt = 0   // 11-25: 8,192 行ごとに取り消しを見る
-      const W = conds.length ? ' AND ' + conds.join(' AND ') : ''
       let onlyHid = -1
       if (maxGid > GDENS_ALL_MAX) {
         onlyHid = refHidOf(t); if (onlyHid < 0) { const r0 = gdb.prepare('SELECT pid FROM gene ORDER BY gid LIMIT 1').get() as { pid: number } | undefined; onlyHid = r0 ? t.paths[r0.pid]?.hid ?? -1 : -1 }
-        const st = gdb.prepare(`SELECT x.xd, x.var FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.pid = ?${W}`).raw()
+        // 条件の列は単項の + で索引を使わせない（統計があっても orth の索引が「orth = NULL は少ない」と見積もられ、v1 で 520 万行をなめて 120 s を超えた）
+        const st = gdb.prepare(`SELECT x.xd, x.var FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.pid = ?${conds.length ? ' AND ' + conds.map(c => '+' + c).join(' AND ') : ''}`).raw()
         for (const p of t.paths) { if (p.hid !== onlyHid) continue; checkCancel()
           for (const v of st.iterate(p.pid) as Iterable<[number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); xs0.push(v[0]); vf0.push(v[1]) } }
       } else {
