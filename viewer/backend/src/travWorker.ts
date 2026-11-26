@@ -4,10 +4,13 @@
 //   11-26: 要求ごとの時間の上限（budget, ms）を受け取り、検査点で過ぎていたら 503 で返す
 import { parentPort, workerData } from 'worker_threads'
 import { runTravOp } from './travOps'
+import { isolateMem } from './isolateMem'
+import { travMemReport } from './trav'
 import { setCancelBuffer, beginJob, endJob } from './travCancel'
 
 if (workerData?.cancel) setCancelBuffer(workerData.cancel as SharedArrayBuffer)
 parentPort!.on('message', (m: { id: number; op: string; q: any; budget?: number }) => {
+  if ((m as any).__mem) { parentPort!.postMessage({ __mem: (m as any).__mem, mem: isolateMem({ kind: 'trav', trav: travMemReport() }) }); return }   // demo-workers: /api/admin/mem
   const t0 = Date.now(); beginJob(m.id, m.budget || 0); let r
   try { r = runTravOp(m.op, m.q) } finally { endJob() }
   let body: string; let status = r.status

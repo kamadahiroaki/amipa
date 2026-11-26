@@ -22,6 +22,7 @@ import { Worker } from 'worker_threads'
 import path from 'path'
 import type { Response } from 'express'
 import type { QueryJob } from './dbJobs'
+import { askMem, takeMemReply } from './workerMem'
 
 // worker 数。DB 接続がワーカーごとに増える（cache_size も worker ごと）ので控えめが既定。
 // 読み取りは並列化しても Lustre の I/O 律速なので、数を増やすより「メインを空ける」ことが本質。
@@ -95,7 +96,7 @@ function spawn(idx: number, cancelBuf: SharedArrayBuffer): Slot | null {
       execArgv: isTs ? ['-r', 'ts-node/register/transpile-only'] : [],
     })
     const slot: Slot = { w, idx, busy: null, killTimer: null, killing: false }
-    w.on('message', (m: any) => onReply(slot, m))
+    w.on('message', (m: any) => { if (!takeMemReply(m)) onReply(slot, m) })
     w.on('error', e => { console.error(`[dbworker ${idx}] error:`, e); failSlot(slot, e) })
     w.on('exit', code => {
       if (slot.killing) return          // 強制終了は respawn 側で面倒を見る
@@ -271,6 +272,9 @@ export function progressFor(pid: string): FetchProgress {
     phase: Atomics.load(cancelFlags, b + SLOT_PHASE),
   }
 }
+
+/** demo-workers: 各 DB worker の isolate のメモリ（/api/admin/mem） */
+export function poolMem(): Promise<any[]> { return Promise.all(slots.map(s => askMem(s.w, 'db' + s.idx))) }
 
 export function poolStats() {
   return { workers: slots.length, busy: slots.filter(s => s.busy).length, queued: queue.length, disabled }

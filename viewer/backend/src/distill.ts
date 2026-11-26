@@ -121,6 +121,8 @@ export class Distill {
   }
   // dense id が元の id と同じか（meta.json の dense_identity）。同じなら id_map を読まなくてよい（11-12）
   private ident: boolean | undefined
+  /** demo-workers: このプロセスのメモリに読んだ配列の大きさ（/api/admin/mem 用） */
+  memBytes(): Record<string, number> { const b = (a: any) => (a && typeof a.byteLength === 'number' ? a.byteLength : 0); return { tok: b(this.tokMem), ori: b(this.oriMem), idMap: b(this.idm), bpOfDense: b(this.bpd), off: b(this.off) } }
   identity(): boolean { if (this.ident === undefined) { try { this.ident = !!JSON.parse(fs.readFileSync(path.join(this.dir, 'meta.json'), 'utf8')).dense_identity } catch { this.ident = false } } return this.ident }
   // dense id [a, b] のノードの bp（s_seq_off の差）を 1 回の連続した読みで。dense_identity かつ s_seq_off があるときだけ（無ければ null）。添字は d − a（11-12）
   bpRange(a: number, b: number): Int32Array | null {
@@ -149,4 +151,5 @@ function loadWhole(n: Npy): Buffer | null {
   const b = Buffer.allocUnsafe(bytes); let o = 0; while (o < bytes) { const k = fs.readSync(n.fd, b, o, Math.min(1 << 28, bytes - o), n.dataOffset + o); if (k <= 0) break; o += k } return b
 }
 const cache = new Map<string, Distill>()
+export function distillMemReport(): any[] { return [...cache.entries()].map(([dir, d]) => ({ dir: dir.replace(/^.*\//, ''), ...d.memBytes() })) }
 export function openDistill(dir: string): Distill { let d = cache.get(dir); if (!d) { d = new Distill(dir); cache.set(dir, d) } return d }

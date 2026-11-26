@@ -17,6 +17,7 @@ import zlib from 'zlib'
 import { getDb } from './db'
 import { guardedAll, guardedFold, FETCH_MS } from './fetchGuard'
 import { runQueryJob, type QueryJob } from './dbJobs'
+import { isolateMem } from './isolateMem'
 import { SLOT_WORDS, SLOT_CANCEL, SLOT_ROWS, SLOT_TOTAL, SLOT_PHASE } from './workerPool'
 
 const cancelFlags = new Int32Array(workerData.cancelBuf as SharedArrayBuffer)
@@ -54,6 +55,7 @@ const GZIP_LEVEL = (() => {
 const GZIP_MIN_BYTES = 1024
 
 parentPort!.on('message', (msg: JobRequest) => {
+  if ((msg as any).__mem) { parentPort!.postMessage({ __mem: (msg as any).__mem, mem: isolateMem({ kind: 'db', slot }) }); return }   // demo-workers: /api/admin/mem
   const { id, job } = msg
   try {
     // 旗はジョブ開始時に必ず倒す（前のジョブのキャンセルが残らないように）。

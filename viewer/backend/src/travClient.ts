@@ -4,6 +4,7 @@ import { Worker } from 'worker_threads'
 import path from 'path'
 import type { Response } from 'express'
 import { runTravOp } from './travOps'
+import { askMem, takeMemReply } from './workerMem'
 
 const USE_WORKER = (process.env.AMIPA_TRAV_WORKER ?? '1') !== '0'
 let w: Worker | null = null; let nextId = 1
@@ -15,7 +16,7 @@ function worker(): Worker {
   if (w) return w
   const isTs = __filename.endsWith('.ts')
   const nw = new Worker(path.join(__dirname, isTs ? 'travWorker.ts' : 'travWorker.js'), { execArgv: isTs ? ['-r', 'ts-node/register/transpile-only'] : [], workerData: { cancel: cancelBuf } })
-  nw.on('message', (m: any) => { const p = pending.get(m.id); if (p) { pending.delete(m.id); p.resolve(m) } })
+  nw.on('message', (m: any) => { if (takeMemReply(m)) return; const p = pending.get(m.id); if (p) { pending.delete(m.id); p.resolve(m) } })
   nw.on('error', e => console.error('[travworker] error:', e))
   nw.on('exit', code => { console.error(`[travworker] exit ${code}`); if (w === nw) w = null; const why = killReason || ('trav worker exited ' + code); killReason = ''; for (const p of pending.values()) p.reject(new Error(why)); pending.clear() })
   w = nw; return nw
@@ -92,6 +93,10 @@ export function callTrav(op: string, q: Record<string, any>): Promise<{ status: 
     tqueue.push(j); maybePreempt(j); tpump()
   })
 }
+
+/** demo-workers: Traversals の worker の isolate のメモリ（/api/admin/mem） */
+export function travMem(): Promise<any[]> { return Promise.all([askMem(w, 'trav0')]) }
+export function travStats() { return { workers: w ? 1 : 0, busy: tbusy ? 1 : 0, queued: tqueue.length } }
 
 /** 起動時に worker を立てておく（初回の要求で ts-node の読み込みを待たないように） */
 export function warmTrav(): void { if (USE_WORKER) worker() }

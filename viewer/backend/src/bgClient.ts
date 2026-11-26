@@ -6,6 +6,7 @@ import { Worker } from 'worker_threads'
 import path from 'path'
 import type { Request, Response } from 'express'
 import { runBgOp } from './bgOps'
+import { askMem, takeMemReply } from './workerMem'
 
 const USE_WORKER = (process.env.AMIPA_BG_WORKER ?? '1') !== '0'
 let w: Worker | null = null; let nextId = 1; let busy = false
@@ -18,6 +19,7 @@ function worker(): Worker {
   const isTs = __filename.endsWith('.ts')
   const nw = new Worker(path.join(__dirname, isTs ? 'bgWorker.ts' : 'bgWorker.js'), { execArgv: isTs ? ['-r', 'ts-node/register/transpile-only'] : [] })
   nw.on('message', (m: any) => {
+    if (takeMemReply(m)) return
     const j = pending.get(m.id); pending.delete(m.id); busy = false
     if (j && !j.gone && !j.res.writableEnded && !j.res.destroyed) j.res.status(m.status).type('application/json').send(m.body)
     if (m.ms > 1500) console.log(`[bgworker] ${m.op} ${m.ms}ms`)
@@ -45,4 +47,6 @@ export function sendBg(req: Request, res: Response, op: string): void {
   res.on('close', () => { if (!res.writableEnded) j.gone = true })
   queue.push(j); pump()
 }
+export function bgMem(): Promise<any[]> { return Promise.all([askMem(w, 'bg0')]) }
+export function bgStats() { return { workers: w ? 1 : 0, busy: busy ? 1 : 0, queued: queue.length } }
 export function warmBg(): void { if (USE_WORKER) worker() }

@@ -1611,3 +1611,19 @@ export function travMsa(t: Trav, req: any, opt: { label?: string; flank?: number
   const reads = req && req.reads ? readsSourceFor(path.join(getDbDir(), path.basename(t.dbFile))) : null
   return bubbleMsaRanges({ dbFile: t.dbFile, dist: t.dist!, idOf: idOf(t), denseOf: denseOf(t), order: orderArray(t), reads }, req, opt)
 }
+
+// demo-workers（11-26）: この isolate が抱える DB ごとの状態の大きさ（/api/admin/mem 用）。配列は byteLength、メモリに読んだサイドカーはファイルの大きさ
+const abBytes = (a: any) => (a && typeof a.byteLength === 'number' ? a.byteLength : 0)
+export function travMemReport(): any[] {
+  const out: any[] = []
+  for (const [f, t] of cache) {
+    const d: any = t.dist || null
+    const inMem = (file: string | null | undefined) => { try { return file && SIDECAR_MEM_MAX && fs.statSync(file).size <= SIDECAR_MEM_MAX ? fs.statSync(file).size : 0 } catch { return 0 } }
+    const gp = (() => { try { return genesPathOf(t) } catch { return null } })()
+    out.push({ db: path.basename(t.dbFile), arrays: { xOfDense: abBytes(t.xOfDense), kindOfDense: abBytes(t.kindOfDense), bpOfDense: abBytes(t.bpOfDense), xbp: abBytes(t.xbp) },
+      distill: d && typeof d.memBytes === 'function' ? d.memBytes() : null,
+      sidecarInMem: { trav: inMem(f), genes: t.genesDb ? inMem(gp) : 0, refx: (t as any).__refx ? inMem(f.replace(/\.trav$/, '.refx')) : 0 },
+      xtilesCache: t.xt ? t.xt.cacheBytes : 0 })
+  }
+  return out
+}
