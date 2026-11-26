@@ -3,6 +3,7 @@
 import fs from 'fs'
 import path from 'path'
 import { checkCancel } from './travCancel'
+import { sharedArray, onEvict } from './sharedState'
 
 interface Npy { fd: number; dtype: 'int32' | 'int64' | 'uint32'; itemsize: number; dataOffset: number; n: number }
 
@@ -19,13 +20,15 @@ function openNpy(file: string): Npy {
   return { fd, dtype, itemsize: bytes, dataOffset: hstart + hlen, n }
 }
 
+// demo-workers（11-26）: 配列は SharedArrayBuffer に置いて isolate の間で 1 つだけ持つ（sharedState.ts）。台帳の捨てる単位は DB の名前
+const groupOf = (dir: string) => path.basename(dir).replace(/\.distill$/, '')
 export class Distill {
   private ori: Npy | null | undefined
   private tokMem: Buffer | null = null; private oriMem: Buffer | null | undefined
   dir: string; tok: Npy; off: BigInt64Array | Int32Array; names: string[]; pidx: Map<string, number>
   constructor(dir: string) {
     this.dir = dir
-    this.tok = openNpy(path.join(dir, 'p_tok.npy')); this.tokMem = loadWhole(this.tok)
+    this.tok = openNpy(path.join(dir, 'p_tok.npy')); this.tokMem = loadWhole(this.tok, dir, 'p_tok')
     const o = openNpy(path.join(dir, 'p_off.npy')); const ob = Buffer.alloc(o.n * o.itemsize); fs.readSync(o.fd, ob, 0, ob.length, o.dataOffset); fs.closeSync(o.fd)
     this.off = o.itemsize === 8 ? new BigInt64Array(ob.buffer, ob.byteOffset, o.n) : new Int32Array(ob.buffer, ob.byteOffset, o.n)
     this.names = fs.readFileSync(path.join(dir, 'p_names.txt'), 'utf8').split('\n').filter(x => x.length)
@@ -43,8 +46,12 @@ export class Distill {
   // dense（1 始まり）→ 元の GFA id（id_map.npy）と、dense → bp（s_bp を s_id で並べ直す）。コンティグの道筋（route.ts）用。11-10
   private idm: Float64Array | null | undefined; private bpd: Float64Array | null | undefined
   private readAll(f: string): Float64Array | null {
+    const e = sharedArray(groupOf(this.dir) + ':' + f + ':f64', groupOf(this.dir), alloc => { const v = this.readAll0(f, alloc); return v ? { sab: v.buffer as SharedArrayBuffer, meta: { n: v.length } } : null })
+    return e ? new Float64Array(e.sab) : null
+  }
+  private readAll0(f: string, alloc: (n: number) => SharedArrayBuffer): Float64Array | null {
     try { const n = openNpy(path.join(this.dir, f)); const b = Buffer.alloc(n.n * n.itemsize); let o = 0; while (o < b.length) { const k = fs.readSync(n.fd, b, o, Math.min(1 << 28, b.length - o), n.dataOffset + o); if (k <= 0) break; o += k } fs.closeSync(n.fd)
-      const out = new Float64Array(n.n); if (n.itemsize === 8) { const v = new BigInt64Array(b.buffer, b.byteOffset, n.n); for (let i = 0; i < n.n; i++) out[i] = Number(v[i]) } else if (n.dtype === 'uint32') out.set(new Uint32Array(b.buffer, b.byteOffset, n.n)); else out.set(new Int32Array(b.buffer, b.byteOffset, n.n)); return out
+      const out = new Float64Array(alloc(n.n * 8)); if (n.itemsize === 8) { const v = new BigInt64Array(b.buffer, b.byteOffset, n.n); for (let i = 0; i < n.n; i++) out[i] = Number(v[i]) } else if (n.dtype === 'uint32') out.set(new Uint32Array(b.buffer, b.byteOffset, n.n)); else out.set(new Int32Array(b.buffer, b.byteOffset, n.n)); return out
     } catch { return null }
   }
   idMap(): Float64Array | null { if (this.idm === undefined) this.idm = this.readAll('id_map.npy'); return this.idm }
@@ -61,9 +68,11 @@ export class Distill {
   }
   bpOfDense(): Float64Array | null {
     if (this.bpd !== undefined) return this.bpd
-    const sid = this.readAll('s_id.npy'), sbp = this.readAll('s_bp.npy'); if (!sid || !sbp) { this.bpd = null; return null }
-    let mx = 0; for (let i = 0; i < sid.length; i++) if (sid[i] > mx) mx = sid[i]
-    const out = new Float64Array(mx + 1); for (let i = 0; i < sid.length; i++) out[sid[i]] = sbp[i]; this.bpd = out; return out
+    const e = sharedArray(groupOf(this.dir) + ':bpOfDense', groupOf(this.dir), alloc => {
+      const sid = this.readAll0('s_id.npy', n => new SharedArrayBuffer(n)), sbp = this.readAll0('s_bp.npy', n => new SharedArrayBuffer(n)); if (!sid || !sbp) return null   // 作業用（台帳には納めない）
+      let mx = 0; for (let i = 0; i < sid.length; i++) if (sid[i] > mx) mx = sid[i]
+      const out = new Float64Array(alloc((mx + 1) * 8)); for (let i = 0; i < sid.length; i++) out[sid[i]] = sbp[i]; return { sab: out.buffer as SharedArrayBuffer, meta: {} } })
+    this.bpd = e ? new Float64Array(e.sab) : null; return this.bpd
   }
   // 同じ名前のパス（コンティグの断片）の pid の一覧。pidx は名前→最後の pid なので別に引く
   pidsOf(name: string): number[] { const out: number[] = []; for (let i = 0; i < this.names.length; i++) if (this.names[i] === name) out.push(i); return out }
@@ -121,6 +130,10 @@ export class Distill {
   }
   // dense id が元の id と同じか（meta.json の dense_identity）。同じなら id_map を読まなくてよい（11-12）
   private ident: boolean | undefined
+  /** demo-workers: 台帳から捨てられたとき、開いているファイルを閉じる */
+  close(): void { const fds = [this.tok?.fd, (this.ori as any)?.fd, (this as any).idmNpy?.fd, (this as any).sfd, (this as any).sfd2, (this as any).soff?.fd, (this as any).soff2?.fd]; for (const fd of fds) if (typeof fd === 'number') { try { fs.closeSync(fd) } catch { /* */ } } }
+  /** demo-workers: このプロセスのメモリに読んだ配列の大きさ（/api/admin/mem 用） */
+  memBytes(): Record<string, number> { const b = (a: any) => (a && typeof a.byteLength === 'number' ? a.byteLength : 0); return { tok: b(this.tokMem), ori: b(this.oriMem), idMap: b(this.idm), bpOfDense: b(this.bpd), off: b(this.off) } }
   identity(): boolean { if (this.ident === undefined) { try { this.ident = !!JSON.parse(fs.readFileSync(path.join(this.dir, 'meta.json'), 'utf8')).dense_identity } catch { this.ident = false } } return this.ident }
   // dense id [a, b] のノードの bp（s_seq_off の差）を 1 回の連続した読みで。dense_identity かつ s_seq_off があるときだけ（無ければ null）。添字は d − a（11-12）
   bpRange(a: number, b: number): Int32Array | null {
@@ -134,7 +147,7 @@ export class Distill {
   // パス pi のトークン [s0, e0) の向き（p_ori.npy、1 = 格納向き）。11-04（gene_lof を TS に移すため）
   readOri(pi: number, s0: number, e0: number): Uint8Array {
     checkCancel()
-    if (this.ori === undefined) { try { this.ori = openNpy(path.join(this.dir, 'p_ori.npy')); this.oriMem = loadWhole(this.ori) } catch { this.ori = null } }
+    if (this.ori === undefined) { try { this.ori = openNpy(path.join(this.dir, 'p_ori.npy')); this.oriMem = loadWhole(this.ori, this.dir, 'p_ori') } catch { this.ori = null } }
     const n = Math.max(0, e0 - s0); const out = new Uint8Array(n); if (!n || !this.ori) return out.fill(1)
     const base = Number(this.off[pi]); const a = (base + s0) * this.ori.itemsize
     if (this.oriMem) { out.set(this.oriMem.subarray(a, a + n)); return out }
@@ -144,9 +157,12 @@ export class Distill {
 // 11-04: パスの表（p_tok）と向き（p_ori）が小さければプロセスのメモリに丸ごと読む（既定 2 GB 以下、AMIPA_DISTILL_MEM_MAX で変える。0 で無効）。
 //   ショウジョウバエ（333 MB）では、配信ノードのページキャッシュから押し出されると、窓ごとの読み出しが Lustre のランダム読みで 2〜5 秒になった
 const MEM_MAX = (() => { const v = Number(process.env.AMIPA_DISTILL_MEM_MAX); return Number.isFinite(v) && v >= 0 ? v : 2e9 })()
-function loadWhole(n: Npy): Buffer | null {
+function loadWhole(n: Npy, dir: string, name: string): Buffer | null {
   const bytes = n.n * n.itemsize; if (!MEM_MAX || bytes > MEM_MAX) return null
-  const b = Buffer.allocUnsafe(bytes); let o = 0; while (o < bytes) { const k = fs.readSync(n.fd, b, o, Math.min(1 << 28, bytes - o), n.dataOffset + o); if (k <= 0) break; o += k } return b
+  const e = sharedArray(groupOf(dir) + ':' + name, groupOf(dir), alloc => { const sab = alloc(bytes); const b = Buffer.from(sab); let o = 0; while (o < bytes) { const k = fs.readSync(n.fd, b, o, Math.min(1 << 28, bytes - o), n.dataOffset + o); if (k <= 0) break; o += k } return { sab, meta: {} } })
+  return e ? Buffer.from(e.sab) : null
 }
 const cache = new Map<string, Distill>()
+onEvict(group => { for (const [dir, d] of [...cache]) if (groupOf(dir) === group) { cache.delete(dir); d.close() } })
+export function distillMemReport(): any[] { return [...cache.entries()].map(([dir, d]) => ({ dir: dir.replace(/^.*\//, ''), ...d.memBytes() })) }
 export function openDistill(dir: string): Distill { let d = cache.get(dir); if (!d) { d = new Distill(dir); cache.set(dir, d) } return d }

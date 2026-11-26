@@ -73,13 +73,59 @@ Right after startup, before anyone is looking, the viewer can read the DB sequen
 
 For a DB larger than memory on a local disk, do not prewarm: the sequential read takes disk bandwidth from users. Instead, open the frequently viewed regions a few times.
 
-### Concurrent users
+### Several users at once
 
-One heavy request makes the others wait.
+When several people use one server at the same time, set `AMIPA_PROFILE` to put in the number of workers, the caches and the admission control at once. A variable you set yourself wins over the profile (each variable is described in [Viewer server settings](../reference/viewer-config.md#several-users-at-once)).
 
-- Raising `AMIPA_DB_WORKERS` (number of DB reader workers) allows parallel reads, but each worker has its own page cache and uses memory.
-- `AMIPA_MAX_ROWS` and `AMIPA_FETCH_MS` cap a single request. A capped view is returned partially.
-- While the audience size is unknown, put a CDN or reverse-proxy rate limit in front.
+```bash
+docker run --rm -p 3001:3001 -e AMIPA_PROFILE=demo-8c32g -e AMIPA_READONLY=1 \
+  -v /path/to/bundles:/data:ro ghcr.io/kamadahiroaki/amipa-viewer serve
+```
+
+| Setting | `demo-8c32g` (8 cores, 32 GB) | `demo-16c64g` (16 cores, 64 GB) |
+|---|---|---|
+| Workers reading graph tiles (`AMIPA_DB_WORKERS`) | 3 | 6 |
+| Linear compute workers (`AMIPA_TRAV_WORKERS`), of which kept free for light requests (`AMIPA_TRAV_LIGHT_RESERVE`) | 3, 1 | 6, 2 |
+| Workers for the other API requests that read the DB (`AMIPA_ROUTE_WORKERS`) | 2 | 3 |
+| Python for the base row (`AMIPA_PY_RUNNERS`), read-lookup Python processes at once (`AMIPA_PY_EXEC_MAX`) | 2, 3 | 3, 4 |
+| minimap2 comparisons at once (`AMIPA_CMP_MAX_RUNNING`) | 2 | 3 |
+| SQLite page cache per connection (`AMIPA_CACHE_MB`) | 64 MB | 128 MB |
+| Upper bound of the arrays shared between workers (`AMIPA_SHARED_MB`) | 10 GB | 16 GB |
+| Heap limit per worker (`AMIPA_WORKER_HEAP_MB`) | 3 GB | 4 GB |
+| Copy sidecars and distill arrays into memory (`AMIPA_SIDECAR_MEM_MAX`, `AMIPA_DISTILL_MEM_MAX`) | no (0) | no (0) |
+| Admission control (`AMIPA_ADMIT`), saving disabled (`AMIPA_READONLY`) | on | on |
+
+The profile works as follows.
+
+- Work is split over workers by kind: graph tiles, Linear computation, the other API requests that read the DB (inspector, gene lists, node search and similar), and ribbons and routes. The main thread only hands requests over. SQLite reads are synchronous, so a read on the main thread stops every request of every user while it runs.
+- The Linear workers share one copy of the large per-DB arrays (5.6 GB for the HPRC v2 whole genome, 2.7 GB for v1). More workers do not add copies. Above `AMIPA_SHARED_MB`, the arrays of the DB used least recently are dropped.
+- Some Linear workers are kept free for light requests (range rows, going to a location, following the graph), so that heavy computations such as the gene lane or the base row cannot occupy every worker.
+- Waiting requests are handed to the workers taking turns between people. Requests that the page cancelled by moving the view are not computed.
+- The number of requests one person has in progress and the length of each worker queue are capped. A request over a cap gets 503 with `X-Amipa-Busy: 1` and `Retry-After`; the page waits and retries it by itself.
+
+Memory for the six demo DBs (chrY, ecoli50, fly16, chr20–22, and the HPRC v1 and v2 whole genomes):
+
+| Item | Size |
+|---|---|
+| Shared arrays (after all six DBs were opened) | about 8.8 GB (5.6 GB of it HPRC v2) |
+| SQLite page cache (bounded by threads (main and workers) × open DBs × `AMIPA_CACHE_MB`) | up to about 3.8 GB with the 8-core profile (10 threads × 6 DBs × 64 MB) |
+| JavaScript heap (all workers) | under 1 GB |
+| The rest | OS page cache, which sets how fast the DB is read |
+
+If the DB is served from a network filesystem (NFS, Lustre and similar), keep `AMIPA_SIDECAR_MEM_MAX` and `AMIPA_DISTILL_MEM_MAX` at their defaults (copy into memory). Without the copies, Linear reads become random reads over the network; on the shared filesystem used in development, Linear on chrY became more than ten times slower.
+
+Requests imitating users (zooming and panning the graph, zooming through the Linear tiers, gene search, inspector, comparison, reads) were sent to the six demo DBs by 2 to 20 simulated users at once. The four small DBs were on a local NVMe disk and the two whole genomes on the shared filesystem used in development; without and with the profile ran side by side on the same machine at the same time on separate cores. The machine was shared with other work, so treat the absolute values as indicative. 95th-percentile response time (seconds, without → with the profile):
+
+| Machine and users | Graph tiles | Linear window | Inspector | Reads |
+|---|---|---|---|---|
+| 8 cores, 10 users | 1.4 → 0.8 | 11.0 → 2.9 | 3.0 → 0.6 | 10.7 → 1.8 |
+| 8 cores, 20 users | 8.5 → 0.9 | 128.9 → 14.6 | 71.3 → 22.5 | 61.3 → 27.6 |
+| 16 cores, 10 users | 1.8 → 0.6 | 72.1 → 2.2 | 26.6 → 0.6 | 71.9 → 1.3 |
+| 16 cores, 20 users | 5.8 → 0.3 | 56.7 → 1.8 | 7.7 → 0.9 | 27.4 → 0.9 |
+
+The process peaked at 12 GB with the 8-core profile and 17 GB with the 16-core profile. With 8 cores and 32 GB, Linear waits grow once more than about ten people use Linear at the same time (p95 15 seconds with 20). If you expect more, use 16 cores and 64 GB.
+
+`AMIPA_MAX_ROWS` and `AMIPA_FETCH_MS` cap a single request; a capped view is returned partially. While the audience size is unknown, also put a CDN or reverse-proxy rate limit in front.
 
 ## Deploying on Azure
 
@@ -142,6 +188,7 @@ To replace a DB, do not overwrite it under the same name (open connections would
 - `check` reports `RESULT: OK`
 - A budget alert is set
 - `/api/version` returns the right tag (it is the version stamp printed on figures)
+- `AMIPA_PROFILE` matches the VM size (`docker compose exec viewer env | grep AMIPA_PROFILE`), and `AMIPA_ADMIN` is not set (`curl https://<host>/api/admin/stats` returns 404)
 - Response with several simultaneous users has been tried
 
 Use `GET /healthz` for liveness monitoring. To stop, `az vm deallocate` (VM billing stops, disk billing continues); to remove everything, `az group delete` (this deletes the DB too).

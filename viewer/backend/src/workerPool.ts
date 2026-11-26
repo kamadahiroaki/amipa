@@ -22,6 +22,8 @@ import { Worker } from 'worker_threads'
 import path from 'path'
 import type { Response } from 'express'
 import type { QueryJob } from './dbJobs'
+import { askMem, takeMemReply } from './workerMem'
+import { attachWorker, takeEvict } from './sharedState'
 
 // worker 数。DB 接続がワーカーごとに増える（cache_size も worker ごと）ので控えめが既定。
 // 読み取りは並列化しても Lustre の I/O 律速なので、数を増やすより「メインを空ける」ことが本質。
@@ -33,6 +35,7 @@ const N_WORKERS = (() => {
 interface Pending {
   job: QueryJob
   res: Response
+  client: string
   pid?: string
   resolve: (r: WorkerReply) => void
   reject: (e: unknown) => void
@@ -81,6 +84,7 @@ const TERMINATE_GRACE_MS = (() => {
 let slots: Slot[] = []
 let cancelFlags: Int32Array | null = null
 const queue: Pending[] = []
+const lastServed = new Map<string, number>(); let servedSeq = 0
 let nextId = 1
 const inflight = new Map<number, { slot: Slot; p: Pending }>()
 let disabled = false
@@ -90,12 +94,17 @@ function spawn(idx: number, cancelBuf: SharedArrayBuffer): Slot | null {
     // ts-node-dev 実行時は .ts のまま動くので、worker にも transpile-only の loader を積む。
     const isTs = __filename.endsWith('.ts')
     const file = path.join(__dirname, isTs ? 'dbWorker.ts' : 'dbWorker.js')
+    // demo-workers: distill の配列（被覆の計算で読む p_tok など）を Linear の worker・メインと共有する（sharedState.ts）
+    const sh = attachWorker()
+    const HEAP_MB = Number(process.env.AMIPA_WORKER_HEAP_MB) || 0
     const w = new Worker(file, {
-      workerData: { cancelBuf, slot: idx },
+      workerData: { cancelBuf, slot: idx, shared: sh.data }, transferList: [sh.port],
       execArgv: isTs ? ['-r', 'ts-node/register/transpile-only'] : [],
+      ...(HEAP_MB > 0 ? { resourceLimits: { maxOldGenerationSizeMb: HEAP_MB } } : {}),
     })
+    sh.bind(w); w.once('exit', () => sh.detach())
     const slot: Slot = { w, idx, busy: null, killTimer: null, killing: false }
-    w.on('message', (m: any) => onReply(slot, m))
+    w.on('message', (m: any) => { if (!takeMemReply(m)) onReply(slot, m) })
     w.on('error', e => { console.error(`[dbworker ${idx}] error:`, e); failSlot(slot, e) })
     w.on('exit', code => {
       if (slot.killing) return          // 強制終了は respawn 側で面倒を見る
@@ -196,7 +205,12 @@ function pump() {
   while (queue.length > 0) {
     const slot = slots.find(s => !s.busy)
     if (!slot) return
-    const p = queue.shift()!
+    // demo-workers: 待っている利用者のうち、最後に worker を渡してから長く経った人の、いちばん古い要求（人ごとに順番に）。
+    //   以前は届いた順で、1 人がパンを続けると、その人のタイルの要求が列を埋め、後から来た人の 1 枚目が後ろで待った
+    let bi = 0
+    for (let i = 1; i < queue.length; i++) { const c = queue[i].client; if (c !== queue[bi].client && (lastServed.get(c) ?? 0) < (lastServed.get(queue[bi].client) ?? 0)) bi = i }
+    const p = queue.splice(bi, 1)[0]
+    lastServed.set(p.client, ++servedSeq)
     // ① 投入前チェック: 順番待ちの間に見捨てられていたら worker を使わない。
     //    メインのループは空いているので res.closed はこの時点で正しい（遅延チェック不要）。
     if (p.res.closed || p.res.destroyed) {
@@ -238,7 +252,7 @@ export function runOnWorker(job: QueryJob, res: Response, pid?: string): Promise
   if (!poolAvailable()) return Promise.reject(new Error('pool unavailable'))
   return new Promise<WorkerReply>((resolve, reject) => {
     if (pid) pidQueued.add(pid)
-    queue.push({ job, res, pid, resolve, reject })
+    queue.push({ job, res, client: String((res.locals as any)?.client || ''), pid, resolve, reject })
     pump()
   })
 }
@@ -271,6 +285,9 @@ export function progressFor(pid: string): FetchProgress {
     phase: Atomics.load(cancelFlags, b + SLOT_PHASE),
   }
 }
+
+/** demo-workers: 各 DB worker の isolate のメモリ（/api/admin/mem） */
+export function poolMem(gc = false): Promise<any[]> { return Promise.all(slots.map(s => askMem(s.w, 'db' + s.idx, 3000, gc))) }
 
 export function poolStats() {
   return { workers: slots.length, busy: slots.filter(s => s.busy).length, queued: queue.length, disabled }

@@ -35,6 +35,9 @@ function cacheKbFor(filename: string): number {
 // mmap は Lustre で効かない/制限される場合があるため既定 off。AMIPA_MMAP_BYTES=<bytes> で有効化し実測して採否。
 const MMAP_BYTES = Number(process.env.AMIPA_MMAP_BYTES) || 0
 
+/** demo-workers: この isolate で開いている DB の接続（/api/admin/mem 用） */
+export function openDbReport(): { db: string; cacheKb: number }[] { return [...cache.keys()].map(f => ({ db: path.basename(f), cacheKb: cacheKbFor(f) })) }
+
 export function getDb(filename: string): Database.Database {
   const cached = cache.get(filename)
   if (cached) {

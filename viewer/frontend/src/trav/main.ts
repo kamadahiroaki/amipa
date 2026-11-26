@@ -1,3 +1,4 @@
+import '../api/fetchPolicy'   // demo-workers: X-Amipa-Client と、混んでいて断られた要求のやり直し（最初に読む）
 // 通過の試作ページ: DB 選択 ＋ Traversals パネル（components/travRender.ts）。主画面と同じ部品を単体で確かめるためのページ
 import '../ui.css'
 import { mountTrav, TravHandle } from '../components/travRender'

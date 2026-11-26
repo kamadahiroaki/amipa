@@ -19,8 +19,9 @@ services:
       PORT: "3001"
       SESSION_DIR: /var/lib/amipa/sessions   # 下の amipa-sessions ボリューム。共有 URL の状態を再起動後も残す
       AMIPA_READONLY: "1"
-      AMIPA_CACHE_MB: "${AMIPA_CACHE_MB:-512}"
-      AMIPA_DB_WORKERS: "${AMIPA_DB_WORKERS:-4}"
+      AMIPA_PROFILE: "${AMIPA_PROFILE:-demo-8c32g}"   # worker の数・キャッシュ・入口の制御の一式（docs/*/setup/05-serve.md）。下の 2 つを .env で付ければそちらが勝つ
+      AMIPA_CACHE_MB: "${AMIPA_CACHE_MB:-}"
+      AMIPA_DB_WORKERS: "${AMIPA_DB_WORKERS:-}"
       AMIPA_MAX_ROWS: "${AMIPA_MAX_ROWS:-400000}"
       AMIPA_FETCH_MS: "${AMIPA_FETCH_MS:-20000}"
       AMIPA_PREWARM: "${AMIPA_PREWARM:-}"

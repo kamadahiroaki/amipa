@@ -1,3 +1,4 @@
+import './api/fetchPolicy'   // demo-workers: X-Amipa-Client と、混んでいて断られた要求のやり直し（最初に読む）
 import ReactDOM from 'react-dom/client'
 import './ui.css'
 import App from './App'

@@ -1,3 +1,4 @@
+import './profile'   // demo-workers: AMIPA_PROFILE の既定値を、ほかのモジュールが env を読む前に入れる（必ず最初）
 import express from 'express'
 import cors from 'cors'
 import compression from 'compression'
@@ -21,6 +22,11 @@ import { warmRunners } from './pyRunner'
 import { warmTrav } from './travClient'
 import { warmBg } from './bgClient'
 import { getDbDir } from './db'
+import { admission, setQueueProbe } from './admission'
+import { adminRouter } from './routes/admin'
+import { travStats } from './travClient'
+import { bgStats } from './bgClient'
+import { routeOffload, warmRoute, routeStats } from './routeClient'
 
 const app = express()
 const PORT = Number(process.env.PORT) || 3001
@@ -45,7 +51,12 @@ const GZIP_LEVEL = (() => {
 })()
 if (GZIP_LEVEL > 0) app.use(compression({ level: GZIP_LEVEL, threshold: 1024 }))
 
-app.use(express.json({ limit: '16mb' }))   // スナップショット保存用に上限を引き上げ
+app.use(express.json({ limit: '16mb' }))
+// demo-workers: 利用者ごとの同時数・列の上限と、経路ごとのメインスレッドの同期時間の計測（admission.ts）
+setQueueProbe({ trav: travStats, bg: bgStats, route: routeStats })
+app.use('/api', admission)
+app.use('/api', adminRouter)
+app.use('/api', routeOffload)   // demo-workers: 同期に DB を引く GET を worker へ（AMIPA_ROUTE_WORKERS、既定 0＝メインで）   // スナップショット保存用に上限を引き上げ
 // API レスポンスは全て動的（DB内容依存）で、frontend が独自にタイルキャッシュする。
 // ブラウザの HTTP キャッシュを無効化して、編集のDB反映後に古い応答が返らないようにする。
 app.use('/api', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
@@ -180,7 +191,7 @@ const server = app.listen(PORT, () => {
   // 起動時プリウォーム（AMIPA_PREWARM に DB 名をカンマ区切り）。この時点では利用者がいないので
   // 絞らずフル速度で読む。DB 切り替え時の自動プリウォームは /stats 側で開始し進捗を返す。
   prewarmAtStartup()
-  warmRunners(); warmTrav(); warmBg()   // 11-04: Traversals の worker も先に立てる
+  warmRunners(); warmTrav(); warmBg(); warmRoute()   // 11-04: Traversals の worker も先に立てる
 })
 // 11-26（v2-bugs）: 使っていない keep-alive の接続を閉じるまでの時間（Node の既定は 5 秒）。クライアントは応答の Keep-Alive: timeout=5 を見て
 //   4 秒で捨てるが、クライアントが重い計算でイベントループを数秒止めると捨てるのが遅れ、サーバが閉じた接続に次の要求を載せて

@@ -64,7 +64,17 @@ function readNodeAvail(d: any): boolean {
 // 実行体とスクリプトの解決は pyenv.ts に集約（絶対パスを埋めるとコンテナで動かない）。
 const AMIPA_PY = AMIPA_PYTHON
 const AMIPA_READS_QUERY = process.env.AMIPA_READS_QUERY || amipaScript('reads_query.py')
-function readsHelper(dbFile: string, args: string[]): Promise<any> {
+// demo-workers（11-26）: python を同時に何本まで起こすか（AMIPA_PY_EXEC_MAX、既定 4）。要求ごとに python のプロセスを 1 本起こすので、
+//   多くの人が同時にリードを開くと、その数だけプロセスが立つ（1 本 RSS 約 35 MB・仮想 350 MB。計算ノードでは import に数秒）。超えた分は順番を待つ
+const PY_EXEC_MAX = Math.max(1, Number(process.env.AMIPA_PY_EXEC_MAX) || 4)
+let pyExecRunning = 0; const pyExecWait: (() => void)[] = []
+async function pyExecSlot<T>(f: () => Promise<T>): Promise<T> {
+  if (pyExecRunning >= PY_EXEC_MAX) await new Promise<void>(r => pyExecWait.push(r))
+  pyExecRunning++
+  try { return await f() } finally { pyExecRunning--; pyExecWait.shift()?.() }
+}
+function readsHelper(dbFile: string, args: string[]): Promise<any> { return pyExecSlot(() => readsHelper0(dbFile, args)) }
+function readsHelper0(dbFile: string, args: string[]): Promise<any> {
   const dbPath = path.join(getDbDir(), path.basename(dbFile))
   return new Promise((resolve, reject) => {
     execFile(AMIPA_PY, [AMIPA_READS_QUERY, '--db', dbPath, ...args],
