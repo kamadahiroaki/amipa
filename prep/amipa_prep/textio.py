@@ -23,6 +23,17 @@ def open_text(path):
     return open(p, "rt")
 
 
+def open_bytes(path):
+    """バイト列として開く（伸長は open_text と同じ判定）。genes-v3: Rust の GFF の読み手に渡す"""
+    p = str(path)
+    if p.endswith(".gz") or p.endswith(".bgz"):
+        return gzip.open(p, "rb")
+    if p.endswith(".zst"):
+        import zstandard
+        return zstandard.ZstdDecompressor().stream_reader(open(p, "rb"), closefd=True)
+    return open(p, "rb")
+
+
 def strip_ext(name: str) -> str:
     """表示名・既定の DB 名用に圧縮の拡張子を外す（x.gfa.gz → x.gfa）。"""
     for ext in (".gz", ".bgz", ".zst"):

@@ -49,9 +49,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from pathnames import acc_seqid, split_path, resolve_ref_distill
 from gff_sources import resolve as gff_resolve, source_of as gff_source_of, source_label, GFF_EXTS   # 11-18: ハプロタイプ別の注釈と索引
 # 11-17: パス名の解釈は pathnames に 1 つ（`GRCh38#chr20`・`GCF#1#NZ_…`・4 項目の `HG00438#2#MT#0`・`GRCh38.chr1`・部分範囲 [a-b]）
-from textio import open_text
+from textio import open_text, open_bytes
 import gcol as GC
 import gffstore
+import featcols
 ap = argparse.ArgumentParser(); ap.add_argument("--distill", required=True); ap.add_argument("--gff-dir", default=""); ap.add_argument("--out", required=True)
 ap.add_argument("--gfa", default="", help="W 行の開始位置（SeqStart）を読む GFA（distill に p_start.npy が無いとき。既定は distill の meta.json の gfa）"); ap.add_argument("--synteny", default="", help="古い木 <db>.synteny（任意）。あれば gene_atom と junc_gene も作る")
 ap.add_argument("--gff-index", default="", help="注釈ファイルの索引（HPRC の配布の索引をそのまま。sample・haplotype・reference・場所の列。gff_sources.py）")
@@ -66,7 +67,9 @@ ap.add_argument("--project", action="store_true", help="続けて注釈の無い
 ap.add_argument("--into-annotated", action="store_true", help="--project のとき、注釈のあるパスにも写す（gene.gset = 2。cli の --gene-sets annot,proj）")
 ap.add_argument("--min-frac", type=float, default=0.3); ap.add_argument("--gap", type=float, default=0.5)
 ap.add_argument("--gcol-out", default="", help="遺伝子の列ファイル（gcol.py）も書く（--project のとき）")
-ap.add_argument("--format", type=int, choices=[4, 5], default=5, help="5（11-24〜）: GFF の行は zstd の塊（gffblk）、feature は数値の表 feat と見る表（VIEW）feature。4: 以前の形（attrs・id・acc を行ごとに持つ）")
+ap.add_argument("--format", type=int, choices=[4, 5, 6], default=6, help="6（genes-v3〜）: feat・feature_tok を遺伝子の順の列の塊 fcol に（featcols.py）。"
+                "5（11-24〜）: GFF の行は zstd の塊（gffblk）、feature は数値の表 feat と見る表（VIEW）feature。4: 以前の形（attrs・id・acc を行ごとに持つ）")
+ap.add_argument("--gff-py", action="store_true", help="注釈ファイルを Python で読む（既定は Rust の cds_core.GffParser。出力は同じ。試験の比べる側）")
 ap.add_argument("--gff-zstd-level", type=int, default=9, help="format 5 の GFF の塊の zstd のレベル")
 ap.add_argument("--gff-block-bytes", type=int, default=4 << 20, help="format 5 の GFF の塊の大きさ（伸長後のバイト。試験で小さくする）")
 ap.add_argument("--db-local", choices=["auto", "yes", "no"], default="auto",
@@ -283,13 +286,13 @@ def load_alias(acc, want):   # acc = サンプル名（ハプロタイプ別の�
                 if t != hit[0]: m.setdefault(t, hit[0])
     say(f"別名の表 {f}: グラフのコンティグに読み替える名前 {len(m):,}")
     return m
-def load_gff(key):
+def load_gff(key, alias=None):
     """注釈ファイル 1 つ（鍵 key = (sample, hap)）を流し読みし、グラフにある seqid の行だけ Rec にする。'#' の行は hdr に。
     11-24: --gff-skip-types の行は、行全体を割る前に第 3 列だけ見て捨てる（9 列以上ある行だけ。9 列に満たない行は従来どおり header 側へ）"""
     global fid_next, ATTRS_FROZEN
     ATTRS_FROZEN = False
     f = files[key]; acc = source_label(key); recs = []; feats = collections.defaultdict(list); hdr = []
-    want = want_seqids.get(key, set()); n_skip = 0; n_type = 0; alias = load_alias(key[0], want); n_alias = 0
+    want = want_seqids.get(key, set()); n_skip = 0; n_type = 0; alias = load_alias(key[0], want) if alias is None else alias; n_alias = 0
     skip_types = SKIP_TYPES
     with open_text(f) as fh:
         for ln, line in enumerate(fh, 1):
@@ -343,6 +346,169 @@ def load_gff(key):
         say(f"  ★{f} にグラフの seqid（{sorted(want)[:6]}）の行が 1 行も無い。GFF の seqid（第 1 列）とパス名のコンティグが一致しているか確認する"
             f"（名前の体系が違うだけなら {G}/{key[0]}.chromAlias.txt に別名の表を置くと読み替える）")
     return recs, feats, hdr
+
+# genes-v3 G4: 注釈ファイルを読む子の hot path（行を割る・ID と Parent・--gff-attrs compact・書き出しの行の塊・sup）は Rust（cds_core.GffParser）。
+#   GTF の行・gene 行の無い gene_id などは Rust が後戻りを返し、ここで Python（load_gff）で読み直す。出力は同じ（--gff-py で比べる）
+try:
+    import cds_core as _cds_core
+    _GFF_RUST = hasattr(_cds_core, "GffParser")
+except ImportError:
+    _cds_core = None; _GFF_RUST = False
+USE_RUST = FMT >= 5 and not A.gff_py and _GFF_RUST
+if FMT >= 5 and not A.gff_py and not _GFF_RUST:
+    if os.environ.get("AMIPA_REQUIRE_RUST") == "1":
+        sys.exit("[genes] Rust の core（cds_core.GffParser）が読めない。prep のイメージでは必ず入っている（AMIPA_REQUIRE_RUST=1）。イメージを焼き直す")
+    print("[genes] cds_core.GffParser（Rust）が無いので注釈ファイルは Python で読む（出力は同じ。prep/core/cds_core を maturin build して入れると速い）", file=sys.stderr)
+
+
+class Lite:
+    """Rust の経路で、遺伝子の行・CDS の束ね（gene_of）に要る行だけを Rec の代わりに持つ（type・位置・鎖と、使う属性の辞書）。
+    a は KEEP の型の行なら第 9 列（書き換える前）の辞書、他は ID・Parent・product・pseudo だけ（gene_of・cds の組み立てが引く鍵）"""
+    __slots__ = ("fid", "type", "start", "end", "strand", "_a")
+    @property
+    def a(self): return self._a
+
+
+def parse_rust(key):
+    """注釈ファイル 1 つを Rust で読む。後戻り（GTF など）なら None"""
+    f = files[key]; acc = source_label(key); want = want_seqids.get(key, set()); alias = load_alias(key[0], want)
+    p = _cds_core.GffParser(sorted(want), alias, sorted(SKIP_TYPES), A.gff_attrs == "compact", sorted(KEEP_ATTR), sorted(KEEP))
+    with open_bytes(f) as fh:
+        while True:
+            b = fh.read(32 << 20)
+            if not b: break
+            p.feed(b)
+    R = p.finish(A.gff_block_bytes)
+    if "fallback" in R:
+        say(f"  {acc}: Rust の読みが使えない（{R['fallback']}）→ Python で読む"); return None, alias
+    n = R["n"]; cmp_ = R["cmp"] if A.gff_attrs == "compact" else None; n_alias = R["n_alias"]; n_type = R["n_type"]
+    say(f"GFF {f}（{acc}）: 行 {n:,}{f'（うち別名の表で seqid を読み替えた行 {n_alias:,}）' if n_alias else ''}（グラフのパスに無い seqid の行 {R['n_skip']:,}"
+        + (f"、--gff-skip-types の行 {n_type:,}" if n_type else "") + " は読み飛ばした"
+        + (f"。属性 {cmp_[0]/1e6:.1f} → {cmp_[1]/1e6:.1f} MB" if cmp_ and cmp_[0] else "")
+        + f"。使う seqid {sorted(want)[:6]}{' …' if len(want) > 6 else ''}）")
+    if not n:
+        say(f"  ★{f} にグラフの seqid（{sorted(want)[:6]}）の行が 1 行も無い。GFF の seqid（第 1 列）とパス名のコンティグが一致しているか確認する"
+            f"（名前の体系が違うだけなら {G}/{key[0]}.chromAlias.txt に別名の表を置くと読み替える）")
+    return R, alias
+
+
+class _RsX:
+    """Rust の読みの結果（列）。行 i は fid = i + 1"""
+    def __init__(self, R):
+        self.R = R; self.n = R["n"]
+        self.start = R["start"]; self.end = R["end"]; self.lineno = R["lineno"]
+        self.parent = np.r_[-1, R["parent"]].astype(np.int64)          # fid → 親の fid（無ければ -1）
+        self.tab = {k: R["t_" + k] for k in DICT_COLS}; self.code = {k: R["c_" + k] for k in DICT_COLS}
+        self._sq = {}
+        ty = self.tab["type"]; strand = self.tab["strand"]; c_ty = self.code["type"]; c_sd = self.code["strand"]
+        self.need = {}
+        for i, (id_, par_, orig, prod, pse, _ref) in zip(R["need_i"], R["need"]):
+            o = Lite(); o.fid = i + 1; o.type = ty[c_ty[i]]; o.start = int(self.start[i]); o.end = int(self.end[i]); o.strand = strand[c_sd[i]]
+            if orig is not None: o._a = _attrs(orig)[0]
+            else:
+                d = {}
+                if id_ is not None: d["ID"] = id_
+                if par_ is not None: d["Parent"] = par_
+                if prod is not None: d["product"] = prod
+                if pse is not None: d["pseudo"] = pse
+                o._a = d
+            self.need[i] = o
+        self.att = R["attrs"]; self.aoff = R["attrs_off"]
+
+    def rows_of(self, seqid):
+        """seqid の行（ファイルの順）の番号"""
+        v = self._sq.get(seqid)
+        if v is None:
+            t = self.tab["seqid"]; k = t.index(seqid) if seqid in t else -1
+            v = self._sq[seqid] = np.flatnonzero(self.code["seqid"] == k) if k >= 0 else np.zeros(0, np.int64)
+        return v
+
+    def objs(self, idx):
+        nd = self.need
+        return [nd[i] for i in idx.tolist() if i in nd]
+
+    def attrs(self, i):
+        return self.att[self.aoff[i]:self.aoff[i + 1]].decode("utf-8")
+
+    def id_of(self, i):
+        o = self.need.get(i)
+        return rget(o, "ID") if o is not None else None
+
+
+class _PyX:
+    """Python の読み（Rec の並び）を _RsX と同じ口で"""
+    def __init__(self, recs, feats_all):
+        self.recs = recs; self.feats_all = feats_all; self.n = len(recs)
+        self.start = np.array([r.start for r in recs], np.int64); self.end = np.array([r.end for r in recs], np.int64)
+        self.parent = np.array([-1] + [-1 if r.parent is None else r.parent for r in recs], np.int64)
+        self._sq = {}
+
+    def rows_of(self, seqid):
+        v = self._sq.get(seqid)
+        if v is None: v = self._sq[seqid] = np.array([r.fid - 1 for r in self.feats_all.get(seqid, [])], np.int64)
+        return v
+
+    def objs(self, idx):
+        rc = self.recs
+        return [rc[i] for i in idx.tolist()]
+
+    def columns(self):
+        """format 6 の塊の列（_RsX と同じ形: 行番号・番号にした文字列の列と表・sup）"""
+        recs = self.recs; out = {"lineno": np.array([r.lineno for r in recs], np.int64)}
+        for k in DICT_COLS:
+            t = {}; c = np.empty(len(recs), np.int64)
+            for i, r in enumerate(recs):
+                v = getattr(r, k); j = t.get(v)
+                if j is None: j = t[v] = len(t)
+                c[i] = j
+            out["c_" + k] = c; out["t_" + k] = list(t)
+        out["sup"] = np.array([gffstore.support_bits(r.attrs) or 0 for r in recs], np.int64)
+        return out
+
+
+def featacc_vec(X, g_of, f2p, T, has):
+    """gcol.FeatAcc に全行を fid の順に add して finish したものと同じ配列を、列から作る（Rust の経路。genes-v3 G4）"""
+    n = X.n; i64 = np.int64
+    tyc = np.array([GC.TY.get(t, -1) for t in X.tab["type"]] or [-1], i64)
+    ty = tyc[X.code["type"]] if n else np.zeros(0, i64)
+    gid = g_of[1:]; par = X.parent[1:]; pid = f2p[1:]; fid = np.arange(1, n + 1, dtype=i64)
+    val = (ty >= 0) & (gid >= 0)
+    sm = val & (ty == 3)
+    cm = val & (ty == 0)
+    cds_par = np.unique(par[cm])
+    ci = np.flatnonzero(cm); A_ = []
+    if len(ci):
+        M = int(max(par.max(), 0)) + 2; k = gid[ci] * M + (par[ci] + 1)
+        _, first = np.unique(k, return_index=True)
+        for i in ci[first].tolist():
+            at = X.attrs(i); ex, pr = GC.tx_rank(at or ""); sk, se, t11 = GC.ann_flags(at or "", False)
+            A_.append((int(gid[i]), int(par[i]), ex, pr, sk & 1, (sk >> 2) & 1, se, t11))
+    A2 = np.array(A_, i64).reshape(-1, 8)
+    fm = val & (ty <= 2) & has[1:]
+    ph_t = np.array([GC._phase(x) for x in X.tab["phase"]] or [-1], i64); sd_t = np.array([GC._strand(x) for x in X.tab["strand"]] or [0], i64)
+    cf = []; ct = []; tf = []; ti = []; ts = []
+    for f in cds_par[cds_par >= 1].tolist():
+        i = f - 1; at = X.attrs(i)
+        if at:
+            c = GC.cat_summary(at)
+            if c is not None: cf.append(f); ct.append(c)
+        if ty[i] < 0:
+            fs = X.id_of(i)
+            if fs or (at and "source_transcript=" in at):
+                tf.append(f); ti.append(fs or ""); ts.append(GC.kv(at, "source_transcript") if at else "")
+    c_off, c_txt = GC._pack(ct); t_ioff, t_itxt = GC._pack(ti); t_soff, t_stxt = GC._pack(ts)
+    i32 = np.int32; i8 = np.int8
+    return dict(
+        f_fid=fid[fm], f_gid=gid[fm], f_par=par[fm], f_pid=pid[fm].astype(i32), f_s0=T[1:, 0][fm], f_e0=T[1:, 1][fm], f_so=T[1:, 2][fm], f_eo=T[1:, 3][fm],
+        f_start=X.start[fm].astype(i64), f_end=X.end[fm].astype(i64), f_ty=ty[fm].astype(i8), f_phase=ph_t[X.code["phase"][fm]].astype(i8) if n else np.zeros(0, i8),
+        f_strand=sd_t[X.code["strand"][fm]].astype(i8) if n else np.zeros(0, i8),
+        a_gid=A2[:, 0], a_par=A2[:, 1], a_excl=A2[:, 2].astype(i8), a_pr=A2[:, 3].astype(i8), a_pseudo=A2[:, 4].astype(i8),
+        a_partial=A2[:, 5].astype(i8), a_sec=A2[:, 6].astype(i8), a_t11=A2[:, 7].astype(i8),
+        s_gid=gid[sm].astype(i64), s_par=par[sm].astype(i64),
+        t_fid=np.array(tf, i64), t_ioff=t_ioff, t_itxt=t_itxt, t_soff=t_soff, t_stxt=t_stxt,
+        c_fid=np.array(cf, i64), c_off=c_off, c_txt=c_txt,
+        cds_par=cds_par.astype(i64))
+
 
 KEEP = {"gene", "pseudogene", "rRNA", "tRNA", "ncRNA", "tmRNA", "SRP_RNA", "RNase_P_RNA", "antisense_RNA", "riboswitch", "mobile_element", "repeat_region", "regulatory_region"}
 def dpid(pid, path): return pid if syn is None else pidx.get(path)   # distill の添字（★名前は重複しうるので、distill 由来の一覧なら pid そのもの）
@@ -424,7 +590,6 @@ CREATE TABLE feature_tok(fid INTEGER PRIMARY KEY, s0 INTEGER, e0 INTEGER, so INT
 CREATE TABLE gff_header(acc TEXT, lineno INTEGER, line TEXT);
 CREATE TABLE fsup(fid INTEGER PRIMARY KEY, sup INTEGER);
 CREATE TABLE fid_id(fid INTEGER PRIMARY KEY, id TEXT);
-CREATE TABLE fcat(fid INTEGER PRIMARY KEY, frameshift INTEGER, valid_start INTEGER, valid_stop INTEGER, proper_orf INTEGER, paralogy INTEGER, unfiltered_paralogy INTEGER, tsl INTEGER, transcript_score REAL);
 CREATE TABLE blk(b INTEGER PRIMARY KEY, f0 INTEGER, f1 INTEGER, n INTEGER, l0 INTEGER, l1 INTEGER, txt BLOB, fids BLOB);
 """
 DICT_COLS = ("seqid", "source", "type", "score", "strand", "phase")   # format 5 で番号にする列（fdict）
@@ -432,12 +597,19 @@ DICT_COLS = ("seqid", "source", "type", "score", "strand", "phase")   # format 5
 
 def work(job):
     """注釈ファイル 1 つ → 塊（id はこのファイルの中の番号 1, 2, …）。ノードローカルに SQLite（表は主キーの順）と gcol の npz を書く。
-    gene の行には orth の代わりに、参照のファイルなら遺伝子の id（rk1 = gene_id, rk2 = ID）、他のファイルなら source_gene（sg）を入れる（書き手が gid に直す）"""
+    gene の行には orth の代わりに、参照のファイルなら遺伝子の id（rk1 = gene_id, rk2 = ID）、他のファイルなら source_gene（sg）を入れる（書き手が gid に直す）。
+    genes-v3: 読むのは Rust（_RsX）か Python（_PyX）。以後の手順は共通（行ごとの処理は numpy の列で）。format 6 は行の列を npz で書き手に渡す"""
     global fid_next, MSGS
     idx, key = job
     MSGS = []; fid_next = 0; tw = time.time()
-    recs, feats_all, hdr = load_gff(key); acc = source_label(key); is_ref = key[0].lower() == REF.lower()
-    nf = len(recs); assert all(r.fid == i + 1 for i, r in enumerate(recs))   # recs は fid の順（1, 2, …）
+    acc = source_label(key); is_ref = key[0].lower() == REF.lower()
+    R, alias = parse_rust(key) if USE_RUST else (None, None)
+    if R is None:
+        recs, feats_all, hdr = load_gff(key, alias)
+        nf = len(recs); assert all(r.fid == i + 1 for i, r in enumerate(recs))   # recs は fid の順（1, 2, …）
+        X = _PyX(recs, feats_all); del feats_all
+    else:
+        recs = None; nf = R["n"]; X = _RsX(R); hdr = [(acc, ln, line) for ln, line in R["hdr"]]
     fid2gid = {}; f2p = np.full(nf + 1, -1, np.int64); genes_by_pid = {}   # 11-24: fid → pid は配列で（以前は dict。WG の 1 ファイル 300 万行でメモリが効いた）
     gid = 0; n_cds = 0; n_cross = 0; n_badlen = 0; grows = []
     for pid in pids_of[key]:
@@ -445,16 +617,19 @@ def work(job):
         if pid not in pstart: genes_by_pid[pid] = []; continue
         fr = frags[(key, seqid)]; a0 = pstart[pid]; a1 = next(e_ for s_, e_, p_ in fr if p_ == pid)
         # この断片に丸ごと入る行（GFF は 1 始まり両端含む → 0 始まり [start-1, end)）。断片をまたぐ行は捨てる（数える）
-        allf = feats_all.get(seqid, [])
         # 断片が 1 本だけなら、開始がその断片の中にある行を全部（環状ゲノムの原点をまたぐ遺伝子は end がコンティグ長を超える。ecoli50 で 14 遺伝子）。
         # ★11-18: 開始が断片の外の行は捨てる。minigraph-cactus の clip 版はコンティグの端を切り落とし、W 行が 1 本でもコンティグの一部
         #   （イネ 15Os の GP680_032 は 0–12.23 Mb）しか無いことがある。以前は外の遺伝子を最後のトークンに押し込み、偽の nostart・trunc になった
-        feats = [r for r in allf if a0 <= r.start - 1 < a1] if len(fr) == 1 else [r for r in allf if a0 <= r.start - 1 and r.end <= a1]
+        si = X.rows_of(seqid); st0 = X.start[si] - 1; en0 = X.end[si]
+        m = ((a0 <= st0) & (st0 < a1)) if len(fr) == 1 else ((a0 <= st0) & (en0 <= a1))
         if len(fr) == 1:
-            n_cross += sum(1 for r in allf if not (a0 <= r.start - 1 < a1))
+            n_cross += int((~m).sum())
         elif pid == fr[0][2]:
-            n_cross += sum(1 for r in allf if not any(s_ <= r.start - 1 and r.end <= e_ for s_, e_, _ in fr))
-        for r in feats: f2p[r.fid] = pid
+            ok = np.zeros(len(si), bool)
+            for s_, e_, _ in fr: ok |= (s_ <= st0) & (en0 <= e_)
+            n_cross += int((~ok).sum())
+        fi = si[m]; f2p[fi + 1] = pid
+        feats = X.objs(fi)   # Python の経路は全行、Rust の経路は KEEP の型・CDS・親として引かれる行だけ（以下が見るのはそれだけ）
         cds = collections.defaultdict(list); rows = []
         byid = {}
         for r in feats:
@@ -493,21 +668,20 @@ def work(job):
             gid += 1; lst.append((gid,) + tuple(r[:10])); n_cds += (r[4] == "cds"); fid2gid[r[9]] = gid
             grows.append((gid,) + tuple(r[:11]) + r[11])
         genes_by_pid[pid] = lst
-    # feature: このファイルの全データ行。gid は自分か祖先の gene 行（行ごとの値は配列に。以前は行の組のリストと dict）
-    g_of = np.full(nf + 1, -1, np.int64)
-    for r in recs:
-        q = r; g = None; hops = 0
-        while q is not None and hops < 8:
-            g = fid2gid.get(q.fid)
-            if g is not None: break
-            q = recs[q.parent - 1] if q.parent is not None else None; hops += 1
-        if g is not None: g_of[r.fid] = g
-    del fid2gid, feats_all
+    # feature: このファイルの全データ行。gid は自分か祖先の gene 行（genes-v3: 祖先をたどるのは配列で。以前は行ごとの Python のループ。値は同じ）
+    f2g = np.full(nf + 1, -1, np.int64)
+    if fid2gid: f2g[np.fromiter(fid2gid.keys(), np.int64, len(fid2gid))] = np.fromiter(fid2gid.values(), np.int64, len(fid2gid))
+    g_of = np.full(nf + 1, -1, np.int64); cur_ = np.arange(nf + 1, dtype=np.int64); alive = cur_ >= 1
+    for _ in range(8):   # 自分から 8 段まで（以前の hops < 8 と同じ）
+        if not alive.any(): break
+        c_ = np.where(alive, cur_, 0); gg = f2g[c_]; hit = alive & (gg >= 0); g_of[hit] = gg[hit]
+        alive &= ~hit; nx = X.parent[c_]; alive &= nx >= 1; cur_ = np.where(alive, nx, 0)
+    del fid2gid, f2g, cur_, alive
     # トークン範囲と原子（gene と feature の両方）。パスごとにまとめて（feature はパスごとに fid の順。以前の feat_by_pid と同じ並び）
     rows_tok = []; rows_atom = []
     T = np.zeros((nf + 1, 4), np.int64); has = np.zeros(nf + 1, bool)
     fids = np.flatnonzero(f2p >= 0); fids = fids[np.argsort(f2p[fids], kind="stable")]
-    fst = np.array([0] + [r.start for r in recs], np.int64); fen = np.array([0] + [r.end for r in recs], np.int64)
+    fst = np.r_[0, X.start].astype(np.int64); fen = np.r_[0, X.end].astype(np.int64)
     gp = f2p[fids]; cut = np.flatnonzero(np.diff(gp)) + 1; grp = {int(gp[a_]): fids[a_:b_] for a_, b_ in zip(np.r_[0, cut], np.r_[cut, len(fids)])} if len(fids) else {}
     for pid in pids_of[key]:
         path, L = paths[pid]
@@ -537,38 +711,73 @@ def work(job):
     c.executemany("INSERT INTO gene_tok VALUES (?,?,?,?,?)", rows_tok)
     c.executemany("INSERT INTO gene_atom VALUES (?,?,?)", rows_atom)
     f2p_l = f2p.tolist(); g_l = g_of.tolist(); has_l = has.tolist()
-    def frow(r):
-        f = r.fid; p_ = f2p_l[f]; g = g_l[f]
-        return (f, None if p_ < 0 else p_, acc, r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs, rget(r, "ID"), r.parent, None if g < 0 else g, r.lineno)
-    c.executemany("INSERT INTO feature VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (frow(r) for r in recs))
-    hf = np.flatnonzero(has)
-    c.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", zip(hf.tolist(), *(T[hf, j].tolist() for j in range(4))))
+    path_f = ""
+    if recs is not None and FMT <= 5:
+        def frow(r):
+            f = r.fid; p_ = f2p_l[f]; g = g_l[f]
+            return (f, None if p_ < 0 else p_, acc, r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs, rget(r, "ID"), r.parent, None if g < 0 else g, r.lineno)
+        c.executemany("INSERT INTO feature VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (frow(r) for r in recs))
+    elif FMT == 5:   # Rust の経路の format 5: 書き手が読む列だけ（acc・attrs・id は書き手が使わないので NULL）
+        tv = {k: X.tab[k] for k in DICT_COLS}; cv = {k: X.code[k].tolist() for k in DICT_COLS}
+        par_l = X.parent.tolist(); st_l = X.start.tolist(); en_l = X.end.tolist(); ln_l = X.lineno.tolist()
+        def frow_r(i):
+            f = i + 1; p_ = f2p_l[f]; g = g_l[f]; pa = par_l[f]
+            return (f, None if p_ < 0 else p_, None, tv["seqid"][cv["seqid"][i]], tv["source"][cv["source"][i]], tv["type"][cv["type"][i]], st_l[i], en_l[i],
+                    tv["score"][cv["score"][i]], tv["strand"][cv["strand"][i]], tv["phase"][cv["phase"][i]], None, None, None if pa < 0 else pa, None if g < 0 else g, ln_l[i])
+        c.executemany("INSERT INTO feature VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (frow_r(i) for i in range(nf)))
+    if FMT <= 5:
+        hf = np.flatnonzero(has)
+        c.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", zip(hf.tolist(), *(T[hf, j].tolist() for j in range(4))))
     c.executemany("INSERT INTO gff_header VALUES (?,?,?)", hdr)
     dvals = {}
     if FMT >= 5:
-        # 11-24 format 5: 書き出しの行の塊（gffstore）、attrs から導けない id、CAT の数値の属性、rna・reference の支持のビット
-        def cols_of(r): return r.fid, r.lineno, [r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs]
-        lines = gffstore.export_lines(sorted(recs, key=lambda r: (r.lineno, r.fid)), [(h[1], h[2]) for h in hdr], cols_of)
-        c.executemany("INSERT INTO blk(f0, f1, n, l0, l1, txt, fids) VALUES (?,?,?,?,?,?,?)", gffstore.make_blocks(lines, A.gff_zstd_level, A.gff_block_bytes))
-        c.executemany("INSERT INTO fid_id VALUES (?,?)", ((r.fid, i) for r in recs if (i := rget(r, "ID")) != gffstore.id_from_attrs(r.attrs)))
-        cats = []; sups = []
-        for r in recs:
-            cv, sp = gffstore.cat_values(r.attrs)
-            if cv: cats.append((r.fid,) + cv)
-            if sp: sups.append((r.fid, sp))
-        c.executemany("INSERT INTO fcat VALUES (?,?,?,?,?,?,?,?,?)", cats); c.executemany("INSERT INTO fsup VALUES (?,?)", sups)
-        for k in DICT_COLS: dvals[k] = sorted({getattr(r, k) for r in recs} - {None})
+        # 11-24 format 5: 書き出しの行の塊（gffstore）、attrs から導けない id、rna・reference の支持のビット。format 6 は塊の fids を差分に（G11）
+        def fenc(fb): return fb if FMT == 5 else featcols.encode_fids(np.frombuffer(fb, np.int32)).tobytes()
+        zc = gffstore._zc(A.gff_zstd_level)
+        if recs is not None:
+            def cols_of(r): return r.fid, r.lineno, [r.seqid, r.source, r.type, r.start, r.end, r.score, r.strand, r.phase, r.attrs]
+            lines = gffstore.export_lines(sorted(recs, key=lambda r: (r.lineno, r.fid)), [(h[1], h[2]) for h in hdr], cols_of)
+            blks = gffstore.make_blocks(lines, A.gff_zstd_level, A.gff_block_bytes)
+            if FMT == 6: blks = [b_[:6] + (zc.compress(fenc(gffstore._zd().decompress(b_[6]))),) for b_ in blks]
+            c.executemany("INSERT INTO blk(f0, f1, n, l0, l1, txt, fids) VALUES (?,?,?,?,?,?,?)", blks)
+            c.executemany("INSERT INTO fid_id VALUES (?,?)", ((r.fid, i) for r in recs if (i := rget(r, "ID")) != gffstore.id_from_attrs(r.attrs)))
+            for k in DICT_COLS: dvals[k] = sorted({getattr(r, k) for r in recs} - {None})
+        else:
+            c.executemany("INSERT INTO blk(f0, f1, n, l0, l1, txt, fids) VALUES (?,?,?,?,?,?,?)",
+                          ((f0, f1, n_, l0, l1, zc.compress(txt), zc.compress(fenc(fb))) for f0, f1, n_, l0, l1, txt, fb in R["blocks"]))
+            c.executemany("INSERT INTO fid_id VALUES (?,?)", R["fid_id"])
+            for k in DICT_COLS: dvals[k] = sorted(X.tab[k])
+        if FMT == 5:
+            # genes-v3 G3: CAT の数値の属性の表（feat_cat）は作らない（閲覧側も prep も読まない。v2 全ゲノムで 4 GB）。rna・reference の支持（sup）だけ
+            if recs is not None:
+                sups = []
+                for r in recs:
+                    sp = gffstore.support_bits(r.attrs)
+                    if sp: sups.append((r.fid, sp))
+            else:
+                sv = R["sup"]; nz = np.flatnonzero(sv); sups = zip((nz + 1).tolist(), sv[nz].tolist())
+            c.executemany("INSERT INTO fsup VALUES (?,?)", sups)
+        else:   # format 6: 行の列を npz で（書き手が fcol の塊にする）
+            C = X.columns() if recs is not None else {"lineno": X.lineno, "sup": R["sup"], **{"c_" + k: X.code[k] for k in DICT_COLS}, **{"t_" + k: X.tab[k] for k in DICT_COLS}}
+            path_f = os.path.join(CHUNK, f"c{idx:05d}.feat.npz")
+            np.savez(path_f, start=X.start.astype(np.int64), end=X.end.astype(np.int64), parent=X.parent[1:], gid=g_of[1:], pid=f2p[1:], has=has[1:],
+                     s0=T[1:, 0], e0=T[1:, 1], so=T[1:, 2], eo=T[1:, 3], lineno=np.asarray(C["lineno"], np.int64), sup=np.asarray(C["sup"], np.int64),
+                     **{"c_" + k: np.asarray(C["c_" + k], np.int64) for k in DICT_COLS}, **{"t_" + k: np.array(list(C["t_" + k]), dtype=str) for k in DICT_COLS})
     c.commit(); c.close()
     path_n = ""
     if A.gcol_out:   # gcol の feature 側（fid の順。以前は .genes を作った後に全行を SQL で読み直していた）
-        fa = GC.FeatAcc(); Tl = T.tolist()
-        for r in recs:
-            f = r.fid; p_ = f2p_l[f]; g = g_l[f]
-            fa.add(f, None if g < 0 else g, r.type, r.parent, None if p_ < 0 else p_, r.start, r.end, r.phase, r.strand, r.attrs, rget(r, "ID"), Tl[f] if has_l[f] else None)
-        path_n = os.path.join(CHUNK, f"c{idx:05d}.npz"); np.savez(path_n, **fa.finish())
+        if recs is not None:
+            fa = GC.FeatAcc(); Tl = T.tolist()
+            for r in recs:
+                f = r.fid; p_ = f2p_l[f]; g = g_l[f]
+                fa.add(f, None if g < 0 else g, r.type, r.parent, None if p_ < 0 else p_, r.start, r.end, r.phase, r.strand, r.attrs, rget(r, "ID"), Tl[f] if has_l[f] else None)
+            part = fa.finish()
+        else:
+            part = featacc_vec(X, g_of, f2p, T, has)
+        path_n = os.path.join(CHUNK, f"c{idx:05d}.npz"); np.savez(path_n, **part)
     import resource
-    MSGS.append(f"  {acc}: 読み・塊 {time.time() - tw:.0f}s、このプロセスの最大 RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB")
-    return dict(idx=idx, key=key, chunk=path_c, npz=path_n, n_fid=fid_next, n_gid=gid, n_cds=n_cds, n_cross=n_cross, n_badlen=n_badlen,
+    MSGS.append(f"  {acc}: 読み・塊 {time.time() - tw:.0f}s（{'Rust' if recs is None else 'Python'}）、このプロセスの最大 RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.1f} GB")
+    return dict(idx=idx, key=key, chunk=path_c, npz=path_n, fcols=path_f, n_fid=nf, n_gid=gid, n_cds=n_cds, n_cross=n_cross, n_badlen=n_badlen,
                 msgs=MSGS, sec=time.time() - tw, dvals=dvals, acc=acc, n_hdr=len(hdr))
 
 
@@ -592,9 +801,10 @@ def results_in_order(jobs, W):
 if os.path.exists(tmp): os.remove(tmp)
 # 11-24: 索引を張るとき SQLite は表を索引の数だけ読み直す（全ゲノムの feature 95 GB × 4）。Lustre の上だと 20 分かかったので、
 #   ノードローカルに空きがあればそこで作って索引を張り、最後に 1 回だけ順に写す
-_est = 13 * sum(os.path.getsize(files[k]) for k in order)
+_est = (13 if FMT <= 5 else 3) * sum(os.path.getsize(files[k]) for k in order)   # format 6 は feat・feature_tok が列の塊（全ゲノム v1 の format 5 30 GB → 約 5 GB）
 _free = shutil.disk_usage(CHUNK).free
-DBLOCAL = A.db_local == "yes" or (A.db_local == "auto" and _free >= 1.5 * _est + (20 << 30))
+_same = os.stat(CHUNK).st_dev == os.stat(os.path.dirname(os.path.abspath(out)) or ".").st_dev   # genes-v3: --out が既に --tmp と同じ場所（cli の手元の写し）なら写さない
+DBLOCAL = not _same and (A.db_local == "yes" or (A.db_local == "auto" and _free >= 1.5 * _est + (20 << 30)))
 work_db = os.path.join(CHUNK, "out.genes") if DBLOCAL else tmp
 log(f".genes を{'ノードローカルで作って写す' if DBLOCAL else ' --out の場所で直接作る'}（見積もり {_est/1e9:.0f} GB、{CHUNK} の空き {_free/1e9:.0f} GB）")
 con = sqlite3.connect(work_db); cur = con.cursor()
@@ -607,23 +817,24 @@ CREATE TABLE gene(gid INTEGER PRIMARY KEY, pid INTEGER, start INTEGER, end INTEG
 CREATE TABLE gene_tok(gid INTEGER PRIMARY KEY, s0 INTEGER, e0 INTEGER, so INTEGER, eo INTEGER);
 CREATE TABLE gene_atom(gid INTEGER PRIMARY KEY, a0 INTEGER, a1 INTEGER);
 CREATE TABLE junc_gene(jid INTEGER, pid INTEGER, gid INTEGER, cls TEXT, left INTEGER, right INTEGER, mid INTEGER, dist INTEGER);
-CREATE TABLE feature_tok(fid INTEGER PRIMARY KEY, s0 INTEGER, e0 INTEGER, so INTEGER, eo INTEGER);
 CREATE TABLE gff_header(acc TEXT, lineno INTEGER, line TEXT);
 """)
+if FMT <= 5: cur.execute("CREATE TABLE feature_tok(fid INTEGER PRIMARY KEY, s0 INTEGER, e0 INTEGER, so INTEGER, eo INTEGER)")
+bw = None
 if FMT == 4:
     cur.execute("CREATE TABLE feature(fid INTEGER PRIMARY KEY, pid INTEGER, acc TEXT, seqid TEXT, source TEXT, type TEXT, start INTEGER, end INTEGER, score TEXT, strand TEXT, phase TEXT, attrs TEXT, id TEXT, parent INTEGER, gid INTEGER, lineno INTEGER)")
 else:
     # 11-24 format 5: GFF の行（attrs を含む）は gffblk の zstd の塊（gffstore.py）。feature は数値の表 feat を読みやすく戻す VIEW（列の名前は format 4 と同じ。attrs・id・acc は無い）
     #   seqid: sq が NULL ならパスのコンティグ（pcontig）、0 なら NULL、他は fdict の番号。source・type・score・strand・phase も fdict の番号（0 = NULL）
-    #   id は attrs の ID= と違う行だけ feat_id に。acc は facc の fid の範囲。CAT の数値の属性は feat_cat（その行の第 9 列から）、sup は rna・reference の支持
+    #   id は attrs の ID= と違う行だけ feat_id に。acc は facc の fid の範囲。sup は rna・reference の支持
     cur.executescript("""
-CREATE TABLE feat(fid INTEGER PRIMARY KEY, pid INTEGER, sq INTEGER, src INTEGER, ty INTEGER, start INTEGER, end INTEGER, sc INTEGER, st INTEGER, ph INTEGER, parent INTEGER, gid INTEGER, lineno INTEGER, sup INTEGER);
 CREATE TABLE fdict(col TEXT, code INTEGER, val TEXT, PRIMARY KEY(col, code), UNIQUE(col, val)) WITHOUT ROWID;
 CREATE TABLE pcontig(pid INTEGER PRIMARY KEY, contig TEXT);
 CREATE TABLE facc(a INTEGER PRIMARY KEY, acc TEXT UNIQUE, f0 INTEGER, f1 INTEGER, nfeat INTEGER, b0 INTEGER, b1 INTEGER);
 CREATE TABLE gffblk(b INTEGER PRIMARY KEY, a INTEGER, f0 INTEGER, f1 INTEGER, fo INTEGER, n INTEGER, l0 INTEGER, l1 INTEGER, txt BLOB, fids BLOB);
 CREATE TABLE feat_id(fid INTEGER PRIMARY KEY, id TEXT);
-CREATE TABLE feat_cat(fid INTEGER PRIMARY KEY, frameshift INTEGER, valid_start INTEGER, valid_stop INTEGER, proper_orf INTEGER, paralogy INTEGER, unfiltered_paralogy INTEGER, tsl INTEGER, transcript_score REAL);
+""")
+    if FMT == 5: cur.executescript("""CREATE TABLE feat(fid INTEGER PRIMARY KEY, pid INTEGER, sq INTEGER, src INTEGER, ty INTEGER, start INTEGER, end INTEGER, sc INTEGER, st INTEGER, ph INTEGER, parent INTEGER, gid INTEGER, lineno INTEGER, sup INTEGER);
 CREATE VIEW feature AS SELECT f.fid AS fid, f.pid AS pid,
   CASE WHEN f.sq IS NULL THEN (SELECT contig FROM pcontig p WHERE p.pid = f.pid) WHEN f.sq = 0 THEN NULL ELSE (SELECT val FROM fdict d WHERE d.col = 'seqid' AND d.code = f.sq) END AS seqid,
   (SELECT val FROM fdict d WHERE d.col = 'source' AND d.code = f.src) AS source,
@@ -635,6 +846,8 @@ CREATE VIEW feature AS SELECT f.fid AS fid, f.pid AS pid,
   f.parent AS parent, f.gid AS gid, f.lineno AS lineno, f.sup AS sup
 FROM feat f;
 """)
+    # genes-v3 format 6: feat・feature_tok は遺伝子の順の列の塊 fcol と fid → 行番号の flno（featcols.py）。VIEW の feature は無い
+    bw = featcols.BlockWriter(con, CHUNK, threads=max(1, A.threads)) if FMT == 6 else None
     cur.executemany("INSERT INTO pcontig VALUES (?,?)", sorted((pid, ppart[pid][2]) for pid in annotated if pid in pstart))
 DCODE = {k: {} for k in DICT_COLS}   # 列 → 値 → 番号（1 から。0 は NULL）
 def dcode(col, v):
@@ -674,13 +887,37 @@ genes_by_pid = collections.defaultdict(list)   # 接合（古い木）のとき�
 gw = GC.GcolWriter(os.path.join(CHUNK, "gcol")) if A.gcol_out else None
 cds_par = []
 t_parse = 0.0
+PCODE = {}   # pid → そのパスのコンティグの名前（format 6 の sq の NULL の判定。format 5 の CASE と同じ）
+for _pid in annotated:
+    if _pid in pstart: PCODE[_pid] = ppart[_pid][2]
+def fcol_add(path_f, foff, goff):
+    """format 6: 塊の行の列（npz）を fcol の塊に（format 5 の INSERT INTO main.feat と同じ値。NULL は -1）"""
+    with np.load(path_f) as z: Z = {k: z[k] for k in z.files}
+    os.remove(path_f)
+    n = len(Z["start"])
+    if not n: return
+    cm = {}
+    for k_ in DICT_COLS:
+        tab = Z["t_" + k_].tolist(); m = np.array([DCODE[k_][v] if v in DCODE[k_] else 0 for v in tab] or [0], np.int64)
+        cm[k_] = m[Z["c_" + k_]]
+    pid = Z["pid"]; tab = Z["t_seqid"].tolist(); csq = Z["c_seqid"]
+    # sq の NULL（-1）= パスがあり seqid がそのパスのコンティグ
+    pc = np.full(int(pid.max()) + 2 if len(pid) else 1, -1, np.int64)
+    for p_ in np.unique(pid[pid >= 0]).tolist():
+        nm = PCODE.get(p_)
+        if nm is not None and nm in tab: pc[p_] = tab.index(nm)
+    sq = np.where((pid >= 0) & (csq == pc[np.maximum(pid, 0)]) & (pc[np.maximum(pid, 0)] >= 0), -1, cm["seqid"])
+    par = Z["parent"]; gid_ = Z["gid"]
+    bw.add(dict(fid=np.arange(1, n + 1, dtype=np.int64) + foff, gid=np.where(gid_ >= 0, gid_ + goff, -1), pid=pid, sq=sq, src=cm["source"], ty=cm["type"],
+                sc=cm["score"], st=cm["strand"], ph=cm["phase"], parent=np.where(par >= 0, par + foff, -1), start=Z["start"], end=Z["end"], lineno=Z["lineno"],
+                sup=Z["sup"], has=Z["has"], s0=Z["s0"], e0=Z["e0"], so=Z["so"], eo=Z["eo"]))
 try:
     for r in results_in_order(list(enumerate(order)), W):
         for m in r["msgs"]: print(m, file=sys.stderr)
         t_parse += r["sec"]
         key = r["key"]; is_ref = key[0].lower() == REF.lower()
         cur.execute("ATTACH DATABASE ? AS c", (r["chunk"],))
-        rows = []
+        rows = []; gr_ = []
         for (lg, pid, s, e, sd, typ, name, locus, prod, pseudo, lf, sg, rk1, rk2) in cur.execute("SELECT * FROM c.gene ORDER BY gid").fetchall():
             g = lg + goff; orth = None
             if sg:
@@ -692,11 +929,13 @@ try:
                     if ref_gid.get(k_) is None: ref_gid[k_] = g
                     if ref_gid.get(unver(k_)) is None: ref_gid[unver(k_)] = g
             rows.append((g, pid, s, e, sd, typ, name, locus, prod, pseudo, lf + foff, orth) + ((None, None, 0) if A.project else ()))
-            if gw: GR.append((g, -1 if pid is None else pid, 1 if sd == "+" else -1 if sd == "-" else 0, -1, -1 if orth is None else orth, 0 if pseudo is None else pseudo, 0 if A.project else -1))
+            if gw: gr_.append((g, -1 if pid is None else pid, 1 if sd == "+" else -1 if sd == "-" else 0, -1, -1 if orth is None else orth, 0 if pseudo is None else pseudo, 0 if A.project else -1))
             if syn: genes_by_pid[pid].append((g, pid, s, e))
         if rows: cur.executemany(f"INSERT INTO gene VALUES ({','.join('?' * len(rows[0]))})", rows)
         cur.execute("INSERT INTO main.gene_tok SELECT gid + ?, s0, e0, so, eo FROM c.gene_tok ORDER BY gid", (goff,))
-        if gw: GT.extend(cur.execute("SELECT gid + ?, s0, e0 FROM c.gene_tok ORDER BY gid", (goff,)).fetchall())
+        if gw:   # genes-v3: 塊ごとに配列に（全ゲノム v2 の 3,600 万行をタプルのリストで持たない）
+            GR.append(np.array(gr_, np.int64).reshape(-1, 7))
+            GT.append(np.array(cur.execute("SELECT gid + ?, s0, e0 FROM c.gene_tok ORDER BY gid", (goff,)).fetchall(), np.int64).reshape(-1, 3))
         cur.execute("INSERT INTO main.gene_atom SELECT gid + ?, a0, a1 FROM c.gene_atom ORDER BY gid", (goff,))
         if FMT == 4:
             cur.execute("INSERT INTO main.feature SELECT fid + ?1, pid, acc, seqid, source, type, start, end, score, strand, phase, attrs, id, parent + ?1, gid + ?2, lineno FROM c.feature ORDER BY fid", (foff, goff))
@@ -704,25 +943,25 @@ try:
             for k_, vs in r["dvals"].items():
                 for v in vs: dcode(k_, v)
             dq = {k_: f"coalesce((SELECT code FROM main.fdict WHERE col = '{k_}' AND val = c.{k_}), 0)" for k_ in DICT_COLS}
-            cur.execute(f"""INSERT INTO main.feat SELECT c.fid + ?1, c.pid,
+            if FMT == 6: fcol_add(r["fcols"], foff, goff)
+            else: cur.execute(f"""INSERT INTO main.feat SELECT c.fid + ?1, c.pid,
                 CASE WHEN c.pid IS NOT NULL AND c.seqid = (SELECT contig FROM main.pcontig p WHERE p.pid = c.pid) THEN NULL ELSE {dq['seqid']} END,
                 {dq['source']}, {dq['type']}, c.start, c.end, {dq['score']}, {dq['strand']}, {dq['phase']}, c.parent + ?1, c.gid + ?2, c.lineno, s.sup
                 FROM c.feature c LEFT JOIN c.fsup s ON s.fid = c.fid ORDER BY c.fid""", (foff, goff))
             cur.execute("INSERT INTO main.feat_id SELECT fid + ?, id FROM c.fid_id ORDER BY fid", (foff,))
-            cur.execute("INSERT INTO main.feat_cat SELECT fid + ?, frameshift, valid_start, valid_stop, proper_orf, paralogy, unfiltered_paralogy, tsl, transcript_score FROM c.fcat ORDER BY fid", (foff,))
             bmax = cur.execute("SELECT coalesce(max(b), 0) FROM main.gffblk").fetchone()[0]
             cur.execute("INSERT INTO main.gffblk(a, f0, f1, fo, n, l0, l1, txt, fids) SELECT ?1, f0 + ?2, f1 + ?2, ?2, n, l0, l1, txt, fids FROM c.blk ORDER BY b", (r["idx"] + 1, foff))
             b1 = cur.execute("SELECT coalesce(max(b), 0) FROM main.gffblk").fetchone()[0]
             cur.execute("INSERT INTO main.facc VALUES (?,?,?,?,?,?,?)", (r["idx"] + 1, r["acc"], foff + 1 if r["n_fid"] else None, foff + r["n_fid"] if r["n_fid"] else None, r["n_fid"],
                                                                          bmax + 1 if b1 > bmax else None, b1 if b1 > bmax else None))
-        cur.execute("INSERT INTO main.feature_tok SELECT fid + ?, s0, e0, so, eo FROM c.feature_tok ORDER BY fid", (foff,))
+        if FMT <= 5: cur.execute("INSERT INTO main.feature_tok SELECT fid + ?, s0, e0, so, eo FROM c.feature_tok ORDER BY fid", (foff,))
         cur.execute("INSERT INTO main.gff_header SELECT acc, lineno, line FROM c.gff_header ORDER BY rowid")
         con.commit(); cur.execute("DETACH DATABASE c"); os.remove(r["chunk"])
         if gw:
             with np.load(r["npz"]) as z: part = {k: z[k] for k in z.files}
             os.remove(r["npz"])
             cds_par.append(part["cds_par"] + foff)   # 親 -1 は使わない（写しの親の確認だけに使う）
-            gw.add(GC.shift_part(part, foff, goff))
+            gw.add(GC.shift_part(part, foff, goff), gid_range=(goff + 1, goff + r["n_gid"]))
         rng[key] = (goff + 1, goff + r["n_gid"], foff + 1, foff + r["n_fid"])
         foff += r["n_fid"]; goff += r["n_gid"]; n_cds += r["n_cds"]; n_cross += r["n_cross"]; n_badlen += r["n_badlen"]
     gid = goff; n_feat = foff
@@ -761,17 +1000,31 @@ try:
             ks = {pid_key[p] for p in pids if p in pid_key and pid_key[p] in rng}
             if not ks: return None, None
             return (min(rng[k][0] for k in ks), max(rng[k][1] for k in ks)), (min(rng[k][2] for k in ks), max(rng[k][3] for k in ks))
-        attrs_fn = gffstore.Store(con).attrs_of if FMT >= 5 else None   # format 5: CDS の attrs は塊から
-        R = genes_project.compute(cur, dist, A.ref_key, A.into_annotated, A.min_frac, A.gap, log, range_of, attrs_fn)
+        fsrc = None
+        if FMT == 6:   # format 6: 写す元の子は fcol の塊から（書いた塊を読めるように、持ち越しの塊を書き切る）。行番号は書き手が持つ
+            bw.sync(); fsrc = featcols.WriterSource(con, bw, {k: {c_: v for v, c_ in DCODE[k].items()} for k in DICT_COLS})
+        attrs_fn = gffstore.Store(con, lineno_fn=bw.lineno_of if bw else None).attrs_of if FMT >= 5 else None   # format 5: CDS の attrs は塊から
+        R = genes_project.compute(cur, dist, A.ref_key, A.into_annotated, A.min_frac, A.gap, log, range_of, attrs_fn, feat_src=fsrc)
         out_g, out_gt, out_f, out_ft, unanch = R["out_g"], R["out_gt"], R["out_f"], R["out_ft"], R["unanch"]
         cur.executemany("INSERT INTO gene(gid, pid, start, end, strand, type, name, locus, product, pseudo, fid, proj, frac, gset) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", out_g)
         cur.executemany("INSERT INTO gene_tok VALUES (?,?,?,?,?)", out_gt)
         if FMT == 4:
             cur.executemany("INSERT INTO feature(fid, pid, type, parent, phase, strand, start, end, gid) VALUES (?,?,?,?,?,?,?,?,?)", out_f)
-        else:   # 写しの行は seqid・source・score・lineno が NULL（format 4 と同じ）。sq = 0 は NULL
+        elif FMT == 5:   # 写しの行は seqid・source・score・lineno が NULL（format 4 と同じ）。sq = 0 は NULL
             cur.executemany("INSERT INTO feat(fid, pid, sq, src, ty, start, end, sc, st, ph, parent, gid) VALUES (?,?,0,0,?,?,?,0,?,?,?,?)",
                             [(f, pi, dcode("type", ty), st, en, dcode("strand", sd), dcode("phase", ph), par, g) for f, pi, ty, par, ph, sd, st, en, g in out_f])
-        cur.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", out_ft)
+        if FMT <= 5: cur.executemany("INSERT INTO feature_tok VALUES (?,?,?,?,?)", out_ft)
+        elif out_f:   # format 6: 同じ値を fcol へ（feature_tok は写しの行に必ずある。so・eo の NULL は featcols.SO_NULL）
+            nf_ = len(out_f); i64 = np.int64
+            assert all(a_[0] == b_[0] for a_, b_ in zip(out_f, out_ft)) and len(out_ft) == nf_
+            NN = lambda v: -1 if v is None else v
+            bw.add(dict(fid=np.array([x[0] for x in out_f], i64), gid=np.array([NN(x[8]) for x in out_f], i64), pid=np.array([NN(x[1]) for x in out_f], i64),
+                        sq=np.zeros(nf_, i64), src=np.zeros(nf_, i64), ty=np.array([dcode("type", x[2]) for x in out_f], i64), sc=np.zeros(nf_, i64),
+                        st=np.array([dcode("strand", x[5]) for x in out_f], i64), ph=np.array([dcode("phase", x[4]) for x in out_f], i64),
+                        parent=np.array([NN(x[3]) for x in out_f], i64), start=np.array([x[6] for x in out_f], i64), end=np.array([x[7] for x in out_f], i64),
+                        lineno=np.full(nf_, -1, i64), sup=np.zeros(nf_, i64), has=np.ones(nf_, bool),
+                        s0=np.array([x[1] for x in out_ft], i64), e0=np.array([x[2] for x in out_ft], i64),
+                        so=np.array([featcols.SO_NULL if x[3] is None else x[3] for x in out_ft], i64), eo=np.array([featcols.SO_NULL if x[4] is None else x[4] for x in out_ft], i64)))
         # 11-17: 写しの点検（genelof_build.py・trav.ts が読む）。unanch … 端を決められなかった CDS の端の数（> 0 なら機能喪失の目安は partial）
         cur.execute("CREATE TABLE gene_qc(gid INTEGER PRIMARY KEY, unanch INT)")
         cur.executemany("INSERT INTO gene_qc VALUES (?,?)", sorted(unanch.items()))
@@ -788,26 +1041,31 @@ try:
             part = fa.finish()
             pp = np.setdiff1d(part.pop("cds_par"), np.concatenate(cds_par) if cds_par else np.zeros(0, np.int64))
             if len(pp): sys.exit(f"[genes] 写しの CDS の親 {len(pp)} 個が元の注釈の CDS の親でない（gcol の t_*・c_* が以前と変わる）: {pp[:5].tolist()}")
-            gw.add(part)
-            GR.extend((x[0], x[1], 1 if x[4] == "+" else -1 if x[4] == "-" else 0, x[11], -1, 0 if x[9] is None else x[9], x[13]) for x in out_g)
-            GT.extend((x[0], x[1], x[2]) for x in out_gt)
+            gw.add(part, gid_range=(min(x[0] for x in out_g), max(x[0] for x in out_g)) if out_g else (0, -1))
+            GR.append(np.array([(x[0], x[1], 1 if x[4] == "+" else -1 if x[4] == "-" else 0, x[11], -1, 0 if x[9] is None else x[9], x[13]) for x in out_g], np.int64).reshape(-1, 7))
+            GT.append(np.array([(x[0], x[1], x[2]) for x in out_gt], np.int64).reshape(-1, 3))
             Q = np.array(sorted((k_, 0 if v is None else v) for k_, v in unanch.items()), np.int64).reshape(-1, 2)
     # 二次索引は最後に張る（以前の raw と同じ組）
     t_ix = time.time()
+    if FMT == 6:
+        nb_, nr_ = bw.close(); max_fid_6 = bw.max_fid
+        cur.executemany("INSERT OR REPLACE INTO meta VALUES (?,?)", [("max_fid", str(max_fid_6)), ("fcol_rows", str(featcols.BLOCK_ROWS)), ("fcol_blocks", str(nb_))])
+        log(f"fcol: 行 {nr_:,}、塊 {nb_:,}（{time.time() - t_ix:.0f}s）")
     cur.executescript("CREATE INDEX idx_gene_pid ON gene(pid, start); CREATE INDEX idx_jg_pid ON junc_gene(pid, jid); CREATE INDEX idx_jg_gid ON junc_gene(gid); CREATE INDEX idx_jg_jid ON junc_gene(jid);"
                       + ("CREATE INDEX idx_feat_pid ON feature(pid, start); CREATE INDEX idx_feat_gid ON feature(gid); CREATE INDEX idx_feat_parent ON feature(parent); CREATE INDEX idx_feat_acc ON feature(acc, lineno);" if FMT == 4 else
-                         "CREATE INDEX idx_feat_pid ON feat(pid, start); CREATE INDEX idx_feat_gid ON feat(gid); CREATE INDEX idx_feat_parent ON feat(parent);")   # 11-24 format 5: acc は facc の範囲なので索引は要らない
+                         "CREATE INDEX idx_feat_gid ON feat(gid);" if FMT == 5 else "")   # 11-24 format 5: acc は facc の範囲なので索引は要らない。
+                         # genes-v3 G3: idx_feat_pid・idx_feat_parent は張らない（閲覧側も prep も使わない。v2 全ゲノムで 54 GB・索引の時間の 2/3）
                       + "CREATE INDEX idx_hdr_acc ON gff_header(acc, lineno);")   # jid: 接合カード・接合一覧・genes の接
     con.commit()
     log(f"索引を張った（{time.time() - t_ix:.0f}s）")
-    max_fid = int(cur.execute(f"SELECT max(fid) FROM {'feature' if FMT == 4 else 'feat'}").fetchone()[0] or 0); max_gid = int(cur.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0)
+    max_fid = max_fid_6 if FMT == 6 else int(cur.execute(f"SELECT max(fid) FROM {'feature' if FMT == 4 else 'feat'}").fetchone()[0] or 0); max_gid = int(cur.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0)
     con.close()
     if DBLOCAL:
         t_cp = time.time(); shutil.copyfile(work_db, tmp); os.remove(work_db)
         log(f"ノードローカルから写した（{os.path.getsize(tmp)/1e9:.1f} GB、{time.time() - t_cp:.0f}s）")
     os.replace(tmp, out)
     if gw:
-        GR = np.array(GR, np.int64).reshape(-1, 7); GT = np.array(GT, np.int64).reshape(-1, 3)
+        GR = np.concatenate(GR) if GR else np.zeros((0, 7), np.int64); GT = np.concatenate(GT) if GT else np.zeros((0, 3), np.int64)
         if not A.project: Q = np.zeros((0, 2), np.int64)
         gw.add(GC.gene_arrays(GR, GT, Q))
         meta = dict(format=GC.FORMAT, has_proj=bool(A.project), has_orth=True, has_gset=bool(A.project), max_gid=max_gid, max_fid=max_fid,

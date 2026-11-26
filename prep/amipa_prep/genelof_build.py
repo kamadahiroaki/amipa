@@ -39,14 +39,29 @@ a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
 
 # 11-20 seqio §3.2: .genes を SQL で結合して読む代わりに、遺伝子の列ファイル（gcol.py）を順に読む（--gcol が無ければ .genes から作る）
-D, M = gcol.load(a.genes, a.gcol or None, log, keys=("f_ty", "f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end", "g_gid", "g_strand", "g_proj", "g_pseudo", "g_unanch",
-                                                    "s_gid", "s_par", "a_gid", "a_par", "a_excl", "a_pr", "a_pseudo", "a_partial", "a_sec", "a_t11"), fsel=lambda get: get("f_ty") == 0)
-# CDS の片（gid, parent, pid, s0, e0, so, eo, start, end）。fid の順（viewer の問い合わせと同じ並び＝同点の親は先に出た方）
-# ★11-18: 遺伝子に属さない CDS（gid が NULL。親の gene 行が断片をまたいで捨てられた・親を辿れない等）は判定できないので除く（gcol に入っていない）
-_m = D["f_ty"] == 0
-C = np.stack([D.pop(k)[_m].astype(np.int64) for k in ("f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end")], 1) if _m.any() else np.zeros((0, 9), np.int64)
-del _m; D.pop("f_ty", None)
-C = C[np.argsort(C[:, 0], kind="stable")]
+_FKEYS = ("f_ty", "f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end")
+_GKEYS = ("g_gid", "g_strand", "g_proj", "g_pseudo", "g_unanch", "s_gid", "s_par", "a_gid", "a_par", "a_excl", "a_pr", "a_pseudo", "a_partial", "a_sec", "a_t11")
+def cds_rows(Df):
+    """CDS の片（gid, parent, pid, s0, e0, so, eo, start, end）。fid の順（viewer の問い合わせと同じ並び＝同点の親は先に出た方）を gid で安定に並べたもの。
+    ★11-18: 遺伝子に属さない CDS（gid が NULL。親の gene 行が断片をまたいで捨てられた・親を辿れない等）は判定できないので除く（gcol に入っていない）"""
+    _m = Df["f_ty"] == 0
+    C_ = np.stack([Df.pop(k)[_m].astype(np.int64) for k in ("f_gid", "f_par", "f_pid", "f_s0", "f_e0", "f_so", "f_eo", "f_start", "f_end")], 1) if _m.any() else np.zeros((0, 9), np.int64)
+    Df.pop("f_ty", None)
+    return C_[np.argsort(C_[:, 0], kind="stable")]
+# genes-v3 G6: gcol に注釈ファイルの境（parts）があれば、gid の範囲ごとに CDS の片を読んで組み立てる（全ゲノムの CDS を一度に持たない。v2 で仮想 96 GB）。
+#   仕事は gid の順なので、範囲ごとの結果をつなげば 1 回で流したものと同じ（行の順も）。--part・--cds-out・--py のときは以前どおり 1 回で
+BATCHES = gcol.gid_batches(a.gcol, int(os.environ.get("AMIPA_GENES_BATCH_ROWS", "50000000"))) if (a.nparts == 1 and not a.cds_out and not a.py) else []
+if len(BATCHES) > 1:
+    try:
+        import cds_core as _cc; BATCHES = BATCHES if hasattr(_cc, "lof_run") else []
+    except ImportError: BATCHES = []
+if len(BATCHES) > 1:
+    D, M = gcol.load(a.genes, a.gcol or None, log, keys=_GKEYS)
+    C = np.zeros((0, 9), np.int64)
+else:
+    BATCHES = []
+    D, M = gcol.load(a.genes, a.gcol or None, log, keys=_FKEYS + _GKEYS, fsel=lambda get: get("f_ty") == 0)
+    C = cds_rows(D)
 gids_all = np.unique(C[:, 0])
 lo_g, hi_g = 0, len(gids_all)
 if a.nparts > 1:
@@ -58,9 +73,9 @@ log(f"CDS の片 {len(C):,}、遺伝子 {len(mine):,}（全 {len(gids_all):,} �
 st = SeqStore(a.distill, a.seq_mem_gb, log=log)
 pr_off = np.load(f"{a.distill}/p_off.npy").astype(np.int64)
 
-def fast_path():
+def fast_path(C=C, save=True):
     """11-25 genes-down: 仕事の決め方（下の Python の経路の 1)〜3)）を numpy でまとめて、組み立てを Rust でパスごとに並列に。
-    規則・仕事の順・出力（行の順も）は以前と同じ。戻り値 False は Rust が使えない（以前の経路で）"""
+    規則・仕事の順・出力（行の順も）は以前と同じ。戻り値 False は Rust が使えない（以前の経路で）。save=False なら出力の dict を返す（genes-v3 の gid の範囲ごと）"""
     try:
         import cds_core
     except ImportError:
@@ -162,10 +177,24 @@ def fast_path():
         os.replace(a.cds_out + ".bin.tmp", a.cds_out + ".bin")
         np.save(a.cds_out + "_idx.npy", np.stack([out["gid"], out["par"], offs, lens], 1) if len(w) else np.zeros((0, 4), np.int64))
         log(f"→ {a.cds_out}.bin（{int(lens.sum()):,} 塩基）・{a.cds_out}_idx.npy")
+    if not save: return out
     np.savez(a.out, **out)
     log(f"→ {a.out}（{len(w):,} 行）")
     return True
 
+if BATCHES:
+    outs = []
+    for k, rng in enumerate(BATCHES):
+        Df, _ = gcol.load(a.genes, a.gcol or None, lambda m: None, keys=_FKEYS, fsel=lambda get: get("f_ty") == 0, gid_range=rng)
+        Cb = cds_rows(Df); del Df
+        log(f"gid {rng[0]:,}〜{rng[1]:,}（{k + 1}/{len(BATCHES)}）: CDS の片 {len(Cb):,}")
+        if len(Cb): outs.append(fast_path(Cb, save=False))
+        del Cb
+    keys_ = ("gid", "par", "L", "aa", "stop", "start", "npiece", "qc", "chosen")
+    out = {k: np.concatenate([o[k] for o in outs]) if outs else np.zeros(0, bool if k in ("stop", "start", "chosen") else np.int64) for k in keys_}
+    np.savez(a.out, **out)
+    log(f"→ {a.out}（{len(out['gid']):,} 行、gid の範囲 {len(BATCHES)} 個）")
+    sys.exit(0)
 if not a.py and fast_path(): sys.exit(0)
 
 # ---- 以下は以前の経路（--py、または Rust が使えないとき） ----

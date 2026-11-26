@@ -19,14 +19,17 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from cds_rules import pick_parent
 from pathnames import resolve_ref_distill, sample_of
+from trav_arrays import NpyRange
 
-def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_frac=0.5, log=print, range_of=None, attrs_fn=None):
+def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_frac=0.5, log=print, range_of=None, attrs_fn=None, feat_src=None):
     """写しを計算する（.genes は読むだけ）。range_of(写す元の pid の list) → (gid の範囲, fid の範囲)（両端含む）を渡すと、
     写す元の遺伝子・子をその範囲の行からだけ読む（11-24 genes_build.py: 写す元のパスの注釈ファイルの行の範囲。索引の無い新しい .genes を全部読まない）。
     戻り値 dict: out_g, out_gt, out_f, out_ft（足す行）, unanch, ref_pids, nproj, ncopy2, next_ext, next_gid, next_fid"""
     p_off = np.load(distill + "/p_off.npy"); p_names = open(distill + "/p_names.txt").read().splitlines()
-    p_tok = np.load(distill + "/p_tok.npy", mmap_mode="r"); p_ori = np.load(distill + "/p_ori.npy", mmap_mode="r")
-    id_map = np.load(distill + "/id_map.npy", mmap_mode="r")
+    # genes-v3 G2: p_tok・p_ori は mmap でなくパスごとに pread（NpyRange）。mmap だと全ゲノム v2 の p_tok（153 GB）・p_ori（38 GB）が
+    #   仮想メモリに数えられ、genes 段の仮想の山（200 GB）の一因だった。読む値は同じ
+    p_tok = NpyRange(distill + "/p_tok.npy"); p_ori = NpyRange(distill + "/p_ori.npy")
+    id_map = NpyRange(distill + "/id_map.npy")   # 長さだけ使う
     s_id = np.load(distill + "/s_id.npy"); s_bp = np.load(distill + "/s_bp.npy")
     N = len(id_map)
     bp_of = np.zeros(N + 1, np.int64)                      # dense（1 始まり）→ bp。s_bp は S 行の順、s_id はその行の dense id
@@ -59,7 +62,10 @@ def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_fr
     genes = cur.execute(f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0, k.so, k.eo FROM gene g {_gj} gene_tok k ON k.gid = g.gid WHERE g.pid IN ({_rin}){_gr} ORDER BY g.gid").fetchall()
     log(f"写す元の遺伝子を読んだ {len(genes):,}（gid の範囲 {gid_range}）")
     # 子: 遺伝子ごとに最長の転写産物（CDS があれば CDS の bp、無ければエキソンの bp が最大の親）
-    feats = cur.execute(f"SELECT f.fid, f.gid, f.type, f.parent, f.phase, f.strand, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f {_fj} feature_tok t ON t.fid = f.fid WHERE f.pid IN ({_rin}){_fr} AND f.type IN ('CDS','exon','five_prime_UTR','three_prime_UTR') ORDER BY f.fid").fetchall()
+    if feat_src is not None:   # genes-v3 .genes format 6: 子は fcol の塊から（gid の範囲の塊だけ。行・並びは下の問い合わせと同じ。gid の無い行は写しに使わないので含めない）
+        feats = feat_src.feats(set(int(p) for p in ref_pids), fid_range, gid_range, ('CDS', 'exon', 'five_prime_UTR', 'three_prime_UTR'))
+    else:
+        feats = cur.execute(f"SELECT f.fid, f.gid, f.type, f.parent, f.phase, f.strand, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f {_fj} feature_tok t ON t.fid = f.fid WHERE f.pid IN ({_rin}){_fr} AND f.type IN ('CDS','exon','five_prime_UTR','three_prime_UTR') ORDER BY f.fid").fetchall()
     log(f"写す元の子を読んだ {len(feats):,}（fid の範囲 {fid_range}）")
     # 11-17: CDS のある遺伝子は cds_rules.pick_parent（MANE_Select ＞ Ensembl_canonical ＞ CDS の bp、LoF・NMD・_NF の転写産物を除く）で選ぶ。
     #   genelof_build.py・trav.ts の travGeneLof と同じ規則（写しと元の遺伝子で同じ転写産物を比べる）
@@ -68,7 +74,8 @@ def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_fr
         cq = cur.execute(f"SELECT gid, parent, attrs FROM feature WHERE pid IN ({_rin}){_fr2} AND type IN ('CDS','cds') ORDER BY fid").fetchall()
     else:   # 11-24 .genes format 5: attrs は GFF の行の塊（gffstore）から。最初の行だけ使うので、(gid, parent) ごとの最初の fid だけ引く
         first = {}
-        for fid_, gid_, par_ in cur.execute(f"SELECT fid, gid, parent FROM feature WHERE pid IN ({_rin}){_fr2} AND type IN ('CDS','cds') ORDER BY fid"):
+        for fid_, gid_, par_ in (feat_src.cds(set(int(p) for p in ref_pids), fid_range, gid_range) if feat_src is not None else
+                                 cur.execute(f"SELECT fid, gid, parent FROM feature WHERE pid IN ({_rin}){_fr2} AND type IN ('CDS','cds') ORDER BY fid")):
             first.setdefault((gid_, par_), fid_)
         am = attrs_fn(first.values())
         cq = [(g_, p_, am.get(f_)) for (g_, p_), f_ in first.items()]
@@ -92,7 +99,7 @@ def compute(cur, distill, ref_key="", into_annotated=False, min_frac=0.3, gap_fr
     log(f"遺伝子 {len(genes):,}、子（最長の転写産物）{sum(len(v) for v in kids.values()):,}")
 
     next_gid = (cur.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0) + 1   # 11-17: 遺伝子 0 件（seqid が合わない等）で None + 1 になって落ちた
-    next_fid = (cur.execute("SELECT max(fid) FROM feature").fetchone()[0] or 0) + 1
+    next_fid = (feat_src.max_fid() if feat_src is not None else (cur.execute("SELECT max(fid) FROM feature").fetchone()[0] or 0)) + 1
     out_g, out_gt, out_f, out_ft = [], [], [], []
     unanch = {}   # 写しの gid → 端を決められなかった CDS の端の数
     nproj = 0; ncopy2 = 0; next_ext = [0, 0]   # 端を参照に無いノードまで広げた数（遺伝子, 子）
