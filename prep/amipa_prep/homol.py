@@ -14,7 +14,10 @@
      レイアウトの距離が R_L = rmult × s_L（s_L は層 L の最近傍距離の中央値）を超える対は作らない（その場で捨てる）。
      m = 共有 k-mer の数、W = 重みの和。
   4. 偶然の期待値 E[W] = U_A U_B / U^2 · Σd（一様に散ると仮定）。score = W の過分散補正つきポアソン上側確率の -log10。
-  5. 下の層の証拠を集める: best = max(その対の score, 子孫の層の対の best)（距離の上限の内側の対だけを辿る）。
+  5. 下の層の証拠を集める: best = max(その対の score, 子孫の層の対の best)。R_L より遠い対は出力しないが、
+     頻度 d <= evidence_dmax（既定 4）の k-mer を共有 k-mer evidence_min_kmers（既定 10）以上で持つ対は数えて、上の層の近い対へ best を運ぶ
+     （メモリを抑えるため、1 周目で count-min に数え、2 周目で概算が足りる対だけを正確に数える）
+     （別の染色体の塊どうしなど、細かい層ではレイアウトで離れている相同を、近くなる上の層で拾うため）。
   6. 残す対: m >= min_kmers かつ（score >= min_score または best >= best_factor × min_score）。
 
 実装は 2 通りで、出力は同じ（実数の和も同じ順で足す）:
@@ -156,10 +159,19 @@ def _isort2(a, b, n):
         a[j + 1] = ka; b[j + 1] = kb
 
 
+@nb.njit(cache=False, inline="always")
+def _sk_idx(key, L, row, mask):
+    """遠い対の数の概算（count-min、2 行）の番地。homol_core の sk_idx と同じ式"""
+    z = key ^ (np.uint64(L + 1) * np.uint64(0x9E3779B97F4A7C15))
+    return np.int64(_mix(z + np.uint64(row + 1) * np.uint64(0xD6E8FEB86659FD93)) & mask)
+
+
 @nb.njit(cache=False)
-def _groups(h, node, strand, anc, xs, ys, loff, r2, dmax, fill, cnt_layer, out_keys, out_w, layer_base, dhist, sums):
-    """h で並んだ窓を k-mer ごとにまとめ、2<=d<=dmax なら層ごとに祖先の対（距離 <= R_L のものだけ）を出す。
-    fill=False なら層ごとの数を cnt_layer に数えるだけ。キー = a<<33 | b<<1 | ori（a<b、層の中の番号）"""
+def _groups(h, node, strand, anc, xs, ys, loff, r2, dmax, dmax_ev, fill, cnt_layer, out_keys, out_w, layer_base, dhist, sums,
+            ps, sk, skmask, ev_min):
+    """h で並んだ窓を k-mer ごとにまとめ、2<=d<=dmax なら層ごとに祖先の対を出す。距離 <= R_L の対は区分 L（近い対）、
+    遠い対は d <= dmax_ev のときだけ区分 nL+L（証拠。上の層へ best を運ぶだけに使う）。
+    fill=False なら区分ごとの数を cnt_layer に数えるだけ。キー = a<<33 | b<<1 | ori（a<b、層の中の番号）"""
     n = h.size
     nL = anc.shape[1]
     cap = 1 << 12
@@ -207,14 +219,14 @@ def _groups(h, node, strand, anc, xs, ys, loff, r2, dmax, fill, cnt_layer, out_k
                                 d += 1; last = mem_n[u]
                         break
                     dn[d] = mem_n[t]; dm[d] = mem_s[t]; d += 1
-            if fill:
+            if fill and ps == 0:
                 if d < dhist.size:
                     dhist[d] += 1
                 else:
                     dhist[dhist.size - 1] += 1
             if (not over) and d >= 2:
                 w = 1.0 / (d - 1.0)
-                if fill:
+                if fill and ps == 0:
                     sums[0] += d
                     sums[1] += d * (d - 1)
                     sums[2] += 1
@@ -235,8 +247,12 @@ def _groups(h, node, strand, anc, xs, ys, loff, r2, dmax, fill, cnt_layer, out_k
                         xa = np.float64(xs[o0 + an[x]]); ya = np.float64(ys[o0 + an[x]])
                         for y in range(x + 1, q):
                             dx = xa - np.float64(xs[o0 + an[y]]); dy = ya - np.float64(ys[o0 + an[y]])
-                            if dx * dx + dy * dy > r2[L]:
+                            far = dx * dx + dy * dy > r2[L]
+                            if far and d > dmax_ev:
                                 continue
+                            if (not far) and ps == 1:
+                                continue
+                            sl = nL + L if far else L
                             om = 0
                             for s in range(2):
                                 if (am[x] >> s) & 1:
@@ -245,13 +261,26 @@ def _groups(h, node, strand, anc, xs, ys, loff, r2, dmax, fill, cnt_layer, out_k
                                             om |= 1 << (s ^ t2)
                             for o2 in range(2):
                                 if (om >> o2) & 1:
+                                    if far:
+                                        key = (np.uint64(an[x]) << np.uint64(33)) | (np.uint64(an[y]) << np.uint64(1)) | np.uint64(o2)
+                                        skw = skmask + np.uint64(1)
+                                        if ps == 0:
+                                            if fill:
+                                                for row in range(2):
+                                                    ix = row * np.int64(skw) + _sk_idx(key, L, row, skmask)
+                                                    if sk[ix] < 65535:
+                                                        sk[ix] += 1
+                                            continue
+                                        c0 = sk[_sk_idx(key, L, 0, skmask)]; c1 = sk[np.int64(skw) + _sk_idx(key, L, 1, skmask)]
+                                        if min(c0, c1) < ev_min:
+                                            continue
                                     if fill:
-                                        b0 = pos[L]
+                                        b0 = pos[sl]
                                         out_keys[b0] = (np.uint64(an[x]) << np.uint64(33)) | (np.uint64(an[y]) << np.uint64(1)) | np.uint64(o2)
                                         out_w[b0] = w
-                                        pos[L] = b0 + 1
+                                        pos[sl] = b0 + 1
                                     else:
-                                        cnt_layer[L] += 1
+                                        cnt_layer[sl] += 1
         i = j
     return pos
 
@@ -280,17 +309,20 @@ def sort_reduce(keys, w, cnt=None):
     return _reduce_sorted(k2, w2, c2)
 
 
-def pairs_py(seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, dmax, pbits, chunk_windows):
+def pairs_py(seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, dmax, pbits, chunk_windows, dmax_ev=0, ev_min=10, sk_bits=24):
     """homol_core.pairs と同じ処理・同じ出力（1 スレッド）"""
-    nL = anc.shape[1]
+    nL = anc.shape[1]; nS = 2 * nL   # 区分: 0..nL-1 近い対、nL..2nL-1 遠い対（証拠）
     P = 1 << pbits; shift = 64 - pbits
     cnt_parts = np.zeros(P, np.int64)
     tp = time.perf_counter()
     _scan(seq, kb_off0, kb_off1, k, shift, 0, True, cnt_parts, np.empty(0, np.uint64), np.empty(0, np.int32), np.empty(0, np.uint8))
     tp = lap("A0 窓を数える", tp)
-    dhist = np.zeros(4097, np.int64); sums = np.zeros(3, np.float64); raw = np.zeros(nL, np.int64)
-    glob = [(np.empty(0, np.uint64), np.empty(0), np.empty(0, np.int64)) for _ in range(nL)]
-    for pp in range(P):
+    dhist = np.zeros(4097, np.int64); sums = np.zeros(3, np.float64); raw = np.zeros(nS, np.int64)
+    glob = [(np.empty(0, np.uint64), np.empty(0), np.empty(0, np.int64)) for _ in range(nS)]
+    npass = 2 if dmax_ev >= 2 else 1
+    skmask = np.uint64((1 << sk_bits) - 1)
+    sk = np.zeros(2 << sk_bits if npass == 2 else 1, np.uint16)
+    for ps, pp in [(ps_, pp_) for ps_ in range(npass) for pp_ in range(P)]:
         t1 = time.time()
         n_p = int(cnt_parts[pp])
         tp = time.perf_counter()
@@ -308,24 +340,24 @@ def pairs_py(seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, dmax, pbits, chunk
             while c < n_p and hh[c] == hh[c - 1]:
                 c += 1
             cuts.append(c)
-        per = [[] for _ in range(nL)]
+        per = [[] for _ in range(nS)]
         tot = 0
         for ci in range(len(cuts) - 1):
             h_ = hh[cuts[ci]:cuts[ci + 1]]; n_ = nn[cuts[ci]:cuts[ci + 1]]; s_ = ss[cuts[ci]:cuts[ci + 1]]
-            cnt_layer = np.zeros(nL, np.int64)
-            _groups(h_, n_, s_, anc, xs, ys, loff, r2, dmax, False, cnt_layer, np.empty(0, np.uint64), np.empty(0),
-                    np.zeros(nL, np.int64), dhist, sums)
+            cnt_layer = np.zeros(nS, np.int64)
+            _groups(h_, n_, s_, anc, xs, ys, loff, r2, dmax, dmax_ev, False, cnt_layer, np.empty(0, np.uint64), np.empty(0),
+                    np.zeros(nS, np.int64), dhist, sums, ps, sk, skmask, ev_min)
             base = np.concatenate([[0], np.cumsum(cnt_layer)[:-1]]).astype(np.int64)
             keys = np.empty(int(cnt_layer.sum()), np.uint64); ww = np.empty(int(cnt_layer.sum()))
-            _groups(h_, n_, s_, anc, xs, ys, loff, r2, dmax, True, cnt_layer, keys, ww, base, dhist, sums)
+            _groups(h_, n_, s_, anc, xs, ys, loff, r2, dmax, dmax_ev, True, cnt_layer, keys, ww, base, dhist, sums, ps, sk, skmask, ev_min)
             raw += cnt_layer; tot += int(cnt_layer.sum())
-            for t in range(nL):
+            for t in range(nS):
                 s0 = base[t]; s1 = s0 + cnt_layer[t]
                 if s1 > s0:
                     per[t].append(sort_reduce(keys[s0:s1], ww[s0:s1]))
             del keys, ww
         tp = lap("A3 塊（対を作って畳む）", tp)
-        for t in range(nL):
+        for t in range(nS):
             if per[t]:
                 K = np.concatenate([p[0] for p in per[t]]); W = np.concatenate([p[1] for p in per[t]]); M = np.concatenate([p[2] for p in per[t]])
                 part = sort_reduce(K, W, M)
@@ -333,7 +365,7 @@ def pairs_py(seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, dmax, pbits, chunk
                 glob[t] = sort_reduce(np.concatenate([g[0], part[0]]), np.concatenate([g[1], part[1]]), np.concatenate([g[2], part[2]]))
         tp = lap("A4 分割を全体へ併せる", tp)
         del hh, nn, ss
-        log(f"分割 {pp + 1}/{P}: 窓 {n_p:,} 塊 {len(cuts) - 1} 対 {tot:,} 全体 {sum(g[0].size for g in glob):,}  {time.time() - t1:.1f}s rss={rss_gb():.1f}G")
+        log(f"{'証拠 ' if ps else ''}分割 {pp + 1}/{P}: 窓 {n_p:,} 塊 {len(cuts) - 1} 対 {tot:,} 全体 {sum(g[0].size for g in glob):,}  {time.time() - t1:.1f}s rss={rss_gb():.1f}G")
     return dict(keys=[g[0] for g in glob], w=[g[1] for g in glob], m=[g[2] for g in glob], raw=raw, dhist=dhist, sums=sums)
 
 
@@ -465,6 +497,10 @@ def main():
     ap.add_argument("--min-score", type=float, default=10.0)
     ap.add_argument("--best-factor", type=float, default=10.0,
                     help="自分の score が min_score に届かない対は、下の層の best が best_factor × min_score 以上なら残す")
+    ap.add_argument("--evidence-dmax", type=int, default=4,
+                    help="R_L より遠い対も、頻度 d がこれ以下の k-mer からは数えて上の層へ best を運ぶ（出力はしない。0 で運ばない）")
+    ap.add_argument("--evidence-min-kmers", type=int, default=10,
+                    help="遠い対（証拠）は共有 k-mer がこれ以上のものだけ数える（count-min の概算で 2 周目に絞る）")
     ap.add_argument("--rmult", type=float, default=300.0, help="層の距離の上限 R_L = rmult × 層の間隔（最近傍距離の中央値）")
     ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "0") or 0) or (os.cpu_count() or 1))
     ap.add_argument("--part-windows", type=float, default=1.5e8, help="1 回の分割で扱う窓の数の目安（結果は変わらない量ではない: 和の順が変わる）")
@@ -538,19 +574,23 @@ def main():
     while (W_total / (1 << pbits)) > a.part_windows:
         pbits += 1
 
+    # 遠い対（証拠）の数の概算の大きさ: 窓の数の半分を 2 の冪に（2^20..2^30）。2 行 × 2 バイト
+    sk_bits = int(min(30, max(20, math.ceil(math.log2(max(2, W_total / 2))))))
     # 段 A: 対を作って集める
     if core is not None:
-        r = core.pairs(seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, a.dmax, pbits, int(a.chunk_windows), threads=max(1, a.threads))
+        r = core.pairs(seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, a.dmax, pbits, int(a.chunk_windows), threads=max(1, a.threads),
+                       dmax_ev=int(a.evidence_dmax), ev_min=int(a.evidence_min_kmers), sk_bits=sk_bits)
         for nm_, v in r["timing"]:
             PROF["A " + nm_] = v
         for (pp, n_p, nch, tot, gsz, sec) in r["parts"]:
             log(f"分割 {pp + 1}/{1 << pbits}: 窓 {n_p:,} 塊 {nch} 対 {tot:,} 全体 {gsz:,}  {sec:.1f}s")
         tp = time.perf_counter()
     else:
-        r = pairs_py(seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, a.dmax, pbits, int(a.chunk_windows))
+        r = pairs_py(seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, a.dmax, pbits, int(a.chunk_windows),
+                     dmax_ev=int(a.evidence_dmax), ev_min=int(a.evidence_min_kmers), sk_bits=sk_bits)
         tp = time.perf_counter()
     del seq, anc
-    keys_L, w_L, m_L = r["keys"], r["w"], r["m"]
+    keys_L, w_L, m_L = list(r["keys"]), list(r["w"]), list(r["m"])   # 0..nL-1 近い対、nL..2nL-1 遠い対（証拠）
     dhist = np.asarray(r["dhist"]); S1, S2, n_used = [float(v) for v in r["sums"]]
     raw = np.asarray(r["raw"])
     dd = np.arange(dhist.size); sel = (dd >= 2) & (dd <= a.dmax)
@@ -569,7 +609,8 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE kstats(k INTEGER, f REAL, r REAL, score REAL, windows INTEGER);
 CREATE TABLE dstats(d INTEGER, n INTEGER);
 CREATE TABLE layers(layer INTEGER PRIMARY KEY, n_nodes INTEGER, spacing REAL, r_max REAL, g INTEGER, pairs_raw INTEGER,
-  pairs_near INTEGER, pairs_min INTEGER, links INTEGER, deg_p50 INTEGER, deg_p99 INTEGER, deg_max INTEGER);
+  pairs_near INTEGER, pairs_min INTEGER, links INTEGER, deg_p50 INTEGER, deg_p99 INTEGER, deg_max INTEGER,
+  pairs_raw_far INTEGER, pairs_far INTEGER);
 CREATE TABLE links_t(layer INTEGER, mkey INTEGER, lid INTEGER, side INTEGER, id INTEGER, oid INTEGER,
   x REAL, y REAL, ox REAL, oy REAL, name TEXT, oname TEXT, ori INTEGER, best REAL, best_up INTEGER, score REAL,
   m INTEGER, frac REAL, dist REAL, PRIMARY KEY(layer, mkey, lid, side)) WITHOUT ROWID;
@@ -587,34 +628,41 @@ CREATE VIEW links AS SELECT layer, lid, id AS a_id, oid AS b_id, name AS a_name,
         t1 = time.time()
         if t < nL - 1:
             Ucur = np.bincount(parent_idx[t + 1], weights=Ucur, minlength=nN)
+        def stats(KK, WW, MM):
+            AA = (KK >> np.uint64(33)).astype(np.int64); BB = ((KK >> np.uint64(1)) & np.uint64((1 << 32) - 1)).astype(np.int64)
+            ee = Ucur[AA] * Ucur[BB] / (U * U) * S1
+            sc = -pois_logsf(WW / cdisp, ee / cdisp) / math.log(10)
+            fr = MM / np.maximum(1.0, np.minimum(Ucur[AA], Ucur[BB]))
+            ok_ = MM >= a.min_kmers
+            bb = np.where(ok_, sc, 0.0); bu = np.zeros(KK.size, np.int16); fb = np.where(ok_, fr, 0.0)
+            if prop is not None and prop[0].size and KK.size:
+                pk, pb, pu, pf = prop
+                j = np.minimum(np.searchsorted(KK, pk), KK.size - 1); okj = KK[j] == pk
+                j, pb, pu, pf = j[okj], pb[okj], pu[okj], pf[okj]
+                up = pb > bb[j]
+                bb[j[up]] = pb[up]; bu[j[up]] = pu[up] + 1
+                fb[j] = np.maximum(fb[j], pf)
+            return AA, BB, (KK & np.uint64(1)).astype(np.int8), ee, sc, fr, ok_, bb, bu, fb
         K = keys_L[t]; Wt = w_L[t]; Mt = m_L[t]
-        keys_L[t] = w_L[t] = m_L[t] = None
-        n_near = int(K.size)
-        A = (K >> np.uint64(33)).astype(np.int64); B = ((K >> np.uint64(1)) & np.uint64((1 << 32) - 1)).astype(np.int64)
-        O = (K & np.uint64(1)).astype(np.int8)
-        ew = Ucur[A] * Ucur[B] / (U * U) * S1
-        score = -pois_logsf(Wt / cdisp, ew / cdisp) / math.log(10)
-        frac = Mt / np.maximum(1.0, np.minimum(Ucur[A], Ucur[B]))
-        okm = Mt >= a.min_kmers
-        best = np.where(okm, score, 0.0); best_up = np.zeros(K.size, np.int16); fbest = np.where(okm, frac, 0.0)
-        if prop is not None and prop[0].size and K.size:
-            pk, pb, pu, pf = prop
-            j = np.minimum(np.searchsorted(K, pk), K.size - 1); okj = K[j] == pk
-            j, pb, pu, pf = j[okj], pb[okj], pu[okj], pf[okj]
-            up = pb > best[j]
-            best[j[up]] = pb[up]; best_up[j[up]] = pu[up] + 1
-            fbest[j] = np.maximum(fbest[j], pf)
-        if t > 0 and K.size:
+        K2 = keys_L[nL + t]; W2 = w_L[nL + t]; M2 = m_L[nL + t]
+        keys_L[t] = w_L[t] = m_L[t] = keys_L[nL + t] = w_L[nL + t] = m_L[nL + t] = None
+        n_near = int(K.size); n_far = int(K2.size)
+        A, B, O, ew, score, frac, okm, best, best_up, fbest = stats(K, Wt, Mt)
+        A2, B2, O2, _, _, _, _, best2, bup2, fb2 = stats(K2, W2, M2)
+        if t > 0 and (K.size or K2.size):
             pi = parent_idx[t]
-            pa = pi[A].astype(np.int64); pb_ = pi[B].astype(np.int64)
+            AA = np.concatenate([A, A2]); BB = np.concatenate([B, B2]); OO = np.concatenate([O, O2])
+            pa = pi[AA].astype(np.int64); pb_ = pi[BB].astype(np.int64)
             ne = pa != pb_
             lo_ = np.minimum(pa[ne], pb_[ne]); hi_ = np.maximum(pa[ne], pb_[ne])
-            pkey = (lo_.astype(np.uint64) << np.uint64(33)) | (hi_.astype(np.uint64) << np.uint64(1)) | O[ne].astype(np.uint64)
+            pkey = (lo_.astype(np.uint64) << np.uint64(33)) | (hi_.astype(np.uint64) << np.uint64(1)) | OO[ne].astype(np.uint64)
             o = np.argsort(pkey, kind="stable")
-            prop = reduce_max(pkey[o], best[ne][o], best_up[ne][o], fbest[ne][o])
-            del pa, pb_, ne, lo_, hi_, pkey, o
+            prop = reduce_max(pkey[o], np.concatenate([best, best2])[ne][o], np.concatenate([best_up, bup2])[ne][o],
+                              np.concatenate([fbest, fb2])[ne][o])
+            del pa, pb_, ne, lo_, hi_, pkey, o, AA, BB, OO
         else:
             prop = None
+        del K2, W2, M2, A2, B2, O2, best2, bup2, fb2
         keep = okm & ((score >= a.min_score) | (best >= a.best_factor * a.min_score))
         sel = np.nonzero(keep)[0]
         x = X[t]; y = Y[t]
@@ -651,15 +699,16 @@ CREATE VIEW links AS SELECT layer, lid, id AS a_id, oid AS b_id, name AS a_name,
                     O[ss_].tolist(), best[ss_].tolist(), best_up[ss_].tolist(), score[ss_].tolist(), Mt[ss_].tolist(),
                     fbest[ss_].tolist(), dist_full[ss_].tolist()]
             con.executemany("INSERT INTO links_t VALUES (" + ",".join("?" * 19) + ")", zip(*cols))
-        con.execute("INSERT INTO layers VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (L, nN, float(sp[t]), float(rmax[t]), g, int(raw[t]), n_near, int(okm.sum()), int(sel.size), *dstat))
+        con.execute("INSERT INTO layers VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (L, nN, float(sp[t]), float(rmax[t]), g, int(raw[t]), n_near, int(okm.sum()), int(sel.size), *dstat,
+                     int(raw[nL + t]), n_far))
         tot += sel.size
         log(f"層 {L:2d}: ノード {nN:,} 間隔 {sp[t]:.3g} R {rmax[t]:.3g} 対 {raw[t]:,}→近い異なる {n_near:,} m>={a.min_kmers} {int(okm.sum()):,} "
-            f"残す {sel.size:,} 次数 p50/p99/max {dstat}  {time.time() - t1:.1f}s rss={rss_gb():.1f}G")
+            f"遠い証拠 {n_far:,} 残す {sel.size:,} 次数 p50/p99/max {dstat}  {time.time() - t1:.1f}s rss={rss_gb():.1f}G")
         del K, Wt, Mt, A, B, O, ew, score, frac, best, best_up, fbest, dist_full
     tp = lap("B 層ごとの仕上げ", tp)
     meta = dict(format=FORMAT, k=k, k_auto=kauto, dmax=a.dmax, min_kmers=a.min_kmers, min_score=a.min_score,
-                best_factor=a.best_factor, rmult=a.rmult, leaves=N, bp=G, windows=W_total, kmers_used=int(n_used),
+                best_factor=a.best_factor, rmult=a.rmult, evidence_dmax=a.evidence_dmax, evidence_min_kmers=a.evidence_min_kmers, sketch_bits=sk_bits, leaves=N, bp=G, windows=W_total, kmers_used=int(n_used),
                 S1=S1, S2=S2, cdisp=cdisp, layers=[[int(v) for v in l] for l in layers], links=int(tot),
                 impl="rust" if core is not None else "python", part_windows=a.part_windows, chunk_windows=a.chunk_windows,
                 tiled_size=os.path.getsize(tiledp), seconds=round(time.time() - T0, 1))

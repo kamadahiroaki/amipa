@@ -12,7 +12,7 @@
 use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::time::Instant;
 
 #[inline(always)]
@@ -53,6 +53,13 @@ fn scan_leaf(seq: &[u8], s0: usize, s1: usize, c: u32, k: usize, shift: u32, par
     }
 }
 
+/// 遠い対（証拠）の数の概算（count-min、2 行）の番地。Python の _sk_idx と同じ式
+#[inline(always)]
+fn sk_idx(key: u64, l: usize, row: u64, mask: u64) -> usize {
+    let z = key ^ ((l as u64) + 1).wrapping_mul(0x9E3779B97F4A7C15);
+    (mix(z.wrapping_add((row + 1).wrapping_mul(0xD6E8FEB86659FD93))) & mask) as usize
+}
+
 /// 葉の範囲を threads 本に分ける（窓の数でおおよそ均す）
 fn leaf_ranges(off0: &[i64], off1: &[i64], threads: usize) -> Vec<(usize, usize)> {
     let n = off0.len();
@@ -80,15 +87,17 @@ fn reduce_sorted(mut v: Vec<(u64, f64, i64)>) -> (Vec<u64>, Vec<f64>, Vec<i64>) 
     (k, w, m)
 }
 
-struct Chunk { per_layer: Vec<(Vec<u64>, Vec<f64>, Vec<i64>)>, raw: Vec<i64>, dhist: Vec<i64>, sums: [f64; 3] }
+struct Chunk { per_layer: Vec<(Vec<u64>, Vec<f64>, Vec<i64>)>, far: Vec<(Vec<u64>, Vec<f64>, Vec<i64>)>, raw: Vec<i64>, raw2: Vec<i64>, dhist: Vec<i64>, sums: [f64; 3] }
 
 /// 1 塊（窓は h で並んでいる）を処理する（Python の _groups と同じ順で出す）
 #[allow(clippy::too_many_arguments)]
 fn do_chunk(h: &[u64], node: &[u32], st: &[u8], anc: &[i32], nl: usize, xs: &[f32], ys: &[f32], loff: &[i64],
-            r2: &[f64], dmax: usize, nhist: usize) -> Chunk {
+            r2: &[f64], dmax: usize, dmax_ev: usize, nhist: usize, pass: usize, sk: &[AtomicU16], skmask: u64, ev_min: u16) -> Chunk {
+    let skw = (skmask + 1) as usize;
     let n = h.len();
     let mut emit: Vec<Vec<(u64, f64, i64)>> = (0..nl).map(|_| Vec::new()).collect();
-    let mut raw = vec![0i64; nl];
+    let mut emit2: Vec<Vec<(u64, f64, i64)>> = (0..nl).map(|_| Vec::new()).collect();
+    let mut raw = vec![0i64; nl]; let mut raw2 = vec![0i64; nl];
     let mut dhist = vec![0i64; nhist];
     let mut sums = [0f64; 3];
     let mut mem: Vec<(i64, i64)> = Vec::new();
@@ -122,10 +131,10 @@ fn do_chunk(h: &[u64], node: &[u32], st: &[u8], anc: &[i32], nl: usize, xs: &[f3
                 }
                 t += 1;
             }
-            if d < nhist { dhist[d] += 1; } else { dhist[nhist - 1] += 1; }
+            if pass == 0 { if d < nhist { dhist[d] += 1; } else { dhist[nhist - 1] += 1; } }
             if !over && d >= 2 {
                 let w = 1.0 / (d as f64 - 1.0);
-                sums[0] += d as f64; sums[1] += (d * (d - 1)) as f64; sums[2] += 1.0;
+                if pass == 0 { sums[0] += d as f64; sums[1] += (d * (d - 1)) as f64; sums[2] += 1.0; }
                 for l in 0..nl {
                     for t in 0..d { an[t] = anc[(dn[t] as usize) * nl + l] as i64; am[t] = dm[t]; }
                     // 挿入ソート（安定、Python の _isort2 と同じ）
@@ -144,13 +153,25 @@ fn do_chunk(h: &[u64], node: &[u32], st: &[u8], anc: &[i32], nl: usize, xs: &[f3
                         let xa = xs[o + an[x] as usize] as f64; let ya = ys[o + an[x] as usize] as f64;
                         for y in (x + 1)..q {
                             let dx = xa - xs[o + an[y] as usize] as f64; let dy = ya - ys[o + an[y] as usize] as f64;
-                            if dx * dx + dy * dy > r2[l] { continue; }
+                            let far = dx * dx + dy * dy > r2[l];
+                            if far && d > dmax_ev { continue; }
+                            if !far && pass == 1 { continue; }
                             let mut om = 0i64;
                             for s in 0..2 { if (am[x] >> s) & 1 == 1 { for t2 in 0..2 { if (am[y] >> t2) & 1 == 1 { om |= 1 << (s ^ t2); } } } }
                             for o2 in 0..2 {
                                 if (om >> o2) & 1 == 1 {
                                     let key = ((an[x] as u64) << 33) | ((an[y] as u64) << 1) | o2 as u64;
-                                    emit[l].push((key, w, 1)); raw[l] += 1;
+                                    if !far { emit[l].push((key, w, 1)); raw[l] += 1; }
+                                    else if pass == 0 {
+                                        for row in 0..2u64 {
+                                            let c = &sk[row as usize * skw + sk_idx(key, l, row, skmask)];
+                                            let _ = c.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| if v < u16::MAX { Some(v + 1) } else { None });
+                                        }
+                                    } else {
+                                        let c0 = sk[sk_idx(key, l, 0, skmask)].load(Ordering::Relaxed);
+                                        let c1 = sk[skw + sk_idx(key, l, 1, skmask)].load(Ordering::Relaxed);
+                                        if c0.min(c1) >= ev_min { emit2[l].push((key, w, 1)); raw2[l] += 1; }
+                                    }
                                 }
                             }
                         }
@@ -161,7 +182,8 @@ fn do_chunk(h: &[u64], node: &[u32], st: &[u8], anc: &[i32], nl: usize, xs: &[f3
         i = j;
     }
     let per_layer = emit.into_iter().map(reduce_sorted).collect();
-    Chunk { per_layer, raw, dhist, sums }
+    let far = emit2.into_iter().map(reduce_sorted).collect();
+    Chunk { per_layer, far, raw, raw2, dhist, sums }
 }
 
 /// 並んだ 2 つ（全体 a と分割 b）を併せる。同じキーは a の値に b を足す
@@ -179,11 +201,11 @@ fn merge(a: (Vec<u64>, Vec<f64>, Vec<i64>), b: (Vec<u64>, Vec<f64>, Vec<i64>)) -
 
 /// 全分割を処理して、層ごとの (keys, w, m)（キーの順）と d の分布・和・層ごとの対の数・計時を返す
 #[pyfunction]
-#[pyo3(signature = (seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, dmax, pbits, chunk_windows, threads=1, log_every=1))]
+#[pyo3(signature = (seq, kb_off0, kb_off1, anc, xs, ys, loff, r2, k, dmax, pbits, chunk_windows, threads=1, log_every=1, dmax_ev=0, ev_min=10, sk_bits=24))]
 #[allow(clippy::too_many_arguments)]
 fn pairs<'py>(py: Python<'py>, seq: PyReadonlyArray1<u8>, kb_off0: PyReadonlyArray1<i64>, kb_off1: PyReadonlyArray1<i64>,
               anc: PyReadonlyArray2<i32>, xs: PyReadonlyArray1<f32>, ys: PyReadonlyArray1<f32>, loff: PyReadonlyArray1<i64>,
-              r2: PyReadonlyArray1<f64>, k: usize, dmax: usize, pbits: u32, chunk_windows: usize, threads: usize, log_every: usize)
+              r2: PyReadonlyArray1<f64>, k: usize, dmax: usize, pbits: u32, chunk_windows: usize, threads: usize, log_every: usize, dmax_ev: usize, ev_min: u16, sk_bits: u32)
               -> PyResult<Bound<'py, PyDict>> {
     let seq = seq.as_slice()?; let off0 = kb_off0.as_slice()?; let off1 = kb_off1.as_slice()?;
     let anc_v = anc.as_array(); let nl = anc_v.shape()[1];
@@ -208,9 +230,14 @@ fn pairs<'py>(py: Python<'py>, seq: PyReadonlyArray1<u8>, kb_off0: PyReadonlyArr
         let mut cnt_parts = vec![0i64; p];
         for c in &cnts { for q in 0..p { cnt_parts[q] += c[q]; } }
         tm[0] += t0.elapsed().as_secs_f64();
-        let mut glob: Vec<(Vec<u64>, Vec<f64>, Vec<i64>)> = (0..nl).map(|_| (Vec::new(), Vec::new(), Vec::new())).collect();
-        let mut raw = vec![0i64; nl]; let mut dhist = vec![0i64; nhist]; let mut sums = [0f64; 3];
+        let mut glob: Vec<(Vec<u64>, Vec<f64>, Vec<i64>)> = (0..2 * nl).map(|_| (Vec::new(), Vec::new(), Vec::new())).collect();
+        let mut raw = vec![0i64; 2 * nl]; let mut dhist = vec![0i64; nhist]; let mut sums = [0f64; 3];
         let mut part_log = Vec::new();
+        // 遠い対（証拠）: 1 周目で count-min に数え、2 周目で概算が ev_min 以上の対だけを正確に数える（近い対は 1 周目だけ）
+        let npass = if dmax_ev >= 2 { 2 } else { 1 };
+        let skmask: u64 = (1u64 << sk_bits) - 1;
+        let sk: Vec<AtomicU16> = if npass == 2 { (0..2 * (1usize << sk_bits)).map(|_| AtomicU16::new(0)).collect() } else { Vec::new() };
+        for pass in 0..npass {
         for pp in 0..p {
             let tp = Instant::now();
             // 列挙（葉の範囲ごと）
@@ -268,13 +295,13 @@ fn pairs<'py>(py: Python<'py>, seq: PyReadonlyArray1<u8>, kb_off0: PyReadonlyArr
             let mut chunks: Vec<Option<Chunk>> = (0..nch).map(|_| None).collect();
             {
                 let results: Vec<Vec<(usize, Chunk)>> = std::thread::scope(|sc| {
-                    let hs: Vec<_> = (0..threads.min(nch.max(1))).map(|_| { let (next, cuts, hh, nn, ss) = (&next, &cuts, &hh, &nn, &ss); sc.spawn(move || {
+                    let hs: Vec<_> = (0..threads.min(nch.max(1))).map(|_| { let (next, cuts, hh, nn, ss, sk) = (&next, &cuts, &hh, &nn, &ss, &sk); sc.spawn(move || {
                         let mut out = Vec::new();
                         loop {
                             let ci = next.fetch_add(1, Ordering::SeqCst);
                             if ci >= nch { break; }
                             let (a, b) = (cuts[ci], cuts[ci + 1]);
-                            out.push((ci, do_chunk(&hh[a..b], &nn[a..b], &ss[a..b], anc, nl, xs, ys, loff, r2, dmax, nhist)));
+                            out.push((ci, do_chunk(&hh[a..b], &nn[a..b], &ss[a..b], anc, nl, xs, ys, loff, r2, dmax, dmax_ev, nhist, pass, sk, skmask, ev_min)));
                         }
                         out })}).collect();
                     hs.into_iter().map(|h| h.join().unwrap()).collect()
@@ -284,14 +311,18 @@ fn pairs<'py>(py: Python<'py>, seq: PyReadonlyArray1<u8>, kb_off0: PyReadonlyArr
             tm[3] += t3.elapsed().as_secs_f64();
             // 分割の中で塊の順に足す → 全体へ
             let t4 = Instant::now();
-            let mut per_layer: Vec<Vec<(u64, f64, i64)>> = (0..nl).map(|_| Vec::new()).collect();
+            // 0..nl = 近い対、nl..2nl = 遠い対（証拠）
+            let mut per_layer: Vec<Vec<(u64, f64, i64)>> = (0..2 * nl).map(|_| Vec::new()).collect();
             let mut tot = 0i64;
             for c in chunks.into_iter().flatten() {
                 for q in 0..nhist { dhist[q] += c.dhist[q]; }
                 for q in 0..3 { sums[q] += c.sums[q]; }
-                for l in 0..nl { raw[l] += c.raw[l]; tot += c.raw[l]; }
+                for l in 0..nl { raw[l] += c.raw[l]; raw[nl + l] += c.raw2[l]; tot += c.raw[l] + c.raw2[l]; }
                 for (l, (kk, ww, mm)) in c.per_layer.into_iter().enumerate() {
                     per_layer[l].extend(kk.into_iter().zip(ww).zip(mm).map(|((a, b), c)| (a, b, c)));
+                }
+                for (l, (kk, ww, mm)) in c.far.into_iter().enumerate() {
+                    per_layer[nl + l].extend(kk.into_iter().zip(ww).zip(mm).map(|((a, b), c)| (a, b, c)));
                 }
             }
             // 層ごとに（threads 本で）分割の中を畳んで全体と併せる
@@ -302,12 +333,13 @@ fn pairs<'py>(py: Python<'py>, seq: PyReadonlyArray1<u8>, kb_off0: PyReadonlyArr
             let jobs_cell: Vec<std::sync::Mutex<Option<(usize, Vec<(u64, f64, i64)>, (Vec<u64>, Vec<f64>, Vec<i64>))>>> =
                 jobs.into_iter().map(|j| std::sync::Mutex::new(Some(j))).collect();
             let mut merged: Vec<(usize, (Vec<u64>, Vec<f64>, Vec<i64>))> = std::thread::scope(|sc| {
-                let hs: Vec<_> = (0..threads.min(nl)).map(|_| { let (nxt, jc) = (&nxt, &jobs_cell); sc.spawn(move || {
+                let hs: Vec<_> = (0..threads.min(2 * nl)).map(|_| { let (nxt, jc) = (&nxt, &jobs_cell); sc.spawn(move || {
                     let mut out = Vec::new();
                     loop {
                         let i = nxt.fetch_add(1, Ordering::SeqCst);
                         if i >= jc.len() { break; }
                         let (l, part, old) = jc[i].lock().unwrap().take().unwrap();
+                        if part.is_empty() { out.push((l, old)); continue; }
                         let red = reduce_sorted(part);
                         out.push((l, merge(old, red)));
                     }
@@ -318,8 +350,9 @@ fn pairs<'py>(py: Python<'py>, seq: PyReadonlyArray1<u8>, kb_off0: PyReadonlyArr
             glob = merged.into_iter().map(|e| e.1).collect();
             tm[4] += t4.elapsed().as_secs_f64();
             let gsz: usize = glob.iter().map(|g| g.0.len()).sum();
-            part_log.push((pp, n_p, nch, tot, gsz, tp.elapsed().as_secs_f64()));
+            part_log.push((pass * p + pp, n_p, nch, tot, gsz, tp.elapsed().as_secs_f64()));
             let _ = log_every;
+        }
         }
         (glob, raw, dhist, sums, cnt_parts, part_log)
     });
@@ -328,7 +361,7 @@ fn pairs<'py>(py: Python<'py>, seq: PyReadonlyArray1<u8>, kb_off0: PyReadonlyArr
     let ks = pyo3::types::PyList::empty_bound(py);
     let wsl = pyo3::types::PyList::empty_bound(py);
     let msl = pyo3::types::PyList::empty_bound(py);
-    for (kk, ww, mm) in glob {
+    for (kk, ww, mm) in glob {   // 0..nl = 近い対、nl..2nl = 遠い対（証拠）
         ks.append(kk.into_pyarray_bound(py))?; wsl.append(ww.into_pyarray_bound(py))?; msl.append(mm.into_pyarray_bound(py))?;
     }
     d.set_item("keys", ks)?; d.set_item("w", wsl)?; d.set_item("m", msl)?;
