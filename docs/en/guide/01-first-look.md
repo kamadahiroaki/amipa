@@ -27,7 +27,7 @@ Databases in the demo:
 
 1. Database selector. The list shows each DB's display name (e.g. HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes); the URL parameter `db=` uses the file name. The ⓘ next to it shows which graph the DB was built from (name, size and origin of the input GFA, builder, reference, number of haplotypes, annotation and read inputs, prep version). It can also be opened from About in the settings (gear). Its Sources & citation section lists where the data came from, their terms and how to cite them; the one-line credit at the lower right of the graph view opens the same section, and About the data in the settings lists the sources of all DBs
 2. Search (Find). The selector on the left chooses what to search for (Node, Locus, Gene, Read)
-3. Menus: Graph (how the graph is drawn), Annotations (coloring and labels from annotations), Export
+3. Menus: Graph (how the graph is drawn), Homology (lines between nodes that share sequence, see [Viewing the graph](02-graph.md#show-related-sequence-nearby-homology)), Annotations (coloring and labels from annotations), Export
 4. Selected haplotypes (選んだ株). Haplotypes selected in Paths, Linear or the panel on the right appear here as colored chips. × removes one; すべて解除 (clear all) removes all
 5. Panel switches: Paths (haplotype list on the left), Inspector (the panel on the right), Linear (the Linear panel at the bottom), Edit (move nodes). At the right end: settings (gear) and a link to this documentation (?)
 6. The Paths panel. Selecting haplotypes overlays their routes on the graph as bands (ribbons)

@@ -54,6 +54,18 @@ For each annotation, choose a fill (Color, one at a time) and names (Label, any 
 
 ![Colored by Bands with band names. The legend is at the bottom left](../../images/guide/annotations.png)
 
+## Show related sequence nearby (Homology)
+
+Homology in the top bar (off by default) draws faint lines between pairs of nodes that share sequence. A line joins two nodes of the layer currently drawn whose sequences share more k-mers (short substrings) than expected by chance, and that are placed near each other in the layout. Typical causes are segmental duplications, repeat copies and inversions that the graph keeps as separate nodes. Only pairs with at least one end in the current view are drawn. The lines are computed when the database is built; databases built without them show the button with a dashed outline, and its tooltip gives the reason.
+
+- Strength: darker lines are stronger. Strength is the larger of the pair's own score (the significance of the shared k-mers, as −log10 of a p-value) and the best score among the finer-layer pairs it contains, so a coarse pair whose parts match strongly is also drawn dark.
+- Orientation: purple lines join copies on the same strand; orange lines join copies that are reverse complements of each other.
+- Hover over a line to see the two node names, the strength (best), the pair's own score, the number of shared k-mers and their fraction of the smaller node. When the strength comes from a finer layer, the number of layers below is shown.
+- Click a line to move the view to its far end. The level of detail stays the same.
+- Thinning: at most 2,000 lines are drawn per view, keeping the strongest. When lines were left out, the label at the top of the graph says so (for example "thinned: the 2,000 strongest of 15,342"). Zoom in to see the weaker ones. The limit can be changed with `homolcap=<number>` in the URL (up to 20,000).
+
+The button is unavailable when the database has no homology index, when the index is in an older format, or when the spatial index was rebuilt after the homology index was made. In the last two cases, rebuild the homology index (see [Commands](../reference/cli.md)).
+
 ## Find a place
 
 Choose the kind in the top Find, type, and press Enter.
