@@ -2,7 +2,7 @@
 # 一気通貫の回帰試験: GFA → DB → `amipa check` が全部 ok になるか。
 # 段の連結・サイドカーの生成・再開の判定が壊れていないかを、実際に走らせて確かめる。
 #
-#   ./run_chrY.sh --gfa /path/chrY.gfa [--out DIR] [--reads S=GAF] [--band F] [--gene F]
+#   ./run_chrY.sh --gfa /path/chrY.gfa [--out DIR] [--reads S=GAF] [--band F] [--gene F] [--gff-dir D] [--insann-lib FASTA] [--genes-format 5|6]
 #   ./run_chrY.sh --gfa ... --runner apptainer   # 焼いたイメージで（既定はホストの python）
 #   ./run_chrY.sh --gfa ... --decomposer bubblefinder   # バブル分解器を指定（既定は前処理の既定）
 #
@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
     --name) NAME=$2; shift 2 ;;
     --runner) RUNNER=$2; shift 2 ;;
     --threads) THREADS=$2; shift 2 ;;
-    --reads|--band|--gene|--region|--region-ref|--decomposer|--flood) EXTRA+=("$1" "$2"); shift 2 ;;
+    --reads|--band|--gene|--region|--region-ref|--decomposer|--flood|--gff-dir|--gff-index|--insann-lib|--genes-format) EXTRA+=("$1" "$2"); shift 2 ;;
     *) echo "不明な引数: $1" >&2; exit 2 ;;
   esac
 done
