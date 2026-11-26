@@ -65,6 +65,7 @@ const b64 = (a: ArrayBufferView) => Buffer.from(a.buffer, a.byteOffset, a.byteLe
 /** 段を使えれば応答（travRangeX の要約の形）、使えなければ null */
 export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: number; minOverlap: number; dups: boolean; pxw: number; bx: number[] | null; sumMin: number; cdir: number[] | null }, bpOf: (x: number) => number): any | null {
   const LL = openLinLod(t); if (!LL) return null
+  const tm: [string, number][] = []; let tl = Date.now(); const lap = (k: string) => { const n = Date.now(); tm.push([k, n - tl]); tl = n }   // 段ごとの時間（遅いときだけログ）
   const ma = Math.min(opts.minAnchors, Math.max(10, Math.floor((x1 - x0 + 1) * 0.1)))   // effFloor
   if (ma !== LL.floor || opts.minOverlap > 0 || opts.dups || !(opts.pxw > 0)) return null
   const pxw = opts.pxw; const b0 = bpOfXAtoms(t, x0), b1 = bpOfXAtoms(t, x1 + 1); const s = Math.max(1e-9, (b1 - b0) / pxw)
@@ -78,6 +79,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
   const ntrav = cb[0] - ca[1]
   if (ntrav <= opts.sumMin) return null
   const ncopies = cb[3] - ca[4]
+  lap('cnt')
   const zs = new Map<number, Buffer>(); for (const [k, z] of LL.q.lod.all(L, k0, k1) as [number, Buffer | null][]) if (z) zs.set(k, z)
   checkCancel()
   // ---- 詳細の行（その段で幅 ≥ 3 ビン、反復の連なり）: lv ≥ L の段ごとに x0 の範囲を 1 回ずつ ----
@@ -98,13 +100,14 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
     }
   }
   rows.sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
-  checkCancel()
+  lap('det'); checkCancel()
   const copies: CopyRow[] = []; const CC = LL.ccols
   for (let lv = L; lv <= LL.nlev; lv++) { const mw = LL.maxwc[String(lv)] ?? 0; for (const v of LL.q.detc.all(lv, x0 - mw, x1, x0) as any[][]) { const o: any = {}; for (let k = 0; k < CC.length; k++) o[CC[k]] = v[k]; copies.push(o as CopyRow) } }
   copies.sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.id - b.id)
   const RC = LL.rcols; const ri = (n: string) => RC.indexOf(n); const R_ = { id: ri('id'), pid: ri('pid'), hid: ri('hid'), i0: ri('i0'), i1: ri('i1'), bp: ri('bp'), x0: ri('x0'), x1: ri('x1') }
   const reps: any[] = []
   for (let lv = L; lv <= LL.nlev; lv++) { const mw = LL.maxwr[String(lv)] ?? 0; for (const v of LL.q.detr.all(lv, x0 - mw, x1, x0) as any[][]) reps.push({ id: v[R_.id], pid: v[R_.pid], hid: v[R_.hid], i0: v[R_.i0], i1: v[R_.i1], bp: v[R_.bp], x0: v[R_.x0], x1: v[R_.x1] }) }
+  lap('detcr')
   // ---- ビンの株ごとの値（窓のビン k0..k1 の密な配列） ----
   const K = k1 - k0 + 1
   // a・ra＝幅 2 ビン以上の細い行・反復の塗り、m・mp・mw（mr・rp・rw）＝幅 2 ビン未満のものの数・始まり（ビンの割合）・幅（ビンの数）
@@ -125,7 +128,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
     }
   }
   for (const r of rows) perHap[r.hid] = (perHap[r.hid] || 0) + 1
-  checkCancel()
+  lap('cells'); checkCancel()
   // ---- ビン → 画面の列 ----
   const N = Math.max(1, Math.ceil(pxw))
   const H: { hid: number; a: string; f: string; au: string; fu: string; ca: string; ra: string }[] = []
@@ -163,6 +166,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
     }
     H.push({ hid: h, a: b64(A), f: b64(F), au: b64(AU), fu: b64(FU), ca: b64(CA), ra: b64(RA) })
   }
+  lap('cols')
   // ---- 木の並びの株 × ブロックの状態（0 無し・1 順・2 逆・3 両方）----
   //   ブロックの境界（窓の端を除く）がすべて持続度の上位 2^k 個に入る段 k の区間（表 bst）の OR。区間は全行（床 50）の向きから前計算
   let bstate: string | undefined
@@ -185,6 +189,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
     bstate = b64(st)
   }
   const ntok = Math.round(cb[2] - ca[2]) + 1000 * ntrav
+  lap('bstate'); const tot = tm.reduce((a, b) => a + b[1], 0); if (tot > 300) console.log(`[linlod] ${x0}-${x1} L${L} rows ${rows.length} ${tot}ms ` + tm.map(([k, v]) => `${k}=${v}`).join(' '))
   return { x0, x1, bp0: bpOf(x0), bp1: bpOf(x1 + 1), trav: rows, copies, reps, perHap, dups: [], colsScan: { ntok, max: 0, nrows: ntrav }, ntrav, ncopies,
     sum: { pxw, N, b0, b1, nNarrow, H, bx: bx ?? null }, bstate, lod: { L, W, k0, k1 } }
 }
