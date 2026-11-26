@@ -29,13 +29,17 @@ The viewer server (`amipa serve`) is configured with environment variables: `-e 
 
 ## Per-request limits
 
-These keep one heavy request from blocking everything. A response that hits a limit is returned partially.
+These keep one heavy request from blocking everything. A response that hits a limit is returned partially (Linear requests return 503 with the reason, which the panel shows in its status line).
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `AMIPA_MAX_ROWS` | 1,000,000 | Maximum rows returned per request (memory protection) |
 | `AMIPA_FETCH_MS` | 300,000 (5 min) | Time limit per request (ms) |
 | `AMIPA_TERMINATE_GRACE_MS` | 10,000 | Grace period before a worker is recreated when a cancelled request does not return (ms) |
+| `AMIPA_TRAV_OP_MS` | 120,000 (2 min) | Compute time limit per Linear request (ms). A request over the limit is stopped and returns 503 with the reason. 0 disables the limit |
+| `AMIPA_TRAV_BG_MS` | 60,000 | Limit for deferred Linear requests (whole-view range, gene density, atom counts and similar) (ms) |
+| `AMIPA_TRAV_GRACE_MS` | 15,000 | Grace period before the Linear compute worker is recreated when a request does not stop after its limit or cancellation (ms) |
+| `AMIPA_KEEPALIVE_MS` | 65,000 | Time before an idle keep-alive connection is closed (ms) |
 
 `deploy/azure/compose.yml` uses `AMIPA_MAX_ROWS=400000` and `AMIPA_FETCH_MS=20000` as defaults for public serving.
 

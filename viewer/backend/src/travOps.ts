@@ -4,7 +4,7 @@
 import path from 'path'
 import fs from 'fs'
 import { getDbDir } from './db'
-import { TravCancelled } from './travCancel'
+import { TravCancelled, TravTimedOut } from './travCancel'
 import { travInterval, pathSeq, sharedNodes, pathPos } from './interval'
 import { edgePasses, edgeCoords } from './edgeinfo'
 import { dataAvail } from './availability'
@@ -71,5 +71,8 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
 
 export function runTravOp(op: string, q: Q): OpResult {
   const f = OPS[op]; if (!f) return { status: 404, json: { error: 'unknown op ' + op } }
-  try { return f(q) } catch (err) { if (err instanceof TravCancelled) return { status: 499, json: { error: 'cancelled' } }; return { status: 500, json: { error: String(err) } } }
+  try { return f(q) } catch (err) {
+    if (err instanceof TravCancelled) return { status: 499, json: { error: 'cancelled' } }
+    if (err instanceof TravTimedOut) return { status: 503, json: { error: `計算が ${Math.round(err.ms / 1000)} 秒の上限を超えたので止めた（範囲を狭めると速い）`, timeout: true, op } }   // 11-26: 要求ごとの時間の上限
+    return { status: 500, json: { error: String(err) } } }
 }

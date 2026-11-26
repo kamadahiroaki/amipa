@@ -787,7 +787,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   const winOf = (r: TravRow): [number, number] => { const Lt = r.i1 - r.i0 + 1; const span = Math.max(1, r.x1 - r.x0); const wx0 = Math.max(x0, r.x0), wx1 = Math.min(x1, r.x1)
     const fa = r.dir >= 0 ? (wx0 - r.x0) / span : (r.x1 - wx1) / span, fb = r.dir >= 0 ? (wx1 - r.x0) / span : (r.x1 - wx0) / span
     const pad = Math.max(2000, 0.2 * (fb - fa) * Lt + 0.02 * Lt); return [Math.max(r.i0, Math.floor(r.i0 + fa * Lt - pad)), Math.min(r.i1 + 1, Math.ceil(r.i0 + fb * Lt + pad))] }
-  let est = 0; for (const r of rows) { const [ta, tb] = winOf(r); est += (qn.get(r.pid, ta, tb) as { n: number }).n; if (est > GENES_MAX) return { tooMany: true, n: est, max: GENES_MAX, genes: [] } }
+  let est = 0; for (const r of rows) { checkCancel(); const [ta, tb] = winOf(r); est += (qn.get(r.pid, ta, tb) as { n: number }).n; if (est > GENES_MAX) return { tooMany: true, n: est, max: GENES_MAX, genes: [] } }
   // トークン [a, b) の中の錨: x の最小・最大と錨の dense id（オルソログ群＝ノード共有の材料）
   const anchorsIn = (rd: (a: number, b: number) => ArrayLike<number>, a: number, b: number, acc: number[]): [number, number] => {
     const toks = rd(a, b); let lo = 1e18, hi = -1
@@ -796,6 +796,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   }
   const geneAnch: number[][] = []   // 遺伝子ごとの錨（両端 1,500 トークンまで）
   for (const r of rows) {
+    checkCancel()   // 11-26: 通過ごとに取り消し・時間の上限を見る（.genex の無い経路。ヒト v2 で 1 本 0.2 秒、取り消しても 15 秒以上止まらなかった）
     const pi = (dist.names[r.pid] === t.paths[r.pid].path) ? r.pid : dist.pidx.get(t.paths[r.pid].path); if (pi == null) continue
     // 窓に当たるトークン区間の見積もり（x が錨の番号に比例）。余白を広めに取り、遺伝子ごとの x で絞る
     const Lt = r.i1 - r.i0 + 1; const span = Math.max(1, r.x1 - r.x0); const [ta, tb] = winOf(r)
@@ -1122,7 +1123,8 @@ export function travFindGene(t: Trav, q: string, limit = 60): any {
 
 // ---- 遺伝子の密度（3）: 全景など遺伝子を個別に出せない範囲向け。元の注釈（写しでない遺伝子）ごとに座標（遺伝子の先頭 300 トークンの最初の錨）を一度だけ求めて
 // キャッシュし、表示範囲を nbin に分けて「1 株あたりの遺伝子数」と「株で有無・コピー数が違う遺伝子数」（写しがあるときだけ）を返す ----
-type GeneDens = { x: Float64Array; nPerHap: number; varFlag: Uint8Array }
+type GeneDens = { x: Float64Array; nPerHap: number; varFlag: Uint8Array; onlyHid?: number }
+const GDENS_ALL_MAX = (() => { const v = Number(process.env.AMIPA_GDENS_ALL_MAX); return Number.isFinite(v) && v > 0 ? v : 2_000_000 })()
 export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, minAnchors = 50): any {
   const gdb = genesDbOf(t); if (!gdb) return { error: 'この DB には .genes サイドカーが無い' }
   let D = (t as any).__gdens as GeneDens | undefined   // 11-25: gene_x の経路は distill・.trav の配列（ヒト v2 で 1.2 GB）を読まないので、ensureCols は前計算が無いときだけ
@@ -1135,11 +1137,24 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
       //   2,833 万行の索引と gene の表を引いて cold 168 秒・60 万回の読みになった（proj の索引なら 1,612 回・0.04 秒）。v1 は逆（proj が全行 NULL、orth が 86,707 行）
       const used = (c: string) => gc.has(c) && !!gdb.prepare(`SELECT 1 FROM gene WHERE ${c} IS NOT NULL LIMIT 1`).get()
       const conds = hasProj ? ['proj', 'orth'].filter(used).map(c => `g.${c} IS NULL`) : []
-      const rs: [number, number][] = []; let nIt = 0   // 11-25: 8,192 行ごとに取り消しを見る
-      for (const v of gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${conds.length ? ' WHERE ' + conds.join(' AND ') : ''}`).raw().iterate() as Iterable<[number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); rs.push(v) }
-      const xs = new Float64Array(rs.length), vf = new Uint8Array(rs.length); rs.forEach((r, i) => { xs[i] = r[0]; vf[i] = r[1] })
-      D = { x: xs, nPerHap: hasProj ? 1 : Math.max(1, Number(meta.gene_x_nperhap) || 1), varFlag: vf }; (t as any).__gdens = D
-      console.log(`[trav/genedensity] gene_x から ${rs.length} 遺伝子 ${Date.now() - T0} ms`)
+      // 11-26（v2-bugs）: 株ごとの注釈（HPRC v2 の CAT 462 本）を持つ DB は、写しでない遺伝子が全株ぶんある（v2 で 3,654 万行、全部 proj IS NULL）。
+      //   全部を読むと Lustre の cold で 900 秒を超え、画面が止まった（読めても密度は株の数倍に膨らむ）。gene_x が GDENS_ALL_MAX 行を超えたら、
+      //   参照の株（無ければ最初の遺伝子の株）の遺伝子だけを索引（idx_gene_pid）で読む。棒の高さ＝1 株あたりの遺伝子数、赤＝株で違う遺伝子（var は前計算）
+      const maxGid = Number((gdb.prepare('SELECT max(gid) AS m FROM gene_x').get() as { m: number | null })?.m ?? 0)
+      const xs0: number[] = [], vf0: number[] = []; let nIt = 0   // 11-25: 8,192 行ごとに取り消しを見る
+      const W = conds.length ? ' AND ' + conds.join(' AND ') : ''
+      let onlyHid = -1
+      if (maxGid > GDENS_ALL_MAX) {
+        onlyHid = refHidOf(t); if (onlyHid < 0) { const r0 = gdb.prepare('SELECT pid FROM gene ORDER BY gid LIMIT 1').get() as { pid: number } | undefined; onlyHid = r0 ? t.paths[r0.pid]?.hid ?? -1 : -1 }
+        const st = gdb.prepare(`SELECT x.xd, x.var FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.pid = ?${W}`).raw()
+        for (const p of t.paths) { if (p.hid !== onlyHid) continue; checkCancel()
+          for (const v of st.iterate(p.pid) as Iterable<[number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); xs0.push(v[0]); vf0.push(v[1]) } }
+      } else {
+        for (const v of gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${conds.length ? ' WHERE ' + conds.join(' AND ') : ''}`).raw().iterate() as Iterable<[number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); xs0.push(v[0]); vf0.push(v[1]) }
+      }
+      const xs = Float64Array.from(xs0), vf = Uint8Array.from(vf0)
+      D = { x: xs, nPerHap: hasProj || onlyHid >= 0 ? 1 : Math.max(1, Number(meta.gene_x_nperhap) || 1), varFlag: vf, onlyHid }; (t as any).__gdens = D
+      console.log(`[trav/genedensity] gene_x から ${xs.length} 遺伝子${onlyHid >= 0 ? `（株 ${t.haps[onlyHid] ?? onlyHid} だけ。gene_x ${maxGid} 行）` : ''} ${Date.now() - T0} ms`)
     }
   }
   if (!D) {
@@ -1176,7 +1191,7 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
   x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1)); nbin = Math.max(1, Math.min(2000, Math.floor(nbin) || 300)); const W = x1 - x0 + 1
   const n = new Float64Array(nbin), v = new Float64Array(nbin)
   for (let i = 0; i < D.x.length; i++) { const x = D.x[i]; if (x < x0 || x > x1) continue; const b = Math.min(nbin - 1, Math.floor((x - x0) * nbin / W)); n[b] += 1 / D.nPerHap; if (D.varFlag[i]) v[b] += 1 / D.nPerHap }
-  return { x0, x1, nbin, n: Array.from(n, z => Math.round(z * 10) / 10), v: Array.from(v, z => Math.round(z * 10) / 10), hasVar: D.varFlag.some(f => f) }
+  return { x0, x1, nbin, n: Array.from(n, z => Math.round(z * 10) / 10), v: Array.from(v, z => Math.round(z * 10) / 10), hasVar: D.varFlag.some(f => f), ...(D.onlyHid != null && D.onlyHid >= 0 ? { hap: t.haps[D.onlyHid] ?? null } : {}) }
 }
 
 // ---- ブロック・錨の列の段のリード（10-29） ----
