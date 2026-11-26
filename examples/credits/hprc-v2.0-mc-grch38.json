@@ -1,5 +1,5 @@
 {
-  "credit_line": "Data: HPRC, GENCODE, UCSC, T2T, GIAB, PacBio",
+  "credit_line": "Data: HPRC, GENCODE, UCSC, T2T, GIAB",
   "credits": [
     {
       "key": "graph",
@@ -152,16 +152,6 @@
       "license": "NIST data, not subject to copyright in the United States",
       "license_url": "https://www.nist.gov/open/license",
       "terms_url": "https://www.nist.gov/programs-projects/genome-bottle"
-    },
-    {
-      "role": "reads",
-      "name": "PacBio Revio HiFi reads of HG001 (2024Q4 public dataset)",
-      "provider": "PacBio",
-      "version": "Revio 2024Q4",
-      "url": "https://downloads.pacbcloud.com/public/revio/2024Q4/WGS/HG001/",
-      "license": "No license stated (PacBio public dataset)",
-      "terms_url": "https://www.pacb.com/connect/datasets/",
-      "notes": "Distributed by PacBio as a publicly available dataset; no license or terms of use are published with it."
     },
     {
       "role": "reads",
