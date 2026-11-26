@@ -107,7 +107,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
   const I = { id: ix('id'), pid: ix('pid'), hid: ix('hid'), i0: ix('i0'), i1: ix('i1'), x0: ix('x0'), x1: ix('x1'), dir: ix('dir'), copy: ix('copy'), nanch: ix('nanch'), bp: ix('bp'), bp0: ix('bp0'), fill: ix('fill'),
     rep: ix('rep'), trim0: ix('trim0'), trim1: ix('trim1'), cs: ix('cs'), ce: ix('ce'), fs: ix('fs'), fe: ix('fe'), cs0: ix('cs0'), ceL: ix('ceL') }
   const nc = C.length
-  const rows: TravRow[] = []; const rkOf = new Map<any, number>()
+  let rows: TravRow[] = []; const rkOf = new Map<any, number>(); const keepSet = new Set<any>()
   for (let lv = L; lv <= LL.nlev; lv++) {
     const mw = LL.maxw[String(lv)] ?? 0
     for (const r of LL.q.det.all(lv, x0 - mw, x1, x0) as any[][]) {
@@ -116,7 +116,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
         rep: rep < 0 ? undefined : rep === 1, pn: p ? p.path : '', cs: r[I.cs], ce: r[I.ce], fs: !!r[I.fs], fe: !!r[I.fe], cs0: !!r[I.cs0], ce1: false, ceL: !!r[I.ceL] }
       if (r[I.trim0] >= 0) o.trim = [r[I.trim0], r[I.trim1]]
       if (r[nc]) { o.dx = r[nc]; if (r[nc + 1] != null) o.dxi = [r[nc + 1], r[nc + 2]] }
-      rows.push(o as TravRow); rkOf.set(o, r[nc + 3])
+      rows.push(o as TravRow); rkOf.set(o, r[nc + 3]); if (lv === LL.nlev) keepSet.add(o)
     }
   }
   rows.sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
@@ -143,8 +143,23 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
   }
   for (const r of rows) perHap[r.hid] = (perHap[r.hid] || 0) + 1
   lap('cells'); checkCancel()
-  // ---- ビン → 画面の列 ----
+  // ---- 画面で 3 画素未満の詳細の行・コピー・反復は列の要約へ（今の要約と同じ: 詳細は 3 画素以上と反復の連なり）----
+  //   段の詳細の行は det ビン以上（画面で 1.5〜3 画素以上）なので、1.5〜3 画素の行を 1 本ずつ返すと、今の要約（列にまとめる）と描き方が違った
+  //   （v1 全体で段とその場の要約の違いの大半）。ここでは正確な両端で summarize と同じ規則で列に足す
   const N = Math.max(1, Math.ceil(pxw))
+  const pxOfX = (x: number) => (bpOfXAtoms(t, x) - b0) / s
+  const trimmedOf = (r: any): [number, number] => { let a = r.x0, b = r.x1; if (r.trim) { const [p, q] = r.trim; const lo = p - a, hi = b - q; if (lo >= hi) b = Math.max(a, p - 1); else a = Math.min(b, q + 1) } return [a, b] }
+  type FoldEv = { r: any; pa: number; pb: number; rk: number }
+  const fold = new Map<number, FoldEv[]>()
+  { const keepRows: TravRow[] = []
+    for (const r of rows as any[]) { const [a, b] = trimmedOf(r); const pa = pxOfX(a), pb = pxOfX(b + 1)
+      if (keepSet.has(r) || pb - pa >= 3) { keepRows.push(r); continue }
+      let L2 = fold.get(r.hid); if (!L2) { L2 = []; fold.set(r.hid, L2) } L2.push({ r, pa, pb, rk: rkOf.get(r) ?? -1 }) }
+    rows = keepRows }
+  const foldC = new Map<number, { pa: number; pb: number }[]>(), foldR = new Map<number, { pa: number; pb: number }[]>()
+  { const kc: CopyRow[] = []; for (const c of copies as any[]) { const pa = pxOfX(c.x0), pb = pxOfX(c.x1 + 1); if (pb - pa >= 3) { kc.push(c); continue } let L2 = foldC.get(c.hid); if (!L2) { L2 = []; foldC.set(c.hid, L2) } L2.push({ pa, pb }) } copies.length = 0; copies.push(...kc) }
+  { const kr: any[] = []; for (const c of reps) { const pa = pxOfX(c.x0), pb = pxOfX(c.x1 + 1); if (pb - pa >= 3) { kr.push(c); continue } let L2 = foldR.get(c.hid); if (!L2) { L2 = []; foldR.set(c.hid, L2) } L2.push({ pa, pb }) } reps.length = 0; reps.push(...kr) }
+  // ---- ビン → 画面の列 ----
   const H: { hid: number; a: string; f: string; au: string; fu: string; ca: string; ra: string }[] = []
   const q8 = (v: number) => Math.round(255 * v)
   // 詳細の片が掛かる列ごとの、最後に描く詳細の片の塗り順の番号（その前に描いた細い片は片の下＝au・fu。画面の summarize と同じ規則を列で）
@@ -156,7 +171,30 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
     const rk = rkOf.get(r) ?? -1; for (let c = c0; c <= c1; c++) if (Math.min(pb, c + 1) - Math.max(pa, c) > 0 && rk > L2[c]) L2[c] = rk
   }
   const sm = LL.small
-  for (const [h, e] of [...recs].sort((p, q) => p[0] - q[0])) {
+  const cdirA = opts.cdir
+  const span = (pa: number, pb: number, fn: (c: number, ov: number) => void) => { const lo = Math.max(0, Math.floor(pa)), hi = Math.min(N - 1, Math.ceil(pb) - 1); for (let c = lo; c <= hi; c++) { const ov = Math.min(pb, c + 1) - Math.max(pa, c); if (ov > 0) fn(c, Math.min(1, ov)) } }
+  const emptyRec = { k: [] as number[], z: [] as Buffer[], o: [] as number[] }
+  const hapsOut = [...new Set([...recs.keys(), ...fold.keys(), ...foldC.keys(), ...foldR.keys()])].sort((p, q) => p - q)
+  for (const h of hapsOut) { const e = recs.get(h) ?? emptyRec
+    // 列にまとめる 3 画素未満の行（summarize の細い行と同じ規則）: 塗りの積・印（塗り順の番号つき）を上下の層ごとに
+    const LDh = lastDet.get(h)
+    let fOv: Float64Array | null = null, fUn: Float64Array | null = null, fM: Uint8Array | null = null, fMr: Float64Array | null = null, fW: Uint8Array | null = null, fUM: Uint8Array | null = null, fUMr: Float64Array | null = null
+    let fCA: Float64Array | null = null, fRA: Float64Array | null = null, fOrb: Uint8Array | null = null
+    const evs = fold.get(h)
+    if (evs) { fOv = new Float64Array(N).fill(1); fUn = new Float64Array(N).fill(1); fM = new Uint8Array(N); fMr = new Float64Array(N).fill(-1); fW = new Uint8Array(N); fUM = new Uint8Array(N); fUMr = new Float64Array(N).fill(-1)
+      for (const ev of evs) { const r = ev.r; const [a, b] = trimmedOf(r); const spn = b - a + 1
+        const sp = spn >= 20_000 && r.nanch / Math.max(1, spn) < 0.01; const dom = cdirA && cdirA[r.pid] != null ? cdirA[r.pid] : null
+        let fl = sp ? SF.SPARSE : SF.COV; if (dom != null && r.dir !== dom && !sp) fl |= SF.INV; if (r.dx) fl |= r.dx === 2 ? SF.COMMON : SF.DISP
+        const w = Math.max(1, ev.pb - ev.pa); const pa = ev.pa
+        const put = (c: number, mark: number, rk: number) => { const un = !!LDh && LDh[c] >= 0 && ev.rk < LDh[c]; if (un) { if (rk >= fUMr![c]) { fUM![c] = mark; fUMr![c] = rk } } else if (rk >= fMr![c]) { fM![c] = mark; fMr![c] = rk } }
+        span(pa, pa + w, (c, ov) => { const un = !!LDh && LDh[c] >= 0 && ev.rk < LDh[c]; if (un) fUn![c] *= 1 - ov; else fOv![c] *= 1 - ov
+          if (ov >= 0.5) put(c, sp ? SF.SPARSE : SF.COV, ev.rk); else if (!un && !fW![c]) fW![c] = sp ? SF.SPARSE : SF.COV })
+        if (fl & SF.INV) span(pa, pa + Math.max(1, w - 2) + 2, (c, ov) => { if (ov >= 0.5) put(c, SF.INV, ev.rk + 0.5) })
+        else if (fl & (SF.DISP | SF.COMMON)) span(pa, pa + 1, (c, ov) => { if (ov >= 0.5) put(c, (sp ? SF.SPARSE : SF.COV) | (fl & (SF.DISP | SF.COMMON)), ev.rk + 0.5) }) } }
+    const fc = foldC.get(h), fr = foldR.get(h)
+    if (fc || fr) { fCA = new Float64Array(N).fill(1); fRA = new Float64Array(N).fill(1); fOrb = new Uint8Array(N)
+      if (fc) for (const q of fc) span(q.pa, q.pb, (c, ov) => { fCA![c] *= 1 - ov; fOrb![c] |= SF.COPY })
+      if (fr) for (const q of fr) span(q.pa, q.pa + Math.max(1, q.pb - q.pa), (c, ov) => { fRA![c] *= 1 - 0.9 * ov; fOrb![c] |= SF.REP }) }
     // 値は以前の Float32Array と同じ丸め（Math.fround）。出力をバイト一致にするため
     const LD = lastDet.get(h); const KK = e.k, ZZ = e.z, OO = e.o, n = KK.length
     const A = new Uint8Array(N), AU = new Uint8Array(N), CA = new Uint8Array(N), RA = new Uint8Array(N), F = new Uint8Array(N), FU = new Uint8Array(N)
@@ -167,7 +205,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
       const jm = Math.max(k0, Math.floor((cs_ - Math.max(s, sm * W) - 3 * s) / W))
       while (p1 < n && KK[p1] < ja) p1++
       while (p2 < n && KK[p2] < jm) p2++
-      if ((p1 >= n || KK[p1] > jb) && (p2 >= n || KK[p2] > jb)) continue   // この列に掛かるレコードが無い（全部 0）
+      if ((p1 >= n || KK[p1] > jb) && (p2 >= n || KK[p2] > jb) && !(fOv && (fOv[c] < 1 || fUn![c] < 1 || fM![c] || fUM![c] || fW![c])) && !(fOrb && fOrb[c])) continue   // この列に掛かるレコードも 3 画素未満の行も無い（全部 0）
       const LDc = LD ? LD[c] : -1
       let sa = 0, sau = 0, sca = 0, sra = 0; let fBest = 0, fRank = -1, fuBest = 0, fuRank = -1, orb = 0
       for (let q = p1; q < n && KK[q] <= jb; q++) {
@@ -212,6 +250,11 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
         }
         const mr = z.readUInt16LE(o + 26)
         if (mr) { const p = (k + Math.fround(z[o + 28] / 255)) * W; const ov = (Math.min(ce_, p + Math.max(s, Math.fround(z[o + 29] * sm / 255) * W)) - Math.max(cs_, p)) / s; if (ov > 0) pra *= Math.pow(1 - 0.9 * Math.min(1, ov), mr) } }
+      if (fOv) { pa *= fOv[c]; pau *= fUn![c]
+        if (fM![c] && fMr![c] >= fRank) { fBest = fM![c]; fRank = fMr![c] }
+        if (fUM![c] && fUMr![c] >= fuRank) { fuBest = fUM![c]; fuRank = fUMr![c] }
+        if (!fBest && fW![c]) fBest = fW![c] }
+      if (fCA) { pca *= fCA[c]; pra *= fRA![c]; orb |= fOrb![c] }
       A[c] = q8(1 - pa); AU[c] = q8(1 - pau); CA[c] = q8(1 - pca); RA[c] = q8(1 - pra); F[c] = fBest | orb; FU[c] = fuBest
     }
     H.push({ hid: h, a: b64(A), f: b64(F), au: b64(AU), fu: b64(FU), ca: b64(CA), ra: b64(RA) })
