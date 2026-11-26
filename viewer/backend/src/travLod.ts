@@ -34,13 +34,14 @@ export function openLinLod(t: Trav): LinLod | null {
       const m = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map(x => [x.key, x.value]))
       const xb = (t.tx.db.prepare("SELECT value FROM meta WHERE key = 'built'").get() as { value: string } | undefined)?.value ?? ''
       const sz = String(fs.statSync(t.file).size)
-      if (m.trav_size !== sz || m.travx_built !== xb) { console.log(`[linlod] ${f} は .trav/.travx と合わない（作り直しが要る: amipa prep upgrade --only linlod）。その場の要約を使う`); db.close() }
+      if (m.format !== '2') { console.log(`[linlod] ${f} は古い形式（format ${m.format}）。その場の要約を使う`); db.close() }
+      else if (m.trav_size !== sz || m.travx_built !== xb) { console.log(`[linlod] ${f} は .trav/.travx と合わない（作り直しが要る: amipa prep upgrade --only linlod）。その場の要約を使う`); db.close() }
       else {
         const tc = JSON.parse(m.tcols) as string[], cc = JSON.parse(m.ccols) as string[], rc = JSON.parse(m.rcols) as string[]
         r = { db, W0: Number(m.W0), nlev: Number(m.nlev), floor: Number(m.floor), B: Number(m.B), H: Number(m.H), maxw: JSON.parse(m.maxw), maxwc: JSON.parse(m.maxwc), maxwr: JSON.parse(m.maxwr), tcols: tc, ccols: cc, rcols: rc, nbk: Number(m.nbk ?? 0), small: Number(m.small ?? 2),
           q: {
-            cnt: db.prepare('SELECT cs, ce, ct, ccs, cce FROM lod WHERE lv = ? AND bin = ?').raw(true),
-            lod: db.prepare('SELECT bin, z FROM lod WHERE lv = ? AND bin BETWEEN ? AND ?').raw(true),
+            cnt: db.prepare('SELECT cs, ce, ct, ccs, cce FROM lod WHERE id = ?').raw(true),   // id ＝ lv·2^32 + bin
+            lod: db.prepare('SELECT id, z FROM lod WHERE id BETWEEN ? AND ?').raw(true),
             det: db.prepare(`SELECT ${tc.join(', ')}, dx, dxa, dxb FROM det WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
             detc: db.prepare(`SELECT ${cc.join(', ')} FROM detc WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
             detr: db.prepare(`SELECT ${rc.join(', ')} FROM detr WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
@@ -74,13 +75,14 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
   const W = LL.W0 * 2 ** L; const nbn = Math.max(1, Math.ceil(LL.B / W))
   const k0 = Math.max(0, Math.min(nbn - 1, Math.floor(b0 / W))), k1 = Math.max(k0, Math.min(nbn - 1, Math.ceil(b1 / W) - 1))
   // 窓の行の数は両端のビンの累積の 2 値（ビンの中身を読む前に、要約にならない窓を返す）
-  const ca = LL.q.cnt.get(L, k0) as [number, number, number, number, number] | undefined, cb = LL.q.cnt.get(L, k1 + 1) as [number, number, number, number, number] | undefined
+  const LB = L * 2 ** 32
+  const ca = LL.q.cnt.get(LB + k0) as [number, number, number, number, number] | undefined, cb = LL.q.cnt.get(LB + k1 + 1) as [number, number, number, number, number] | undefined
   if (!ca || !cb) return null
   const ntrav = cb[0] - ca[1]
   if (ntrav <= opts.sumMin) return null
   const ncopies = cb[3] - ca[4]
   lap('cnt')
-  const zs = new Map<number, Buffer>(); for (const [k, z] of LL.q.lod.all(L, k0, k1) as [number, Buffer | null][]) if (z) zs.set(k, z)
+  const zs = new Map<number, Buffer>(); for (const [id, z] of LL.q.lod.all(LB + k0, LB + k1) as [number, Buffer | null][]) if (z) zs.set(id - LB, z)
   checkCancel()
   // ---- 詳細の行（その段で幅 ≥ 3 ビン、反復の連なり）: lv ≥ L の段ごとに x0 の範囲を 1 回ずつ ----
   const C = LL.tcols; const ix = (n: string) => C.indexOf(n)
