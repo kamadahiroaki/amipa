@@ -21,10 +21,11 @@
     },
     {
       "role": "annotation",
-      "name": "GENCODE release 46 (comprehensive gene annotation, GFF3)",
+      "name": "GENCODE release 48 (comprehensive gene annotation, GFF3)",
       "provider": "GENCODE",
-      "version": "46",
-      "url": "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_46/gencode.v46.annotation.gff3.gz",
+      "version": "48",
+      "url": "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_48/gencode.v48.annotation.gff3.gz",
+      "notes": "Same release as the source annotation of the HPRC release 2 CAT annotations (v1.3), so that haplotype genes link to reference genes. md5 of the gff3.gz: 5a9e7e9743cc799be1ecc6c5cc9b6081",
       "license": "Open access (EMBL-EBI terms of use)",
       "terms_url": "https://www.gencodegenes.org/pages/data_access.html",
       "citation": [

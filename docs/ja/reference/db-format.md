@@ -28,7 +28,8 @@ graph.amipa/
   graph.db.genes       任意: 株ごとの遺伝子。入力の GFF を欠けなく持つ（下記）
   graph.db.genex       任意: .genes と一緒に作る。遺伝子の帯の索引と機能喪失の目安
   graph.db.gdens       任意: .genes と一緒に作る。遺伝子の密度（Linear の全景の帯）
-  graph.db.gsearch     任意: .genes と一緒に作る。遺伝子の検索の索引
+  graph.db.gsearch     任意: .genes と一緒に作る。遺伝子の検索の索引（参照の遺伝子ごとに 1 項目。参照に対応しない株の遺伝子は、
+                       写した元の遺伝子（CAT の source_gene）ごとに 1 項目にまとめる）
   graph.db.insann      任意: 株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、出典つき）
   graph.db.ann         任意: 参照の座標の注釈（RepeatMasker の反復、サンプルの変異とベンチマーク領域）
   graph.db.homol       任意: レイアウトで近い相同なノードの組（層ごと。--homol のとき。閲覧の Homology の線）
@@ -164,7 +165,7 @@ prep が自分で入れる項目は次のとおり: `graph`（入力の GFA と 
 
 `meta.format` が 2 以上なら `feature` 以下がある。4 以上なら `orth` と `path_gff` がある。1 のサイドカーでも遺伝子単位の表示は動く。
 
-`meta.format` が 5 のサイドカー（2026-12〜）は、GFF の行の文字を zstd の塊で持ち、行ごとの表には数値だけを置く。閲覧側は 4 と 5 のどちらも読む。
+`meta.format` が 5 のサイドカー（2026-12〜）は、GFF の行の文字を zstd の塊で持ち、行ごとの表には数値だけを置く。閲覧側は 4・5・6 のどれも読む。
 
 | 表 | 内容（format 5） |
 |---|---|
@@ -173,8 +174,16 @@ prep が自分で入れる項目は次のとおり: `graph`（入力の GFA と 
 | `feat` | 行ごとの数値: `pid`、`start`、`end`、`parent`、`gid`、`lineno`、文字の列の番号（`src`・`ty`・`sc`・`st`・`ph`・`sq`。値は `fdict(col, code, val)`、0 は空）。`sq` が空なら seqid はパスのコンティグ（`pcontig`）。`sup` は CAT の `rna_support`・`reference_support`（1 rna True、2 rna False、4 reference True、8 reference False の和） |
 | `feature` | `feat` を format 4 と同じ列名に戻す VIEW（`fid, pid, seqid, source, type, start, end, score, strand, phase, parent, gid, lineno`）。`attrs`・`id`・`acc` は無い |
 | `feat_id` | 属性の `ID=` と違う `id`（GTF から補った ID など）。他の行の `id` は属性の最後の `ID=` |
-| `feat_cat` | CAT の属性を数で: `frameshift`・`valid_start`・`valid_stop`・`proper_orf`（1/0）、`paralogy`・`unfiltered_paralogy`（並んだ転写産物の数）、`tsl`（transcript_support_level）、`transcript_score`。その行の第 9 列にあるときだけ（`--gff-attrs compact` では子の行は親から引き継ぐので、多くは転写産物の行にある） |
 
+
+format 6（2026-12〜の既定）は format 5 と同じ値を小さな形で持つ。`gffblk`・`facc`・`fdict`・`pcontig`・`feat_id` は format 5 と同じで、`gffblk.fids` だけは差分にしてある（`#` の行は 0、他は直前の 0 でない `fid` との差の zigzag に 1 を足したもの）。`feat`・`feature_tok`・VIEW の `feature`・`feat` の索引の代わりに次の表がある。
+
+| 表 | 内容（format 6） |
+|---|---|
+| `fcol` | `feat` と `feature_tok` の行を (`gid`, `fid`) の順に並べ、遺伝子の境で約 2,048 行ずつに分けた塊（`b`、`gid` の最小・最大 `g0`・`g1`、行の数 `n`）。`z` は塊の列をまとめた zstd（`fid`・`gid`・`pid`・`start`・`lineno`・`s0` は差分、`end`・`e0` は長さ、NULL は印の列）。遺伝子に属さない行は最後に `fid` の順で、`g0`・`g1` は空。遺伝子 `g` の行は、`g1 >= g` の最初の塊（索引 `idx_fcol_g1`）から `g0 <= g` の間の塊にあるので、1 遺伝子の読みは索引 1 回と塊 1〜2 個で済む |
+| `flno` | `fid` ごとの行番号（format 5 の `lineno`）。`fid` 65,536 個ごとに 1 つの zstd（`b` は `fid` >> 16）。`fid` だけ分かる行の `gffblk` の塊を引くときに使う |
+
+塊の様子は `meta.max_fid`・`meta.fcol_rows`・`meta.fcol_blocks`。既存の format 5 は `amipa prep upgrade --only genes6` でその場で変換できる（genes 段は流し直さない。`.genex`・`.gsearch`・`.gdens` はそのまま使える）。塊の中身の詳しい形は `prep/amipa_prep/featcols.py` に書いてある。
 
 写しには `gene_qc(gid, unanch)` が付く（CDS の端を元に揃えられなかった数。1 以上なら機能喪失の目安は判定しない）。
 

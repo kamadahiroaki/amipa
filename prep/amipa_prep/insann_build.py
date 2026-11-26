@@ -39,7 +39,7 @@ import argparse, hashlib, json, os, re, shutil, sqlite3, subprocess, sys, time, 
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from trav_arrays import get_array
+from trav_arrays import get_array, NpyRange
 from pathnames import split_path
 
 ap = argparse.ArgumentParser()
@@ -56,7 +56,8 @@ ap.add_argument("--tmp", default="", help="RepeatMasker を走らせる一時の
 ap.add_argument("--step", default="all", choices=["detect", "classify", "rm", "map", "finish", "all", "rm-split", "rm-chunk", "rm-merge"],
                 help="rm-split / rm-chunk / rm-merge は RepeatMasker を塊に分けてアレイジョブで回すとき（v2-speed）。"
                      "rm-split で塊を書き、塊ごとに rm-chunk --chunk-id i（i = 0..K-1）、最後に rm-merge で済の印を付ける。その後 --step all で残りを流す")
-ap.add_argument("--chunks", type=int, default=1, help="RepeatMasker の入力をこの数の塊に分け、塊ごとに RepeatMasker を走らせる（同時に走らせる数は --threads/4 まで。"
+ap.add_argument("--chunks", type=int, default=1, help="RepeatMasker の入力をこの数の塊に分け、塊ごとに RepeatMasker を走らせる（同時に走らせる数は --rm-procs。"
+                "0 = 入力の塩基から決める（2 Mbp に 1 塊、--rm-procs の 2〜8 倍。genes-v3 G5）。"
                 "1 = 分けない。塊ごとの結果はアレルの番号で 1 本の結果と同じになるように合わせる）")
 ap.add_argument("--rm-procs", type=int, default=0, help="塊に分けたとき同時に走らせる RepeatMasker の数（0 = --threads。1 本は -pa 1。rmblast は 4 スレッドを作るが、v2 chr20 で 8 本同時に 8 スロットの CPU 6.8 本分）")
 ap.add_argument("--chunk-id", type=int, default=-1, help="--step rm-chunk で走らせる塊の番号（0 始まり。アレイジョブなら SGE_TASK_ID-1）")
@@ -69,10 +70,25 @@ RM = os.environ.get("AMIPA_REPEATMASKER", "RepeatMasker"); MM2 = os.environ.get(
 COMP = bytes.maketrans(b"ACGTNacgtnRYKMSWBDHVrykmswbdhv", b"TGCANtgcanYRMKSWVHDByrmkswvhdb")
 
 
+def _read_all(path, dtype=np.uint8, offset=0):
+    """ファイルを先頭から順に読んでメモリへ（genes-v3 I1）。mmap で 1 塩基ずつ拾うと、ネットワークのファイルシステムでは 4 KiB ずつの飛び読みが
+    待ちの大半になった（全ゲノム v1 の検出で壁の 73%）。配列の値は mmap と同じ"""
+    n = (os.path.getsize(path) - offset) // np.dtype(dtype).itemsize
+    out = np.empty(n, dtype); mv = memoryview(out).cast("B"); got = 0
+    with open(path, "rb", buffering=0) as fh:
+        fh.seek(offset)
+        while got < len(mv):
+            k = fh.readinto(mv[got:got + (256 << 20)])
+            if not k: raise IOError(f"{path}: 読み切れない（{got}/{len(mv)}）")
+            got += k
+    return out
+
+
 def open_distill(D):
-    sid = np.load(f"{D}/s_id.npy").astype(np.int64); so = np.load(f"{D}/s_seq_off.npy", mmap_mode="r")
+    """ノードの配列（s_seq.bin）と区切り（s_seq_off.npy）を順読みでメモリに載せる（genes-v3 I1。以前は mmap）"""
+    sid = np.load(f"{D}/s_id.npy").astype(np.int64); so = np.load(f"{D}/s_seq_off.npy")
     inv = np.zeros(int(sid.max()) + 2, np.int64); inv[sid] = np.arange(len(sid))
-    seq = np.memmap(f"{D}/s_seq.bin", dtype=np.uint8, mode="r")
+    seq = _read_all(f"{D}/s_seq.bin")
     return inv, so, seq
 
 
@@ -112,7 +128,8 @@ def detect():
     BP = BP.astype(np.int64); N1 = len(BP)
     paths = tr.execute("SELECT pid, path, hid, excluded FROM paths ORDER BY pid").fetchall()
     H = int(tr.execute("SELECT COUNT(*) FROM haps").fetchone()[0])
-    p_off = np.load(f"{D}/p_off.npy"); p_tok = np.load(f"{D}/p_tok.npy", mmap_mode="r"); p_ori = np.load(f"{D}/p_ori.npy", mmap_mode="r")
+    # genes-v3 I1: p_tok・p_ori は mmap でなくパスごとに pread（NpyRange。全ゲノムの p_tok を仮想メモリに写さない。値は同じ）
+    p_off = np.load(f"{D}/p_off.npy"); p_tok = NpyRange(f"{D}/p_tok.npy"); p_ori = NpyRange(f"{D}/p_ori.npy")
     try: p_start = np.load(f"{D}/p_start.npy")
     except Exception: p_start = np.zeros(len(p_off), np.int64)
     isref = [split_path(p)[0].lower() == ref.lower() for _, p, _, _ in paths]
@@ -312,6 +329,14 @@ def _rm_split(fa, K, cd):
     return load
 
 
+def _auto_chunks(fa):
+    """--chunks 0: 塊の数を入力の塩基から決める（genes-v3 G5）。塊が少ないと最後に長い塊が 1 本だけ残って他の CPU が空く
+    （v2 全ゲノムの 32 塊で 1 塊 451〜1,981 s）。2 Mbp に 1 塊、同時に走らせる数の 2 倍以上 8 倍以下（RepeatMasker の起動の手間があるので小さな入力は分けすぎない）"""
+    P = a.rm_procs or max(1, a.threads)
+    bp = sum(len(ln) - 1 for ln in open(fa) if not ln.startswith(">"))
+    return max(2 * P, min(8 * P, -(-bp // 2_000_000)))
+
+
 def run_rm():
     if not a.lib: sys.exit("--lib が要る（insann_lib.py で Dfam のライブラリを作る）")
     fa = _rm_input(); d = f"{W}/rm"; os.makedirs(d, exist_ok=True)
@@ -328,7 +353,7 @@ def run_rm():
         if not any(ln.startswith(">") for ln in f_):
             log(f"ライブラリ {a.lib} に家族が無いので RepeatMasker は飛ばす（minimap2 の写しだけで分類する）")
             open(f"{d}/done", "w").write(f"skip: empty library\n{want}\n"); return
-    t = time.time(); K = max(1, a.chunks)
+    t = time.time(); K = max(1, a.chunks) if a.chunks else _auto_chunks(fa)
     if K == 1:
         pa = max(1, a.threads // 4)
         pr, run_d = _rm_exec(fa, d, pa, "")
@@ -345,16 +370,22 @@ def run_rm():
                 if os.path.exists(f"{cdir}/done"): continue
                 pr, run_d = _rm_exec(f"{d}/chunks/c{k:03d}.fa", cdir, 1, f".c{k:03d}"); run.append((k, pr, run_d, cdir))
             if run:
-                k, pr, run_d, cdir = run.pop(0)
-                if pr.wait() != 0: sys.exit(f"RepeatMasker（塊 {k}）が失敗（{pr.returncode}）: {cdir}/rm.log")
-                _rm_collect(run_d, cdir); open(f"{cdir}/done", "w").write("ok\n")
+                # genes-v3 G5: どれか 1 本が終わったら次を入れる（以前は先に入れた塊の終わりを待ち、先に終わった塊の空きを埋めなかった）
+                while True:
+                    fin = [j for j, x in enumerate(run) if x[1].poll() is not None]
+                    if fin: break
+                    time.sleep(0.5)
+                for j in reversed(fin):
+                    k, pr, run_d, cdir = run.pop(j)
+                    if pr.returncode != 0: sys.exit(f"RepeatMasker（塊 {k}）が失敗（{pr.returncode}）: {cdir}/rm.log")
+                    _rm_collect(run_d, cdir); open(f"{cdir}/done", "w").write("ok\n")
     with open(f"{d}/done", "w") as f: f.write(f"{time.time()-t:.1f}\n{want}\n")
     log(f"RepeatMasker 済 {time.time()-t:.0f} s（塊 {K}）")
 
 
 def rm_split():
     """アレイジョブ用: 塊を書き、塊の数と入力の印を chunks/manifest に"""
-    fa = _rm_input(); d = f"{W}/rm"; K = max(1, a.chunks)
+    fa = _rm_input(); d = f"{W}/rm"; K = max(1, a.chunks) if a.chunks else _auto_chunks(fa)
     if os.path.exists(f"{d}/done") and _rm_want(fa) in [ln.strip() for ln in open(f"{d}/done")]: log("RepeatMasker は済"); return
     shutil.rmtree(d, ignore_errors=True); os.makedirs(d, exist_ok=True)
     load = _rm_split(fa, K, f"{d}/chunks"); K = len(load)
@@ -383,7 +414,15 @@ def run_map():
     fa = f"{W}/alleles.fa"; out = f"{W}/map.paf"
     if os.path.exists(out + ".done"): log("minimap2 は済"); return
     ref = a.ref_fasta or f"{W}/ref.fa"
-    cmd = [MM2, "-c", "-x", "asm20", "-N", "20", "--secondary=yes", "-t", str(a.threads), ref, fa]
+    # genes-v3 I2: 参照の索引（3 Gbp で 100〜200 s）を work に置いて使い回す。印は参照の大きさ・更新時刻と索引の preset。
+    #   minimap2 は索引の k・w を索引のファイルから読むので、当たりは参照の FASTA を直に渡したときと同じ
+    mmi = f"{W}/ref.asm20.mmi"; st_ = os.stat(ref); key = f"{os.path.abspath(ref)}\t{st_.st_size}\t{st_.st_mtime_ns}\tasm20\n"
+    if not (os.path.exists(mmi) and os.path.exists(mmi + ".key") and open(mmi + ".key").read() == key):
+        t = time.time(); cmd = [MM2, "-x", "asm20", "-t", str(a.threads), "-d", mmi + ".tmp", ref]; log("$ " + " ".join(cmd))
+        if subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=open(f"{W}/map.idx.log", "w")).returncode != 0: sys.exit(f"minimap2 の索引作りが失敗: {W}/map.idx.log")
+        os.replace(mmi + ".tmp", mmi); open(mmi + ".key", "w").write(key); log(f"minimap2 の索引 {time.time()-t:.0f} s → {mmi}")
+    else: log(f"minimap2 の索引を使い回す: {mmi}")
+    cmd = [MM2, "-c", "-x", "asm20", "-N", "20", "--secondary=yes", "-t", str(a.threads), mmi, fa]
     log("$ " + " ".join(cmd)); t = time.time()
     with open(out + ".tmp", "w") as fo: r = subprocess.run(cmd, stdout=fo, stderr=open(f"{W}/map.log", "w"))
     if r.returncode != 0: sys.exit(f"minimap2 が失敗: {W}/map.log")

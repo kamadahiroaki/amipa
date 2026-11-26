@@ -66,16 +66,30 @@ def is_v5(con):
 
 
 class Store:
-    """読む側（.genes の接続を渡す）"""
-    def __init__(self, con):
+    """読む側（.genes の接続を渡す）。genes-v3: format 6 は fids が差分（featcols.decode_fids）、fid の行番号は flno（lineno_fn で渡せる）"""
+    def __init__(self, con, lineno_fn=None):
+        import featcols
         self.con = con; self.zd = _zd(); self.cache = {}
+        self.v6 = featcols.is_v6(con)
+        self._fd = featcols.decode_fids if self.v6 else (lambda a: a)
+        self._lnfn = lineno_fn or (featcols.FeatStore(con).lineno_of if self.v6 else None)
+
+    def _linenos(self, fids):
+        """{fid: 行番号}（無い・NULL は入れない）"""
+        if self._lnfn is not None: return self._lnfn(fids)
+        out = {}; fl = list(fids)
+        for i in range(0, len(fl), 900):
+            ch = fl[i:i + 900]
+            for fid, ln in self.con.execute(f"SELECT fid, lineno FROM feat WHERE fid IN ({','.join('?' * len(ch))})", ch):
+                if ln is not None: out[fid] = ln
+        return out
 
     def _block(self, b):
         v = self.cache.get(b)
         if v is None:
             fo, txt, fids = self.con.execute("SELECT fo, txt, fids FROM gffblk WHERE b = ?", (b,)).fetchone()
             lines = self.zd.decompress(txt).decode("utf-8").split("\n")[:-1]
-            f = np.frombuffer(self.zd.decompress(fids), np.int32).astype(np.int64)
+            f = self._fd(np.frombuffer(self.zd.decompress(fids), np.int32).astype(np.int64))
             f = np.where(f > 0, f + fo, 0)
             v = (lines, {int(x): i for i, x in enumerate(f.tolist()) if x})
             if len(self.cache) > 8: self.cache.clear()
@@ -91,9 +105,9 @@ class Store:
         i = self._bisect(self._acc_f0, fid) - 1
         if i < 0 or fid > self._acc[i][1]: return []
         _, _, b0, b1 = self._acc[i]
-        r = self.con.execute("SELECT lineno FROM feat WHERE fid = ?", (fid,)).fetchone()
-        if not r or r[0] is None: return []
-        return [x[0] for x in self.con.execute("SELECT b FROM gffblk WHERE b BETWEEN ? AND ? AND l0 <= ? AND l1 >= ? ORDER BY b", (b0, b1, r[0], r[0]))]
+        ln = self._linenos([fid]).get(fid)
+        if ln is None: return []
+        return [x[0] for x in self.con.execute("SELECT b FROM gffblk WHERE b BETWEEN ? AND ? AND l0 <= ? AND l1 >= ? ORDER BY b", (b0, b1, ln, ln))]
 
     def line_of(self, fid):
         """fid の行（書き出しのとおりの 1 行）。無ければ None（写しの行など）"""
@@ -114,10 +128,7 @@ class Store:
         if not hasattr(self, "_acc"):
             self._acc = sorted((f0, f1, b0, b1) for f0, f1, b0, b1 in self.con.execute("SELECT f0, f1, b0, b1 FROM facc WHERE f0 IS NOT NULL AND b0 IS NOT NULL"))
             self._acc_f0 = [x[0] for x in self._acc]; self._bisect = bisect.bisect_right
-        lnof = {}
-        for i in range(0, len(fl), 900):
-            ch = fl[i:i + 900]
-            for fid, ln in self.con.execute(f"SELECT fid, lineno FROM feat WHERE fid IN ({','.join('?' * len(ch))})", ch): lnof[fid] = ln
+        lnof = self._linenos(fl)
         # 塊の行番号の範囲は、引く fid のある注釈ファイルの塊だけ読む（gffblk を全部なめると、塊ごとに大きな行の先頭のページを読み、
         #   全ゲノム v1 の冷えた Lustre で 1.5 万回の飛び読みになった）
         need = sorted({i for i in (self._bisect(self._acc_f0, f) - 1 for f in fl) if i >= 0})
@@ -170,9 +181,10 @@ class Store:
         import os
         from concurrent.futures import ThreadPoolExecutor
         threads = threads or max(1, int(os.environ.get("NSLOTS", "1") or 1))
+        fd = self._fd
         def parse(fo, txt, fids, want):
             t = _zd().decompress(txt)   # 伸長器はスレッドごとに
-            f = np.frombuffer(_zd().decompress(fids), np.int32).astype(np.int64); f = np.where(f > 0, f + fo, 0)
+            f = fd(np.frombuffer(_zd().decompress(fids), np.int32).astype(np.int64)); f = np.where(f > 0, f + fo, 0)
             res = {}; nl = None
             for fid in want:
                 pos = np.flatnonzero(f == fid)
@@ -220,6 +232,20 @@ CAT_BOOL = ("frameshift", "valid_start", "valid_stop", "proper_orf")
 
 def _b(v):
     return 1 if v == "True" else 0 if v == "False" else None
+
+
+def support_bits(attrs):
+    """rna・reference の支持のビット（feat.sup。cat_values の 2 つ目と同じ値）。genes-v3: feat_cat を作らなくなったので sup だけ求める"""
+    if not attrs or ("=" not in attrs) or '"' in attrs.split("=", 1)[0]: return None
+    if "_support=" not in attrs: return None
+    r = s = None
+    for kv in attrs.split(";"):
+        k, eq, v = kv.partition("=")
+        if eq:
+            if k == "rna_support": r = v
+            elif k == "reference_support": s = v
+    b = (1 if r == "True" else 2 if r == "False" else 0) | (4 if s == "True" else 8 if s == "False" else 0)
+    return b or None
 
 
 def cat_values(attrs):

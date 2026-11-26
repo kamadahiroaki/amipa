@@ -176,10 +176,18 @@ def build(genes, log=print):
     proj_ids = set(G[G[:, 3] >= 0, 0].tolist()) if has_proj else set()
     # feature と feature_tok（どちらも fid の順に 1 回ずつ流し、突き合わせる）
     acc = FeatAcc(proj_ids)
-    tc = g.cursor(); tc.execute("SELECT fid, s0, e0, so, eo FROM feature_tok ORDER BY fid")
+    import featcols
+    v6 = featcols.is_v6(g)
+    if v6:   # genes-v3 .genes format 6: feat・feature_tok は fcol の塊（遺伝子の順）。全部を伸長して fid の順に並べ直す（gcol が無いときの代わりの経路）
+        fs = featcols.FeatStore(g); Rall = featcols._cat(list(fs.iter_blocks())); o = np.argsort(Rall["fid"], kind="stable"); Rall = {k: v[o] for k, v in Rall.items()}
+        ftup, ttup = featcols.feat_tuples(g, Rall); del Rall
+        tc = iter([t for t in ttup if t is not None])
+    else:
+        tc = g.cursor(); tc.execute("SELECT fid, s0, e0, so, eo FROM feature_tok ORDER BY fid")
     tbuf = []; ti = 0; tcur = None
     def next_tok():
         nonlocal tbuf, ti
+        if v6: return next(tc, None)
         if ti >= len(tbuf):
             tbuf = tc.fetchmany(200000); ti = 0
             if not tbuf: return None
@@ -198,7 +206,13 @@ def build(genes, log=print):
                 cur_a[0] = accs[i][2]; cur_a[1] = {f: (ln.split("\t", 8)[8] if ln.count("\t") >= 8 else "") for f, ln in st_.iter_acc(accs[i][2]) if f}
             at = cur_a[1].get(fid)
             return at, (ids[fid] if fid in ids else gffstore.id_from_attrs(at))
-        cur = g.execute("SELECT fid, gid, type, parent, pid, start, end, phase, strand FROM feature ORDER BY fid")
+        if v6:
+            class _C:   # feature の問い合わせと同じ列の行（fid の順）
+                def __init__(self, rows): self.rows = rows; self.i = 0
+                def fetchmany(self, n): r = self.rows[self.i:self.i + n]; self.i += n; return r
+            cur = _C([(f, g_, ty, par, pid, st, en, ph, sd) for (f, pid, _sq, _src, ty, st, en, _sc, sd, ph, par, g_, _ln, _sup) in ftup]); del ftup
+        else:
+            cur = g.execute("SELECT fid, gid, type, parent, pid, start, end, phase, strand FROM feature ORDER BY fid")
     else:
         cur = g.execute("SELECT fid, gid, type, parent, pid, start, end, phase, strand, attrs, id FROM feature ORDER BY fid")
     while True:
@@ -212,7 +226,7 @@ def build(genes, log=print):
     fd = acc.finish(); fd.pop("cds_par")
     log(f"[gcol] feature の対象 {len(fd['f_fid']):,}、親の印 {len(fd['a_gid']):,}、CAT の属性 {len(fd['c_fid']):,} {time.time() - t0:.1f}s")
     meta = dict(format=FORMAT, has_proj=has_proj, has_orth=has_orth, has_gset=has_gset,
-                max_gid=int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0), max_fid=int(g.execute(f"SELECT max(fid) FROM {'feat' if v5 else 'feature'}").fetchone()[0] or 0),
+                max_gid=int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0), max_fid=(featcols.FeatStore(g).max_fid() if v6 else int(g.execute(f"SELECT max(fid) FROM {'feat' if v5 else 'feature'}").fetchone()[0] or 0)),
                 n_gene=int(len(G)), n_feat=int(len(fd["f_fid"])), built=time.strftime("%Y-%m-%d %H:%M"))
     g.close()
     d = {**fd, **gd}
@@ -226,13 +240,21 @@ class GcolWriter:
         self.dir = tmpdir; os.makedirs(tmpdir, exist_ok=True)
         self.fh = {k: open(os.path.join(tmpdir, k + ".bin"), "wb") for k in COLS}
         self.n = {k: 0 for k in COLS}; self.nbytes = {k: 0 for k in _OFFS.values()}
+        self.lo = {k: 0 for k in COLS}; self.hi = {k: 0 for k in COLS}
+        self.parts = []   # genes-v3: feature 側を足した塊ごとの [f の行の終わり, gid の最小, gid の最大]（読む側が gid の範囲の行だけを読む）
         for k in _OFFS: self._put(k, np.zeros(1, np.int64))   # 区切りの先頭の 0
 
     def _put(self, k, arr):
         a = np.ascontiguousarray(arr, dtype=COLS[k]); self.fh[k].write(a.tobytes()); self.n[k] += len(a)
+        if len(a) and COLS[k] == np.int64:
+            self.lo[k] = min(self.lo[k], int(a.min())); self.hi[k] = max(self.hi[k], int(a.max()))
 
-    def add(self, d):
-        """塊（FeatAcc.finish の形で id はずらし済み、または gene_arrays の形）を足す。塊は id の順に渡す"""
+    def add(self, d, gid_range=None):
+        """塊（FeatAcc.finish の形で id はずらし済み、または gene_arrays の形）を足す。塊は id の順に渡す。
+        gid_range（genes-v3）: この塊の feature 側の行の gid の範囲（両端含む。注釈ファイル 1 つの範囲）。無ければ行の gid の最小・最大"""
+        if "f_fid" in d:
+            fg = np.asarray(d["f_gid"]); lo_, hi_ = gid_range if gid_range else ((int(fg.min()), int(fg.max())) if len(fg) else (0, -1))
+            self.parts.append([self.n["f_fid"] + len(d["f_fid"]), int(lo_), int(hi_)])
         base = dict(self.nbytes)
         for k, v in d.items():
             if k not in COLS: continue
@@ -243,22 +265,91 @@ class GcolWriter:
                 if k in self.nbytes: self.nbytes[k] += len(v)
 
     def close(self, path, meta):
+        """npz にまとめる。genes-v3 G6: int64 の列で値が int32 に収まるものは int32 で書く（読む側 load・GcolFile は COLS の型に戻す。
+        全ゲノム v2 の gcol 130 GB の大半は int64 の f_* 列）。feature 側の塊の境（parts）を meta に"""
         import zipfile
         for f in self.fh.values(): f.close()
         tmp = path + ".tmp.npz"
+        meta = dict(meta, parts=self.parts, narrow=True)
         with zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED, allowZip64=True) as zf:
             for k, dt in COLS.items():
+                narrow = np.dtype(dt) == np.int64 and self.lo[k] >= -(1 << 31) and self.hi[k] < (1 << 31)
                 with zf.open(k + ".npy", "w", force_zip64=True) as out:
-                    np.lib.format.write_array_header_1_0(out, {"descr": np.lib.format.dtype_to_descr(np.dtype(dt)), "fortran_order": False, "shape": (self.n[k],)})
+                    np.lib.format.write_array_header_1_0(out, {"descr": np.lib.format.dtype_to_descr(np.dtype(np.int32 if narrow else dt)), "fortran_order": False, "shape": (self.n[k],)})
                     with open(os.path.join(self.dir, k + ".bin"), "rb") as src:
                         while True:
                             b = src.read(1 << 24)
                             if not b: break
-                            out.write(b)
+                            out.write(np.frombuffer(b, np.int64).astype(np.int32).tobytes() if narrow else b)
                 os.remove(os.path.join(self.dir, k + ".bin"))
             with zf.open("meta.npy", "w", force_zip64=True) as out:
                 np.lib.format.write_array(out, np.array(json.dumps(meta)))
         os.replace(tmp, path)
+
+
+class GcolFile:
+    """gcol（無圧縮の npz）を配列の区間ごとに pread で読む（genes-v3 G6。np.load の npz は配列を丸ごと読む）。値は COLS の型に戻す"""
+    def __init__(self, path):
+        import zipfile, struct
+        self.path = path; self.fd = os.open(path, os.O_RDONLY); self.m = {}
+        with zipfile.ZipFile(path) as zf:
+            for zi in zf.infolist():
+                if zi.compress_type != zipfile.ZIP_STORED: raise ValueError("gcol が圧縮されている")
+                h = os.pread(self.fd, 30, zi.header_offset); nl, el = struct.unpack_from("<HH", h, 26)
+                off = zi.header_offset + 30 + nl + el
+                hb = os.pread(self.fd, 4096, off)
+                import io
+                fh = io.BytesIO(hb); ver = np.lib.format.read_magic(fh)
+                shape, fortran, dt = np.lib.format._read_array_header(fh, ver)
+                self.m[zi.filename[:-4]] = (off + fh.tell(), np.dtype(dt), shape)
+        with np.load(path) as z: self.meta = json.loads(str(z["meta"]))
+
+    def n(self, k):
+        return int(self.m[k][2][0])
+
+    def read(self, k, a=0, b=None):
+        off, dt, shape = self.m[k]; n = int(shape[0]); b = n if b is None else min(b, n); a = max(0, a)
+        if b <= a: out = np.zeros(0, dt)
+        else:
+            nb = (b - a) * dt.itemsize; buf = bytearray(nb); mv = memoryview(buf); got = 0
+            while got < nb:
+                r = os.preadv(self.fd, [mv[got:]], off + a * dt.itemsize + got)
+                if r <= 0: raise IOError(f"{self.path}: 読み切れない")
+                got += r
+            out = np.frombuffer(buf, dt)
+        want = COLS.get(k)
+        return out.astype(want) if want is not None and out.dtype != np.dtype(want) else out
+
+    def f_range_of_gids(self, g_lo, g_hi):
+        """gid [g_lo, g_hi] の feature 側の行の範囲 [a, b)（parts が無ければ全部）"""
+        parts = self.meta.get("parts")
+        if not parts: return 0, self.n("f_fid")
+        a = None; b = 0; prev = 0
+        for end, lo, hi in parts:
+            if hi >= lo and not (hi < g_lo or lo > g_hi):
+                if a is None: a = prev
+                b = end
+            prev = end
+        return (0, 0) if a is None else (a, b)
+
+    def close(self):
+        os.close(self.fd)
+
+
+def gid_batches(path, max_rows=50_000_000):
+    """gcol の parts（注釈ファイルごとの f の行の終わり・gid の範囲）を、f の行が max_rows ほどになるまでまとめた gid の範囲 [(lo, hi)]。
+    parts が無い・範囲が重なる（古い gcol）なら []（呼び手は全部を 1 回で読む）。genes-v3 G6"""
+    if not path or not os.path.exists(path): return []
+    gf = GcolFile(path); pp = gf.meta.get("parts") or []; gf.close()
+    out = []; lo = hi = None; n = 0; prev = 0
+    for end, lo_, hi_ in pp:
+        if hi_ >= lo_:
+            lo = lo_ if lo is None else lo; hi = hi_; n += end - prev
+        prev = end
+        if lo is not None and n >= max_rows: out.append((lo, hi)); lo = None; n = 0
+    if lo is not None: out.append((lo, hi))
+    if any(b[0] <= a[1] for a, b in zip(out, out[1:])): return []
+    return out
 
 
 def save(d, path):
@@ -271,37 +362,53 @@ def check(d, genes):
     """gcol が .genes と食い違っていないか（最大の gid・fid）。食い違えば例外"""
     m = json.loads(str(d["meta"]))
     g = sqlite3.connect(f"file:{genes}?mode=ro", uri=True)
-    mg = int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0); mf = int(g.execute("SELECT max(fid) FROM " + ("feat" if g.execute("SELECT 1 FROM sqlite_master WHERE name = 'feat'").fetchone() else "feature")).fetchone()[0] or 0)
+    import featcols
+    mg = int(g.execute("SELECT max(gid) FROM gene").fetchone()[0] or 0)
+    if featcols.is_v6(g): mf = featcols.FeatStore(g).max_fid()   # genes-v3 format 6: meta の max_fid
+    else: mf = int(g.execute("SELECT max(fid) FROM " + ("feat" if g.execute("SELECT 1 FROM sqlite_master WHERE name = 'feat'").fetchone() else "feature")).fetchone()[0] or 0)
     g.close()
     if (mg, mf) != (m["max_gid"], m["max_fid"]):
         raise SystemExit(f"[gcol] .genes と合わない（gcol: gid {m['max_gid']} fid {m['max_fid']}、.genes: gid {mg} fid {mf}）。gcol.py で作り直す")
     return m
 
 
-def load(genes, path=None, log=print, keys=None, fsel=None):
+def load(genes, path=None, log=print, keys=None, fsel=None, gid_range=None):
     """gcol を読む（path が無ければ .genes から作る）。戻り値 (配列の dict, meta)。
     11-25 genes-down: keys（名前の並び）を渡すと、その配列（と meta）だけを読む（全ゲノム v1 で 18 GB を毎回全部読んでいた）。
     fsel（get(名前) → feature 側の行の bool の配列）を渡すと、feature 側の配列（f_*）はその行だけを 1 列ずつ読んで残す
     （全部の列を丸ごと持たない。全ゲノム v2 では f_* が 1 列 12 GB 前後）"""
     t0 = time.time()
     if path and os.path.exists(path):
-        with np.load(path) as z:
-            want = z.files if keys is None else [k for k in z.files if k in set(keys) or k == "meta"]
-            if fsel is None:
-                d = {k: z[k] for k in want}
-            else:
-                d = {k: z[k] for k in want if not k.startswith("f_")}
-                msk = fsel(lambda k: z[k])
-                for k in want:
-                    if k.startswith("f_"): d[k] = z[k][msk]
-                del msk
+        # genes-v3 G6: 配列は区間ごとに pread（GcolFile）。f_* を fsel で絞るときは 3,200 万行ずつ読んで絞る（全ゲノムの f_* 列を丸ごと持たない）。
+        #   gid_range があれば、その範囲の行だけ（gcol の parts。値・並びは全部を読んで gid で絞ったものと同じ）
+        gf = GcolFile(path); names = list(gf.m)
+        want = names if keys is None else [k for k in names if k in set(keys) or k == "meta"]
+        d = {"meta": np.array(json.dumps(gf.meta))}
+        for k in want:
+            if not k.startswith("f_") and k != "meta": d[k] = gf.read(k)
+        fk = [k for k in want if k.startswith("f_")]
+        if fk:
+            a0, b0 = gf.f_range_of_gids(*gid_range) if gid_range else (0, gf.n("f_fid"))
+            parts = {k: [] for k in fk}; CH = 32 << 20
+            for a_ in range(a0, b0, CH):
+                b_ = min(b0, a_ + CH); cache = {}
+                def get(k):
+                    if k not in cache: cache[k] = gf.read(k, a_, b_)
+                    return cache[k]
+                msk = np.ones(b_ - a_, bool) if fsel is None else np.asarray(fsel(get), bool)
+                if gid_range: msk &= (get("f_gid") >= gid_range[0]) & (get("f_gid") <= gid_range[1])
+                for k in fk: parts[k].append(get(k)[msk])
+                del cache, msk
+            for k in fk: d[k] = np.concatenate(parts[k]) if parts[k] else np.zeros(0, COLS[k])
+        gf.close()
         m = check(d, genes)
-        log(f"[gcol] {path} を読んだ（{os.path.getsize(path) / 1e9:.2f} GB のうち {sum(v.nbytes for v in d.values()) / 1e9:.2f} GB、{time.time() - t0:.1f}s）")
+        log(f"[gcol] {path} を読んだ（{os.path.getsize(path) / 1e9:.2f} GB のうち {sum(v.nbytes for v in d.values()) / 1e9:.2f} GB{f'、gid {gid_range[0]}〜{gid_range[1]}' if gid_range else ''}、{time.time() - t0:.1f}s）")
     else:
         if path: log(f"[gcol] {path} が無い → .genes から作る")
         d = build(genes, log); m = json.loads(str(d["meta"]))
-        if fsel is not None:
-            msk = fsel(lambda k: d[k])
+        if fsel is not None or gid_range:
+            msk = np.ones(len(d["f_fid"]), bool) if fsel is None else fsel(lambda k: d[k])
+            if gid_range: msk &= (d["f_gid"] >= gid_range[0]) & (d["f_gid"] <= gid_range[1])
             for k in list(d):
                 if k.startswith("f_"): d[k] = d[k][msk]
     return d, m

@@ -57,27 +57,34 @@ ref_pids = {r[0] for r in tr.execute("SELECT pid, path FROM paths") if REFS and 
 # 子（全ゲノムで約 4,900 万行）: 11-20 seqio §3.2 遺伝子の列ファイル（gcol.py）から。gid・s0 の順に並べる
 #   （以前は feature ⋈ feature_tok を SQL で結合して読んでいた。値は同じ: 種類 0 CDS・1 exon・2 UTR、phase は数字で始まれば CAST・他は -1、鎖 1/-1/0、無い値は -1・0）
 _FK = ("f_gid", "f_ty", "f_phase", "f_strand", "f_par", "f_start", "f_end", "f_s0", "f_e0", "f_so", "f_eo")
-D, M = gcol.load(genes, A_.gcol or None, log, keys=_FK + ("g_gid", "g_proj", "g_orth", "g_gset", "g_has_tok", "g_s0", "g_e0"), fsel=lambda get: get("f_ty") <= 2)
-# 11-25 genes-down: 子の表は列ごとに（以前は 11 列の int64 の行列＝全ゲノムで 18 GB を作ってから並べ替えた）。並び・値は同じ (gid, s0)、同点は fid の順
-_m = D["f_ty"] <= 2
-_cg = D.pop("f_gid")[_m].astype(np.int64); _s0 = D["f_s0"][_m].astype(np.int64); nch = len(_cg)
-if nch and _cg.min() >= 0 and _s0.min() >= 0 and int(_cg.max()) < (1 << 29) and int(_s0.max()) < (1 << 34):
-    _o = np.argsort((_cg << 34) | _s0, kind="stable")   # lexsort((s0, gid)) と同じ（安定）。fid の順はほぼ gid の順なので速い
-else:
-    _o = np.lexsort((_s0, _cg)) if nch else np.zeros(0, np.int64)
-del _s0
-cg = _cg[_o]; del _cg
-CHV = np.empty((nch, 10), np.int32)
-for i, k in enumerate(_FK[1:]):
-    CHV[:, i] = D.pop(k)[_m][_o].astype(np.int64).astype(np.int32)
-del _o, _m
-CHV = np.ascontiguousarray(CHV); CHB = memoryview(CHV).cast("B"); RB = CHV.shape[1] * CHV.itemsize
-def children_bounds(gids):
+D, M = gcol.load(genes, A_.gcol or None, log, keys=("g_gid", "g_proj", "g_orth", "g_gset", "g_has_tok", "g_s0", "g_e0"))
+# genes-v3 G6: 子の表は gid の範囲（gcol の parts＝注釈ファイルの塊）ごとに読む（以前は全ゲノムの子を int32 × 10 列で一度に持った。v2 で 60 GB）。
+#   範囲の中の並び・値は以前と同じ (gid, s0)、同点は fid の順。gcol の無い（.genes から作る）ときは 1 つの範囲で
+_parts = gcol.gid_batches(A_.gcol, int(os.environ.get("AMIPA_GENES_BATCH_ROWS", "50000000")))
+if not _parts: _parts = [None]
+def load_children(rng):
+    """gid の範囲 rng（None は全部）の子の表（gid の配列と 10 列の int32）"""
+    Df, _ = gcol.load(genes, A_.gcol or None, (lambda m: None) if rng is not None else log, keys=_FK, fsel=lambda get: get("f_ty") <= 2, gid_range=rng)
+    _m = Df["f_ty"] <= 2
+    _cg = Df.pop("f_gid")[_m].astype(np.int64); _s0 = Df["f_s0"][_m].astype(np.int64); nch = len(_cg)
+    if nch and _cg.min() >= 0 and _s0.min() >= 0 and int(_cg.max()) < (1 << 29) and int(_s0.max()) < (1 << 34):
+        _o = np.argsort((_cg << 34) | _s0, kind="stable")   # lexsort((s0, gid)) と同じ（安定）。fid の順はほぼ gid の順なので速い
+    else:
+        _o = np.lexsort((_s0, _cg)) if nch else np.zeros(0, np.int64)
+    del _s0
+    cg = _cg[_o]; del _cg
+    CHV = np.empty((nch, 10), np.int32)
+    for i, k in enumerate(_FK[1:]):
+        CHV[:, i] = Df.pop(k)[_m][_o].astype(np.int64).astype(np.int32)
+    del _o, _m
+    CHV = np.ascontiguousarray(CHV)
+    return cg, CHV
+def children_bounds(cg, gids):
     """遺伝子ごとの子の行の範囲 [a, b)（gids は int64 の配列）"""
     return np.searchsorted(cg, gids, "left"), np.searchsorted(cg, gids, "right")
-def _compress_part(ch, level=6):   # 行 [a, b) のバイト列は CHV（C の順の int32 × 10 列）の [40a, 40b)。np.ascontiguousarray(CHV[a:b]).tobytes() と同じ
+def _compress_part(CHB, RB, ch, level=6):   # 行 [a, b) のバイト列は CHV（C の順の int32 × 10 列）の [40a, 40b)。np.ascontiguousarray(CHV[a:b]).tobytes() と同じ
     return [zlib.compress(CHB[a_ * RB:b_ * RB], level) if b_ > a_ else None for a_, b_ in ch]
-log(f"子 {nch:,}")
+log(f"子の表は gid の範囲 {len(_parts)} 個に分けて読む" if _parts[0] is not None else "子の表は 1 回で読む")
 
 # 機能喪失の目安（genelof_build.py の要約）: 状態 0 ok・1 fs・2 trunc・3 nostart・4 nocds・5 partial・6 refdiff（viewer の trav.ts の LOF_ST と同じ並び）。
 #   写しは元の遺伝子（proj）の同じ親（転写産物）と比べる（viewer の travGeneLof と同じ）。11-17:
@@ -169,40 +176,76 @@ def lof_of(gid, proj):
     if r_ is None: return (4, None, None)
     return r_[:3]
 
-out_rows = []; ninterp = 0
+ninterp = 0
 # 遺伝子の行: gene 表を 1 回だけ順に読み、トークンの範囲は gcol（gene_tok）、座標は gene_x を 1 回順に読んで合わせる
 #   （以前は gene ⋈ gene_tok ⋈ gene_x の結合。結合と同じく、gene_tok と gene_x の両方にある遺伝子だけ）
-_ht = D["g_has_tok"] == 1; TOK = dict(zip(_gg[_ht].tolist(), zip(D["g_s0"][_ht].tolist(), D["g_e0"][_ht].tolist())))
+#   genes-v3 G6: gid で引く表は辞書でなく gid を添字にした配列（全ゲノム v2 の 3,600 万遺伝子で辞書は 2 つで約 10 GB）
+_GMAX = int(max(int(_gg.max()) if len(_gg) else 0, g.execute("SELECT coalesce(max(gid), 0) FROM gene_x").fetchone()[0])) + 1
+_ht = D["g_has_tok"] == 1
+TOK_S0 = np.zeros(_GMAX, np.int64); TOK_E0 = np.zeros(_GMAX, np.int64); TOK_OK = np.zeros(_GMAX, bool)
+TOK_S0[_gg[_ht]] = D["g_s0"][_ht]; TOK_E0[_gg[_ht]] = D["g_e0"][_ht]; TOK_OK[_gg[_ht]] = True
 del D, _gg
-GX = {}
-for gid_, a_, b_ in g.execute("SELECT gid, x0, x1 FROM gene_x ORDER BY gid"): GX[gid_] = (a_, b_)
+GX0 = np.zeros(_GMAX, np.int64); GX1 = np.zeros(_GMAX, np.int64); GXOK = np.zeros(_GMAX, bool); GXN0 = np.zeros(_GMAX, bool)
+_cx = g.execute("SELECT gid, x0, x1 FROM gene_x ORDER BY gid")
+while True:
+    _r = _cx.fetchmany(1 << 20)
+    if not _r: break
+    _a = np.array([(x[0], -1 if x[1] is None else x[1], -1 if x[2] is None else x[2], x[1] is None) for x in _r], np.int64)
+    GX0[_a[:, 0]] = _a[:, 1]; GX1[_a[:, 0]] = _a[:, 2]; GXOK[_a[:, 0]] = True; GXN0[_a[:, 0]] = _a[:, 3] == 1
+del _cx
 q = f"SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, {'g.proj, g.frac' if has_proj else 'NULL, 1.0'}, {'g.orth' if has_orth else 'NULL'}, {'coalesce(g.gset, 0)' if has_gset else '-1'} FROM gene g ORDER BY g.gid"
 def gene_rows():
     for r in g.execute(q):
-        t_ = TOK.get(r[0]); x_ = GX.get(r[0])
-        if t_ is None or x_ is None: continue
-        yield r + t_ + x_
+        k = r[0]
+        if k >= _GMAX or not TOK_OK[k] or not GXOK[k]: continue
+        yield r + (int(TOK_S0[k]), int(TOK_E0[k]), None if GXN0[k] else int(GX0[k]), int(GX1[k]))
 def gs_of(pid, proj, orth, gset):
     if gset == 2: return 2
     if gset == 1: return 3
     if gset == 0: return 3 if (pid in ref_pids or not ref_pids) and orth is None else 1
     return 3 if proj is not None or orth is None else 1   # gset 列の無い古い .genes
 def gene_rows_blobs(chunk=200000):
-    """gene_rows に子の塊（zlib。子の無い遺伝子は None）を添える。11-25 genes-down: 圧縮はスレッドで並列に、次の塊の圧縮を今の塊の処理と重ねる
-    （以前は遺伝子ごとに 1 つずつ。全ゲノム v1 で約 2 分）"""
+    """gene_rows に子の塊（zlib。子の無い遺伝子は None）を添える。11-25 genes-down: 圧縮はスレッドで並列に、次の塊の圧縮を今の塊の処理と重ねる。
+    genes-v3 G6: 子の表は gid の範囲ごとに読み替える（遺伝子は gid の順に来るので、範囲は前へしか進まない）"""
     import itertools
     it = gene_rows(); ex = ThreadPoolExecutor(max(1, A_.threads))
+    st = {"k": None}
+    los = np.array([p_[0] for p_ in _parts], np.int64) if _parts[0] is not None else None
+    his = np.array([p_[1] for p_ in _parts], np.int64) if _parts[0] is not None else None
+    def ranges(g):   # gid の配列 → 範囲の番号（どの範囲にも入らなければ -1）
+        if los is None: return np.zeros(len(g), np.int64)
+        k = np.searchsorted(los, g, "right") - 1; ok = (k >= 0) & (g <= his[np.maximum(k, 0)])
+        return np.where(ok, k, -1)
+    def use(k):
+        if st["k"] != k:
+            cg, CHV = load_children(_parts[k]); st.update(k=k, cg=cg, CHV=CHV, CHB=memoryview(CHV).cast("B"), RB=CHV.shape[1] * CHV.itemsize)
+            if _parts[k] is not None: log(f"子 {len(cg):,}（gid {_parts[k][0]:,}〜{_parts[k][1]:,}）")
+            else: log(f"子 {len(cg):,}")
     def submit(rs):
-        ga, gb = children_bounds(np.fromiter((r[0] for r in rs), np.int64, len(rs)))
-        pp = list(zip(ga.tolist(), gb.tolist()))
-        return [ex.submit(_compress_part, pp[i:i + 4096]) for i in range(0, len(pp), 4096)]
+        g = np.fromiter((r[0] for r in rs), np.int64, len(rs)); ks = ranges(g); out = []
+        cut = np.flatnonzero(np.diff(ks)) + 1
+        for a_, b_ in zip(np.r_[0, cut].tolist(), np.r_[cut, len(rs)].tolist()):
+            k = int(ks[a_])
+            if k < 0: out.append(("none", b_ - a_)); continue
+            use(k); ga, gb = children_bounds(st["cg"], g[a_:b_]); pp = list(zip(ga.tolist(), gb.tolist())); CHB, RB = st["CHB"], st["RB"]
+            out.append(("f", [ex.submit(_compress_part, CHB, RB, pp[i:i + 4096]) for i in range(0, len(pp), 4096)]))
+        return out
+    def blobs(fut):
+        for kind, v in fut:
+            if kind == "none": yield from (None for _ in range(v))
+            else:
+                for f in v: yield from f.result()
     rs = list(itertools.islice(it, chunk)); fut = submit(rs) if rs else []
     while rs:
         nxt = list(itertools.islice(it, chunk)); nfut = submit(nxt) if nxt else []
-        bl = [b for f in fut for b in f.result()]
-        for r, b in zip(rs, bl): yield r, b
+        for r, b_ in zip(rs, blobs(fut)): yield r, b_
         rs, fut = nxt, nfut
     ex.shutdown()
+# genes-v3 G6: 行は手元（--tmp）の仮の表に書き流し、最後に (bin, x0, gid) の順に並べて g_b へ（以前は全行をタプルのリストで持って並べた。v2 で数十 GB）
+tdir = tempfile.mkdtemp(prefix="genex.", dir=A_.tmp or None); tmpdb = os.path.join(tdir, "out.genex"); stgdb = os.path.join(tdir, "stage.db")
+os.environ["SQLITE_TMPDIR"] = tdir
+so_ = sqlite3.connect(stgdb); so_.execute("PRAGMA journal_mode=OFF"); so_.execute("PRAGMA synchronous=OFF")
+so_.execute(f"CREATE TABLE s({','.join('c%d' % i for i in range(34))})"); stg = []; nrow = 0
 for (gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, orth, gset, s0, e0, x0, x1), blob in gene_rows_blobs():
     anchored = 1
     if x0 is None or x0 < 0 or x1 < 0:
@@ -215,22 +258,25 @@ for (gid, pid, st, en, strand, typ, name, locus, product, pseudo, proj, frac, or
         a_ = max(ri0, s0); b_ = min(ri1 + 1, e0); f0 = (a_ - ri0) / Lt; f1 = (b_ - ri0) / Lt
         u0, u1 = (f0, f1) if d >= 0 else (1 - f1, 1 - f0)
         x0 = int(np.floor(rx0 + u0 * span + 0.5)); x1 = int(np.floor(rx0 + u1 * span + 0.5)); anchored = 0; ninterp += 1
-    out_rows.append((bin_of(min(x0, x1), max(x0, x1)), min(x0, x1), gid, max(x0, x1), pid, hid_of.get(pid, -1), s0, e0, st, en, strand, typ, name, locus, product, pseudo, proj, frac, anchored, blob, *lof_of(gid, proj), orth, gs_of(pid, proj, orth, gset), *vfx_of(gid)))
-log(f"遺伝子 {len(out_rows):,}（錨が無く補間 {ninterp:,}）")
-_so = np.lexsort((np.fromiter((r[2] for r in out_rows), np.int64, len(out_rows)), np.fromiter((r[1] for r in out_rows), np.int64, len(out_rows)),
-                  np.fromiter((r[0] for r in out_rows), np.int64, len(out_rows)))) if out_rows else []
-out_rows = [out_rows[i] for i in _so.tolist()] if len(out_rows) else out_rows   # (bin, x0, gid) の順（gid は一意なので sort と同じ）
-# 11-20 seqio §3.6: ノードローカルの新しいファイルに主キーの順に挿入し、索引は後で張って、VACUUM せずに写す（以前は Lustre の上で書いて VACUUM）
-tdir = tempfile.mkdtemp(prefix="genex.", dir=A_.tmp or None); tmpdb = os.path.join(tdir, "out.genex")
-o = sqlite3.connect(tmpdb); o.execute("PRAGMA journal_mode=OFF"); o.execute("PRAGMA synchronous=OFF")
+    stg.append((bin_of(min(x0, x1), max(x0, x1)), min(x0, x1), gid, max(x0, x1), pid, hid_of.get(pid, -1), s0, e0, st, en, strand, typ, name, locus, product, pseudo, proj, frac, anchored, blob, *lof_of(gid, proj), orth, gs_of(pid, proj, orth, gset), *vfx_of(gid)))
+    if len(stg) >= 100000: so_.executemany(f"INSERT INTO s VALUES ({','.join('?' * 34)})", stg); nrow += len(stg); stg = []
+if stg: so_.executemany(f"INSERT INTO s VALUES ({','.join('?' * 34)})", stg); nrow += len(stg); stg = []
+so_.commit(); so_.close()
+log(f"遺伝子 {nrow:,}（錨が無く補間 {ninterp:,}）")
+o = sqlite3.connect(tmpdb); o.execute("PRAGMA page_size=16384"); o.execute("PRAGMA journal_mode=OFF"); o.execute("PRAGMA synchronous=OFF")
+try: o.execute(f"PRAGMA temp_store_directory = '{tdir}'")
+except sqlite3.Error: pass
+# genes-v3 G7: page_size 16384。g_b は WITHOUT ROWID で 1 行（子の塊 ch を含む）が 4 KiB の頁の 1 セルに収まらず、溢れの頁の端が空いていた
+#   （v2 全ゲノムで 28 GB のうち 11 GB が空き。v1 の試しで 4.03 → 2.69 GB）。中身は同じ
 o.execute("CREATE TABLE g_b(bin INT, x0 INT, gid INT, x1 INT, pid INT, hid INT, s0 INT, e0 INT, start INT, end INT, strand TEXT, type TEXT, name TEXT, locus TEXT, product TEXT, pseudo INT, proj INT, frac REAL, anchored INT, ch BLOB, lof_st INT, lof_aa INT, lof_ref INT, orth INT, "
           "gs INT, pair INT, va INT, va_aa INT, vb INT, vb_aa INT, v_ref INT, vcnt TEXT, vcat TEXT, vev BLOB, PRIMARY KEY(bin, x0, gid)) WITHOUT ROWID")
-o.executemany(f"INSERT INTO g_b VALUES ({','.join('?' * 34)})", out_rows)
+o.execute("ATTACH DATABASE ? AS st", (stgdb,))
+o.execute("INSERT INTO g_b SELECT * FROM st.s ORDER BY c0, c1, c2"); o.commit(); o.execute("DETACH DATABASE st"); os.remove(stgdb)   # (bin, x0, gid) の順（gid は一意）
 o.execute("CREATE INDEX g_bx ON g_b(bin, x0, x1)")   # 件数（多すぎるかの判定）を子の塊を読まずに数える
 st_ = os.stat(genes); st2 = os.stat(trav)
 o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
 o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "1"), ("R", str(R)), ("shifts", json.dumps(shifts)), ("offsets", json.dumps(offsets)), ("has_proj", "1" if has_proj else "0"),
-               ("genes_size", str(st_.st_size)), ("trav_size", str(st2.st_size)), ("n_gene", str(len(out_rows))), ("has_lof", "1" if A_.lof else "0"), ("has_vfx", "1" if A_.vfx else "0"), ("gene_sets", _gmeta.get("gene_sets", "annot")), ("lof_states", ",".join(LOF_ST)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
+               ("genes_size", str(st_.st_size)), ("trav_size", str(st2.st_size)), ("n_gene", str(nrow)), ("has_lof", "1" if A_.lof else "0"), ("has_vfx", "1" if A_.vfx else "0"), ("gene_sets", _gmeta.get("gene_sets", "annot")), ("lof_states", ",".join(LOF_ST)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
 o.commit(); o.close()
 shutil.copyfile(tmpdb, out + ".copying"); os.replace(out + ".copying", out); shutil.rmtree(tdir, ignore_errors=True)
 log(f"→ {out}（{os.path.getsize(out) / 1e9:.2f} GB）")
