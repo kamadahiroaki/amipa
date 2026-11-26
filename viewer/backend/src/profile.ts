@@ -9,10 +9,12 @@ type Preset = Record<string, string>
 const PRESETS: Record<string, Preset> = {
   'demo-8c32g': {
     AMIPA_DB_WORKERS: '3',            // グラフのタイル（/nodes・/edges）。I/O 待ちが主なのでコア数より少なめで足りる
-    AMIPA_TRAV_WORKERS: '2',          // Linear の計算（CPU）。配列は共有（travShared.ts）なので本数を増やしてもメモリは増えにくい
+    AMIPA_TRAV_WORKERS: '2',          // Linear の計算（CPU）。配列は共有（sharedState.ts）なので本数を増やしてもメモリは増えにくい
+    AMIPA_ROUTE_WORKERS: '2',         // メインで同期に DB を引いていた API（inspector・遺伝子の一覧など）を worker で（routeWorker.ts）
     AMIPA_PY_RUNNERS: '2',
+    AMIPA_PY_EXEC_MAX: '3',
     AMIPA_CMP_MAX_RUNNING: '2',
-    AMIPA_CACHE_MB: '128',            // SQLite のページキャッシュ（接続 1 本あたり。接続は isolate×DB の数だけある）
+    AMIPA_CACHE_MB: '64',             // SQLite のページキャッシュ（接続 1 本あたり。接続は isolate×DB の数だけある）
     AMIPA_XTILES_CACHE_MB: '32',
     AMIPA_SIDECAR_MEM_MAX: '0',       // サイドカーを isolate ごとにメモリへ写さない（OS のページキャッシュを全 worker で共有する。ローカル SSD 前提）
     AMIPA_DISTILL_MEM_MAX: '0',
@@ -24,9 +26,11 @@ const PRESETS: Record<string, Preset> = {
   'demo-16c64g': {
     AMIPA_DB_WORKERS: '6',
     AMIPA_TRAV_WORKERS: '4',
+    AMIPA_ROUTE_WORKERS: '3',
     AMIPA_PY_RUNNERS: '3',
+    AMIPA_PY_EXEC_MAX: '4',
     AMIPA_CMP_MAX_RUNNING: '3',
-    AMIPA_CACHE_MB: '256',
+    AMIPA_CACHE_MB: '128',
     AMIPA_XTILES_CACHE_MB: '64',
     AMIPA_SIDECAR_MEM_MAX: '0',
     AMIPA_DISTILL_MEM_MAX: '0',

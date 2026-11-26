@@ -117,7 +117,12 @@ function run(s: Slot, j: TJob): void {
 function clientOfRes(res: Response): string { return String((res.locals as any)?.client || (res.req as any)?.socket?.remoteAddress || '?') }
 function enqueue(j: TJob): void { tqueue.push(j); maybePreempt(j); tpump() }
 
+// demo-workers: routeWorker.ts の中では Linear の worker を持たない。計算はメインに頼む（proxy）
+type Proxy = (op: string, q: Record<string, any>) => Promise<{ status: number; json: any }>
+let proxy: Proxy | null = null
+export function setCallTravProxy(p: Proxy): void { proxy = p }
 export function sendTrav(res: Response, op: string, q: Record<string, any>): void {
+  if (proxy) { proxy(op, q).then(r => { if (!(res.writableEnded || res.destroyed)) res.status(r.status).json(r.json) }); return }
   if (!USE_WORKER) { const r = runTravOp(op, q); if (r.json && typeof r.json.__raw === 'string') res.status(r.status).type('application/json').send(r.json.__raw); else res.status(r.status).json(r.json); return }
   const j: TJob = { id: nextId++, op, q, client: clientOfRes(res), db: String(q?.db || ''), gone: false, t0: Date.now(), pr: prOf(op, q), alive: () => !res.destroyed,
     done: (st, body) => { if (!(res.writableEnded || res.destroyed)) res.status(st).type('application/json').send(body) },
@@ -129,6 +134,7 @@ export function sendTrav(res: Response, op: string, q: Record<string, any>): voi
 
 /** worker の計算を Promise で受ける（11-25: 別の API の中で Traversals の計算を使う。/api/node_paths?ori=1）。列の順番は sendTrav と同じ */
 export function callTrav(op: string, q: Record<string, any>, client = 'internal'): Promise<{ status: number; json: any }> {
+  if (proxy) return proxy(op, q)
   if (!USE_WORKER) { const r = runTravOp(op, q); return Promise.resolve(r.json && typeof r.json.__raw === 'string' ? { status: r.status, json: JSON.parse(r.json.__raw) } : r) }
   return new Promise(resolve => {
     const j: TJob = { id: nextId++, op, q, client, db: String(q?.db || ''), gone: false, t0: Date.now(), pr: prOf(op, q), alive: () => true,

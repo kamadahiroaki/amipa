@@ -34,7 +34,7 @@ const PER_CLIENT: Record<Kind, number> = {
 const QUEUE_PER_WORKER = envN('AMIPA_QUEUE_PER_WORKER', 24)
 const RETRY_S = envN('AMIPA_RETRY_AFTER_S', 2)
 
-let queueProbe: { trav: () => { workers: number; queued: number }; bg: () => { workers: number; queued: number } } | null = null
+let queueProbe: { trav: () => { workers: number; queued: number }; bg: () => { workers: number; queued: number }; route?: () => { workers: number; queued: number } } | null = null
 /** travClient・bgClient の列の長さを読む関数を渡す（循環 import を避けるため server.ts から） */
 export function setQueueProbe(p: typeof queueProbe): void { queueProbe = p }
 
@@ -55,6 +55,7 @@ function queueFull(k: Kind): boolean {
   if (k === 'tile') { const s = poolStats(); return s.workers > 0 && s.queued >= QUEUE_PER_WORKER * s.workers }
   if (k === 'trav' && queueProbe) { const s = queueProbe.trav(); return s.queued >= QUEUE_PER_WORKER * Math.max(1, s.workers) }
   if (k === 'bg' && queueProbe) { const s = queueProbe.bg(); return s.queued >= QUEUE_PER_WORKER * Math.max(1, s.workers) }
+  if (k === 'main' && queueProbe?.route) { const s = queueProbe.route(); return s.workers > 0 && s.queued >= QUEUE_PER_WORKER * s.workers }
   return false
 }
 
