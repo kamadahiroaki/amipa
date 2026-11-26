@@ -218,6 +218,15 @@ else
   echo "  SKIP Traversals（.trav 無し）"
 fi
 
+echo "-- Homology（/homol、api 8。.homol が無い DB は「使えない」の応答を確かめる。負の対照は AMIPA_HOMOL_NEG に DB 名を空白区切りで）"
+while IFS=$'\t' read -r hv hd; do
+  case "$hv" in
+    OK\ *)   PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "${hv#OK }" "$hd" ;;
+    SKIP\ *) printf "  SKIP %-30s %s\n" "${hv#SKIP }" "$hd" ;;
+    *)       FAIL=$((FAIL+1)); FAILED+=("${hv#NG }"); printf "  NG   %-30s %s\n" "${hv#NG }" "$hd" ;;
+  esac
+done < <("$PY" homol_check.py "$API" "$DB" ${AMIPA_HOMOL_NEG:-} 2>&1)
+
 echo "-- アノテ / その他（データが無ければ空が正常 = allow-empty）"
 hit "/annot_dicts"         "annot_dicts?db=$DB" allow-empty
 hit "/gene_features"       "gene_features?db=$DB&layer=$L&$R" allow-empty

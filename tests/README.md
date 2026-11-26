@@ -49,3 +49,7 @@ WG には必ず `--fast` を付ける（素の `COUNT(*)` は 270 GB を cold ra
 配信中の backend の実データに対して動かす。接合一覧 → カード → 遺伝子の並び → 塩基の窓 → 系統樹のまとめ（スライダ）／表示範囲の木 → 閉じる、
 を押して例外を数える（0 で終了コード 0）。描画の見た目は検査しないが、一行関数に `//` 注記を差し込んで後半を消したような
 「TypeScript は通るが実行で落ちる」誤りを拾う。初回は tests/smoke に jsdom を npm で入れる（node_modules は無視）。
+
+`tests/smoke/homol.mjs`（run.sh から呼ばれる）はグラフ画面の Homology を画面なしの Chromium（puppeteer-core、WebGL はソフトウェア描画）で動かす。
+OFF の間は `/api/homol` を要求しないこと、ON で線と札が出ること、線に重ねると詳細、クリックで遠い端へ移ること、
+`homolcap=5` で間引きの札が出ること、OFF に戻すと要求が止まることを確かめる。Chromium が見つからなければ SKIP（`AMIPA_CHROME` で指定）。

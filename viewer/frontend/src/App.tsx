@@ -385,6 +385,9 @@ export default function App() {
   const naOf = (k: string) => { const why = naReason(avail, k); return why ? { why, tag: naTag(avail, k) ?? '使えない' } : null }
   const naReads = naOf('reads'), naTrav = naOf('trav'), naAnnot = naOf('annot')
   const seqAvail = versionInfo?.db?.features.seq ?? false   // leaf_seq あり（配列表示モード可）
+  // 11-27 相同な組（<db>.homol）を線で重ねる。既定 OFF（OFF の間は要求を出さない）。URL の homol=1 で ON から始める
+  const [homolOn, setHomolOn] = useState(() => new URLSearchParams(window.location.search).get('homol') === '1')
+  const naHomol = avail ? (avail.homol ? naOf('homol') : { why: 'この配信の backend は相同な組を扱えない（古い版）', tag: '使えない' }) : null
   const [showRefPos, setShowRefPos] = useState(true)       // 参照上の概算 bp 位置ラベルを重畳（既定ON）
   const [refContigs, setRefContigs] = useState<Map<number, RefContig>>(new Map())  // contig_id -> 表示名/長さ
   // アノテーション(band/gene/region)着色。node fill は単値なので coverage 等と相互排他(トグルで切替)。
@@ -1754,6 +1757,16 @@ export default function App() {
             )}
           </div>
 
+          {/* ── 相同な組（11-27）: 押せないときは理由をツールチップに */}
+          {naHomol ? (
+            <button className="ui-btn ui-btn-ghost is-na" aria-pressed={false} aria-disabled="true" title={naHomol.why} data-short="Hom" data-tiny="H">Homology</button>
+          ) : (
+            <button className={'ui-btn ui-btn-ghost' + (homolOn ? ' is-on' : '')} aria-pressed={homolOn} disabled={!selectedDb}
+              onClick={() => setHomolOn(v => { const nv = !v; const p = new URLSearchParams(window.location.search); if (nv) p.set('homol', '1'); else p.delete('homol'); window.history.replaceState(null, '', '?' + p.toString()); return nv })}
+              title="相同な組: 描いている層で、配列（k-mer）を共有するノードの組を薄い線で結ぶ。濃い線ほど強い。紫 = 同じ向き、橙 = 逆相補。線に重ねると詳細、クリックで遠い方の端へ"
+              data-short="Hom" data-tiny="H">Homology</button>
+          )}
+
           {/* ── 注釈（11-16 再編）: 注釈 1 つ＝1 行に「塗る（1 つだけ）」と「名前（複数可）」を並べる（以前は塗りが View、名前が Labels に分かれていた） ── */}
           <div ref={labelsMenuRef} className="ui-menu-wrap">
             <button className={'ui-btn ui-btn-ghost' + (showLabelsMenu ? ' is-open' : '') + (anyAnnotOn ? ' is-on' : '')} aria-expanded={showLabelsMenu}
@@ -2242,6 +2255,7 @@ export default function App() {
                   onRibbonEdited={() => { ribbonEditedRef.current = true }}
                   onNodesEdited={g => setPendingEdits(prev => [...prev, g])}
                   onEdgeSelect={(e, layer) => { setPairPick(null); sel.setFocus({ kind: 'edge', source: e.source, target: e.target, layer }) }}
+                  homolOn={homolOn && !naHomol}
                   focusEdge={focus?.kind === 'edge' ? { source: focus.source, target: focus.target } : null}
                   onNodeSelect={(node, shift) => {
                     const cur = selectedNodeRef.current

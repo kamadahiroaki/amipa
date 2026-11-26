@@ -11,6 +11,7 @@ const WHAT: Record<string, { name: string; how: string }> = {
   ann: { name: '参照の注釈（反復配列・変異）', how: 'DB を作るときに --ann-rmsk / --ann-vcf を渡すと入る' },
   annot: { name: 'グラフの注釈', how: 'amipa prep add-annot で足せる' },
   xdepth: { name: '座標ごとのリードの深さ', how: 'リードと Linear の両方があると作られる' },
+  homol: { name: '相同な組の索引', how: 'DB を作るときに --homol を渡すか、あとから amipa prep upgrade --only homol で足せる' },
 }
 
 // 使えるなら null。backend が古くて情報が無いときも null（従来どおり使える扱い）。
@@ -21,6 +22,7 @@ export function naReason(av: AvailMap | undefined | null, key: string): string |
   if (a.why === 'failed')
     return `この DB では使えない: ${w.name}の取り込みが最後まで終わっていない（${a.file} が無い）。` +
       `${a.log ? `ログ ${a.log} を見る。` : ''}${w.how ? `やり直すには、${w.how}` : ''}`
+  if (a.why === 'broken' && key === 'homol' && a.detail) return `この DB では使えない: ${a.detail}`
   if (a.why === 'broken')
     return `この DB では使えない: ${w.name}のファイルが読めない（${a.file}${a.detail ? `：${a.detail}` : ''}）。`
   return `この DB には${w.name}が入っていない（${a.file} が無い）。${w.how}`

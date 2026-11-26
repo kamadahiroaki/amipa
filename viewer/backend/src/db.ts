@@ -59,6 +59,7 @@ export function getDb(filename: string): Database.Database {
   attachReads(db, dbPath)
   attachTiled(db, dbPath)
   attachCov(db, dbPath)
+  attachHomol(db, dbPath)
   cache.set(filename, db)
   return db
 }
@@ -152,6 +153,22 @@ function attachCov(db: Database.Database, dbPath: string): void {
         break
       } catch (e) { console.warn('cov sidecar attach failed:', p, String(e)); break }
     }
+  }
+}
+
+// 11-27 相同な組のサイドカー `<db>.homol`（prep/amipa_prep/homol.py、形式 homol-v4）を hm として ATTACH（読み手は homol.ts）。
+// symlink 側と実体側の両方を探す。形式・.tiled との整合は homolInfo が見る（合わなければ画面の Homology を押せない形にする）
+export const HOMOL_SUFFIX = '.homol'
+function attachHomol(db: Database.Database, dbPath: string): void {
+  if ((process.env.AMIPA_HOMOL ?? '1') === '0') return
+  const cands = [dbPath + HOMOL_SUFFIX]
+  try { const rp = fs.realpathSync(dbPath); if (rp !== dbPath) cands.push(rp + HOMOL_SUFFIX) } catch { /* */ }
+  for (const p of cands) {
+    try {
+      if (!fs.existsSync(p)) continue
+      db.prepare('ATTACH DATABASE ? AS hm').run(p)
+      return
+    } catch (e) { console.warn('homol attach failed (Homology は無効で続行):', p, String(e)); return }
   }
 }
 

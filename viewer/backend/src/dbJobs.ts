@@ -11,6 +11,7 @@ import { readsSchema, hasTiledX } from './db'
 import { spatialSource, spatialCount } from './spatial'
 import { tiledInfo, zranges, buildTiledNodesSql, tiledNodesParams, tiledNodeMask,
          buildTiledEdgesSql, rangesParams } from './tiled'
+import { homolViewport, type HomolJob } from './homol'
 
 import {
   tableCols, nodeCovExprs, refPosSel, compSel, kindSel, nodeExtraSel, nodeAttrSel, buildNodesSql, buildNodesSqlLegacy, fastAnnotSel, parseNodes, maxLayerOf, hbCoveringIdx,
@@ -89,6 +90,7 @@ export type QueryJob =
       nx: string          // 相乗りさせる annotation 群（hb,band,region,gene）
       sel?: string
     }
+  | HomolJob            // 11-27: 相同な組（<db>.homol、homol.ts）
 
 export interface JobResult {
   payload: unknown
@@ -104,6 +106,7 @@ export function runQueryJob(d: Database, job: QueryJob, ctx: JobCtx): JobResult 
     case 'nodes_grid': return nodesGrid(d, job, ctx)
     case 'nodes': return nodesViewport(d, job, ctx)
     case 'edges': return edgesViewport(d, job, ctx)
+    case 'homol': return homolViewport(d, job, ctx)
     default: throw new Error(`unknown job kind: ${(job as { kind: string }).kind}`)
   }
 }

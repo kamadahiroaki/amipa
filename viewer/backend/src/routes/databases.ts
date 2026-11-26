@@ -6,12 +6,13 @@ import { execSync } from 'child_process'
 import { READONLY } from '../config'
 import { getDb, getDbDir, readsSchema } from '../db'
 import { dataAvail } from '../availability'
+import { homolInfo } from '../homol'
 
 export const databasesRouter = Router()
 
 // 画面が要求する backend の API 段階（frontend/src/api/client.ts の API_LEVEL_REQUIRED と合わせて上げる）。
 // 古い配信ジョブに新しい画面で繋いだときに、画面側が「backend が古い」と出せるようにする（木の根・接合・genes_cols を使う画面は 3）
-export const API_LEVEL = 7   // 7（11-26）: /api/compare（minimap2）・/api/trav/pathpos。 6（11-26）: /api/edge_info・/api/trav/edgepasses・/api/trav/edgecoords（辺）。 4（11-25）: /api/node_paths の ori=1・reads=1（inspector の通る株・リード）。5（11-25）: /api/trav/interval・/api/seq/path（株の区間と配列）
+export const API_LEVEL = 8   // 8（11-27）: /api/homol（相同な組）と /api/version の db.avail.homol。 7（11-26）: /api/compare（minimap2）・/api/trav/pathpos。 6（11-26）: /api/edge_info・/api/trav/edgepasses・/api/trav/edgecoords（辺）。 4（11-25）: /api/node_paths の ori=1・reads=1（inspector の通る株・リード）。5（11-25）: /api/trav/interval・/api/seq/path（株の区間と配列）
 
 // viewer の版。起動時 1 回だけ解決してキャッシュ。
 // ★コンテナには .git も git も無いので、イメージのビルド時に埋めた値を先に見る。
@@ -71,6 +72,8 @@ databasesRouter.get('/version', (req, res) => {
           // 旧 DB は本体の中にリード索引・注釈を持つことがある
           if (!v.reads.ok && readsSchema(d) === 'main') v.reads = { ...v.reads, ok: true, why: undefined }
           if (!v.annot.ok && has('node_annot')) v.annot = { ...v.annot, ok: true, why: undefined }
+          // 11-27: 相同な組はファイルがあっても形式・.tiled との整合で使えないことがある（homolInfo の判定で上書き）
+          if (v.homol?.ok) { const h = homolInfo(d); if (!h.ok) v.homol = { ...v.homol, ok: false, why: 'broken', detail: h.reason } }
           return v
         })(),
       }
