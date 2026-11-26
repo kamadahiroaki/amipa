@@ -52,6 +52,9 @@ function handle(q: { id: number; url: string; headers: Record<string, string>; c
   const chunks: Buffer[] = []
   const push = (c: any, enc?: any) => { if (c == null) return; chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c, typeof enc === 'string' ? enc as BufferEncoding : 'utf8')) }
   let done = false
+  // 応答を送ったかどうか（ソケットが無いので、Node の getter は常に偽のまま）。handler の res.headersSent・res.writableEnded の判定に効かせる
+  Object.defineProperty(res, 'writableEnded', { get: () => done, configurable: true })
+  Object.defineProperty(res, 'headersSent', { get: () => done, configurable: true })
   const finish = () => {
     if (done) return; done = true; live.delete(q.id)
     let body = Buffer.concat(chunks); const headers: Record<string, any> = { ...res.getHeaders() }
@@ -59,7 +62,6 @@ function handle(q: { id: number; url: string; headers: Record<string, string>; c
     if (q.gzip && body.length >= GZIP_MIN && !headers['content-encoding']) { body = zlib.gzipSync(body, { level: 1 }); headers['content-encoding'] = 'gzip'; headers['vary'] = 'Accept-Encoding' }
     const ab = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength)
     parentPort!.postMessage({ id: q.id, status: res.statusCode, headers, body: ab, ms: Date.now() - t0 }, [ab as ArrayBuffer])
-    ;(res as any).writableEnded = true
     res.emit('finish')
   }
   ;(res as any).write = (c: any, enc?: any, cb?: any) => { push(c, enc); if (typeof enc === 'function') enc(); else if (typeof cb === 'function') cb(); return true }
