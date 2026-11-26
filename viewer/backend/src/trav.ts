@@ -529,15 +529,16 @@ export function nodeNamesForRange(t: Trav, x0: number, x1: number, max = 5000): 
   if (t.tx && t.tx.arr?.hdr.dense_of_x) {   // 11-12: 配列ファイルから。広い範囲は 64 か所の連続した塊を読む（位置ごとの点読みにしない）
     const idf = idOf(t); const a = Math.max(0, x0), b = Math.min(t.R - 1, x1); const n = b - a + 1; if (n <= 0) return []
     const out: string[] = []
-    if (n <= max) { const d = denseSlice(t.tx, a, b)!; for (let k = 0; k < d.length; k++) if (d[k] >= 1) out.push('n' + idf(d[k])); return out }
+    // 11-26: idf は id_map.npy を 64 KB ずつ読む（cold の Lustre で 1 回 10 ms 前後）。広く散った 1,500 個で 20 秒を超え、取り消しが止まらなかったので 64 個ごとに検査点
+    if (n <= max) { const d = denseSlice(t.tx, a, b)!; for (let k = 0; k < d.length; k++) { if ((k & 63) === 63) checkCancel(); if (d[k] >= 1) out.push('n' + idf(d[k])) } return out }
     const NB = 64, per = Math.ceil(max / NB)
-    for (let k = 0; k < NB; k++) { const s0 = a + Math.floor(k * n / NB); const d = denseSlice(t.tx, s0, Math.min(b, s0 + per - 1))!; for (let i = 0; i < d.length; i++) if (d[i] >= 1) out.push('n' + idf(d[i])) }
+    for (let k = 0; k < NB; k++) { checkCancel(); const s0 = a + Math.floor(k * n / NB); const d = denseSlice(t.tx, s0, Math.min(b, s0 + per - 1))!; for (let i = 0; i < d.length; i++) { if ((i & 63) === 63) checkCancel(); if (d[i] >= 1) out.push('n' + idf(d[i])) } }
     return out
   }
   const dense = denseOfX(t); if (!dense.length) return []; const idf = idOf(t)
   const a = Math.max(0, x0), b = Math.min(dense.length - 1, x1); const n = b - a + 1; if (n <= 0) return []
   const step = n > max ? n / max : 1; const out: string[] = []
-  for (let k = 0; k < Math.min(n, max); k++) { const x = a + Math.floor(k * step); const d = dense[x]; if (d >= 1) out.push('n' + idf(d)) }
+  for (let k = 0; k < Math.min(n, max); k++) { if ((k & 63) === 63) checkCancel(); const x = a + Math.floor(k * step); const d = dense[x]; if (d >= 1) out.push('n' + idf(d)) }
   return out
 }
 
