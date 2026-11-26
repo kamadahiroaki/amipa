@@ -20,7 +20,7 @@ interface LinLod {
   q: { cnt: Database.Statement; lod: Database.Statement; det: Database.Statement; detc: Database.Statement; detr: Database.Statement; bst: Database.Statement; bstFirst: Database.Statement }
 }
 const cache = new Map<string, LinLod | null>()
-const RS = 42   // trav_linlod.py の REC
+const RS = 46   // trav_linlod.py の REC
 
 export function openLinLod(t: Trav): LinLod | null {
   const f = t.file.replace(/\.trav$/, '') + '.linlod'; const key = f + '\t' + t.mtime   // .trav を作り直したら開き直す
@@ -33,7 +33,7 @@ export function openLinLod(t: Trav): LinLod | null {
       const m = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map(x => [x.key, x.value]))
       const xb = (t.tx.db.prepare("SELECT value FROM meta WHERE key = 'built'").get() as { value: string } | undefined)?.value ?? ''
       const sz = String(fs.statSync(t.file).size)
-      if (m.format !== '3' || Number(m.rs ?? 0) !== RS) { console.log(`[linlod] ${f} は古い形式（format ${m.format}）。その場の要約を使う`); db.close() }
+      if (m.format !== '4' || Number(m.rs ?? 0) !== RS) { console.log(`[linlod] ${f} は古い形式（format ${m.format}）。その場の要約を使う`); db.close() }
       else if (m.trav_size !== sz || m.travx_built !== xb) { console.log(`[linlod] ${f} は .trav/.travx と合わない（作り直しが要る: amipa prep upgrade --only linlod）。その場の要約を使う`); db.close() }
       else {
         const tc = JSON.parse(m.tcols) as string[], cc = JSON.parse(m.ccols) as string[], rc = JSON.parse(m.rcols) as string[]
@@ -109,22 +109,16 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
   const reps: any[] = []
   for (let lv = L; lv <= LL.nlev; lv++) { const mw = LL.maxwr[String(lv)] ?? 0; for (const v of LL.q.detr.all(lv, x0 - mw, x1, x0) as any[][]) reps.push({ id: v[R_.id], pid: v[R_.pid], hid: v[R_.hid], i0: v[R_.i0], i1: v[R_.i1], bp: v[R_.bp], x0: v[R_.x0], x1: v[R_.x1] }) }
   lap('detcr')
-  // ---- ビンの株ごとの値（窓のビン k0..k1 の密な配列） ----
-  const K = k1 - k0 + 1
-  // a・ra＝幅 2 ビン以上の細い行・反復の塗り、m・mp・mw（mr・rp・rw）＝幅 2 ビン未満のものの数・始まり（ビンの割合）・幅（ビンの数）
-  type HB = { a: Float32Array; au: Float32Array; ca: Float32Array; ra: Float32Array; f: Uint8Array; fu: Uint8Array; ds: Uint8Array; rf: Uint32Array; rfu: Uint32Array; m: Uint16Array; mp: Float32Array; mw: Float32Array; mr: Uint16Array; rp: Float32Array; rw: Float32Array; lr: Uint32Array; lp: Float32Array; lw: Float32Array; lf: Uint8Array; ir: Uint32Array; ip: Float32Array; iw: Float32Array }
-  const hb = new Map<number, HB>(); const perHap: Record<number, number> = {}
+  // ---- ビンの株ごとのレコード（ビンの順）: 位置だけ持ち、値は使うときに Buffer から読む ----
+  //   11-26: 以前は株ごとに窓のビンの密な配列を 23 本作っていた（v2 全体 464 株 × 約 6,000 ビンで 0.3 秒・数百 MB）。空のビンは何も足さないので飛ばしても同じ
+  const recs = new Map<number, { k: number[]; z: Buffer[]; o: number[] }>(); const perHap: Record<number, number> = {}
   let nNarrow = 0
   for (let k = k0; k <= k1; k++) {
     const z = zs.get(k); if (!z) continue
     for (let o = 0; o + RS <= z.length; o += RS) {
-      const h = z.readUInt16LE(o); let e = hb.get(h)
-      if (!e) { e = { a: new Float32Array(K), au: new Float32Array(K), ca: new Float32Array(K), ra: new Float32Array(K), f: new Uint8Array(K), fu: new Uint8Array(K), ds: new Uint8Array(K), rf: new Uint32Array(K), rfu: new Uint32Array(K), m: new Uint16Array(K), mp: new Float32Array(K), mw: new Float32Array(K), mr: new Uint16Array(K), rp: new Float32Array(K), rw: new Float32Array(K), lr: new Uint32Array(K), lp: new Float32Array(K), lw: new Float32Array(K), lf: new Uint8Array(K), ir: new Uint32Array(K), ip: new Float32Array(K), iw: new Float32Array(K) }; hb.set(h, e) }
-      const j = k - k0
-      e.a[j] = z[o + 2] / 255; e.au[j] = z[o + 3] / 255; e.ca[j] = z[o + 4] / 255; e.ra[j] = z[o + 5] / 255; e.f[j] = z[o + 6]; e.fu[j] = z[o + 7]; e.ds[j] = z[o + 8]
-      const ns = z.readUInt16LE(o + 10), nx = z.readUInt16LE(o + 12); e.rf[j] = z.readUInt32LE(o + 14); e.rfu[j] = z.readUInt32LE(o + 18)
-      e.m[j] = z.readUInt16LE(o + 22); e.mp[j] = z[o + 24] / 255; e.mw[j] = z[o + 25] * LL.small / 255; e.mr[j] = z.readUInt16LE(o + 26); e.rp[j] = z[o + 28] / 255; e.rw[j] = z[o + 29] * LL.small / 255
-      e.lf[j] = z[o + 9]; e.lr[j] = z.readUInt32LE(o + 30); e.lp[j] = z[o + 34] / 255; e.lw[j] = z[o + 35] * LL.small / 255; e.ir[j] = z.readUInt32LE(o + 36); e.ip[j] = z[o + 40] / 255; e.iw[j] = z[o + 41] * LL.small / 255
+      const h = z.readUInt16LE(o); let e = recs.get(h); if (!e) { e = { k: [], z: [], o: [] }; recs.set(h, e) }
+      e.k.push(k); e.z.push(z); e.o.push(o)
+      const ns = z.readUInt16LE(o + 10), nx = z.readUInt16LE(o + 12)
       const add = ns + (k === k0 ? nx : 0); if (add) { perHap[h] = (perHap[h] || 0) + add; nNarrow += add }
     }
   }
@@ -142,47 +136,63 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
     let L2 = lastDet.get(r.hid); if (!L2) { L2 = new Float64Array(N).fill(-1); lastDet.set(r.hid, L2) }
     const rk = rkOf.get(r) ?? -1; for (let c = c0; c <= c1; c++) if (Math.min(pb, c + 1) - Math.max(pa, c) > 0 && rk > L2[c]) L2[c] = rk
   }
-  for (const [h, e] of [...hb].sort((p, q) => p[0] - q[0])) {
-    const LD = lastDet.get(h)
+  const sm = LL.small
+  for (const [h, e] of [...recs].sort((p, q) => p[0] - q[0])) {
+    // 値は以前の Float32Array と同じ丸め（Math.fround）。出力をバイト一致にするため
+    const LD = lastDet.get(h); const KK = e.k, ZZ = e.z, OO = e.o, n = KK.length
     const A = new Uint8Array(N), AU = new Uint8Array(N), CA = new Uint8Array(N), RA = new Uint8Array(N), F = new Uint8Array(N), FU = new Uint8Array(N)
+    let p1 = 0, p2 = 0   // ja・jm はどちらも列とともに増えるので、レコードの位置を前に進めるだけ
     for (let c = 0; c < N; c++) {
       const cs_ = b0 + c * s, ce_ = cs_ + s
       const ja = Math.max(k0, Math.floor(cs_ / W)), jb = Math.min(k1, Math.ceil(ce_ / W) - 1)
+      const jm = Math.max(k0, Math.floor((cs_ - Math.max(s, sm * W) - 3 * s) / W))
+      while (p1 < n && KK[p1] < ja) p1++
+      while (p2 < n && KK[p2] < jm) p2++
+      if ((p1 >= n || KK[p1] > jb) && (p2 >= n || KK[p2] > jb)) continue   // この列に掛かるレコードが無い（全部 0）
+      const LDc = LD ? LD[c] : -1
       let sa = 0, sau = 0, sca = 0, sra = 0; let fBest = 0, fRank = -1, fuBest = 0, fuRank = -1, orb = 0
-      for (let k = ja; k <= jb; k++) {
-        const j = k - k0; const ov = Math.min(ce_, (k + 1) * W) - Math.max(cs_, k * W); if (ov <= 0) continue
+      for (let q = p1; q < n && KK[q] <= jb; q++) {
+        const k = KK[q], z = ZZ[q], o = OO[q]
+        const ov = Math.min(ce_, (k + 1) * W) - Math.max(cs_, k * W); if (ov <= 0) continue
         const r = Math.min(1, ov / s); const own = (k + 0.5) * W >= cs_ && (k + 0.5) * W < ce_   // 印はビンの中央を含む列にだけ（隣の列に滲ませない）
-        const fv = e.f[j]; orb |= fv & (SF.COPY | SF.REP); const fm = fv & ~(SF.COPY | SF.REP)
-        const under = !!LD && LD[c] >= 0 && Math.max(fm ? e.rf[j] : -1, e.lr[j] - 1) < LD[c]   // このビンの細い片はこの列の最後の詳細の片より前 → 片の下
+        const fv = z[o + 6]; orb |= fv & (SF.COPY | SF.REP); const fm = fv & ~(SF.COPY | SF.REP)
+        const rmx = z.readUInt32LE(o + 42)
+        const under = LDc >= 0 && rmx > 0 && rmx - 1 < LDc   // このビンの上の層の細い片（最後のものの塗り順 rmx）はこの列の最後の詳細の片より前 → 片の下
         // ビンは列の中で横に並ぶ片なので覆う割合を足す（重ねる合成は 1 本の行が 2 ビンに跨ると薄くなる）
-        if (under) sau += e.a[j] * r; else sa += e.a[j] * r
-        sau += e.au[j] * r; sca += e.ca[j] * r; sra += e.ra[j] * r
+        const av = Math.fround(z[o + 2] / 255)
+        if (under) sau += av * r; else sa += av * r
+        sau += Math.fround(z[o + 3] / 255) * r; sca += Math.fround(z[o + 4] / 255) * r; sra += Math.fround(z[o + 5] / 255) * r
         // 印＝最後に描いた細い片（塗り順の番号 rf が大きい方）
-        if (own && fm && !under && e.rf[j] >= fRank) { fBest = fm; fRank = e.rf[j] }   // 幅 small ビン以上の細い行の印（細かい片の印は下で画素の幅から）
-        if (own && fm && under && e.rf[j] >= fuRank) { fuBest = fm; fuRank = e.rf[j] }
-        if (own && e.fu[j] && e.rfu[j] >= fuRank) { fuBest = e.fu[j]; fuRank = e.rfu[j] }
+        if (own && fm) { const rf = z.readUInt32LE(o + 14)
+          if (!under && rf >= fRank) { fBest = fm; fRank = rf }   // 幅 small ビン以上の細い行の印（細かい片の印は下で画素の幅から）
+          if (under && rf >= fuRank) { fuBest = fm; fuRank = rf } }
+        const fu = z[o + 7]; if (own && fu) { const rfu = z.readUInt32LE(o + 18); if (rfu >= fuRank) { fuBest = fu; fuRank = rfu } }
       }
       let pa = 1 - Math.min(1, sa), pau = 1 - Math.min(1, sau), pca = 1 - Math.min(1, sca), pra = 1 - Math.min(1, sra)
-      // 細かい片（幅 2 ビン未満）: 画面と同じく 1 画素以上の幅にして、始まりの位置から列に重ねる
-      const jm = Math.max(k0, Math.floor((cs_ - Math.max(s, LL.small * W) - 3 * s) / W))
-      for (let k = jm; k <= jb; k++) { const j = k - k0
-        const under = !!LD && LD[c] >= 0 && e.lr[j] > 0 && e.lr[j] - 1 < LD[c]
-        if (e.m[j]) { const p = (k + e.mp[j]) * W; const ov = (Math.min(ce_, p + Math.max(s, e.mw[j] * W)) - Math.max(cs_, p)) / s; if (ov > 0) { const f = Math.pow(1 - Math.min(1, ov), e.m[j]); if (under) pau *= f; else pa *= f } }
-        if (under) { if (e.lr[j] && e.lr[j] - 1 >= fuRank) { const p = (k + e.lp[j]) * W; const wpx = Math.max(1, e.lw[j] * W / s); if ((Math.min(ce_, p + wpx * s) - Math.max(cs_, p)) / s >= 0.5) { fuBest = e.lf[j] & (SF.COV | SF.SPARSE | SF.INV); fuRank = e.lr[j] - 1 } } }
+      // 細かい片（幅 small ビン未満）: 画面と同じく 1 画素以上の幅にして、始まりの位置から列に重ねる
+      for (let q = p2; q < n && KK[q] <= jb; q++) {
+        const k = KK[q], z = ZZ[q], o = OO[q]
+        const rmx = z.readUInt32LE(o + 42); const under = LDc >= 0 && rmx > 0 && rmx - 1 < LDc
+        const m = z.readUInt16LE(o + 22)
+        if (m) { const p = (k + Math.fround(z[o + 24] / 255)) * W; const ov = (Math.min(ce_, p + Math.max(s, Math.fround(z[o + 25] * sm / 255) * W)) - Math.max(cs_, p)) / s; if (ov > 0) { const f = Math.pow(1 - Math.min(1, ov), m); if (under) pau *= f; else pa *= f } }
+        const lr = z.readUInt32LE(o + 30)
+        if (under) { if (lr && lr - 1 >= fuRank) { const p = (k + Math.fround(z[o + 34] / 255)) * W; const wpx = Math.max(1, Math.fround(z[o + 35] * sm / 255) * W / s); if ((Math.min(ce_, p + wpx * s) - Math.max(cs_, p)) / s >= 0.5) { fuBest = z[o + 9] & (SF.COV | SF.SPARSE | SF.INV); fuRank = lr - 1 } } }
         else {
-        // 細かい片の印（そのビンで始まる最後のもの）: 画面と同じく画素で、塗り [p, p+max(1,w)) が列の半分以上（列に印が無ければ少しでも）→ 塗りの印、
-        //   逆位は紫の枠 [p, p + max(1, w − 2) + 2) が半分以上、転座・置き違いは左端の 1 画素が半分以上。同じ片の中では枠・破線が塗りの後
-        if (e.lr[j]) { const p = (k + e.lp[j]) * W; const wpx = Math.max(1, e.lw[j] * W / s); const r0 = e.lr[j] - 1; const lf = e.lf[j]
-          const ovOf = (wd: number) => (Math.min(ce_, p + wd * s) - Math.max(cs_, p)) / s
-          const of = ovOf(wpx)
-          if (of > 0 && (of >= 0.5 || fRank < 0) && r0 >= fRank) { fBest = lf & (SF.COV | SF.SPARSE); fRank = r0 }
-          if ((lf & SF.INV) && ovOf(Math.max(1, wpx - 2) + 2) >= 0.5 && r0 + 0.5 >= fRank) { fBest = SF.INV; fRank = r0 + 0.5 }
-          else if ((lf & (SF.DISP | SF.COMMON)) && ovOf(1) >= 0.5 && r0 + 0.5 >= fRank) { fBest = (fBest & ~SF.INV) | (lf & (SF.DISP | SF.COMMON)); fRank = r0 + 0.5 } }
-        // 同じビンの後の片に隠れた細かい逆位の片の枠（画面では 3 画素あるので隣の列に残る）
-        if (e.ir[j] && e.ir[j] !== e.lr[j]) { const p = (k + e.ip[j]) * W; const wpx = Math.max(1, e.iw[j] * W / s); const r0 = e.ir[j] - 1
-          if ((Math.min(ce_, p + (Math.max(1, wpx - 2) + 2) * s) - Math.max(cs_, p)) / s >= 0.5 && r0 + 0.5 >= fRank) { fBest = SF.INV; fRank = r0 + 0.5 } }
+          // 細かい片の印（そのビンで始まる最後のもの）: 画面と同じく画素で、塗り [p, p+max(1,w)) が列の半分以上（列に印が無ければ少しでも）→ 塗りの印、
+          //   逆位は紫の枠 [p, p + max(1, w − 2) + 2) が半分以上、転座・置き違いは左端の 1 画素が半分以上。同じ片の中では枠・破線が塗りの後
+          if (lr) { const p = (k + Math.fround(z[o + 34] / 255)) * W; const wpx = Math.max(1, Math.fround(z[o + 35] * sm / 255) * W / s); const r0 = lr - 1; const lf = z[o + 9]
+            const ovOf = (wd: number) => (Math.min(ce_, p + wd * s) - Math.max(cs_, p)) / s
+            const of = ovOf(wpx)
+            if (of > 0 && (of >= 0.5 || fRank < 0) && r0 >= fRank) { fBest = lf & (SF.COV | SF.SPARSE); fRank = r0 }
+            if ((lf & SF.INV) && ovOf(Math.max(1, wpx - 2) + 2) >= 0.5 && r0 + 0.5 >= fRank) { fBest = SF.INV; fRank = r0 + 0.5 }
+            else if ((lf & (SF.DISP | SF.COMMON)) && ovOf(1) >= 0.5 && r0 + 0.5 >= fRank) { fBest = (fBest & ~SF.INV) | (lf & (SF.DISP | SF.COMMON)); fRank = r0 + 0.5 } }
+          // 同じビンの後の片に隠れた細かい逆位の片の枠（画面では 3 画素あるので隣の列に残る）
+          const ir = z.readUInt32LE(o + 36)
+          if (ir && ir !== lr) { const p = (k + Math.fround(z[o + 40] / 255)) * W; const wpx = Math.max(1, Math.fround(z[o + 41] * sm / 255) * W / s); const r0 = ir - 1
+            if ((Math.min(ce_, p + (Math.max(1, wpx - 2) + 2) * s) - Math.max(cs_, p)) / s >= 0.5 && r0 + 0.5 >= fRank) { fBest = SF.INV; fRank = r0 + 0.5 } }
         }
-        if (e.mr[j]) { const p = (k + e.rp[j]) * W; const ov = (Math.min(ce_, p + Math.max(s, e.rw[j] * W)) - Math.max(cs_, p)) / s; if (ov > 0) pra *= Math.pow(1 - 0.9 * Math.min(1, ov), e.mr[j]) } }
+        const mr = z.readUInt16LE(o + 26)
+        if (mr) { const p = (k + Math.fround(z[o + 28] / 255)) * W; const ov = (Math.min(ce_, p + Math.max(s, Math.fround(z[o + 29] * sm / 255) * W)) - Math.max(cs_, p)) / s; if (ov > 0) pra *= Math.pow(1 - 0.9 * Math.min(1, ov), mr) } }
       A[c] = q8(1 - pa); AU[c] = q8(1 - pau); CA[c] = q8(1 - pca); RA[c] = q8(1 - pra); F[c] = fBest | orb; FU[c] = fuBest
     }
     H.push({ hid: h, a: b64(A), f: b64(F), au: b64(AU), fu: b64(FU), ca: b64(CA), ra: b64(RA) })

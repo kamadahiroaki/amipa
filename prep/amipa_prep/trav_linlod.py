@@ -19,7 +19,7 @@ viewer の広い窓の /api/trav/range は、窓の全行（ヒト v2 の全体�
   lod(id, cs, ce, ct, ccs, cce, z)、id ＝ lv·2^32 + bin（rowid）。bin は 0..nb（nb＝段のビンの数。最後の 1 つは累積の終端）
       cs＝ビンの始まりより前に始まる行の数、ce＝ビンの始まりまでに終わる行の数（窓の行の数 ＝ cs[k1+1] − ce[k0]）、
       ct＝錨の列の走査量の見積もりの累積（viewer の colsScanTok のビン版）、ccs・cce＝コピーの数の同じ累積
-      z＝そのビンに細い行・コピー・反復を持つ株のレコードを hid の順に詰めたもの（1 株 42 バイト、下の REC）。無ければ NULL
+      z＝そのビンに細い行・コピー・反復を持つ株のレコードを hid の順に詰めたもの（1 株 46 バイト、下の REC）。無ければ NULL
   det(lv, x0, id, <.travx の trav_b の列>, dx, dxa, dxb) WITHOUT ROWID、主キー (lv, x0, id)。
       lv＝その行が詳細になる最も粗い段（幅 ≥ det·W_lv）。反復の連なりは lv＝nlev（どの段でも詳細）。段 L の詳細の行＝lv ≥ L の行
       dx＝1 転座・2 全株共通の置き違い（0 なし）、dxa/dxb＝[置き違いの株の数, その場所の株の数]（無ければ NULL）
@@ -44,19 +44,19 @@ BIG_PX = 3
 SPARSE_DENS, SPARSE_SPAN, JFAR = 0.01, 20_000, 20_000
 LONG = 1_000_000
 SF_COV, SF_INV, SF_SPARSE, SF_DISP, SF_COMMON, SF_COPY, SF_REP = 1, 2, 4, 8, 16, 32, 64
-# 1 株のレコード（リトルエンディアン、42 バイト）。a＝幅 2 ビン以上の細い行の塗り（上の層）、m・mpos・mw＝幅 --small ビン未満の細い行の数・
+# 1 株のレコード（リトルエンディアン、46 バイト）。a＝幅 2 ビン以上の細い行の塗り（上の層）、m・mpos・mw＝幅 --small ビン未満の細い行の数・
 #   ビンの中の始まりの平均（0〜255＝ビンの幅）・幅の平均（0〜255＝--small ビン）。画面は 1 画素未満の片を 1 画素で描くので、細かい行はビンに塗らず
 #   位置と幅で持ち、viewer が列の幅を知ってから 1 画素以上にして重ねる。ra と mr・rpos・rw は反復の帯の同じもの。
 #   f＝幅 --small ビン以上の細い行の印。lr・lp・lw・lf＝そのビンで始まる最後の細かい片（幅 --small ビン未満）の塗り順の番号＋1・始まり・幅・印。
-#   ir・ip・iw＝そのビンで始まる最後の細かい逆位の片（後の片に隠れても枠は 3 画素あるので別に持つ）。
+#   rmx＝上の層の細い片の塗り順の番号の最大＋1（列ごとに、最後の詳細の片より前か後かを決める）。ir・ip・iw＝そのビンで始まる最後の細かい逆位の片（後の片に隠れても枠は 3 画素あるので別に持つ）。
 #   画面は細かい片を 1 画素で、逆位は 3 画素以上の紫の枠で描くので、印は列の幅を知ってから viewer が付ける（fu は従来どおりビンで）
 REC = np.dtype([("hid", "<u2"), ("a", "u1"), ("au", "u1"), ("ca", "u1"), ("ra", "u1"), ("f", "u1"), ("fu", "u1"),
                 ("ds", "u1"), ("lf", "u1"), ("ns", "<u2"), ("nx", "<u2"), ("rf", "<u4"), ("rfu", "<u4"),
                 ("m", "<u2"), ("mpos", "u1"), ("mw", "u1"), ("mr", "<u2"), ("rpos", "u1"), ("rw", "u1"),
                 ("lr", "<u4"), ("lp", "u1"), ("lw", "u1"),
-                ("ir", "<u4"), ("ip", "u1"), ("iw", "u1")])
-RS = REC.itemsize; assert RS == 42
-NF = 26   # _level の出力の列
+                ("ir", "<u4"), ("ip", "u1"), ("iw", "u1"), ("rmx", "<u4")])
+RS = REC.itemsize; assert RS == 46
+NF = 27   # _level の出力の列
 
 t00 = time.time()
 def log(m): print(f"[{time.time()-t00:7.1f}s] linlod: {m}", flush=True)
@@ -80,7 +80,7 @@ def _touch(slot, tb, nt, lo, hi):
 def _level(W, nbins, hs, he, u0, u1, cu0, cu1, lmax, L, fl, ds, rank,
            ch_s, ch_e, cp0, cp1, clmax, rh_s, rh_e, rp0, rp1, rlmax, H, SMALL):
     """段 L のセルを作る。hs/he＝株 h の行の範囲（行は株・pid・i0 の順）。戻り値は (セル数, NF) の配列（ビン・株の順に並べる前）
-    列: 0 bin 1 hid 2 aw 3 au 4 ca 5 rw 6 f 7 fu 8 ds 9 ns 10 nx 11 rf 12 rfu 13 m 14 psum 15 wsum 16 mr 17 rpsum 18 rwsum 19 lr(+1) 20 lp 21 lw 22 lf 23 ir(+1) 24 ip 25 iw
+    列: 0 bin 1 hid 2 aw 3 au 4 ca 5 rw 6 f 7 fu 8 ds 9 ns 10 nx 11 rf 12 rfu 13 m 14 psum 15 wsum 16 mr 17 rpsum 18 rwsum 19 lr(+1) 20 lp 21 lw 22 lf 23 ir(+1) 24 ip 25 iw 26 rmx(+1)
     （aw・au・ca・rw は Π(1−ov)）"""
     out = np.empty((1 << 16, NF)); n = 0
     slot = np.full(nbins, -1, np.int64)
@@ -114,7 +114,7 @@ def _level(W, nbins, hs, he, u0, u1, cu0, cu1, lmax, L, fl, ds, rank,
         f = np.zeros(nt, np.uint8); fu = np.zeros(nt, np.uint8); dsv = np.zeros(nt, np.uint8)
         ns = np.zeros(nt); nx = np.zeros(nt); rf = np.zeros(nt); rfu = np.zeros(nt)
         m = np.zeros(nt); ps = np.zeros(nt); ws = np.zeros(nt); mr = np.zeros(nt); rps = np.zeros(nt); rws = np.zeros(nt)
-        ir = np.zeros(nt); ip = np.zeros(nt); iw = np.zeros(nt)
+        ir = np.zeros(nt); ip = np.zeros(nt); iw = np.zeros(nt); rmx = np.zeros(nt)
         lr = np.zeros(nt); lp = np.zeros(nt); lw = np.zeros(nt); lf = np.zeros(nt); fw = np.zeros(nt, np.uint8); rfw = np.zeros(nt)
         # ---- 2. 塗り順に ----
         for i in range(hs[h], he[h]):
@@ -128,7 +128,7 @@ def _level(W, nbins, hs, he, u0, u1, cu0, cu1, lmax, L, fl, ds, rank,
                     c = bins[j]; ov = min(pb, c + 1.0) - max(pa, float(c))
                     if ov > 0 and f[j] != 0:
                         au[j] *= afull[j]; fu[j] = f[j]; rfu[j] = rf[j]; afull[j] = 1.0; aw[j] = 1.0; f[j] = 0
-                        m[j] = 0.0; ps[j] = 0.0; ws[j] = 0.0; lr[j] = 0.0; ir[j] = 0.0; fw[j] = 0
+                        m[j] = 0.0; ps[j] = 0.0; ws[j] = 0.0; lr[j] = 0.0; ir[j] = 0.0; rmx[j] = 0.0; fw[j] = 0
                     j += 1
                 continue
             sp = (fl[i] & SF_SPARSE) != 0
@@ -139,6 +139,7 @@ def _level(W, nbins, hs, he, u0, u1, cu0, cu1, lmax, L, fl, ds, rank,
                 if ov <= 0: continue
                 ov = min(1.0, ov); j = slot[c]
                 afull[j] *= 1.0 - ov
+                if rank[i] + 1.0 > rmx[j]: rmx[j] = rank[i] + 1.0
                 if not small:
                     ovt = min(pb, c + 1.0) - max(pa, float(c))
                     if ovt > 0: aw[j] *= 1.0 - min(1.0, ovt)
@@ -200,7 +201,7 @@ def _level(W, nbins, hs, he, u0, u1, cu0, cu1, lmax, L, fl, ds, rank,
         for j in range(nt):
             r = out[n]
             r[0] = bins[j]; r[1] = h; r[2] = aw[j]; r[3] = au[j]; r[4] = cc[j]; r[5] = rw[j]; r[6] = fw[j]; r[7] = fu[j]; r[8] = dsv[j]
-            r[9] = ns[j]; r[10] = nx[j]; r[11] = rfw[j]; r[12] = rfu[j]; r[13] = m[j]; r[14] = ps[j]; r[15] = ws[j]; r[16] = mr[j]; r[17] = rps[j]; r[18] = rws[j]; r[19] = lr[j]; r[20] = lp[j]; r[21] = lw[j]; r[22] = lf[j]; r[23] = ir[j]; r[24] = ip[j]; r[25] = iw[j]
+            r[9] = ns[j]; r[10] = nx[j]; r[11] = rfw[j]; r[12] = rfu[j]; r[13] = m[j]; r[14] = ps[j]; r[15] = ws[j]; r[16] = mr[j]; r[17] = rps[j]; r[18] = rws[j]; r[19] = lr[j]; r[20] = lp[j]; r[21] = lw[j]; r[22] = lf[j]; r[23] = ir[j]; r[24] = ip[j]; r[25] = iw[j]; r[26] = rmx[j]
             n += 1; slot[bins[j]] = -1
     return out[:n]
 
@@ -421,7 +422,7 @@ def build(trav, travx, out, w0=0, sub=2):
         mr = np.maximum(res[:, 16], 1); rec["mr"] = u16(res[:, 16])
         rec["rpos"] = np.clip(np.floor(255 * res[:, 17] / mr + 0.5), 0, 255); rec["rw"] = np.clip(np.floor(255 / A.small * res[:, 18] / mr + 0.5), 0, 255)
         rec["lr"] = res[:, 19]; rec["lp"] = np.clip(np.floor(255 * res[:, 20] + 0.5), 0, 255); rec["lw"] = np.clip(np.floor(255 / A.small * res[:, 21] + 0.5), 0, 255); rec["lf"] = res[:, 22]
-        rec["ir"] = res[:, 23]; rec["ip"] = np.clip(np.floor(255 * res[:, 24] + 0.5), 0, 255); rec["iw"] = np.clip(np.floor(255 / A.small * res[:, 25] + 0.5), 0, 255)
+        rec["ir"] = res[:, 23]; rec["ip"] = np.clip(np.floor(255 * res[:, 24] + 0.5), 0, 255); rec["iw"] = np.clip(np.floor(255 / A.small * res[:, 25] + 0.5), 0, 255); rec["rmx"] = res[:, 26]
         sb = cb; brk = np.searchsorted(sb, np.arange(nbn + 1), "left"); bre = np.searchsorted(sb, np.arange(nbn + 1), "right")
         raw = rec.tobytes()
         o.executemany("INSERT INTO lod VALUES (?,?,?,?,?,?,?)",
@@ -471,7 +472,7 @@ def build(trav, travx, out, w0=0, sub=2):
     log(f"詳細の行 {len(dsel):,}・コピー {int((clmax >= 0).sum()):,}・反復 {int((rlmax >= 0).sum()):,}・セル計 {ncell:,}")
     st = os.stat(A.trav)
     o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
-    o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "3"), ("rs", str(RS)), ("W0", str(int(W0))), ("nlev", str(nlev)), ("sub", str(A.sub)), ("small", str(A.small)), ("det", str(A.det)), ("floor", str(FLOOR)), ("B", repr(B)), ("H", str(H)),
+    o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "4"), ("rs", str(RS)), ("W0", str(int(W0))), ("nlev", str(nlev)), ("sub", str(A.sub)), ("small", str(A.small)), ("det", str(A.det)), ("floor", str(FLOOR)), ("B", repr(B)), ("H", str(H)),
                    ("trav_size", str(st.st_size)), ("travx_built", xmeta.get("built", "")), ("maxw", json.dumps(maxw)), ("maxwc", json.dumps(maxwc)), ("maxwr", json.dumps(maxwr)),
                    ("tcols", json.dumps(xcols)), ("nbk", str(nk)), ("ccols", json.dumps(ccols)), ("rcols", json.dumps(rcols)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
     o.commit(); o.close()
