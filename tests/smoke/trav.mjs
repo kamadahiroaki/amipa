@@ -19,17 +19,22 @@ const toMjs = f => { const src = path.join(assetsDir, f); const dst = src.replac
 const tmp = toMjs(entry)
 try { await import(tmp) } catch (e) { errors.push('import: ' + (e && e.stack || e)) } finally { for (const f of copies) { try { fs.unlinkSync(path.join(assetsDir, f.replace(/\.js$/, '.smoke.mjs'))) } catch { /* */ } } }
 const sleep = ms => new Promise(r => setTimeout(r, ms)); const $ = id => W.document.getElementById(id === 'db' ? id : 'tv_' + id)   // パネルの要素は tv_ 接頭辞
-let t = Date.now(); while (Date.now() - t < 60000 && !($('info') && /通過 \d/.test($('info').textContent))) await sleep(300)   // パネルは DB 一覧の後に mount されるので要素が出るまで待つ
+// 11-26: 待つのは AMIPA_SMOKE_WAIT 秒（既定 300）。以前は 60 秒で黙って先へ進み、ヒト v2（cold）では範囲が出る前に操作して、trav は空のまま OK・pin は「右クリックで株が選ばれない」で落ちた
+const WAIT_MS = Number(process.env.AMIPA_SMOKE_WAIT || 300) * 1000
+// 11-26: 最後の行まで来ずにプロセスが終わったら NG（待っている Promise が解決しないまま処理が尽きると、Node は終了コード 0 で黙って終わることがあった。ヒト v2 の grp）
+let FIN = false; process.on('exit', c => { if (!FIN && c === 0) { console.log('NG: 試験が最後まで進まずに終わった'); process.exitCode = 1 } })
+let t = Date.now(); while (Date.now() - t < WAIT_MS && !($('info') && /通過 \d/.test($('info').textContent))) await sleep(300)   // パネルは DB 一覧の後に mount されるので要素が出るまで待つ
+if ($('info') && !/通過 \d/.test($('info').textContent)) { console.log(`NG: ${WAIT_MS / 1000} 秒のうちに範囲が出ない（${$('info').textContent.slice(0, 160)}）`); process.exit(1) }
 if (!$('info')) { console.log('NG: パネルが mount されない（#tv_info が無い）'); for (const e of errors.slice(0, 3)) console.log('  ' + String(e).split('\n').slice(0, 6).join('\n    ')); process.exit(1) }
 console.log('[root]', $('info').textContent.slice(0, 160))
 const cv = $('cv'); const fire = (type, x, y) => cv.dispatchEvent(new W.MouseEvent(type, { bubbles: true, clientX: x, clientY: y }))
 // ドラッグで範囲（上段）: offsetX/offsetY は jsdom に無いので定義
 Object.defineProperty(W.MouseEvent.prototype, 'offsetX', { get(){ return this.clientX }, configurable: true }); Object.defineProperty(W.MouseEvent.prototype, 'offsetY', { get(){ return this.clientY }, configurable: true })
 fire('mousedown', 400, 30); fire('mousemove', 700, 30); W.dispatchEvent(new W.MouseEvent('mouseup', { clientX: 700, clientY: 30 }))
-t = Date.now(); await sleep(500); while (Date.now() - t < 60000 && $('busy').style.display !== 'none') await sleep(300)
+t = Date.now(); await sleep(500); while (Date.now() - t < WAIT_MS && $('busy').style.display !== 'none') await sleep(300)
 console.log('[range]', $('info').textContent.slice(0, 120))
 $('mode').value = 'rows'; $('mode').dispatchEvent(new W.Event('change')); await sleep(200)
 $('order').value = 'tree'; $('order').dispatchEvent(new W.Event('change')); await sleep(500)
 fire('mousemove', 500, 120); await sleep(100); console.log('[tip]', ($('tip').textContent || '').slice(0, 100) || '(none)')
 console.log(errors.length ? 'NG' : 'OK', 'errors', errors.length); for (const e of errors.slice(0, 3)) console.log('  ' + String(e).split('\n').slice(0, 4).join('\n    '))
-process.exit(errors.length ? 1 : 0)
+FIN = true; process.exit(errors.length ? 1 : 0)

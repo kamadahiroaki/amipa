@@ -20,7 +20,12 @@ const toMjs = f => { const src = path.join(assetsDir, f); const dst = src.replac
 const tmp = toMjs(entry)
 try { await import(tmp) } catch (e) { errors.push('import: ' + (e && e.stack || e)) } finally { for (const f of copies) { try { fs.unlinkSync(path.join(assetsDir, f.replace(/\.js$/, '.smoke.mjs'))) } catch { /* */ } } }
 const sleep = ms => new Promise(r => setTimeout(r, ms)); const $ = id => W.document.getElementById(id === 'db' ? id : 'tv_' + id)   // パネルの要素は tv_ 接頭辞
-let t = Date.now(); while (Date.now() - t < 60000 && !($('info') && /通過 \d/.test($('info').textContent))) await sleep(300)   // パネルは DB 一覧の後に mount されるので要素が出るまで待つ
+// 11-26: 待つのは AMIPA_SMOKE_WAIT 秒（既定 300）。以前は 60 秒で黙って先へ進み、ヒト v2（cold）では範囲が出る前に操作して、trav は空のまま OK・pin は「右クリックで株が選ばれない」で落ちた
+const WAIT_MS = Number(process.env.AMIPA_SMOKE_WAIT || 300) * 1000
+// 11-26: 最後の行まで来ずにプロセスが終わったら NG（待っている Promise が解決しないまま処理が尽きると、Node は終了コード 0 で黙って終わることがあった。ヒト v2 の grp）
+let FIN = false; process.on('exit', c => { if (!FIN && c === 0) { console.log('NG: 試験が最後まで進まずに終わった'); process.exitCode = 1 } })
+let t = Date.now(); while (Date.now() - t < WAIT_MS && !($('info') && /通過 \d/.test($('info').textContent))) await sleep(300)   // パネルは DB 一覧の後に mount されるので要素が出るまで待つ
+if ($('info') && !/通過 \d/.test($('info').textContent)) { console.log(`NG: ${WAIT_MS / 1000} 秒のうちに範囲が出ない（${$('info').textContent.slice(0, 160)}）`); process.exit(1) }
 if (!$('info')) { console.log('NG: パネルが mount されない（#tv_info が無い）'); for (const e of errors.slice(0, 3)) console.log('  ' + String(e).split('\n').slice(0, 6).join('\n    ')); process.exit(1) }
 // tests/worklists/ の各ファイルを変換し、全地点を resolve する（移動はしない）。AMIPA_FILES=空白区切りのファイル名
 const A = W.amipaLinear; const dir = path.join(path.dirname(new URL(import.meta.url).pathname), '..', 'worklists')
@@ -28,4 +33,4 @@ for (const f of (process.env.AMIPA_FILES || '').split(/\s+/).filter(Boolean)) {
   const { format, records } = A.list.convert(fs.readFileSync(path.join(dir, f), 'utf8'), f); console.log(`== ${f}（${format}）${records.length} 地点`)
   for (const r of records) { const out = []; for (const t of r.targets) { const q = await A.resolve(t); out.push(q.ok ? `x ${q.resolved.x0}–${q.resolved.x1}${q.note ? ' ' + q.note : ''}` : `✗ ${q.reason}`) }
     console.log(`  ${r.status === 'todo' ? '' : '[' + r.status + '] '}${r.label}${r.groups ? ` {${Object.entries(r.groups).map(([k, v]) => k + ':' + v.length).join(' ')}}` : ''} → ${out.join(' | ')}`) } }
-process.exit(errors.length ? 1 : 0)
+FIN = true; process.exit(errors.length ? 1 : 0)
