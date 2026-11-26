@@ -34,7 +34,7 @@ LOD の木（<db>.ncol の layer_index・node_name・parent_name）。注釈・�
 
 使い方:
   python3 homol.py --db graph.db [--distill DIR] [--ncol FILE] [--out graph.db.homol] [--k auto|N]
-                   [--dmax 64] [--topk 8] [--min-kmers 4] [--nest-up 1] [--tmp DIR] [--part-windows 150000000]
+                   [--dmax 32] [--topk 8] [--min-kmers 4] [--nest-up 1] [--tmp DIR] [--part-windows 150000000]
 """
 import argparse
 import json
@@ -352,7 +352,7 @@ def main():
     ap.add_argument("--k", default="auto")
     ap.add_argument("--kmin", type=int, default=11)
     ap.add_argument("--kmax", type=int, default=31)
-    ap.add_argument("--dmax", type=int, default=64)
+    ap.add_argument("--dmax", type=int, default=32)
     ap.add_argument("--topk", type=int, default=8)
     ap.add_argument("--min-kmers", type=int, default=4)
     ap.add_argument("--nest-up", type=int, default=1, help="この層数以内で同じ祖先に入る対を除く（1 = 同じ親）")
