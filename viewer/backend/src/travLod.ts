@@ -16,12 +16,11 @@ interface LinLod {
   db: Database.Database; W0: number; nlev: number; floor: number; B: number; H: number
   maxw: Record<string, number>; maxwc: Record<string, number>; maxwr: Record<string, number>
   tcols: string[]; ccols: string[]; rcols: string[]
-  nbk: number; small: number
+  nbk: number; small: number; sub: number
   q: { cnt: Database.Statement; lod: Database.Statement; det: Database.Statement; detc: Database.Statement; detr: Database.Statement; bst: Database.Statement; bstFirst: Database.Statement }
 }
 const cache = new Map<string, LinLod | null>()
 const RS = 42   // trav_linlod.py の REC
-const SUB = Number(process.env.AMIPA_LINLOD_SUB ?? 1)
 
 export function openLinLod(t: Trav): LinLod | null {
   const f = t.file.replace(/\.trav$/, '') + '.linlod'; const key = f + '\t' + t.mtime   // .trav を作り直したら開き直す
@@ -38,7 +37,7 @@ export function openLinLod(t: Trav): LinLod | null {
       else if (m.trav_size !== sz || m.travx_built !== xb) { console.log(`[linlod] ${f} は .trav/.travx と合わない（作り直しが要る: amipa prep upgrade --only linlod）。その場の要約を使う`); db.close() }
       else {
         const tc = JSON.parse(m.tcols) as string[], cc = JSON.parse(m.ccols) as string[], rc = JSON.parse(m.rcols) as string[]
-        r = { db, W0: Number(m.W0), nlev: Number(m.nlev), floor: Number(m.floor), B: Number(m.B), H: Number(m.H), maxw: JSON.parse(m.maxw), maxwc: JSON.parse(m.maxwc), maxwr: JSON.parse(m.maxwr), tcols: tc, ccols: cc, rcols: rc, nbk: Number(m.nbk ?? 0), small: Number(m.small ?? 2),
+        r = { db, W0: Number(m.W0), nlev: Number(m.nlev), floor: Number(m.floor), B: Number(m.B), H: Number(m.H), maxw: JSON.parse(m.maxw), maxwc: JSON.parse(m.maxwc), maxwr: JSON.parse(m.maxwr), tcols: tc, ccols: cc, rcols: rc, nbk: Number(m.nbk ?? 0), small: Number(m.small ?? 2), sub: Number(process.env.AMIPA_LINLOD_SUB ?? m.sub ?? 1),
           q: {
             cnt: db.prepare('SELECT cs, ce, ct, ccs, cce FROM lod WHERE id = ?').raw(true),   // id ＝ lv·2^32 + bin
             lod: db.prepare('SELECT id, z FROM lod WHERE id BETWEEN ? AND ?').raw(true),
@@ -70,8 +69,8 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
   const ma = Math.min(opts.minAnchors, Math.max(10, Math.floor((x1 - x0 + 1) * 0.1)))   // effFloor
   if (ma !== LL.floor || opts.minOverlap > 0 || opts.dups || !(opts.pxw > 0)) return null
   const pxw = opts.pxw; const b0 = bpOfXAtoms(t, x0), b1 = bpOfXAtoms(t, x1 + 1); const s = Math.max(1e-9, (b1 - b0) / pxw)
-  // 列 1 画素に 2〜4 ビン（SUB=1）。細かい片（幅 small ビン未満）は列の幅で 1 画素以上にするので、small ≥ 2^(SUB+1) が要る
-  let L = Math.floor(Math.log2(s / LL.W0)) - SUB; if (!(L >= 0)) return null; L = Math.min(L, LL.nlev - 1)
+  // 列 1 画素に 2^sub〜2^(sub+1) ビン（meta の sub、作るときの --sub。既定 2＝4〜8 ビン）。細かい片（幅 small＝2^sub ビン未満）は必ず 1 画素未満
+  let L = Math.floor(Math.log2(s / LL.W0)) - LL.sub; if (!(L >= 0)) return null; L = Math.min(L, LL.nlev - 1)
   const W = LL.W0 * 2 ** L; const nbn = Math.max(1, Math.ceil(LL.B / W))
   const k0 = Math.max(0, Math.min(nbn - 1, Math.floor(b0 / W))), k1 = Math.max(k0, Math.min(nbn - 1, Math.ceil(b1 / W) - 1))
   // 窓の行の数は両端のビンの累積の 2 値（ビンの中身を読む前に、要約にならない窓を返す）

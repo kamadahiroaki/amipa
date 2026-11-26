@@ -86,10 +86,13 @@ export function mountOverview(host: HTMLElement, LAB: number, deps: OverviewDeps
   const W = () => Math.max(50, cv.parentElement!.clientWidth)
   const total = () => Math.max(1, deps.totalBp())
   // 横の範囲: 下のブロック列と同じ左右端（全体を開いたとき全体図とブロック列が上下で一致するように）。取れなければキャンバスの幅（左右 4 px あけ）
-  const span = (): [number, number] => { const t = deps.target?.(); if (t) { const r = cv.getBoundingClientRect(); if (r.width) { const a = t[0] - r.left, b = t[1] - r.left; if (b - a > 20) return [a, b] } } return [4, W() - 4] }
+  // 11-26: 描く間は 1 回だけ測る（px() が帯・点・山ごとに getBoundingClientRect を読み、そのたびに配置の計算をさせていた）
+  let spanMemo: [number, number] | null = null
+  const span = (): [number, number] => { if (spanMemo) return spanMemo; const t = deps.target?.(); if (t) { const r = cv.getBoundingClientRect(); if (r.width) { const a = t[0] - r.left, b = t[1] - r.left; if (b - a > 20) return [a, b] } } return [4, W() - 4] }
   const px = (x: number) => { const [a, b] = span(); return a + deps.bpOfX(x) / total() * (b - a) }
   const xOf = (p: number) => { const [a, b] = span(); return deps.xOfBp((p - a) / (b - a) * total()) }
-  function draw() {
+  function draw() { spanMemo = null; spanMemo = span(); try { drawInner() } finally { spanMemo = null } }
+  function drawInner() {
     const w = W(), dpr = devicePixelRatio || 1
     if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(H * dpr); cv.style.width = w + 'px'; cv.style.height = H + 'px' }
     g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, H); g.fillStyle = '#fff'; g.fillRect(0, 0, w, H)
