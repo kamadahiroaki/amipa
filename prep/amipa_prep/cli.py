@@ -1644,7 +1644,7 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         # rcompact（11-21）: SQLite の頁キャッシュ 2 GB＋Python。時間は .reads の大きさに比例（実測は sequential-io.md §7.7）
         #   reads-fast（11-26）: 新規の reads は詰め直した形で書くので何もしない。追記の後は run の併合でページを直接書く（写さない）
         "rcompact":  dict(slots=1, total=8, hours=0.1 + g / 100),
-        # homol（11-27 の実測、Rust core・16 スレッド、遠い対の証拠あり）: 全ゲノム MC v1（GFA 48GB・葉 8,140 万）452 s・最大 RSS 22.4 GB、
+        # homol（11-27 の実測、Rust core・16 スレッド）: 全ゲノム MC v1（GFA 48GB・葉 8,140 万）403〜742 s（ノードの読みの速さで変わる）・最大 RSS 17.8 GB（--evidence-dmax を付けると +4 GB・+50 s）、
         #   chr20–22 61 s・9.5 GB（1 回の分割が 1.5 億窓までなので、小さいグラフでも分割 1 つ分の約 6 GB は要る）。Python の経路は 1 スレッドで 6 倍ほど
         "homol":     dict(slots=min(16, t), total=clamp(1.3 * (9 + 0.22 * g), 8, 96), hours=0.05 + g / 400),
         "bundle":    dict(slots=1, total=8, hours=0.1),
