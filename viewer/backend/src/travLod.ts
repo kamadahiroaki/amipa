@@ -21,7 +21,7 @@ interface LinLod {
   q: { cnt: Database.Statement; lod: Database.Statement; det: Database.Statement; detc: Database.Statement; detr: Database.Statement; bst: Database.Statement; bstFirst: Database.Statement }
 }
 const cache = new Map<string, LinLod | null>()
-const RS = 46   // trav_linlod.py の REC
+const RS = 56   // trav_linlod.py の REC
 
 export function openLinLod(t: Trav): LinLod | null {
   const f = t.file.replace(/\.trav$/, '') + '.linlod'; const key = f + '\t' + t.mtime   // .trav を作り直したら開き直す
@@ -34,7 +34,7 @@ export function openLinLod(t: Trav): LinLod | null {
       const m = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map(x => [x.key, x.value]))
       const xb = (t.tx.db.prepare("SELECT value FROM meta WHERE key = 'built'").get() as { value: string } | undefined)?.value ?? ''
       const sz = String(fs.statSync(t.file).size)
-      if (m.format !== '4' || Number(m.rs ?? 0) !== RS) { console.log(`[linlod] ${f} は古い形式（format ${m.format}）。その場の要約を使う`); db.close() }
+      if (m.format !== '5' || Number(m.rs ?? 0) !== RS) { console.log(`[linlod] ${f} は古い形式（format ${m.format}）。その場の要約を使う`); db.close() }
       else if (m.trav_size !== sz || m.travx_built !== xb) { console.log(`[linlod] ${f} は .trav/.travx と合わない（作り直しが要る: amipa prep upgrade --only linlod）。その場の要約を使う`); db.close() }
       else {
         const tc = JSON.parse(m.tcols) as string[], cc = JSON.parse(m.ccols) as string[], rc = JSON.parse(m.rcols) as string[]
@@ -249,6 +249,12 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
             if ((Math.min(ce_, p + (Math.max(1, wpx - 2) + 2) * s) - Math.max(cs_, p)) / s >= 0.5 && r0 + 0.5 >= fRank) { fBest = SF.INV; fRank = r0 + 0.5 } }
         }
         const mr = z.readUInt16LE(o + 26)
+        // 下の層へ移した細かい片（builder が詳細の片より前と決めたもの）: 下の層で列で 1 画素以上にして重ねる・最後の細かい逆位の片の枠
+        const mu = z.readUInt16LE(o + 46)
+        if (mu) { const p = (k + Math.fround(z[o + 48] / 255)) * W; const ov = (Math.min(ce_, p + Math.max(s, Math.fround(z[o + 49] * sm / 255) * W)) - Math.max(cs_, p)) / s; if (ov > 0) pau *= Math.pow(1 - Math.min(1, ov), mu) }
+        const iru = z.readUInt32LE(o + 50)
+        if (iru && iru - 1 + 0.5 >= fuRank) { const p = (k + Math.fround(z[o + 54] / 255)) * W; const wpx = Math.max(1, Math.fround(z[o + 55] * sm / 255) * W / s)
+          if ((Math.min(ce_, p + (Math.max(1, wpx - 2) + 2) * s) - Math.max(cs_, p)) / s >= 0.5) { fuBest = SF.INV; fuRank = iru - 1 + 0.5 } }
         if (mr) { const p = (k + Math.fround(z[o + 28] / 255)) * W; const ov = (Math.min(ce_, p + Math.max(s, Math.fround(z[o + 29] * sm / 255) * W)) - Math.max(cs_, p)) / s; if (ov > 0) pra *= Math.pow(1 - 0.9 * Math.min(1, ov), mr) } }
       if (fOv) { pa *= fOv[c]; pau *= fUn![c]
         if (fM![c] && fMr![c] >= fRank) { fBest = fM![c]; fRank = fMr![c] }
