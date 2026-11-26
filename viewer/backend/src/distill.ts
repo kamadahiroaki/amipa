@@ -95,6 +95,30 @@ export class Distill {
       i = j + 1 }
     return out
   }
+  // 11-25: dense id が S 行の順と違う DB（dense_identity が偽）でも s_seq を使う。s_id（S 行 → dense）を逆に引く表を 1 回作る（S 行が 3,000 万以下のときだけ。
+  //   ヒト v2 の 1.4 億は表だけで 0.5 GB になるので作らず null＝本体 DB の leaf_seq）。株の区間の配列（/api/seq/path）用
+  private inv: Int32Array | null | undefined; private soff2: Npy | null | undefined; private sfd2 = -1
+  seqByDenseAny(ids: Iterable<number>): Map<number, string> | null {
+    if (this.identity()) return this.seqByDense(ids)
+    if (this.inv === undefined) {
+      this.inv = null
+      try { const m = JSON.parse(fs.readFileSync(path.join(this.dir, 'meta.json'), 'utf8')); const n = openNpy(path.join(this.dir, 's_id.npy'))
+        if (m.has_seq && n.n <= Number(process.env.AMIPA_SEQ_INV_MAX || 30_000_000)) { const sid = this.readAll('s_id.npy'); fs.closeSync(n.fd)
+          if (sid) { let mx = 0; for (let i = 0; i < sid.length; i++) if (sid[i] > mx) mx = sid[i]; const inv = new Int32Array(mx + 1).fill(-1); for (let i = 0; i < sid.length; i++) inv[sid[i]] = i; this.inv = inv
+            this.soff2 = openNpy(path.join(this.dir, 's_seq_off.npy')); this.sfd2 = fs.openSync(path.join(this.dir, 's_seq.bin'), 'r') } } else fs.closeSync(n.fd)
+      } catch { this.inv = null }
+    }
+    const inv = this.inv, so = this.soff2; if (!inv || !so) return null
+    const rows = [...new Set(ids)].filter(d => d >= 0 && d < inv.length && inv[d] >= 0).map(d => [inv[d], d] as [number, number]).sort((a, b) => a[0] - b[0])
+    const out = new Map<number, string>(); let i = 0
+    while (i < rows.length) { let j = i; while (j + 1 < rows.length && rows[j + 1][0] - rows[j][0] <= 4096) j++
+      const a = rows[i][0], b = rows[j][0]; const ob = Buffer.alloc((b - a + 2) * so.itemsize); fs.readSync(so.fd, ob, 0, ob.length, so.dataOffset + a * so.itemsize)
+      const at = (k: number) => so.itemsize === 8 ? Number(ob.readBigInt64LE(k * 8)) : ob.readInt32LE(k * 4)
+      const base = at(0), end = at(b - a + 1); const sb = Buffer.alloc(end - base); if (sb.length) fs.readSync(this.sfd2, sb, 0, sb.length, base)
+      for (let k = i; k <= j; k++) { const o = rows[k][0] - a; out.set(rows[k][1], sb.toString('latin1', at(o) - base, at(o + 1) - base)) }
+      i = j + 1 }
+    return out
+  }
   // dense id が元の id と同じか（meta.json の dense_identity）。同じなら id_map を読まなくてよい（11-12）
   private ident: boolean | undefined
   identity(): boolean { if (this.ident === undefined) { try { this.ident = !!JSON.parse(fs.readFileSync(path.join(this.dir, 'meta.json'), 'utf8')).dense_identity } catch { this.ident = false } } return this.ident }

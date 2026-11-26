@@ -18,23 +18,35 @@ The number of nodes drawn on screen is capped (the [display budget](glossary.md#
 
 - Edge width: Fixed, Haplotypes (number of haplotypes using the edge), or Reads (number of reads spanning the edge)
 - Node labels: Node ID, Length (bp), Bases (bases of short nodes), Ref position (approximate position on the reference), Read depth
-- Copy number: per-node copy number of the paths selected in Paths. All shows all; Differences shows only nodes where the selected paths differ
-- Dim unselected: draw nodes not used by the selected paths faintly
-- 表示を初期値に戻す (reset view): restore coloring, overlays and path selection to the defaults
+- Copy number: per-node copy number of the selected haplotypes. All shows all; Differences shows only nodes where the selected haplotypes differ
+- Dim unselected: draw nodes not used by the selected haplotypes faintly
+- 表示を初期値に戻す (reset view): restore coloring and overlays to the defaults. The selected haplotypes stay
 
 Length (bp) makes deep zooms of large graphs slow. A Slow view chip appears in the top bar; press its Off to go back.
 
 ## Overlay haplotype routes (ribbons)
 
-Press Paths to show the path list on the left, and choose the level (Sample, Haplotype, Contig) in the selector at its top right. Click a row to overlay that path's route on the graph as a colored band (a [ribbon](glossary.md#ribbon)).
+Press Paths to show the list of haplotypes on the left. Samples with two or more haplotypes are grouped under a sample heading. Click a row to overlay that haplotype's route on the graph as a colored band (a [ribbon](glossary.md#ribbon)). Click a sample heading to select all of its haplotypes (click again to clear them).
 
-![Three samples selected](../../images/guide/ribbons.png)
+![Three haplotypes selected](../../images/guide/ribbons.png)
 
-- Selected rows are pinned at the top of the list. All, Invert and Clear select all, invert, and clear. Filter narrows by name.
+- Selected haplotypes are pinned at the top of the list. All, Invert and Clear select all, invert, and clear. Filter narrows by name.
 - Hide ribbons hides the bands but keeps the selection.
-- Selected only draws only the nodes used by the selected paths. This lets you reach deeper layers where the display budget would otherwise be exceeded.
-- Arrows on ribbons mean different things by level. For samples and haplotypes they mark only stretches traversed opposite to the reference (inversions). For contigs they show the contig's direction everywhere. A line above the list states the current meaning.
+- Selected only draws only the nodes used by the selected haplotypes. This lets you reach deeper layers where the display budget would otherwise be exceeded.
+- Arrows on ribbons mark only stretches traversed opposite to the reference (inversions).
 - Where several ribbons share a node, they are drawn side by side.
+
+## Selected haplotypes
+
+Whether you select in the Paths list, on a Linear row name, or in the Inspector's 通る株 (haplotypes through the node), it goes into one set: the selected haplotypes. They appear as chips in the top bar.
+
+![Selected haplotypes in the top bar, with the full list opened by +3](../../images/guide/chips.png)
+
+- × on a chip removes that haplotype. すべて解除 (clear all) removes all.
+- Click a chip's name to jump to that haplotype's row in Linear.
+- When the bar is narrow, only the first few chips are shown; +k opens the full list.
+- The selected haplotypes drive the ribbons in the graph, the colored dots before Linear row names, Linear's Selected only and Selected first, and Copy number.
+- They are stored in the URL as `haps=`, so a shared link selects the same haplotypes.
 
 ## Color by annotations (Annotations ▾)
 
@@ -55,13 +67,41 @@ Choose the kind in the top Find, type, and press Enter.
 
 The view moves there and marks the node with an orange circle. Kinds the database does not support are not offered.
 
-## Node details
+## Inspect a node (Inspector)
 
-Click a node to open the panel on the right: length, position on the reference (Ref position), the paths through the node (haplotypes and contigs), and the sequence (Copy copies it). Drag the panel's left edge to resize it; × closes it.
+Click a node to show its details in the Inspector on the right. What the Inspector shows is called "what you are inspecting". Sections come in a fixed order, and sections that do not apply are left out. Click a section heading to fold or unfold it (the browser remembers this).
 
-![Node details](../../images/guide/node-panel.png)
+![Inspecting a node, with two of the haplotypes through it selected](../../images/guide/node-panel.png)
 
-Clicking a circle in a coarse layer (several nodes merged) shows the total length of what it covers. To see sequence, zoom in and pick a single node.
+| Section | Contents |
+|---|---|
+| 概要 (overview) | Length, type, position on the reference (reference name and exact, inferred or multiple), annotations (bands, regions, genes; click a gene name to outline that gene). グラフで寄せる (center the graph) and Linear で見る (move Linear to this node, keeping the Nodes or Bases stage if you are in one) |
+| 通る株 (haplotypes through the node) | Each haplotype through the node, how many times it passes, and the direction of each pass (→ forward, ← reverse). ⚠ marks haplotypes that pass twice or more, or in both directions. A checkbox adds or removes the haplotype from the selected haplotypes. すべて選ぶ (select all) adds every haplotype in the list; Paths で表示 makes the list the selection and opens Paths; Linear で表示 moves Linear to this node and outlines the rows of the listed haplotypes in orange, without changing the selected haplotypes, the ribbons or the Linear rows |
+| リード (reads) | Number of reads aligned to the node, per sample (databases with reads only) |
+| 配列 (sequence) | The bases (long nodes show the first 100 kb, Load all loads the rest). Copy, save FASTA, 外部で調べる ▾ ([Look things up in external services](03-linear.md#look-things-up-in-external-services)) |
+| 比較 (comparison) | Put this node in slot A or B and align it with minimap2 against another node, a haplotype interval or a pasted sequence ([Compare two sequences](03-linear.md#compare-two-sequences)) |
+
+- For a circle in a coarse layer (several nodes merged), the direction in 通る株 is the direction in which the haplotype passes this place, not a node orientation. Reads are not counted. To see sequence, zoom in and pick a single node.
+- × in the Inspector heading, Esc, or a click on empty space in the graph or Linear stops inspecting. The selected haplotypes stay. If a menu is open, Esc closes the menu first. While text is selected, Esc does nothing.
+- Text in the Inspector can be selected and copied (Ctrl+C or ⌘C). The ⧉ next to names, coordinates and reference positions copies that value. The ⧉ in the Paths list copies the names of the selected haplotypes (or of the listed ones if none is selected), one per line.
+- Open and close the Inspector with Inspector in the top bar. Drag its left edge to resize it.
+- What you are inspecting is stored in the URL as `focus=` (for example `focus=n:80957609`).
+- While inspecting a node, Shift+click another node to make a haplotype interval between the two ([Make a haplotype interval](03-linear.md#make-a-haplotype-interval)).
+
+## Inspect an edge
+
+Click an edge (a line joining nodes) where there is no node, and the Inspector shows that edge. Clicking near the line is enough (4 px on screen, or half the drawn width plus 2 px for thick edges). A node under the pointer takes priority.
+
+![Inspecting an edge. The selected edge is drawn thick in orange](../../images/guide/inspector-edge.png)
+
+| Section | Contents |
+|---|---|
+| 概要 (overview) | Layer, the two end nodes (click to inspect one) and their lengths. For leaf edges, the orientation pairs of the passes (for example `n80957657+ → n80957658+`) and their counts. For upper-layer edges, the number of leaf edges it stands for, with examples. Cycle hints (a haplotype passes twice or more, in both directions, or returns to the same edge nearby). Linear で見る (show in Linear) moves Linear to the edge and outlines the rows of the haplotypes through it |
+| 通る株 (haplotypes through the edge) | The haplotypes that pass through this edge (exact; haplotypes that reach the two ends from elsewhere are excluded). For leaf edges, per-haplotype counts and directions (→ from the first end to the second, ← the reverse). A checkbox adds the haplotype to the selected haplotypes. 座標を見る (show coordinates) fetches the contig position of each pass only when pressed (up to 200 passes or 3 seconds) |
+| リード (reads) | The number of reads spanning the edge, per sample (leaf edges in databases with reads) |
+
+- Counts and directions cover the passes near the edge's consensus position. Passes through distant copies are not counted, so a haplotype may show "? 回" or a smaller count (the set of haplotypes is exact).
+- The edge being inspected is stored in the URL as `focus=e:<end 1>,<end 2>@<layer>`.
 
 ## Link with Linear
 

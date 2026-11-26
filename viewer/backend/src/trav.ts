@@ -143,7 +143,7 @@ export function refHidOf(t: Trav): number {
 //   (3) どちらも無ければ空（画面側で「区間 k」）。参照の無い短い隙間（全長の 0.2% 未満）で同じ名前に挟まれたものは前後に吸収する
 type RefX = { db: Database.Database; below: Database.Statement; above: Database.Statement; inside: Database.Statement; step: number; xPerBp: number; byTi: Database.Statement | null }
 /** <db>.refx（prep trav_refx.py）。無い・.trav と合わない（作った時の大きさが違う）ときは null（呼び手は通過の行で粗く写す） */
-function refxOf(t: Trav): RefX | null {
+export function refxOf(t: Trav): RefX | null {
   if ((t as any).__refx !== undefined) return (t as any).__refx
   let r: RefX | null = null
   try {
@@ -368,7 +368,7 @@ export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: 
   return { x0, x1, bp0: bpOf(t, x0), bp1: bpOf(t, x1 + 1), trav: out, copies, reps: repsOut, perHap, dups, colsScan }
 }
 // 11-12: 索引 <db>.travx から。反復の判定・trim・コンティグの情報は前計算の列（trav_xindex.py）。窓に依らない（以前は表示範囲に入った行だけで判定していた）
-function txRows(t: Trav, x0: number, x1: number, hid?: number, minNanch = 0): TravRow[] {
+export function txRows(t: Trav, x0: number, x1: number, hid?: number, minNanch = 0): TravRow[] {
   // 行は新しい物に詰め替える（delete で列を消すと V8 の遅い形の物になり、全体表示の 10 万行で 2 倍遅かった）
   // 11-25: 床（nanch >= minNanch）は SQL で掛け、行は配列で受けて 1 回だけ物にする（全ゲノムのヒト v2 の全体表示で 17 秒 → 下の NOTES）
   const X = t.tx!; const C = X.tcols; const ix = (n: string) => C.indexOf(n)
@@ -652,7 +652,7 @@ function markRepeats(t: Trav, rows: TravRow[]): void {
 }
 // dense → 元の GFA id（11-04）: .trav の meta.id_identity（trav_build が書く。id_map が 1..N の連番）なら配列を持たずに d そのもの。
 //   全ゲノム MC は連番で、id_map（651 MB）を読み込まずに済む
-function idOf(t: Trav): (d: number) => number {
+export function idOf(t: Trav): (d: number) => number {
   if (t.meta.id_identity === true || t.meta.id_identity === 'true' || t.meta.id_identity === 1) return d => d
   // 11-25: distill の id_map.npy を位置で読む（64 KB の塊、直近 256 塊を覚える）。以前は .trav の id_map（ヒト v2 で int64 × 1.36 億 = 1.09 GB）を
   //   丸ごと読み込み、狭い範囲の遺伝子（/genes）の初回が cold で 12 秒・930 MB の読みになった。窓のノードの id は近いので数回の読みで済む
@@ -682,7 +682,7 @@ function idMapNpy(t: Trav): ((d: number) => number) | null {
   ;(t as any).__idnpy = r; return r
 }
 // 元の id → dense（無ければ -1）
-function denseOf(t: Trav): (v: number) => number {
+export function denseOf(t: Trav): (v: number) => number {
   const N = t.xOfDense ? t.xOfDense.length - 1 : 0
   if (t.meta.id_identity === true || t.meta.id_identity === 'true' || t.meta.id_identity === 1) return v => (v >= 1 && v <= N ? v : -1)
   const { ids, order } = origIndex(t)
@@ -1039,6 +1039,51 @@ export function travLocate(t: Trav, names: string[]): any {
   })
   if (late) console.log(`[trav/locate] ${late} 件は時間切れ（${Date.now() - T0} ms）。次の問い合わせで引き直す`)
   return { nodes, R: t.R, hasSuper, hasFill: !!XF, late }
+}
+
+// ---- ノードの通過の向き（11-25、inspector の「通る株」。設計 amipa-lab/plans/selection-inspector.md §7.1）----
+//   葉: 合意座標 x（錨の x か x_fill）→ .xtiles のその x のタイルと前後 1 枚（連続した 1 回の読み）から、その葉のトークンを全部拾う。
+//       向きはトークンの rev（＝distill の p_ori が 0）。株ごとに通過の順（パス番号・トークン番号）で並べる。x から 2 タイルより離れた所での通過は拾えない（partial）
+//   上の層（スーパーノード）: super 表の xmin–xmax に掛かる .trav の行の dir（合意座標の向きに対して逆なら -1）を株ごとに。葉の向きではないので kind='trav'
+//   1 要求の読み: タイル 3 枚＋.travx のビン数回（葉）／super 表 1 行＋.travx のビン（上の層）
+export function travNodeOri(t: Trav, name: string): any {
+  const out = (kind: string, per: Map<number, { ori: number[]; pid: number[]; ti: number[] }>, extra: any = {}) => ({
+    kind, ...extra,
+    haps: [...per.entries()].map(([hid, v]) => ({ hid, hap: t.haps[hid], ori: v.ori, pid: v.pid, ti: v.ti, paths: [...new Set(v.pid.map(p => t.paths[p]?.path ?? ''))] })),
+  })
+  const rowsIn = (x0: number, x1: number): TravRow[] => t.tx ? txRows(t, x0, x1) : t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ?').all(x1, x0) as TravRow[]
+  const m = /^n(\d+)$/.exec(name)
+  if (!m) {
+    const hasSuper = !!(t.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='super'").get())
+    const r = hasSuper ? t.db.prepare('SELECT x, xmin, xmax FROM super WHERE name = ?').get(name) as { x: number; xmin: number; xmax: number } | undefined : undefined
+    if (!r || r.x < 0) return { kind: 'none', note: '合意座標の無いノード', haps: [] }
+    const a = Math.min(r.xmin ?? r.x, r.x), b = Math.max(r.xmax ?? r.x, r.x)
+    const per = new Map<number, { ori: number[]; pid: number[]; ti: number[] }>()
+    for (const row of rowsIn(r.x, r.x).sort((p, q) => p.hid - q.hid || p.pid - q.pid || p.i0 - q.i0)) {
+      let e = per.get(row.hid); if (!e) { e = { ori: [], pid: [], ti: [] }; per.set(row.hid, e) }
+      e.ori.push(row.dir >= 0 ? 1 : -1); e.pid.push(row.pid); e.ti.push(row.i0)
+    }
+    return out('trav', per, { x: r.x, xmin: a, xmax: b })
+  }
+  if (!t.xt) return { kind: 'none', note: '.xtiles の無い DB では向きを出さない', haps: [] }
+  if (!ensureCols(t)) return { kind: 'none', note: 'distill か x_of_dense が無い', haps: [] }
+  const d = denseOf(t)(Number(m[1])); if (d < 0) return { kind: 'none', note: '.trav に無い葉', haps: [] }
+  const X = t.xOfDense!; let x = X[d]
+  if (x < 0) {   // 11-26: x_fill は 1 回だけ読む（以前は呼ぶたびに配列を丸ごと読み直していた。全ゲノムで 1 回 約 250 ms・326 MB）
+    let XF = (t as any).__xfill as Int32Array | null | undefined; if (XF === undefined) { const r = arrRow(t.db, 'x_fill'); XF = r ? new Int32Array(r.blob.buffer.slice(r.blob.byteOffset, r.blob.byteOffset + r.blob.byteLength)) : null; (t as any).__xfill = XF }
+    if (XF && XF[d] >= 0) x = XF[d] }
+  if (x < 0) return { kind: 'none', note: '合意座標の無いノード', haps: [] }
+  const xt = t.xt; const tc = x >> xt.S; const t0 = Math.max(0, tc - 1), t1 = Math.min(xt.ntile - 1, tc + 1)
+  const tiles = readTiles(xt, t0, t1)
+  const hits = new Map<string, { row: number; ti: number; rev: number }>()
+  for (const T of tiles) for (let i = 0; i < T.nseg; i++) { const st = T.start[i]; for (let k = 0; k < T.n[i]; k++) if (T.d[st + k] === d) { const ti = T.ti[i] + k; const key = T.row[i] + ':' + ti; if (!hits.has(key)) hits.set(key, { row: T.row[i], ti, rev: (T.xf[st + k] >> 14) & 1 }) } }
+  const rows = new Map<number, TravRow>(); for (const r of rowsIn(t0 << xt.S, ((t1 + 1) << xt.S) - 1)) rows.set(r.id, r)
+  const seen = new Set<string>(); const list: { hid: number; pid: number; ti: number; rev: number }[] = []
+  for (const h of hits.values()) { const r = rows.get(h.row); if (!r) continue; const k = r.pid + ':' + h.ti; if (seen.has(k)) continue; seen.add(k); list.push({ hid: r.hid, pid: r.pid, ti: h.ti, rev: h.rev }) }
+  list.sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.ti - b.ti)
+  const per = new Map<number, { ori: number[]; pid: number[]; ti: number[] }>()
+  for (const v of list) { let e = per.get(v.hid); if (!e) { e = { ori: [], pid: [], ti: [] }; per.set(v.hid, e) } e.ori.push(v.rev ? -1 : 1); e.pid.push(v.pid); e.ti.push(v.ti) }
+  return out('leaf', per, { x, tiles: [t0, t1] })
 }
 
 // ---- 遺伝子名の検索（Traversals パネルの検索欄）: 名前・locus の前方一致、産物の部分一致。見つかった遺伝子ごとに座標（両端 1,500 トークンの錨の x）----

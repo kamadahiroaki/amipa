@@ -101,6 +101,10 @@ if [ -n "$GID" ]; then
   [ -n "$GCSV" ] && hit "/ribbon θ=0.3"   "ribbon?db=$DB&layer=$L&$R&groups=$GCSV&theta=0.3"
   NID=$(get "nodes?db=$DB&layer=$L&$R&nx=fast&sel=$GID" | "$PY" -c 'import sys,json; d=json.load(sys.stdin); d=d.get("nodes", d) if isinstance(d, dict) else d; print(d[0]["id"] if d else "")' 2>/dev/null)
   [ -n "$NID" ] && hit "/node_paths"   "node_paths?db=$DB&id=$NID"
+  [ -n "$NID" ] && hit "/node_paths 向き・リード（api 4）" "node_paths?db=$DB&id=$NID&ori=1&reads=1"   # 11-25: inspector の通る株・リード
+  # 11-26（api 6）: 辺。見えている辺を 1 本（/edges の最初の行）
+  EQ=$(get "edges?db=$DB&layer=$L&$R" | "$PY" -c 'import sys,json,urllib.parse as u; d=json.load(sys.stdin); d=d.get("edges", d) if isinstance(d, dict) else d; e=next((x for x in d if x.get("source") and x.get("target")), None); print("layer=%s&source=%s&target=%s" % (sys.argv[1], u.quote(e["source"]), u.quote(e["target"])) if e else "")' "$L" 2>/dev/null)
+  [ -n "$EQ" ] && hit "/edge_info（api 6）" "edge_info?db=$DB&$EQ"
 fi
 hit "/max_coverage"        "max_coverage?db=$DB"
 hit "/max_hb"              "max_hb?db=$DB"
@@ -140,6 +144,19 @@ if [ "${TRN:-0}" -gt 0 ]; then
   hit "/trav/cols (広い窓)"      "trav/cols?db=$DB&x0=$WX0&x1=$WX1&ncol=1000&minanch=50"
   hit "/trav/cols (狭い窓)"      "trav/cols?db=$DB&x0=$TX0&x1=$TX1&ncol=400&minanch=50"
   hit "/trav/nleaf"              "trav/nleaf?db=$DB&x0=$TX0&x1=$TX1"
+  # 11-25（api 5）: 株の区間（mode=x、合意座標の狭い窓を、窓を通る最初の株で）と、その区間の配列
+  IVH=$(get "trav/range?db=$DB&x0=$TX0&x1=$TX1&minanch=1" | "$PY" -c 'import sys,json,urllib.parse; d=json.load(sys.stdin); t=(d.get("trav") or [{}])[0]; print(urllib.parse.quote(str(t.get("hap") or "")) if t.get("hap") else t.get("hid",""))' 2>/dev/null)
+  HAPN=$(echo "$TR" | "$PY" -c 'import sys,json,urllib.parse; d=json.load(sys.stdin); print(urllib.parse.quote(d["haps"][int(sys.argv[1])]["hap"]) if sys.argv[1].isdigit() else sys.argv[1])' "$IVH" 2>/dev/null)
+  if [ -n "$HAPN" ]; then
+    hit "/trav/interval (mode=x)"  "trav/interval?db=$DB&hap=$HAPN&mode=x&x0=$TX0&x1=$TX1"
+    IVQ=$(get "trav/interval?db=$DB&hap=$HAPN&mode=x&x0=$TX0&x1=$TX1" | "$PY" -c 'import sys,json; c=json.load(sys.stdin)["cands"][0]; print("pid=%d&start=%d&end=%d" % (c["pid"], c["start"], min(c["end"], c["start"] + 50000)))' 2>/dev/null)
+    [ -n "$IVQ" ] && hit "/seq/path (区間の配列)"  "seq/path?db=$DB&$IVQ"
+    # 11-26（api 7）: 比較（同じ区間どうしを minimap2 で。区間の 1 塩基目の位置 → ノード）
+    CMPB=$(get "trav/interval?db=$DB&hap=$HAPN&mode=x&x0=$TX0&x1=$TX1" | "$PY" -c 'import sys,json; c=json.load(sys.stdin)["cands"][0]; s={"kind":"interval","pid":c["pid"],"path":c["path"],"start":c["start"],"end":min(c["end"],c["start"]+20000)}; print(json.dumps({"db":sys.argv[1],"a":s,"b":s,"orient":"auto","shared":1}))' "$DB" 2>/dev/null)
+    [ -n "$CMPB" ] && hit "/compare (minimap2、同じ区間)" "compare" "" "$CMPB"
+    PPQ=$(echo "$IVQ" | sed -E 's/&end=[0-9]+//; s/start=/pos=/')
+    [ -n "$IVQ" ] && hit "/trav/pathpos"  "trav/pathpos?db=$DB&$PPQ"
+  fi
   hit "/trav/nodeset"            "trav/nodeset?db=$DB&x0=$TX0&x1=$TX1&minanch=50"
   hit "/trav/nodes (寄せる先)"   "trav/nodes?db=$DB&x0=$WX0&x1=$WX1&max=500"
   TNM=$(get "trav/nodeset?db=$DB&x0=$TX0&x1=$TX1&minanch=50" | "$PY" -c 'import sys,json; print(",".join(json.load(sys.stdin).get("names", [])[:20]))' 2>/dev/null)

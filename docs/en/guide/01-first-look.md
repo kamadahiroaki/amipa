@@ -28,10 +28,12 @@ Databases in the demo:
 1. Database selector. The list shows each DB's display name (e.g. HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes); the URL parameter `db=` uses the file name. The ⓘ next to it shows which graph the DB was built from (name, size and origin of the input GFA, builder, reference, number of haplotypes, annotation and read inputs, prep version). It can also be opened from About in the settings (gear)
 2. Search (Find). The selector on the left chooses what to search for (Node, Locus, Gene, Read)
 3. Menus: Graph (how the graph is drawn), Annotations (coloring and labels from annotations), Export
-4. Panel switches: Paths (path list on the left), Linear (the Linear panel at the bottom), Edit (move nodes). At the right end: settings (gear) and a link to this documentation (?)
-5. The Paths panel. Selecting samples or haplotypes overlays their routes on the graph as bands (ribbons)
-6. The graph: the pangenome graph laid out in 2D. Click a node to see its details on the right
-7. The Linear panel: all haplotypes on one shared horizontal axis, one row each, to compare order and orientation
+4. Selected haplotypes (選んだ株). Haplotypes selected in Paths, Linear or the panel on the right appear here as colored chips. × removes one; すべて解除 (clear all) removes all
+5. Panel switches: Paths (haplotype list on the left), Inspector (the panel on the right), Linear (the Linear panel at the bottom), Edit (move nodes). At the right end: settings (gear) and a link to this documentation (?)
+6. The Paths panel. Selecting haplotypes overlays their routes on the graph as bands (ribbons)
+7. The graph: the pangenome graph laid out in 2D. Click a node to inspect it in the Inspector on the right
+8. The Inspector: details of what you clicked (a node, a piece in Linear, or a read)
+9. The Linear panel: all haplotypes on one shared horizontal axis, one row each, to compare order and orientation
 
 ## Move around the graph
 

@@ -18,11 +18,8 @@ import {
 } from '../cache/tileCache'
 
 // Colors for up to 12 simultaneously selected CTG paths
-export const PATH_COLORS = [
-  0xe03131, 0x2f9e44, 0x1971c2, 0xe67700,
-  0x7048e8, 0x099268, 0xc2255c, 0x5c7cfa,
-  0x862e9c, 0x66a80f, 0xe8590c, 0x0c8599,
-]
+import { PATH_COLORS } from '../selection'   // 11-25: 選んだ株の色と同じ表（selection.ts に移した）
+export { PATH_COLORS }
 
 // 1本のリボン = ある群が現在 layer で通過する super-node の中心列（x 昇順）。
 // 画面に見えているノード（Traversals へ渡す）。loc ＝ /nodes に載ってきた合意座標（<db>.tiledx。無ければ undefined → Traversals が /trav/locate で引く）
@@ -182,7 +179,9 @@ interface Props {
   suppressHeavyWarning: boolean       // 「今後警告しない」（セッション内）。true なら重い描画も警告せず続行
   onViewportChange?: (viewport: Rect, layer: number, glyphs?: number) => void
   onHeavyView?: (glyphs: number) => void   // settle 時に描画枚数 > cap → 警告モーダルを出す（描画は保留）
-  onNodeSelect?: (node: NodeData | null) => void
+  onNodeSelect?: (node: NodeData | null, shift?: boolean) => void   // 11-25: shift＝Shift＋クリック（編集モードの外。株の区間の終点）
+  onEdgeSelect?: (edge: EdgeData, layer: number) => void   // 11-26: 辺のクリック（ノードに当たらないとき）
+  focusEdge?: { source: string; target: string } | null    // 11-26: いま調べている辺（太い橙で描く）
   onLoadingChange?: (loading: boolean) => void
   /** 取得の進捗（取得中の行数 / 想定件数。total=0 は分母不明）。null で非表示。 */
   onFetchProgress?: (p: { rows: number; total: number } | null) => void
@@ -327,7 +326,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     nodeScale, edgeMin, mapMapq, hapSel, maxRows, onLodClamp, detailDepthMode, maxEdgePx, maxEdgeReads, showNodeNames, showNodeBp, labelScale, labelColor, labelOffset, showRefPos, refContigs, nodeColors,
     selectedPaths, ribbons, layerZoom, zoomWindow, worldBbox, layerOffset, suppressHeavyWarning,
     floodMode, floodResult, floodSeedComp, floodMaxHop, msaHighlight, msaHoverNodes, msaHoverColor, blockColors, onVisibleAtoms,
-    onViewportChange, onHeavyView, onNodeSelect, onLoadingChange, onFetchProgress, onFastPath,
+    onViewportChange, onHeavyView, onNodeSelect, onEdgeSelect, focusEdge, onLoadingChange, onFetchProgress, onFastPath,
     onRibbonEdited, onNodesEdited }, ref
 ) {
   const containerRef    = useRef<HTMLDivElement>(null)
@@ -366,6 +365,10 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
   const onNodesEditedRef = useRef(onNodesEdited)
   const highlightIdRef   = useRef<number | null>(null)
   useEffect(() => { onNodeSelectRef.current  = onNodeSelect   }, [onNodeSelect])
+  const onEdgeSelectRef = useRef(onEdgeSelect); onEdgeSelectRef.current = onEdgeSelect
+  const focusEdgeRef = useRef(focusEdge); focusEdgeRef.current = focusEdge
+  const redrawRef = useRef<(() => void) | null>(null)
+  useEffect(() => { redrawRef.current?.() }, [focusEdge?.source, focusEdge?.target])
   useEffect(() => { onLoadingRef.current     = onLoadingChange }, [onLoadingChange])
   useEffect(() => { onRibbonEditedRef.current = onRibbonEdited }, [onRibbonEdited])
   useEffect(() => { onNodesEditedRef.current = onNodesEdited }, [onNodesEdited])
@@ -1094,6 +1097,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     // 最後のレンダリングで使った可視ノード・エッジ (イベントハンドラが参照)
     let visibleNodes: NodeData[] = []
     let visibleEdges: EdgeData[] = []
+    let edgeHalfPx: (e: EdgeData) => number = () => 0.5   // 11-26: 描いている辺の半分の太さ（画面 px）。render が更新する
     // 8.1 SVG 図版: ラベルは種類が多いので、描画時に emitText を1か所で捕捉して全種を漏れなく SVG 化する。
     // exportSvg が [] を入れて render() を1回走らせ、集まった (screen 座標の)ラベルを図版座標へ写す。
     let svgLabelCapture: { text: string; x: number; y: number; ax: number; ay: number; fs: number; fill: number; stroke: boolean }[] | null = null
@@ -1361,6 +1365,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       let refRadN = Infinity
       for (const n of visibleNodes) { const r = n.radius; if (r > 0 && r < refRadN) refRadN = r }
       const constHalfThick = Math.max((isFinite(refRadN) ? refRadN : 0.001) * 0.35, MIN_HALF_THICK_PX / zoom)
+      edgeHalfPx = (e: EdgeData) => breadthModeRef.current && maxHbRef.current > 0 ? Math.min(1, (e.edge_hb ?? 0) / maxHbRef.current) * constHalfThick * zoom : detailDepthModeRef.current && maxEdgeReadsRef.current > 0 ? Math.max(1, Math.min(maxEdgePxRef.current, ((e.read_support ?? 0) / maxEdgeReadsRef.current) * maxEdgePxRef.current)) / 2 : 0.5
       // 色で塗っているときの辺の薄さ（10-30）: 画面のノード（グリフ）が 2,000 以上は薄い灰 0.3、400 以下は元の色と濃さ、間は数の対数で連続に。
       // ノードの短辺が 24 px 以上でも元の濃さ。小さいノードが密集すると 1 px の辺がノードと同じ面積になって色が濁るが、
       // 拡大してノードが少ないと薄い辺ではつながりが見えない（ノードの厚みは拡大してもあまり太らないので、太さだけでは決められない）
@@ -1512,6 +1517,11 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         }
       }
 
+      // 11-26: いま調べている辺を太い橙で（画面で 3 px）
+      { const fe = focusEdgeRef.current
+        if (fe) { edgeLayer.lineStyle(3, 0xe8590c, 0.95, 0.5, true)
+          for (const e of visibleEdges) if ((e.source === fe.source && e.target === fe.target) || (e.source === fe.target && e.target === fe.source)) { const [sx, sy, ex, ey] = edgePts(e); edgeLayer.moveTo(sx, sy); edgeLayer.lineTo(ex, ey) }
+          edgeLayer.lineStyle(0) } }
       // 選択遺伝子: **exon が隣接 ref ノード境界をまたぐ実エッジのみ**濃緑で上塗り(端点=edgePts, 塗り矩形=フリッカ回避)。
       // またぐ = 低 ref_bp 側の末尾塩基と高側の先頭塩基が同一 exon に入る。非参照端点のエッジは対象外。
       if (selectedGeneRef.current) {
@@ -3149,6 +3159,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     // ゲートを迂回して強制描画する。これで領域が出るなら
     // 「データはキャッシュにあるが render() が呼ばれていない」が確定する。
     ;(window as any).__amipaRedraw = () => { render(); return '描画した' }
+    redrawRef.current = () => render()   // 11-26: いま調べている辺が変わったら描き直す
 
     // ── 決定的な照合: 「キャッシュが空のタイル」を backend に問い直す ──────────
     // 空タイル自体は疎な領域では正常なので、空が **正しいか** は backend と比べるしかない。
@@ -3226,6 +3237,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       const cy = ((viewport.y1 + viewport.y2) / 2).toFixed(6)
       const vw = (viewport.x2  - viewport.x1).toFixed(6)
       const params = new URLSearchParams(window.location.search)
+      if (params.get('db') && params.get('db') !== dbFile) return   // 11-25: DB を切り替えた後に前の DB の位置を書かない（遅れて来た書き込み）
       params.set('cx', cx); params.set('cy', cy); params.set('vw', vw)
       window.history.replaceState(null, '', '?' + params.toString())
     }
@@ -3245,6 +3257,29 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     }
 
     // ── 編集モードユーティリティ ──────────────────────────────────────
+    // 11-26（段階 3）: 辺の当たり判定。描いている辺（直線。端点はノードの大きさの倍率を除いた元の座標）と点の距離が max(4 px, 描いている太さの半分＋2 px) 以下の辺のうち最も近いもの。
+    //   描いている辺だけを見る（サーバに聞かない）。隠したノードに付く辺は見ない
+    function findEdgeAt(sx: number, sy: number): EdgeData | null {
+      let best: EdgeData | null = null, bd = Infinity
+      for (const e of visibleEdges) {
+        if (hiddenNodeNames.has(e.source) || hiddenNodeNames.has(e.target)) continue
+        const x1 = e.start_x * world.scale.x + world.position.x, y1 = e.start_y * world.scale.y + world.position.y
+        const x2 = e.end_x * world.scale.x + world.position.x, y2 = e.end_y * world.scale.y + world.position.y
+        const tol = Math.max(4, edgeHalfPx(e) + 2)
+        if (sx < Math.min(x1, x2) - tol || sx > Math.max(x1, x2) + tol || sy < Math.min(y1, y2) - tol || sy > Math.max(y1, y2) + tol) continue
+        const dx = x2 - x1, dy = y2 - y1, L2 = dx * dx + dy * dy; const t = L2 > 0 ? Math.max(0, Math.min(1, ((sx - x1) * dx + (sy - y1) * dy) / L2)) : 0
+        const d = Math.hypot(x1 + t * dx - sx, y1 + t * dy - sy); if (d <= tol && d < bd) { bd = d; best = e }
+      }
+      return best
+    }
+    ;(window as any).__amipaEdgesOnScreen = (n = 20) => {   // 試験用: 当たる辺と画面の点（中点）
+      const r = el.getBoundingClientRect(); const out: { source: string; target: string; cx: number; cy: number }[] = []
+      for (const e of visibleEdges) { if (out.length >= n) break
+        for (const f of [0.5, 0.3, 0.7, 0.15, 0.85]) { const mx = (e.start_x + (e.end_x - e.start_x) * f) * world.scale.x + world.position.x, my = (e.start_y + (e.end_y - e.start_y) * f) * world.scale.y + world.position.y
+          if (mx < 20 || my < 20 || mx > el.clientWidth - 20 || my > el.clientHeight - 20) continue
+          if (findNodeAt(mx, my) || visibleNodes.some(v => Math.hypot(v.xCoord * world.scale.x + world.position.x - mx, v.yCoord * world.scale.y + world.position.y - my) < 8)) continue; const h = findEdgeAt(mx, my); if (h === e && document.elementFromPoint(r.left + mx, r.top + my) === canvas) { out.push({ source: e.source, target: e.target, cx: r.left + mx, cy: r.top + my }); break } } }
+      return out
+    }
     function findNodeAt(sx: number, sy: number): NodeData | null {
       const minW = 3 / world.scale.x
       const scale = nodeScaleRef.current
@@ -3256,6 +3291,14 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       return null
     }
 
+    // 試験・撮影用（11-25）: 描いているノードのうち、クリックで当たる画面上の点（canvas の左上から CSS px）。葉を先に
+    ;(window as any).__amipaNodesOnScreen = (n = 20) => {
+      const out: { name: string; layer: number; sx: number; sy: number; cx: number; cy: number }[] = []; const W = el.clientWidth, H = el.clientHeight
+      const cand = [...visibleNodes].sort((a, b) => Number(/^n\d+$/.test(b.node_name)) - Number(/^n\d+$/.test(a.node_name)))
+      for (const v of cand) { if (out.length >= n) break; const sx = v.xCoord * world.scale.x + world.position.x, sy = v.yCoord * world.scale.y + world.position.y
+        if (sx < 20 || sy < 20 || sx > W - 20 || sy > H - 20) continue; const hit = findNodeAt(sx, sy); if (hit && hit.node_name === v.node_name && document.elementFromPoint(el.getBoundingClientRect().left + sx, el.getBoundingClientRect().top + sy) === canvas) { const r = el.getBoundingClientRect(); out.push({ name: v.node_name, layer: v.layer ?? -1, sx, sy, cx: r.left + sx, cy: r.top + sy }) } }
+      return out
+    }
     function nodesInBox(sx1: number, sy1: number, sx2: number, sy2: number): NodeData[] {
       const minSx = Math.min(sx1, sx2), maxSx = Math.max(sx1, sx2)
       const minSy = Math.min(sy1, sy2), maxSy = Math.max(sy1, sy2)
@@ -3510,6 +3553,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       // これが無いと、上部のノードを掴んで上方向へドラッグした時にドラッグが「上部バーの文字列選択」に
       // 吸われ、ノードを掴めない。canvas のみに効くので他要素の選択・フォーカスには影響しない。
       e.preventDefault()
+      { const ae = document.activeElement as HTMLElement | null; if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) ae.blur() }   // 11-26: 検索欄に入れた後でも、グラフを押したら Esc などのキーがグラフ側に効くように（preventDefault で入力欄から焦点が外れなかった）
       const rect = el.getBoundingClientRect()
       const sx = e.clientX - rect.left, sy = e.clientY - rect.top
 
@@ -3750,8 +3794,13 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       canvas.style.cursor = 'grab'
       if (Math.hypot(e.clientX - mouseDownPos.x, e.clientY - mouseDownPos.y) < 5) {
         const rect = el.getBoundingClientRect()
-        const hit = findNodeAt(e.clientX - rect.left, e.clientY - rect.top)
-        onNodeSelectRef.current?.(hit)
+        const sx0 = e.clientX - rect.left, sy0 = e.clientY - rect.top
+        let hit = findNodeAt(sx0, sy0)
+        // 11-25: Shift＋クリック（株の区間の終点）は、当たらなければ画面で 6 px 以内の最も近いノード（1 bp の葉は小さくて外しやすい。外すと何も無い所のクリック＝解除になっていた）
+        if (!hit && e.shiftKey) { let bd = 36; for (const v of visibleNodes) { if (hiddenNodeIds.has(v.id)) continue; const dx = v.xCoord * world.scale.x + world.position.x - sx0, dy = v.yCoord * world.scale.y + world.position.y - sy0; const d2 = dx * dx + dy * dy; if (d2 <= bd) { bd = d2; hit = v } } }
+        if (!hit && !e.shiftKey && onEdgeSelectRef.current) { const ed = findEdgeAt(sx0, sy0); if (ed) { ;(window as any).__amipaLastClick = { sx: sx0, sy: sy0, edge: `${ed.source}-${ed.target}` }; onEdgeSelectRef.current(ed, Math.max(0, displayLayer)); return } }   // 11-26: ノードに当たらなければ辺
+        ;(window as any).__amipaLastClick = { sx: sx0, sy: sy0, hit: hit?.node_name ?? null }   // 試験用
+        onNodeSelectRef.current?.(hit, e.shiftKey)
       }
     }
 

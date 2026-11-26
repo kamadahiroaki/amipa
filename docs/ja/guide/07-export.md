@@ -53,7 +53,7 @@ Bases の段のバーの Export… で、配列を FASTA で保存する。
 
 隣の選択欄で、書き出す行（All rows・Visible rows・Selected haplotypes）を選ぶ。
 
-挿入の箱をクリックして開く窓からは、その挿入配列の FASTA を保存・コピーできる。
+株の区間とノードの配列は、Inspector の配列の節から FASTA で保存・コピーできる（挿入の箱をクリックすると、その挿入が株の区間になる）。
 
 ## 外部資源と引用
 

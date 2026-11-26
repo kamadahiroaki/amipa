@@ -84,9 +84,26 @@ Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. It contains s
 
 ![Around MAPT in Per row. Under the cursor is a misplaced piece](../../images/guide/wg-mapt-perrow.png)
 
+## Make a haplotype interval
+
+A haplotype interval is a range on one contig ([glossary](glossary.md#haplotype-interval)). There are three ways to make one, and they all give the same Inspector contents.
+
+- Shift+drag over a haplotype's row in Linear. The same gesture works at every stage (Blocks, Anchors, Nodes, Bases). An orange band marks the row while you drag. A plain drag keeps its usual meaning at each stage (at the Bases stage it scrolls sideways). At the Blocks and Anchors stages the interval comes from the range of consensus coordinates; at the Nodes and Bases stages from the nodes at the two end columns.
+- While inspecting node P in the graph, Shift+click another node Q. The Inspector lists the haplotypes that pass through both P and Q on the same contig; pick one (haplotypes that pass both but on different contigs are listed under 除いた株 (excluded) with the reason). If the haplotype passes through both in two or more places, pick which pass. Esc cancels and returns to P.
+- 区間を入力… (enter an interval) in the Inspector. Choose a haplotype and enter contig coordinates (for example `JAHKSE010000012.1:1,203,401-1,251,880`) or reference coordinates (for example `chr8:8.21M-8.26M`). Reference coordinates are first mapped onto the haplotype, and the result (end positions and length) is shown; press この区間にする (use this interval) to confirm. Coordinates are 1-based with both ends included.
+
+The Inspector for an interval:
+
+| Section | Contents |
+|---|---|
+| 概要 (overview) | How it was made, haplotype, contig, range, length, consensus coordinates, position on the reference (the same consensus range on the reference haplotype), genes (this haplotype's annotation). Linear で見る and 道筋を見る |
+| 配列 (sequence) | The interval's sequence (up to 1 Mb; fetched on opening up to 100 kb, longer ones with 配列を取る). Copy, save FASTA, 外部で調べる ▾ |
+
+The interval is stored in the URL as `focus=i:<path name>:<start>-<end>` (0-based, end excluded).
+
 ## A contig's route (pairwise correspondence)
 
-Click a piece in a row to draw that contig's route on the graph as a ribbon and open the route panel to the right of Linear. Click again to close both.
+Click a piece in a row to inspect that pass (a haplotype interval) in the Inspector on the right: haplotype, contig, range (1-based, both ends included) and consensus coordinates. Black lines mark the piece above and below. 道筋を見る (show route) in the Inspector opens the route panel to the right of Linear.
 
 ![The route panel](../../images/guide/route-panel.png)
 
@@ -114,10 +131,34 @@ The table below the plot lists segments in horizontal order.
 - Chips: 逆位 (inversion; the same contig also has same-direction segments), 向き逆（コンティグ全体）(whole contig reversed; cannot tell from here whether it is an inversion), 入れ子の逆位 (nested inversion), 重複の写し（順・逆）(duplicate copy, same or opposite direction).
 - 写し n ▸ opens the duplicate copies overlapping this segment.
 - 移動 (go) moves Linear and the graph to the segment.
-- 差分 (diff) lists SNPs, insertions and deletions against the partner's sequence (segments up to 50 kb).
+- 比べる (compare) aligns the target and partner sequences of the segment with minimap2 and opens the comparison window (each side up to 1 Mb; see [Compare two sequences](#compare-two-sequences)). For a reversed segment the partner is reverse-complemented first.
 - 縦だけにある範囲 below the table lists ranges of 10 kb or more present only on the Y side.
 
 URL parameters `route=<contig>`, `rhap=<haplotype>`, `rax=ref|cons|hap:<haplotype>`, `rwin=0` (whole contigs) and `rgap=<bp>` let you share a view with this panel open.
+
+## Compare two sequences
+
+The 比較 (comparison) section of the Inspector aligns two sequences. Each side can be a node (leaf), a haplotype interval or a pasted sequence.
+
+![The comparison window: 100 kb of reference chr22 against the same range in HG00438#1](../../images/guide/compare.png)
+
+1. Show the first item (a node or a haplotype interval) in the Inspector and press A に置く (put in A).
+2. Show the other item and press B に置く (put in B). To compare with your own sequence, press 配列を貼る (paste sequence), paste FASTA or plain bases, choose the slot and press 置く (put).
+3. Choose the orientation. 自動 (auto): align B as it is and say so if the main hit is reversed. 順 (forward): as it is. B を逆相補 (reverse-complement B): reverse-complement B before aligning.
+4. Press 比べる（minimap2）(compare).
+
+The server runs minimap2 (`-x asm20 -c --cs`, plus `-k 13 -w 5` when both sequences are under 10 kb), with A as the query and B as the target. Each sequence may be up to 1 Mb, and up to 2 Mb in total when a pasted sequence is involved. A run is stopped after 60 seconds. The server runs at most 2 comparisons at a time and answers "busy" beyond that.
+
+The result window:
+
+- 一致 (identity): the fraction of aligned columns with the same base (PAF column 10 divided by column 11, so insertion and deletion columns count in the denominator), with the aligned bp and the lengths of A and B.
+- Counts of differences: SNP (single-base substitution), 挿入 (insertion: in A, not in B), 欠失 (deletion: in B, not in A), 逆向き (reversed: a block aligned opposite to the main hit, a candidate inversion), A だけ and B だけ (A only, B only: ranges of 50 bp or more that align nowhere).
+- Dot plot: A horizontally, B vertically. Blue is the same direction, red the opposite, drawn the same way as the route panel's plot. With 共有するノードを重ねる (overlay shared nodes) checked, and both sides haplotype intervals of the same DB, the ranges where the two pass through the same nodes are drawn as faint orange bands. This is an annotation of the graph's correspondence, not part of the alignment.
+- List of differences: kind, position in A, position in B, length and bases. Positions are 1-based; for a haplotype interval they are contig coordinates, otherwise positions within the sequence. Positions in B are counted in B's original direction even when B was reverse-complemented. Clicking a row moves the graph to the node at that position and Linear to the surrounding range. The list can be filtered by kind. TSV を保存 (save TSV) writes all rows, headed by A, B and the minimap2 version and arguments.
+
+- BLAST で 2 配列（新しいタブ）(BLAST two sequences, new tab) opens the NCBI BLAST two-sequence form (blastn) with A and B filled in (each up to 100 kb). Press run in that tab. The results do not come back to this page.
+- The slots are kept in the URL as `cmpA=` and `cmpB=` (same syntax as `focus=`), and the orientation as `cmpo=fwd|rcB`. Pasted sequences are not put in the URL.
+- 比べる (compare) in the route panel's table puts the segment's target and partner in A and B and opens the same window.
 
 ## Insertion classes
 
@@ -132,16 +173,18 @@ When the database includes insertion classification ([how to build it](../setup/
 
 ## Look things up in external services
 
-Click an insertion box to open a window. You can save or copy the sequence as FASTA, and query external services. At the Bases stage, External… in the bar opens the same window for one visible row (the row of the haplotype selected in the main view, or else the row last hovered).
+Sequences are looked up from the 配列 (sequence) section of the Inspector on the right. Clicking an insertion box shows that insertion as a haplotype interval in the Inspector (its description and RepeatMasker hits go into the overview). To look up one visible row, Shift+drag over that row to make a haplotype interval ([Make a haplotype interval](#make-a-haplotype-interval)).
 
-![The insertion window. Pressing Dfam asks for confirmation before sending](../../images/guide/insertion-window.png)
+![An insertion clicked, with Dfam chosen from 外部で調べる ▾ in the sequence section. A confirmation appears before sending](../../images/guide/inspector-interval.png)
+
+The sequence section has the sequence (only the start is shown on screen for long ones), コピー (copy), FASTA を保存 (save FASTA) and 外部で調べる ▾ (look up externally). The items of 外部で調べる ▾:
 
 Queries go directly from your browser; the AMIPA server does not relay them. Each button first shows a confirmation such as "1,634 bp を Dfam（dfam.org）へ送る" (send 1,634 bp to Dfam); choose 送る (send) or やめる (cancel). Results stay only in this browser's memory and are appended to the label.
 
-| Button | Destination | What is sent | Limit |
+| Item | Destination | What is sent | Limit |
 |---|---|---|---|
 | Dfam | dfam.org sequence search | the sequence | 50,000 bp |
-| VEP（GRCh38） | rest.ensembl.org (Ensembl VEP) | variant lines: for insertions, the reference position and inserted sequence; at the Bases stage, the differences from the reference as VCF lines | 200 per request, 5,000 bp each |
+| VEP（GRCh38） | rest.ensembl.org (Ensembl VEP) | variant lines: for an interval made from an insertion box, the reference position and inserted sequence; for an interval made by Shift+drag at the Bases stage, the differences from the reference as VCF lines (offered only in these two cases) | 200 per request, 5,000 bp each |
 | BLAST（新しいタブ） | blast.ncbi.nlm.nih.gov in a new tab | the sequence (filled into the form; you press run in that tab) | 100,000 bp |
 | BLAT（新しいタブ） | genome.ucsc.edu in a new tab (hg38, dm6) | the sequence | 25,000 bp |
 | BLAST の結果を読む (load BLAST result) | none | reads a local file (tabular `-outfmt 6` or `7`, or NCBI JSON) | none |
@@ -156,11 +199,13 @@ Queries go directly from your browser; the AMIPA server does not relay them. Eac
 
 Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 
-- Click a row name to select one haplotype; click a tree branch (vertical line) to select or clear everything below it. This is the same selection as Paths in the graph.
-- Right-click a row name to pin the row at the top. The reference is pinned from the start.
-- Selected only: show only the selected haplotypes.
-- Find haplotype: search by part of a name. Enter jumps to the next match; Pin pins all matches.
+- Click a row name (right-click does the same) to select or clear one haplotype; click a tree branch (vertical line) to select or clear everything below it. This is the same set as the [selected haplotypes](02-graph.md#selected-haplotypes) in the top bar. Clear removes all.
+- 選んだ株だけ (selected only): limit the Linear rows to the selected haplotypes. Off by default, so Linear shows all haplotypes. While it is on, the bar button reads Haplotypes: 選んだ株だけ.
+- 選んだ株を上に写す (copy selected haplotypes to the top): put a copy of each selected haplotype's row just below the header (the row also stays in place). On by default.
+- 参照の株を上に写す (copy reference haplotypes to the top): always copy the reference haplotypes (GRCh38, CHM13 and the seed of the consensus coordinates) just below the header, whether selected or not. On by default.
+- Find haplotype: search by part of a name. Enter jumps to the next match; Select selects all matches.
 - Load…: read an attribute table (TSV or CSV; first column is the sample or haplotype name). The file is not sent to the server. Its columns then appear under Group by to group rows. Only haplotypes in table shows only haplotypes listed in the table.
+- Group by: Selected first (selected haplotypes first), Emphasized first (haplotypes outlined by the Inspector's Linear で表示), a column of the attribute table, or gene presence.
 - Order: Tree or Name.
 - Collapse similar: merge close branches of the tree and show one representative (`+n` before the name). Useful with many rows.
 

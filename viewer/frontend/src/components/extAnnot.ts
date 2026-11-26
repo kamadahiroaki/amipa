@@ -43,7 +43,7 @@ export function insTooltip(it: InsItem, hap: string, ctg: string, sources: InsSo
   const used = new Set(it.src.split(',').filter(Boolean).map(Number))
   const srcTxt = sources.filter(s => used.has(s.sid) && s.kind !== 'reference').map(s => `${s.name}${s.version ? ' ' + s.version : ''}`).join('、')
   if (srcTxt) out.push(`  出典: ${srcTxt}（前処理 ${sources[0]?.date ?? ''}、手元で実行）`)
-  out.push('  クリック: 配列の保存・外部で調べる')
+  out.push('  クリック: この挿入を右の Inspector に（配列の保存・外部で調べる）')
   return out
 }
 
@@ -182,67 +182,43 @@ export type ExtPanelOpts = {
   resultKey: string                                 // 結果の鍵（札に出す）
   onResult: () => void                              // 結果が入ったら描き直す
 }
-let openPanel: HTMLElement | null = null
-export function closeExtPanel() { if (openPanel) { openPanel.remove(); openPanel = null } }
-export function openExtPanel(host: HTMLElement, clientX: number, clientY: number, o: ExtPanelOpts) {
-  closeExtPanel()
-  const el = document.createElement('div'); el.className = 'tv-extpanel'; openPanel = el
-  el.style.cssText = 'position:fixed;z-index:60;background:#fff;border:1px solid #bbb;border-radius:6px;box-shadow:0 4px 18px rgba(0,0,0,.18);padding:8px 10px;font:12px/1.45 system-ui,sans-serif;max-width:560px;min-width:360px;max-height:70vh;overflow:auto'
-  const esc = (t: string) => t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } as Record<string, string>)[c])
-  el.innerHTML = `<div style="display:flex;justify-content:space-between;gap:8px"><b>${esc(o.title)}</b><button data-a="x" class="ui-btn ui-btn-sm" title="閉じる">×</button></div>
-    <div style="color:#444;white-space:pre-wrap;margin:4px 0 6px">${esc(o.info.join('\n'))}</div>
-    <div style="display:flex;flex-wrap:wrap;gap:4px;margin-bottom:4px"><button data-a="save" class="ui-btn ui-btn-sm">FASTA を保存</button><button data-a="copy" class="ui-btn ui-btn-sm">FASTA をコピー</button></div>
-    <div style="color:#666;margin:6px 0 2px">外部で調べる（このブラウザから直接送る。AMIPA のサーバは中継しない。結果はこのブラウザのメモリにだけ残る）</div>
-    <div style="display:flex;flex-wrap:wrap;gap:4px"><button data-a="dfam" class="ui-btn ui-btn-sm" title="Dfam の配列検索（dfam.org、HMM、curated の閾値）。結果をこの画面の札に出す">Dfam</button>
-      ${o.vcf ? '<button data-a="vep" class="ui-btn ui-btn-sm" title="Ensembl VEP（rest.ensembl.org、GRCh38）。変異の効果を札に出す">VEP（GRCh38）</button>' : ''}
-      <button data-a="blast" class="ui-btn ui-btn-sm" title="NCBI BLAST の入力画面を新しいタブで開く（配列を入れた状態。実行はそのタブで）">BLAST（新しいタブ）</button>
-      ${o.ucscDb ? `<button data-a="blat" class="ui-btn ui-btn-sm" title="UCSC BLAT（${esc(o.ucscDb)}）を新しいタブで開く">BLAT（新しいタブ）</button>` : ''}
-      <button data-a="bload" class="ui-btn ui-btn-sm" title="BLAST の結果（表形式 -outfmt 6/7、または NCBI の JSON）を読み込み、札に出す">BLAST の結果を読む</button><input data-a="bfile" type="file" accept=".txt,.tsv,.json,.out" style="display:none"></div>
-    <div data-a="confirm" style="display:none;margin-top:6px;padding:6px;background:#fff8e1;border:1px solid #f0d48a;border-radius:4px"></div>
-    <div data-a="status" style="color:#555;margin-top:6px;white-space:pre-wrap"></div>`
-  host.appendChild(el)
-  const r = el.getBoundingClientRect(); el.style.left = Math.max(4, Math.min(window.innerWidth - r.width - 8, clientX + 8)) + 'px'; el.style.top = Math.max(4, Math.min(window.innerHeight - r.height - 8, clientY + 8)) + 'px'
-  const q = (a: string) => el.querySelector(`[data-a="${a}"]`) as HTMLElement
-  const status = (t: string) => { q('status').textContent = t }
-  let seqP: Promise<string> | null = null; const seq = () => (seqP ??= o.getSeq())
+// 11-25（段階 2）: 浮いた窓（openExtPanel）は無くし、問い合わせの本体を extRun に切り出した。画面は Inspector の「外部で調べる ▾」（ExtMenu.tsx）
+export type ExtAction = 'save' | 'copy' | 'dfam' | 'vep' | 'blast' | 'blat' | 'bload'
+export interface ExtUi { confirm: (text: string, go: () => void) => void; status: (t: string) => void; signal?: AbortSignal; file?: File }
+export async function extRun(a: ExtAction, o: ExtPanelOpts, ui: ExtUi, seqCache: { p?: Promise<string> } = {}): Promise<void> {
+  const seq = () => (seqCache.p ??= o.getSeq())
   const fasta = async () => `>${o.name}\n${wrap80(await seq())}\n`
-  const confirm = (text: string, go: () => void) => { const c = q('confirm'); c.style.display = ''; c.innerHTML = `${esc(text)}<br><button data-c="ok" class="ui-btn ui-btn-sm">送る</button> <button data-c="no" class="ui-btn ui-btn-sm">やめる</button>`;
-    (c.querySelector('[data-c="ok"]') as HTMLElement).onclick = () => { c.style.display = 'none'; go() }; (c.querySelector('[data-c="no"]') as HTMLElement).onclick = () => { c.style.display = 'none' } }
-  const ac = new AbortController()
-  q('x').onclick = () => { ac.abort(); closeExtPanel() }
-  q('save').onclick = async () => { try { saveFile(o.name.replace(/[^A-Za-z0-9._-]+/g, '_') + '.fa', await fasta()); status('保存した') } catch (e) { status(String(e)) } }
-  q('copy').onclick = async () => { try { status(await copyText(await fasta()) ? 'コピーした' : 'コピーできない（ブラウザの許可）') } catch (e) { status(String(e)) } }
-  q('dfam').onclick = async () => { const s = await seq(); if (s.length > LIMITS.dfam) { status(`Dfam: ${s.length.toLocaleString()} bp は大きすぎる（${LIMITS.dfam.toLocaleString()} bp まで）。FASTA を保存して手元の RepeatMasker で`); return }
-    confirm(`${s.length.toLocaleString()} bp を Dfam（dfam.org）へ送る。organism = ${o.organism || 'Homo sapiens'}`, async () => {
-      try { status('Dfam: 送った…'); const j = await dfamSearch(await fasta(), o.organism || 'Homo sapiens', status, ac.signal); const sm = dfamSummary(j)
-        addResult(o.resultKey, { service: 'Dfam', short: sm.short, long: sm.long, at: new Date().toLocaleTimeString(), raw: j })
-        useSource({ name: 'Dfam API', how: 'このブラウザから配列検索', url: 'https://dfam.org/api', license: 'CC0 1.0（データ）', citation: CITE.dfam, date: new Date().toISOString().slice(0, 10) })
-        status(`Dfam: ${sm.long}`); o.onResult() } catch (e) { status(String(e)) } }) }
-  if (o.vcf) q('vep').onclick = async () => { const v = await o.vcf!(); if (!v || !v.lines.length) { status(v?.note || 'VEP: 送る変異が無い'); return }
-    confirm(`${v.lines.length} 件の変異（VCF の行、GRCh38）を Ensembl（rest.ensembl.org）へ送る。${v.note}`, async () => {
-      try { status('VEP: 送った…'); const res = await vepRegion(v.lines, ac.signal); const rel = await ensemblRelease()
-        const lines: string[] = []
-        res.forEach((x, i) => { const sm = vepSummary(x); const key = v.keys[Math.min(i, v.keys.length - 1)]; addResult(key, { service: 'VEP', short: sm.short, long: sm.long, at: new Date().toLocaleTimeString(), raw: x }); lines.push(`${x.input?.split(/\s+/).slice(0, 2).join(':') ?? ''} ${sm.long}`) })
-        if (!v.keys.includes(o.resultKey) && res.length) { const top = res.map(x => x.most_severe_consequence).filter(Boolean); addResult(o.resultKey, { service: 'VEP', short: `${res.length} 件`, long: `${res.length} 件（${[...new Set(top)].slice(0, 4).join('、')}）`, at: new Date().toLocaleTimeString() }) }
-        useSource({ name: 'Ensembl VEP（REST）', version: rel, how: 'このブラウザから変異の効果を問い合わせ', url: 'https://rest.ensembl.org', license: 'Ensembl のデータは制限なし（https://www.ensembl.org/info/about/legal/）', citation: CITE.vep + ' / ' + CITE.ensrest, date: new Date().toISOString().slice(0, 10) })
-        status(`VEP ${res.length} 件:\n` + lines.slice(0, 40).join('\n')); o.onResult() } catch (e) { status(String(e)) } }) }
-  q('blast').onclick = async () => { const s = await seq(); if (s.length > LIMITS.blast) { status(`BLAST: ${s.length.toLocaleString()} bp は大きすぎる（${LIMITS.blast.toLocaleString()} bp まで）`); return }
-    confirm(`${s.length.toLocaleString()} bp を NCBI BLAST（blast.ncbi.nlm.nih.gov）の入力画面へ新しいタブで送る（実行はそのタブで押す。結果はこの画面に戻らない。結果を保存して「BLAST の結果を読む」で取り込める）`, async () => {
-      blastPost(await fasta()); useSource({ name: 'NCBI BLAST', how: '新しいタブで実行（このページは結果を受け取らない）', url: 'https://blast.ncbi.nlm.nih.gov/', citation: CITE.blast, date: new Date().toISOString().slice(0, 10) }); status('BLAST: 新しいタブを開いた') }) }
-  if (o.ucscDb) q('blat').onclick = async () => { const s = await seq(); if (s.length > LIMITS.blat) { status(`BLAT: ${s.length.toLocaleString()} bp は大きすぎる（UCSC は ${LIMITS.blat.toLocaleString()} bp まで）`); return }
-    confirm(`${s.length.toLocaleString()} bp を UCSC BLAT（genome.ucsc.edu、${o.ucscDb}）へ新しいタブで送る`, async () => {
-      blatPost(await fasta(), o.ucscDb!); useSource({ name: 'UCSC BLAT', version: o.ucscDb!, how: '新しいタブで実行（このページは結果を受け取らない）', url: 'https://genome.ucsc.edu/cgi-bin/hgBlat', citation: CITE.blat + ' / ' + CITE.ucsc, date: new Date().toISOString().slice(0, 10) }); status('BLAT: 新しいタブを開いた') }) }
-  const fi = q('bfile') as HTMLInputElement
-  q('bload').onclick = () => fi.click()
-  fi.onchange = async () => { const f = fi.files?.[0]; if (!f) return; try { const m = parseBlast(await f.text()); const want = o.name.split(/\s/)[0]
+  const { status, confirm } = ui
+  try {
+    if (a === 'save') { saveFile(o.name.replace(/[^A-Za-z0-9._-]+/g, '_') + '.fa', await fasta()); status('FASTA を保存した'); return }
+    if (a === 'copy') { status(await copyText(await fasta()) ? 'FASTA をコピーした' : 'コピーできない（ブラウザの許可）'); return }
+    if (a === 'dfam') { const s = await seq(); if (s.length > LIMITS.dfam) { status(`Dfam: ${s.length.toLocaleString()} bp は大きすぎる（${LIMITS.dfam.toLocaleString()} bp まで）。FASTA を保存して手元の RepeatMasker で`); return }
+      confirm(`${s.length.toLocaleString()} bp を Dfam（dfam.org）へ送る。organism = ${o.organism || 'Homo sapiens'}`, async () => {
+        try { status('Dfam: 送った…'); const j = await dfamSearch(await fasta(), o.organism || 'Homo sapiens', status, ui.signal); const sm = dfamSummary(j)
+          addResult(o.resultKey, { service: 'Dfam', short: sm.short, long: sm.long, at: new Date().toLocaleTimeString(), raw: j })
+          useSource({ name: 'Dfam API', how: 'このブラウザから配列検索', url: 'https://dfam.org/api', license: 'CC0 1.0（データ）', citation: CITE.dfam, date: new Date().toISOString().slice(0, 10) })
+          status(`Dfam: ${sm.long}`); o.onResult() } catch (e) { status(String(e)) } }); return }
+    if (a === 'vep') { if (!o.vcf) return; const v = await o.vcf(); if (!v || !v.lines.length) { status(v?.note || 'VEP: 送る変異が無い'); return }
+      confirm(`${v.lines.length} 件の変異（VCF の行、GRCh38）を Ensembl（rest.ensembl.org）へ送る。${v.note}`, async () => {
+        try { status('VEP: 送った…'); const res = await vepRegion(v.lines, ui.signal); const rel = await ensemblRelease()
+          const lines: string[] = []
+          res.forEach((x, i) => { const sm = vepSummary(x); const key = v.keys[Math.min(i, v.keys.length - 1)]; addResult(key, { service: 'VEP', short: sm.short, long: sm.long, at: new Date().toLocaleTimeString(), raw: x }); lines.push(`${x.input?.split(/\s+/).slice(0, 2).join(':') ?? ''} ${sm.long}`) })
+          if (!v.keys.includes(o.resultKey) && res.length) { const top = res.map(x => x.most_severe_consequence).filter(Boolean); addResult(o.resultKey, { service: 'VEP', short: `${res.length} 件`, long: `${res.length} 件（${[...new Set(top)].slice(0, 4).join('、')}）`, at: new Date().toLocaleTimeString() }) }
+          useSource({ name: 'Ensembl VEP（REST）', version: rel, how: 'このブラウザから変異の効果を問い合わせ', url: 'https://rest.ensembl.org', license: 'Ensembl のデータは制限なし（https://www.ensembl.org/info/about/legal/）', citation: CITE.vep + ' / ' + CITE.ensrest, date: new Date().toISOString().slice(0, 10) })
+          status(`VEP ${res.length} 件:\n` + lines.slice(0, 40).join('\n')); o.onResult() } catch (e) { status(String(e)) } }); return }
+    if (a === 'blast') { const s = await seq(); if (s.length > LIMITS.blast) { status(`BLAST: ${s.length.toLocaleString()} bp は大きすぎる（${LIMITS.blast.toLocaleString()} bp まで）。FASTA を保存して手元で`); return }
+      confirm(`${s.length.toLocaleString()} bp を NCBI BLAST（blast.ncbi.nlm.nih.gov）の入力画面へ新しいタブで送る（実行はそのタブで押す。結果はこの画面に戻らない。結果を保存して「BLAST の結果を読む」で取り込める）`, async () => {
+        blastPost(await fasta()); useSource({ name: 'NCBI BLAST', how: '新しいタブで実行（このページは結果を受け取らない）', url: 'https://blast.ncbi.nlm.nih.gov/', citation: CITE.blast, date: new Date().toISOString().slice(0, 10) }); status('BLAST: 新しいタブを開いた') }); return }
+    if (a === 'blat') { if (!o.ucscDb) return; const s = await seq(); if (s.length > LIMITS.blat) { status(`BLAT: ${s.length.toLocaleString()} bp は大きすぎる（UCSC は ${LIMITS.blat.toLocaleString()} bp まで）`); return }
+      confirm(`${s.length.toLocaleString()} bp を UCSC BLAT（genome.ucsc.edu、${o.ucscDb}）へ新しいタブで送る`, async () => {
+        blatPost(await fasta(), o.ucscDb!); useSource({ name: 'UCSC BLAT', version: o.ucscDb!, how: '新しいタブで実行（このページは結果を受け取らない）', url: 'https://genome.ucsc.edu/cgi-bin/hgBlat', citation: CITE.blat + ' / ' + CITE.ucsc, date: new Date().toISOString().slice(0, 10) }); status('BLAT: 新しいタブを開いた') }); return }
+    if (a === 'bload' && ui.file) { const f = ui.file; const m = parseBlast(await f.text()); const want = o.name.split(/\s/)[0]
       const h = m.get(want) ?? (m.size === 1 ? [...m.values()][0] : undefined)
       if (!h) { status(`BLAST の結果に ${want} が無い（問い合わせ ${m.size} 件: ${[...m.keys()].slice(0, 4).join(', ')}）`); return }
       addResult(o.resultKey, { service: 'BLAST', short: `${h.subject} ${h.pident.toFixed(1)}%`, long: `${h.subject}${h.title ? ' ' + h.title : ''}（一致 ${h.pident.toFixed(1)}%、${h.len} bp、E ${h.evalue}、ファイル ${f.name}）`, at: new Date().toLocaleTimeString() })
       useSource({ name: 'NCBI BLAST（結果ファイル）', how: `利用者が読み込んだ ${f.name}`, citation: CITE.blast, date: new Date().toISOString().slice(0, 10) })
-      status(`BLAST: ${h.subject} ${h.pident.toFixed(1)}%`); o.onResult() } catch (e) { status('BLAST の結果を読めない: ' + String(e)) } finally { fi.value = '' } }
-  const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { ac.abort(); closeExtPanel(); window.removeEventListener('keydown', onKey) } }
-  window.addEventListener('keydown', onKey)
-  return el
+      status(`BLAST: ${h.subject} ${h.pident.toFixed(1)}%`); o.onResult() }
+  } catch (e) { status(String(e)) }
 }
 
 /** 塩基の段の 2 行（参照・株）の整列の列から GRCh38 の VCF 行を作る。refPos は列ごとの参照の 0 始まりの位置（参照に塩基の無い列は -1） */

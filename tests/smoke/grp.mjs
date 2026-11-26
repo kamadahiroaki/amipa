@@ -34,14 +34,14 @@ const rootJ = await (await fetch('/api/trav/root?db=ecoli50.db')).json(); const 
 const tsv = 'sample\tgrp\tnum\n' + hs.map((h, i) => `${h}\t${i % 3 ? 'B' : 'A'}\t${i % 4 === 0 ? '' : i % 5}`).join('\n')
 const r = W.__amipaAttrs(tsv, 't.tsv'); console.log('[attrs]', JSON.stringify(r), $('attrinfo').textContent)
 console.log('[options]', [...sel.options].map(o => o.value + '=' + o.textContent).join(' | '))
-for (const o of ['tree', 'name']) for (const gv of ['sel', 'pin', 'attr:1', 'attr:2', '']) { await set(ord, o); await set(sel, gv); console.log(`[order ${o} group ${gv || 'none'}] ok rows=${W.document.getElementById('tv_cuttxt').textContent}`) }
+for (const o of ['tree', 'name']) for (const gv of ['sel', 'attr:1', 'attr:2', '']) { await set(ord, o); await set(sel, gv); console.log(`[order ${o} group ${gv || 'none'}] ok rows=${W.document.getElementById('tv_cuttxt').textContent}`) }
 const og = [...sel.options].find(o => o.value.startsWith('og:')); if (og) { await set(sel, og.value); console.log('[gene group]', og.textContent, 'ok') } else console.log('[gene group] 選択肢なし（範囲に名前付きの遺伝子群が無い）')
 await set(sel, '')
 const hf = $('hfind'); hf.value = '0001'; hf.dispatchEvent(new W.Event('input')); await sleep(200); console.log('[find 0001]', $('hfindn').textContent)
 hf.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'Enter' })); await sleep(50); console.log('[find enter]', $('hfindn').textContent)
-$('hfindpin').dispatchEvent(new W.MouseEvent('click', { bubbles: true })); await sleep(200); await set(sel, 'pin'); console.log('[pin all + group pin] ok')
+$('hfindpin').dispatchEvent(new W.MouseEvent('click', { bubbles: true })); await sleep(200); await set(sel, 'sel'); console.log('[select all found + group sel] ok', $('selinfo').textContent)
 // 系統樹のまとめ＋群
-$('cut').value = '60'; $('cut').dispatchEvent(new W.Event('input')); await sleep(300); await set(ord, 'tree'); await set(sel, 'pin'); console.log('[collapse+group]', W.document.getElementById('tv_cuttxt').textContent)
+$('cut').value = '60'; $('cut').dispatchEvent(new W.Event('input')); await sleep(300); await set(ord, 'tree'); await set(sel, 'sel'); console.log('[collapse+group]', W.document.getElementById('tv_cuttxt').textContent)
 // 表にある株だけ（11-16）: 20 株だけの表 → 表示 20 行＋参照、0 一致の表 → 警告で選択肢を切る
 { await set($('cut'), '100'); $('cut').dispatchEvent(new W.Event('input')); await set(sel, ''); await set(ord, 'name')
   W.__amipaAttrs('sample\tg\n' + hs.slice(0, 20).map((h, i) => `${h}\t${i % 2 ? 'x' : 'y'}`).join('\n'), 'part.tsv'); console.log('[part]', $('attrinfo').textContent, 'disabled=', $('onlyattr').disabled)

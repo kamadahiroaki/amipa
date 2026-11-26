@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState, useCallback, useId, useMemo, Fragment } from 'react'
+import { useEffect, useRef, useState, useCallback, useId, useMemo, Fragment, useSyncExternalStore } from 'react'
+import { sel, focusFromParam, focusToParam, intervalLabel, strainKey, slotToParam, type Focus, type Slot } from './selection'
+import { CompareSection, CompareWindow, type CmpJump } from './components/ComparePanel'
+import Inspector, { Section, KV, NodeStrains, NodeReads, CopyBtn } from './components/Inspector'
+import { EdgeSections, useEdgeInfo } from './components/EdgePanel'
+import ChipsBar from './components/ChipsBar'
+import { SeqBox } from './components/ExtMenu'
+import { IntervalSections, PairPick, IntervalForm, refSpecies as refSpeciesOf } from './components/IntervalPanel'
 import { contigOf } from './pathNames'
 import GraphCanvas, { GraphCanvasHandle, PATH_COLORS, RibbonData , BlockColorMap } from './components/GraphCanvas'
 import Minimap from './components/Minimap'
@@ -7,6 +14,7 @@ import AlignmentView, { AlignRow, MoveDest } from './components/AlignmentView'
 import { naReason, naTag, AvailMap } from './avail'
 import TravPanel from './components/TravPanel'
 import type { TravHandle } from './components/travRender'
+import type { Target } from './components/worklist'
 import { matchHapToKey } from './components/hapKey'
 import { segName, segSetDb, onSegNames } from './segNames'
 import { API_LEVEL_REQUIRED, fetchBlockBbox, fetchStats, fetchMaxHb, fetchCnv, fetchNodeInfo, NodeInfo, fetchLeafSeq, fetchLeafBases, fetchVersion, searchNodes, fetchExpandNode, saveSession, loadSession, searchReads, fetchNodesByName, fetchPathGroups, fetchRibbon, fetchRoute, RouteResp, fetchRefContigs, fetchGoto, saveEdits, fetchFlood, fetchAnnotDicts, fetchNodeFeatures, fetchGeneFeatures, fetchGeneExons, fetchBlockAncestors, Rect, NodeData, LeafSeq, VersionInfo, ReadAlignment, PathGroup, RibbonLevel, RefContig, BandDictEntry, RegionDictEntry, NodeFeature, GeneFeature, GeneExon, EditGesture, StatsResult, fetchPrewarm, PrewarmInfo } from './api/client'
@@ -172,29 +180,39 @@ const GRIP_PAD = 7.5   // 掴める幅 ＝ 見た目 3 px ＋ 両側 7.5 px ＝ 
 
 const EMPTY_RIBBONS: RibbonData[] = []   // リボン一時非表示用の安定した空配列(参照不変で再描画churn回避)
 
+// 仕切りのドラッグ（11-25）: ドラッグ中は仕切りの位置に細い案内線を 1 本描くだけにし、大きさは離したときに 1 回だけ反映する。
+//   以前は rAF ごとに setState していたので、ドラッグ中にグラフの renderer.resize・タイルの取り直し・URL・Linear の描き直しが続いた。
+//   clamp(delta) は「実際に適用される大きさ」に対応する移動量を返す（下限・上限・閉じる判定を案内線にも反映する）。
+//   全画面の透明な覆いを張って、ドラッグ中にグラフや Linear がホバーを受けないようにする（ツールチップ・ホバーの再描画も止まる）
 function makeDragHandler(
-  onMove: (delta: number) => void
+  clamp: (delta: number) => number,
+  commit: (delta: number) => void,
 ): (e: React.MouseEvent) => void {
   return (e) => {
     e.preventDefault()
+    const handle = e.currentTarget as HTMLElement
     const startX = e.clientX
     const startY = e.clientY
-    const isHoriz = (e.currentTarget as HTMLElement).style.cursor === 'col-resize'
-
-    // mousemove は1フレームに何度も来るので rAF でコアレスし、setState（＝重い再描画）を
-    // 最大フレーム1回に抑える。パネルサイズ変更時の引っかかりを軽減する。
-    let raf = 0
-    let pendingDelta = 0
-    const flush = () => { raf = 0; onMove(pendingDelta) }
+    const isHoriz = handle.style.cursor === 'col-resize'
+    const r = handle.getBoundingClientRect()
+    const cover = document.createElement('div')
+    cover.style.cssText = `position:fixed;inset:0;z-index:9998;cursor:${isHoriz ? 'col-resize' : 'row-resize'};background:transparent`
+    const guide = document.createElement('div')
+    guide.dataset.testid = 'resize-guide'
+    guide.style.cssText = 'position:fixed;z-index:9999;pointer-events:none;background:#1c7ed6;opacity:.85;' +
+      (isHoriz ? `top:${r.top}px;height:${r.height}px;width:2px;left:${r.left + r.width / 2 - 1}px`
+               : `left:${r.left}px;width:${r.width}px;height:2px;top:${r.top + r.height / 2 - 1}px`)
+    document.body.appendChild(cover); document.body.appendChild(guide)
+    let delta = 0
     function onMouseMove(ev: MouseEvent) {
-      pendingDelta = isHoriz ? ev.clientX - startX : ev.clientY - startY
-      if (!raf) raf = requestAnimationFrame(flush)
+      delta = clamp(isHoriz ? ev.clientX - startX : ev.clientY - startY)
+      guide.style.transform = isHoriz ? `translateX(${delta}px)` : `translateY(${delta}px)`
     }
     function onMouseUp() {
-      if (raf) { cancelAnimationFrame(raf); raf = 0 }
-      onMove(pendingDelta)   // 最終位置を確実に反映
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
+      cover.remove(); guide.remove()
+      if (delta !== 0) commit(delta)
     }
     window.addEventListener('mousemove', onMouseMove)
     window.addEventListener('mouseup', onMouseUp)
@@ -240,6 +258,9 @@ function applyGesturesToRibbons(ribs: RibbonData[], gestures: EditGesture[]): Ri
 }
 
 export default function App() {
+  // 11-25: 選択（selection.ts）。いま調べているもの（focus）と選んだ株（strains）
+  const selState = useSyncExternalStore(sel.subscribe, sel.get)
+  const focus = selState.focus
   const [databases, setDatabases] = useState<string[]>([])
   const [dbLabels, setDbLabels] = useState<Record<string, string>>({})   // 一覧に出す表示名（manifest.json の label。無ければファイル名）
   const [showDbInfo, setShowDbInfo] = useState(false)
@@ -461,7 +482,7 @@ export default function App() {
     if (!selectedDb) return
     const s0 = r.segments[0] as any   // 検索結果の上位の項目に無い向き・長さ・節の数を節から補う
     r = { ...r, strand: r.strand ?? s0?.strand ?? null, query_len: r.query_len ?? s0?.query_len ?? null, n_segments: r.n_segments ?? r.segments.length }
-    setSelectedReadAln(r); setSelectedNode(null); openRight()
+    setSelectedReadAln(r); sel.setFocus({ kind: 'read', aln: r.aln_id, name: r.read_name ?? undefined }); openRight()
     const names = [...new Set(r.segments.map(sg => sg.node_name).filter((n): n is string => !!n && /^n\d+$/.test(n)))]
     readHiLeaf.current = names; setReadHi(new Set(names))
     if (!names.length) return
@@ -479,7 +500,7 @@ export default function App() {
   }
   function clearReadFocus(fromLinear = false) {
     if (!readHiLeaf.current && !selectedReadAln) return
-    readHiLeaf.current = null; setReadHi(null); setSelectedReadAln(null)
+    readHiLeaf.current = null; setReadHi(null); setSelectedReadAln(null); if (sel.get().focus?.kind === 'read') sel.clearFocus()
     if (!fromLinear) void travApiRef.current?.focusRead(null)
   }
   useEffect(() => {   // グラフの層が変わったら祖先を引き直す
@@ -488,13 +509,78 @@ export default function App() {
     void fetchBlockAncestors(selectedDb, mapLayer, smp).then(up => { if (readHiLeaf.current === names) setReadHi(new Set([...names, ...up])) })
   }, [mapLayer, selectedDb])   // eslint-disable-line react-hooks/exhaustive-deps
   function openRight() { setRightW(w => w >= RIGHT_MIN ? w : RIGHT_W0) }
-  useEffect(() => { if (selectedNode) openRight() }, [selectedNode])   // eslint-disable-line react-hooks/exhaustive-deps
+  // 11-25: いま調べているもの（selection.ts の focus）が元。ノードの詳細（selectedNode）とリードの詳細（selectedReadAln）はそれに合わせて持つ
+  const focusNode = useCallback((n: NodeData | null) => {
+    if (n) { setSelectedNode(n); sel.setFocus({ kind: 'node', name: n.node_name, layer: n.layer }) } else sel.clearFocus()
+  }, [])
+  const selectedNodeRef = useRef(selectedNode); selectedNodeRef.current = selectedNode
+  // 11-25（段階 2）: グラフで P を調べている間に Q を Shift＋クリック → 株の区間を作る手順（pairPick）。区間を入力する欄（showIvForm）。参照の株（refHapDb）
+  const [pairPick, setPairPick] = useState<{ a: { name: string; id: number }; b: { name: string; id: number } } | null>(null)
+  const pairPickRef = useRef(pairPick); pairPickRef.current = pairPick
+  const [cmpWin, setCmpWin] = useState<{ run: number; a: Exclude<Slot, null>; b: Exclude<Slot, null>; orient: string; shared: boolean } | null>(null)
+  const cmpWinRef = useRef(cmpWin); cmpWinRef.current = cmpWin
+  const [showIvForm, setShowIvForm] = useState(false)
+  useEffect(() => { setPairPick(null); setShowIvForm(false) }, [focus])
+  const selectedReadRef = useRef(selectedReadAln); selectedReadRef.current = selectedReadAln
+  useEffect(() => {
+    if (focus) openRight()
+    if (!focus || focus.kind !== 'node') { if (selectedNodeRef.current) setSelectedNode(null) }
+    else if (selectedNodeRef.current?.node_name !== focus.name && selectedDb) {   // URL・共有リンクから: 名前でノードを引く
+      const want = focus
+      fetchNodesByName(selectedDb, [focus.name]).then(ns => { if (sel.get().focus === want && ns[0]) setSelectedNode(ns[0]) }).catch(() => { /* 無ければ見出しだけ */ })
+    }
+    if (!focus) { if (selectedReadRef.current || readHiLeaf.current) clearReadFocus() }   // 外したらリードの強調も外す
+    else if (focus.kind !== 'read') { if (selectedReadRef.current) setSelectedReadAln(null) }   // ほかを調べたらリードの詳細は閉じる（グラフの強調は残す。以前と同じ）
+    else if (selectedReadRef.current?.aln_id !== focus.aln && selectedDb) {   // URL から: 整列の番号で引いて、グラフと Linear をそこへ
+      const want = focus
+      void searchReads(selectedDb, String(focus.aln)).then(res => { if (sel.get().focus === want && res[0]) { setReadResults(res); void focusRead(res[0]) } })
+    }
+  }, [focus, selectedDb])   // eslint-disable-line react-hooks/exhaustive-deps
+  // URL（共有・再現。設計 §3.2）: focus=（n:名前 / i:パス:start-end / r:整列）と haps=（選んだ株、並び＝色の順）。開いたときに読み、変わったら書く
+  const selUrlInit = useRef(false)
+  if (!selUrlInit.current) {
+    selUrlInit.current = true
+    try { const p = new URLSearchParams(window.location.search); const h = p.get('haps'); if (h) sel.replace(h.split(',').map(x => x.trim()).filter(Boolean)); const f = focusFromParam(p.get('focus')); if (f) sel.setFocus(f)
+      // 比較の枠（段階 4）: cmpA・cmpB（貼り付けた配列は載せない）・cmpo（向き）
+      const ca = focusFromParam(p.get('cmpA')), cb = focusFromParam(p.get('cmpB')), co = p.get('cmpo')
+      if (ca && (ca.kind === 'node' || ca.kind === 'interval')) sel.setCmp('a', ca); if (cb && (cb.kind === 'node' || cb.kind === 'interval')) sel.setCmp('b', cb)
+      if (co === 'fwd' || co === 'rcB') sel.setCmpOpt({ orient: co })
+    } catch { /* 壊れた引数は無視 */ }
+  }
+  useEffect(() => {
+    const c = selState.cmp; const p = new URLSearchParams(window.location.search); const want: Record<string, string | null> = { cmpA: slotToParam(c.a), cmpB: slotToParam(c.b), cmpo: c.orient === 'auto' ? null : c.orient }
+    let ch = false; for (const [k, v] of Object.entries(want)) { if ((p.get(k) ?? null) !== v) { ch = true; if (v) p.set(k, v); else p.delete(k) } }
+    if (ch) window.history.replaceState(null, '', '?' + p.toString())
+  }, [selState.cmp])
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search); const f = focusToParam(focus); const h = sel.names().join(',')
+    if ((p.get('focus') ?? null) === f && (p.get('haps') ?? '') === h) return
+    if (f) p.set('focus', f); else p.delete('focus'); if (h) p.set('haps', h); else p.delete('haps')
+    window.history.replaceState(null, '', '?' + p.toString())
+  }, [focus, selState.strains])
+  // Esc（§5.1）: 開いているメニュー・浮いた窓があればそれを閉じる。無ければ いま調べているもの を外す（選んだ株は残す）。入力欄の中・編集モードでは何もしない
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const t = e.target as HTMLElement | null; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+      if (editModeRef.current) return
+      if ((window.getSelection()?.toString() ?? '') !== '') return   // 11-25: 文字を選んでいる間の Esc は何もしない（選択を消さない・いま調べているものも外さない）
+      const ext = document.querySelector('.tv-extpanel'); if (ext) return   // 挿入の窓は自分で閉じる
+      const openPop = [...document.querySelectorAll<HTMLElement>('.tv-pop')].some(p => p.style.display !== 'none' && p.style.display !== '')
+      if (showViewMenuRef.current || showLabelsMenuRef.current || showExportMenuRef.current || openPop) { setShowViewMenu(false); setShowLabelsMenu(false); setShowExportMenu(false); setShowChipList(false); document.querySelectorAll<HTMLElement>('.tv-pop').forEach(p => { p.style.display = 'none' }); return }
+      if (showChipListRef.current) { setShowChipList(false); return }
+      if (pairPickRef.current) { setPairPick(null); return }   // 区間を作る手順をやめて P に戻る
+      if (cmpWinRef.current) { setCmpWin(null); return }   // 比較の結果の窓
+      sel.clearFocus()
+    }
+    window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey)
+  }, [])
   // ボードでのクリック由来。aln_id から詳細を引いて選択（null=解除）。
   async function selectAln(alnId: number | null) {
     if (alnId == null) { setSelectedReadAln(null); return }
     if (!selectedDb) return
     const res = await searchReads(selectedDb, String(alnId))
-    if (res.length > 0) { setSelectedReadAln(res[0]); setReadResults(res) }
+    if (res.length > 0) { setSelectedReadAln(res[0]); setReadResults(res); sel.setFocus({ kind: 'read', aln: res[0].aln_id, name: res[0].read_name ?? undefined }) }
   }
   // 選択中アライメントの経路ノードを view に一括追加。既にどこかの view に当該 aln_id があれば
   // （= その view が経路ノードを1つでも表示）その view へ残りを追加、無ければ新 view を作る。
@@ -550,6 +636,12 @@ export default function App() {
   const [showExportMenu, setShowExportMenu] = useState(false)
   // 11-06 UI 見直し: 「表示」メニュー・設定の引き出し・開発用の表示（URL に ?dev=1）
   const [showViewMenu, setShowViewMenu] = useState(false)
+  // 11-25: Esc で閉じるために今の開閉を ref でも持つ。上部バーの選んだ株の一覧（+k）
+  const [showChipList, setShowChipList] = useState(false)
+  const showViewMenuRef = useRef(false); showViewMenuRef.current = showViewMenu
+  const showLabelsMenuRef = useRef(false); showLabelsMenuRef.current = showLabelsMenu
+  const showExportMenuRef = useRef(false); showExportMenuRef.current = showExportMenu
+  const showChipListRef = useRef(false); showChipListRef.current = showChipList
   const viewMenuRef = useRef<HTMLDivElement>(null)
   const [showSettings, setShowSettings] = useState(false)
   // 上部バー（11-11）: 幅が足りなければ詰める（fitBar）／自動的に隠す（画面の上端にマウスが来たときだけ下ろす。ブラウザに覚える）
@@ -577,9 +669,15 @@ export default function App() {
   const [selectedPaths, setSelectedPaths] = useState<Map<string, number>>(new Map())
 
   // ── パスリボン（サンプル/ハプロ/コンティグの通過経路を線で重畳） ──
-  const [ribbonLevel, setRibbonLevel] = useState<'none' | RibbonLevel>('none')
+  // 11-25: パスの一覧はいつもハプロタイプ（株）。単位の選択（None/Sample/Haplotype/Contig）は無くした（設計 selection-inspector.md §8.2）
+  const ribbonLevel: RibbonLevel = 'haplotype'
   const [pathGroups, setPathGroups] = useState<PathGroup[]>([])
-  const [ribbonSel, setRibbonSel] = useState<Map<string, { gids: number[]; color: number }>>(new Map())
+  // 11-25: 選んだ株（selection.ts のストア）。リボンに要る gids は株の名前からパス群を引いて導く（記憶しない）
+  const ribbonSel = useMemo(() => {
+    const m = new Map<string, { gids: number[]; color: number }>(); const keys = pathGroups.map(g => g.key)
+    for (const st of selState.strains.values()) { const k = matchHapToKey(st.name, keys) ?? keys.find(x => strainKey(x) === strainKey(st.name)); const g = k ? pathGroups.find(x => x.key === k) : undefined; if (g && !m.has(g.key)) m.set(g.key, { gids: g.gids, color: st.color }) }
+    return m
+  }, [selState.strains, pathGroups])
   // hap 絞り込み描画: 選択したリボン群(サンプル/ハプロタイプ/コンティグ)を通るノード・エッジだけ取得する。
   // 密領域(gvar 等)では取得件数が桁で落ち、同じ予算でより深い層＝葉レベルまで降りられる。
   // <db>.tiled にハプロタイプのマスク列（hm0..）がある DB でのみ有効（パスの無いグラフでは無い）。
@@ -679,12 +777,21 @@ export default function App() {
     return () => { live = false }
   }, [selectedNode, selectedDb])
 
-  // パスリボン: level 変更で群一覧を取得。選択はリセット。
+  // パスリボン: DB を開いたら株（ハプロタイプ）の一覧を取る。DB を切り替えたら選んだ株といま調べているものを外す（開いた最初の DB は URL・共有リンクの株を残す）
+  const prevDbRef = useRef<string | null>(null)
   useEffect(() => {
-    setRibbonSel(new Map()); setRibbons([])
-    if (!selectedDb || ribbonLevel === 'none') { setPathGroups([]); return }
+    setRibbons([])
+    if (prevDbRef.current && prevDbRef.current !== selectedDb) { sel.clearStrains(); sel.clearFocus() }
+    prevDbRef.current = selectedDb
+    if (!selectedDb) { setPathGroups([]); return }
     fetchPathGroups(selectedDb, ribbonLevel).then(setPathGroups).catch(() => setPathGroups([]))
-  }, [selectedDb, ribbonLevel])
+  }, [selectedDb])
+  // 古い共有リンク（サンプル単位の選択）は、株の一覧が届いてからそのサンプルの全ハプロタイプに直す
+  const pendingSamplesRef = useRef<string[] | null>(null)
+  useEffect(() => {
+    const smp = pendingSamplesRef.current; if (!smp || !pathGroups.length) return; pendingSamplesRef.current = null
+    const want = new Set(smp); sel.replace(pathGroups.filter(g => want.has(g.key.split('#')[0]) || want.has(g.key)).map(g => g.key))
+  }, [pathGroups])
 
   // mapViewport → ribbonViewport をデバウンス（250ms）。パン連打で fetch を撃たないため。
   useEffect(() => {
@@ -720,7 +827,7 @@ export default function App() {
     // 単位がコンティグなら道筋（通る順）も取る（11-10）。矩形はビューポートの 15% 増し（広いと葉が増えて遅い）
     const rx = (vp.x2 - vp.x1) * 0.15, ry = (vp.y2 - vp.y1) * 0.15
     const rbox = { x1: vp.x1 - rx, y1: vp.y1 - ry, x2: vp.x2 + rx, y2: vp.y2 + ry }
-    const wantRoute = ribbonLevel === 'contig'
+    const wantRoute = false   // 11-25: コンティグ単位のリボン（道筋つき）は無くした。区間の道筋は段階 2 で
     // 道筋はリボンを待たせない（11-10: 道筋の取得が遅いとリボンも出なかった）。リボンを先に出し、道筋は届いたら同じラベルのリボンに足す
     const ac = new AbortController()   // 古くなった取得は取り消す（サーバ側は順番待ちの要求を計算せずに捨てる）
     const gotRoute = new Map<string, RouteResp>(); let ribsSet = false
@@ -807,52 +914,20 @@ export default function App() {
   const [cnvSuppressed, setCnvSuppressed] = useState(false)
   const onCnvSuppress = useCallback((s: boolean) => setCnvSuppressed(s), [])
 
-  // リボン群の選択トグル（色は PATH_COLORS から順に割当）
-  const toggleRibbonGroup = useCallback((g: PathGroup) => {
-    setRibbonSel(prev => {
-      const next = new Map(prev)
-      if (next.has(g.key)) { next.delete(g.key); return next }
-      const used = new Set([...next.values()].map(v => v.color))
-      const color = PATH_COLORS.find(c => !used.has(c)) ?? PATH_COLORS[next.size % PATH_COLORS.length]
-      next.set(g.key, { gids: g.gids, color })
-      return next
-    })
-  }, [])
-
-  // 全選択: 現在の絞り込み(ribbonSearch)を通る群を全て選択に加える(色は循環割当)。
+  // 株の選択（11-25: selection.ts のストアに書く。色はストアが PATH_COLORS から順に割り当てる）
+  const toggleRibbonGroup = useCallback((g: PathGroup) => { sel.toggle(g.key) }, [])
+  // 全選択: 現在の絞り込み(ribbonSearch)を通る株を全て選んだ株に加える
   const selectAllRibbon = useCallback(() => {
     const q = ribbonSearch.toLowerCase()
-    const filtered = pathGroups.filter(g => !q || g.key.toLowerCase().includes(q))
-    setRibbonSel(prev => {
-      const next = new Map(prev)
-      const used = new Set([...next.values()].map(v => v.color))
-      let i = 0
-      const pick = () => {
-        let c = PATH_COLORS.find(x => !used.has(x))
-        if (c == null) { c = PATH_COLORS[i % PATH_COLORS.length] }
-        used.add(c); i++; return c
-      }
-      for (const g of filtered) if (!next.has(g.key)) next.set(g.key, { gids: g.gids, color: pick() })
-      return next
-    })
+    sel.setMany(pathGroups.filter(g => !q || g.key.toLowerCase().includes(q)).map(g => g.key), true)
     setRibbonHidden(false)
   }, [pathGroups, ribbonSearch])
-
-  // 選択反転(絞り込み結果に対して): 入っている群は外し、外れている群は入れる。
+  // 選択反転(絞り込み結果に対して): 入っている株は外し、外れている株は入れる。
   const invertRibbon = useCallback(() => {
     const q = ribbonSearch.toLowerCase()
     const filtered = pathGroups.filter(g => !q || g.key.toLowerCase().includes(q))
-    setRibbonSel(prev => {
-      const next = new Map(prev)
-      const used = new Set([...next.values()].map(v => v.color))
-      let i = 0
-      const pick = () => { let c = PATH_COLORS.find(x => !used.has(x)); if (c == null) c = PATH_COLORS[i % PATH_COLORS.length]; used.add(c); i++; return c }
-      for (const g of filtered) {
-        if (next.has(g.key)) next.delete(g.key)
-        else next.set(g.key, { gids: g.gids, color: pick() })
-      }
-      return next
-    })
+    const on = filtered.filter(g => !sel.has(g.key)).map(g => g.key), off = filtered.filter(g => sel.has(g.key)).map(g => g.key)
+    sel.setMany(off, false); sel.setMany(on, true)
   }, [pathGroups, ribbonSearch])
 
   const showHint = useCallback((text: string) => {
@@ -905,6 +980,8 @@ export default function App() {
       trav: trvH > 0 ? (travApiRef.current?.getState?.() ?? null) : null,   // Traversals パネル（範囲・段・並び・絞り込みなど）
       panels: { leftW, rightW, topH, bottomH, showPaths, showOverlays },
       ribbon: { level: ribbonLevel, sel: [...ribbonSel.entries()] },
+      // 11-25: 選択（設計 selection-inspector.md §3.2）。いま調べているもの（URL の focus= と同じ書き方）と選んだ株（名前の並び＝色の順）
+      sel: { focus: focusToParam(focus), strains: sel.names() },
       align: { rows: alignRows, activeRowId: activeAlignRowId },
     }
   }
@@ -942,8 +1019,16 @@ export default function App() {
     if (typeof pn.showPaths === 'boolean') setShowPaths(pn.showPaths)
     if (typeof pn.showOverlays === 'boolean') setShowOverlays(pn.showOverlays)
     const rb = s.ribbon
-    if (rb && ['none', 'sample', 'haplotype', 'contig'].includes(rb.level)) setRibbonLevel(rb.level)
-    if (rb && Array.isArray(rb.sel)) setRibbonSel(new Map(rb.sel))
+    // 11-25: 選んだ株。新しい形（s.sel.strains）が無ければ古い ribbon.sel を読み替える: ハプロタイプはそのまま、サンプルはその全ハプロタイプ（一覧が届いてから）、
+    //   コンティグはそのパスの株（Paths の Contig 単位は無くした）
+    const ss = s.sel
+    if (ss && Array.isArray(ss.strains)) sel.replace(ss.strains.filter((x: unknown) => typeof x === 'string'))
+    else if (rb && Array.isArray(rb.sel)) {
+      const keys = rb.sel.map((e: unknown) => Array.isArray(e) ? e[0] : null).filter((k: unknown): k is string => typeof k === 'string')
+      if (rb.level === 'sample') pendingSamplesRef.current = keys
+      else sel.replace(rb.level === 'contig' ? [...new Set(keys.map((k: string) => k.split('#').slice(0, 2).join('#')))] : keys)
+    }
+    if (ss && typeof ss.focus === 'string') sel.setFocus(focusFromParam(ss.focus))
     if (s.align && Array.isArray(s.align.rows)) {
       const idMap = new Map<number, number>()
       const newRows: AlignRow[] = s.align.rows.map((r: AlignRow) => {
@@ -1038,58 +1123,6 @@ export default function App() {
   const RIGHT_W0 = Math.max(RIGHT_MIN, Math.min(380, Math.round(window.innerWidth * 0.22)))   // 1280 px で 282 px、広い画面でも 380 px まで
   const [rightW,  setRightW]  = useState(0)   // 11-17: 既定で閉じる。ノードのクリック・リードの検索で開く（openRight）   // 11-11: 初期幅を半分に（0.18 → 0.09）
   const [trvH, setTrvH] = useState(() => (new URLSearchParams(window.location.search).get('trav') ? 360 : 0))   // 通過（Traversals）パネルの高さ(0=閉)。?trav=1 で開いて始める
-  const pendingHapRef = useRef<string | null>(null)                          // パス群の一覧が届いてから切り替える行
-  // 行ラベルのクリック → そのハプロタイプのパス群（リボン）を選択／解除。パスパネルが「なし」なら haplotype 粒度で開く
-  const onBlockSelectHap = useCallback((groupKey: string, hap: string) => {
-    if (ribbonLevel === 'none' || pathGroups.length === 0) { pendingHapRef.current = hap; if (ribbonLevel === 'none') setRibbonLevel('haplotype'); return }
-    const key = matchHapToKey(hap, pathGroups.map(g => g.key)) ?? groupKey
-    const g = pathGroups.find(x => x.key === key)
-    if (!g) { showHint(`パス群に「${hap}」に合うものがありません（粒度: ${ribbonLevel}）`); return }
-    toggleRibbonGroup(g); setRibbonHidden(false)
-  }, [ribbonLevel, pathGroups, toggleRibbonGroup, showHint])
-  useEffect(() => {
-    const hap = pendingHapRef.current; if (!hap || pathGroups.length === 0) return
-    pendingHapRef.current = null
-    const key = matchHapToKey(hap, pathGroups.map(g => g.key)); const g = key ? pathGroups.find(x => x.key === key) : undefined
-    if (g) { toggleRibbonGroup(g); setRibbonHidden(false) } else showHint(`パス群に「${hap}」に合うものがありません`)
-  }, [pathGroups, toggleRibbonGroup, showHint])
-  // Traversals から複数の株をまとめて選ぶ・外す（木の枝のクリック、選択を外す。10-30）。粒度が未定ならハプロタイプにして、群が出そろってから適用
-  const pendingHapsRef = useRef<{ haps: string[]; on: boolean } | null>(null)
-  // Traversals の片のクリック → そのコンティグのリボン（11-10）。単位をコンティグに切り替え、群が届いてから選ぶ（もう選んでいれば外す）
-  const pendingContigRef = useRef<string | null>(null)
-  const onTravSelectContig = useCallback((path: string) => {
-    const g = ribbonLevel === 'contig' ? pathGroups.find(x => x.key === path) : undefined
-    // 11-22: もう一度クリックで外す（トグル）。Linear 側は選択中のコンティグの片に色の枠を付け、ツールチップも「グラフから外す」に変わるので、外れたことが分かる
-    if (g) { const on = !ribbonSel.has(g.key); toggleRibbonGroup(g); if (on) setRibbonHidden(false); showHint(on ? `${path} をグラフに表示` : `${path} をグラフから外した`); return }
-    pendingContigRef.current = path
-    if (ribbonLevel !== 'contig') { setRibbonLevel('contig'); showHint(`パスの単位をコンティグにして ${path} のリボンを描く`) }
-  }, [ribbonLevel, pathGroups, toggleRibbonGroup, showHint, ribbonSel])
-  useEffect(() => {
-    const path = pendingContigRef.current; if (!path || ribbonLevel !== 'contig' || pathGroups.length === 0) return
-    const g = pathGroups.find(x => x.key === path); if (!g) return   // まだ前の単位の群かもしれない
-    pendingContigRef.current = null; if (!ribbonSelRef.current.has(g.key)) toggleRibbonGroup(g); setRibbonHidden(false)
-  }, [pathGroups, ribbonLevel, toggleRibbonGroup])
-  const applyHaps = useCallback((haps: string[], on: boolean) => {
-    const keys = pathGroups.map(g => g.key)
-    setRibbonSel(prev => {
-      const next = new Map(prev)
-      for (const h of haps) {
-        const k = matchHapToKey(h, keys); const g = k ? pathGroups.find(x => x.key === k) : undefined; if (!g) continue
-        if (!on) { next.delete(g.key); continue }
-        if (next.has(g.key)) continue
-        const used = new Set([...next.values()].map(v => v.color)); const color = PATH_COLORS.find(c => !used.has(c)) ?? PATH_COLORS[next.size % PATH_COLORS.length]
-        next.set(g.key, { gids: g.gids, color })
-      }
-      return next
-    })
-    if (on) setRibbonHidden(false)
-  }, [pathGroups])
-  const onTravSelectHaps = useCallback((haps: string[], on: boolean) => {
-    if (!on && haps.length === 0) { setRibbonSel(new Map()); return }   // 全部外す
-    if (ribbonLevel === 'none' || pathGroups.length === 0) { pendingHapsRef.current = { haps, on }; if (ribbonLevel === 'none') setRibbonLevel('haplotype'); return }
-    applyHaps(haps, on)
-  }, [ribbonLevel, pathGroups, applyHaps])
-  useEffect(() => { const p = pendingHapsRef.current; if (!p || pathGroups.length === 0) return; pendingHapsRef.current = null; applyHaps(p.haps, p.on) }, [pathGroups, applyHaps])
   // Traversals パネル: グラフをその範囲のノード集合に絞る（葉の名前。GraphCanvas が /api/graph/subgraph の POST で層に直す）、グラフ → パネル（locateNodes / openNames）
   const travApiRef = useRef<TravHandle | null>(null)
   const setTravNBlocks = useCallback((v: number) => { setTravNBlocksRaw(v); try { localStorage.setItem('amipa.trav.nblk', String(v)) } catch { /* 保存できない環境 */ } travApiRef.current?.setNBlocks(v) }, [])
@@ -1126,7 +1159,7 @@ export default function App() {
   const resetGraphView = useCallback(() => {
     setTrvRange(null); setTrvFilter(null); setTrvColors(null); setTrvHov(null)
     setFloodMode(false); setFloodResult(null); setNodeGreyMode(false); setBandMode(false); setRegionMode(false); setGeneMode(false); setEdgeWidthMode('off'); setShowAlignColors(false)
-    setRibbonSel(new Map()); setSelectedPaths(new Map())
+    setSelectedPaths(new Map())   // 11-25: 選んだ株は残す（塗りと重ね表示を戻すだけ）
     travApiRef.current?.resetLinks?.()
     showHint('グラフの塗りと重ね表示を初期値に戻しました')
   }, [showHint])
@@ -1140,6 +1173,42 @@ export default function App() {
     const nm = names.filter(x => /^n\d+$/.test(x)); if (!nm.length) { setTrvHov(null); return }
     void fetchBlockAncestors(selectedDb, mapLayer, nm).then(up => { if (my !== trvHovReq.current) return; setTrvHov(new Set([...nm, ...up])) })   // グラフが粗い層なら祖先も光らせる
   }, [selectedDb, mapLayer])
+  // 11-25: DB の切り替え。前の DB の位置・選択の URL の引数（グラフの cx・cy・vw、Linear の範囲・段・地点・道筋、focus・haps、保存した状態 s・st）を消して、
+  //   新しい DB は全体表示で開く。DB に依らない表示の好み（trav・dev・sync・fadepx など）は残す。URL に cx・cy・vw を書いて開いたときは今までどおりその位置（切り替えのときだけ消す）
+  const DB_SCOPED = ['cx', 'cy', 'vw', 'go', 'list', 'view', 'mode', 'base', 'bz', 'route', 'rhap', 'rax', 'rwin', 'rgap', 'gpres', 'focus', 'haps', 's', 'st', 'shot', 'cmpA', 'cmpB', 'cmpo']
+  const switchDb = (d: string) => {
+    if (!d || d === selectedDb) return
+    const p = new URLSearchParams(window.location.search); for (const k of DB_SCOPED) p.delete(k); p.set('db', d)
+    window.history.replaceState(null, '', '?' + p.toString())
+    sel.clearFocus(); sel.clearStrains(); sel.setCmp('a', null); sel.setCmp('b', null); setCmpWin(null); setSelectedDb(d)
+  }
+  // inspector から Linear へ（11-25）: 閉じていれば開き、準備ができてから渡す。onlySel＝Selected only を入れる
+  const waitTrav = async () => { for (let i = 0; i < 80 && !travApiRef.current; i++) await new Promise(ok => setTimeout(ok, 250)); return travApiRef.current }
+  // 11-25 改: emph＝その株の行を一時的に強調（選んだ株・リボン・行の絞り込みは変えない）
+  const openLinearAt = (names: string[], emph?: { haps: string[]; label: string }) => {
+    if (naTrav) return; if (trvH === 0) setTrvH(360)
+    void waitTrav().then(h => { if (!h) return
+      h.locateNodes(names); if (emph) setTimeout(() => h.emphasize(emph.haps, emph.label), 50) })
+  }
+  // 比較の結果の窓（段階 4）: 「比べる」（cmp.run が増える）で、その時の枠と向きで開く。違いのクリックでグラフと Linear をそこへ
+  useEffect(() => { const c = selState.cmp; if (c.run > 0 && c.a && c.b) setCmpWin({ run: c.run, a: c.a, b: c.b, orient: c.orient, shared: c.shared }) }, [selState.cmp.run])   // eslint-disable-line react-hooks/exhaustive-deps
+  const cmpJump = async (j: CmpJump) => {
+    if (!selectedDb) return
+    let node: string | null = null
+    if (j.slot.kind === 'node') node = j.slot.name
+    else if (j.slot.kind === 'interval') {
+      const p = new URLSearchParams({ db: selectedDb, pos: String(j.slot.start + j.pos) }); if (j.slot.pid != null) p.set('pid', String(j.slot.pid)); else p.set('path', j.slot.path)
+      const r = await fetch('/api/trav/pathpos?' + p).then(x => x.json()).catch(() => null); node = r?.node ?? null
+      const at = j.slot.start + j.pos, pad = Math.max(30, Math.min(2000, j.len * 2))
+      goLinear({ kind: 'path', path: j.slot.path, start: Math.max(j.slot.start, at - pad), end: Math.min(j.slot.end, at + j.len + pad) })
+    }
+    if (node) { const ns = await fetchNodesByName(selectedDb, [node]).catch(() => []); const n = ns[0]; if (n) graphRef.current?.navigateTo(n.xCoord, n.yCoord, n.id, n.layer)
+      if (j.slot.kind === 'node') goLinear({ kind: 'node', names: [node] }) }
+  }
+  const goLinear = (t: Target) => {
+    if (naTrav) return; if (trvH === 0) setTrvH(360)
+    void waitTrav().then(async h => { if (!h) return; for (let i = 0; i < 40 && !(await h.goTo(t).catch(() => false)); i++) { if (i === 0 && sel.get().focus == null) return; await new Promise(ok => setTimeout(ok, 500)) } })
+  }
   const onTravGraphRange = useCallback(() => {
     const names = graphRef.current?.getVisibleNames?.() ?? []
     if (!names.length) { showHint('グラフに見えているノードがありません'); return }
@@ -1149,7 +1218,6 @@ export default function App() {
   const onTravPeakHover = useCallback((letter: string | null, names: string[] | null, color?: number | null) => {
     void letter; ++trvHovReq.current; setTrvHov(names && names.length ? new Set(names) : null); setTrvHovColor(color ?? null)   // 名前はグラフが描いている層のもの（祖先は引かない）
   }, [])
-  const selHapMarks = useMemo(() => { const m = new Map<string, string>(); for (const [k, v] of ribbonSel) m.set(k, '#' + v.color.toString(16).padStart(6, '0')); return m }, [ribbonSel])
   const trvHoverSet = useMemo(() => (trvHov && trvHov.size ? trvHov : null), [trvHov])   // Traversals の塩基の段でホバー中のノード（グラフでマゼンタ）
 
   useEffect(() => {
@@ -1216,7 +1284,6 @@ export default function App() {
       } else if (s.hapcov) {
         setRibbonHapcov(true)
         // hapcov DB は contig 粒度を持たないため contig モードをリセット
-        setRibbonLevel(prev => prev === 'contig' ? 'none' : prev)
       }
       // 参照座標トラック（ref_bp）: あれば contig_id→表示名/長さを取得し、bp 位置ラベルのトグルを有効化。
       if (s.refpos) {
@@ -1257,43 +1324,36 @@ export default function App() {
     fetchMaxHb(selectedDb).then(v => { if (v > 0) setMaxHb(v) }).catch(() => {})
   }, [edgeWidthMode, selectedDb])
 
-  // Resize handlers — each captures start state at mousedown
+  // Resize handlers — each captures start state at mousedown。clamp は適用される大きさに対応する移動量、commit は離したときに 1 回
+  const clampH = (v: number) => Math.max(MIN_SIDE, Math.min(window.innerHeight - MIN_GRAPH, v))
   function onTopHandleDown(e: React.MouseEvent) {
     const start = topH
-    makeDragHandler(delta =>
-      setTopH(Math.max(MIN_SIDE, Math.min(window.innerHeight - MIN_GRAPH, start + delta)))
-    )(e)
+    makeDragHandler(d => clampH(start + d) - start, d => setTopH(clampH(start + d)))(e)
   }
   function onBottomHandleDown(e: React.MouseEvent) {
     const start = bottomH
-    makeDragHandler(delta =>
-      setBottomH(Math.max(MIN_SIDE, Math.min(window.innerHeight - MIN_GRAPH, start - delta)))
-    )(e)
+    makeDragHandler(d => start - clampH(start - d), d => setBottomH(clampH(start - d)))(e)
   }
   function onTrvHandleDown(e: React.MouseEvent) {
     const start = trvH
-    makeDragHandler(delta =>
-      setTrvH(Math.max(MIN_SIDE, Math.min(window.innerHeight - MIN_GRAPH, start - delta)))
-    )(e)
+    makeDragHandler(d => start - clampH(start - d), d => setTrvH(clampH(start - d)))(e)
   }
   function onRightHandleDown(e: React.MouseEvent) {
     const start = rightW
-    makeDragHandler(delta =>
-      setRightW(() => { const v = Math.min(window.innerWidth - MIN_GRAPH, start - delta); return v < RIGHT_MIN / 2 ? 0 : Math.max(RIGHT_MIN, v) })   // 下限より狭めると閉じる（細い列にはしない）
-    )(e)
+    const width = (d: number) => { const v = Math.min(window.innerWidth - MIN_GRAPH, start - d); return v < RIGHT_MIN / 2 ? 0 : Math.max(RIGHT_MIN, v) }   // 下限より狭めると閉じる（細い列にはしない）
+    makeDragHandler(d => start - width(d), d => setRightW(width(d)))(e)
   }
   function onLeftHandleDown(e: React.MouseEvent) {
     const start = leftW
-    makeDragHandler(delta =>
-      setLeftW(Math.max(180, Math.min(500, start + delta)))
-    )(e)
+    const width = (d: number) => Math.max(180, Math.min(500, start + d))
+    makeDragHandler(d => width(d) - start, d => setLeftW(width(d)))(e)
   }
 
   function handleSearchSelect(node: NodeData) {
     graphRef.current?.navigateTo(node.xCoord, node.yCoord, node.id, node.layer)
     setSearchQuery((node as any).label ?? segName(node.node_name))
     setShowSearchDropdown(false)
-    setSelectedNode(node)
+    focusNode(node)
   }
 
   // 入力のコンティグ名（例 chrY / GRCh38#chrY）を contig_id へ解決。'#' 以降の末尾一致も許容。
@@ -1390,7 +1450,7 @@ export default function App() {
     // 旧 DB(cx/cy 無し)フォールバック: ref_bp から /goto(小 DB のみ推奨)
     if (contigId == null) { showHint('コンティグを特定できません'); return }
     const node = await fetchGoto(selectedDb, contigId, bp).catch(() => null)
-    if (node) { graphRef.current?.navigateTo(node.xCoord, node.yCoord, node.id, node.layer); setSelectedNode(node) }
+    if (node) { graphRef.current?.navigateTo(node.xCoord, node.yCoord, node.id, node.layer); focusNode(node) }
     showHint(`${g.name} (${g.strand}) ${g.gtype ?? ''} → ${node ? node.node_name : '範囲外'}${more}`)
   }
 
@@ -1430,7 +1490,7 @@ export default function App() {
     const node = await fetchGoto(selectedDb, contigId, bp).catch(() => null)
     if (!node) { showHint('該当位置のノードが見つかりません'); return }
     graphRef.current?.navigateTo(node.xCoord, node.yCoord, node.id, node.layer)
-    setSelectedNode(node)
+    focusNode(node)
     const cn = refContigs.get(Number(node.ref_contig_id))?.name ?? `#${node.ref_contig_id}`
     showHint(`${cn}:${bp.toLocaleString()} 付近 → ${segName(node.node_name)}`)
   }
@@ -1515,6 +1575,9 @@ export default function App() {
     <div style={{ color: '#c0392b', padding: 20, fontFamily: 'monospace' }}>Error: {error}</div>
   )
 
+  // 11-25（段階 2）: 参照の株（Linear の種の株。Linear が開いていなければ一覧の GRCh38・dm6・CHM13）
+  const refHapDb: string | null = travApiRef.current?.refHap() ?? pathGroups.map(g => g.key).find(k => /^(GRCh38|dm6|CHM13)/i.test(k)) ?? null
+
   return (
     <div className="ui-root" style={{ display: 'flex', flexDirection: 'column', width: '100vw', height: '100vh', background: 'var(--ui-bg)' }}>
 
@@ -1530,7 +1593,7 @@ export default function App() {
         <img className="ui-brand-mark is-light" src="./brand/amipa-mark-small.svg" alt="" aria-hidden="true" />
         <span className="ui-brand fit-opt">AMIPA</span>
         <label htmlFor="db-select" className="ui-sr">データベース</label>
-        <select id="db-select" className="ui-select" value={selectedDb ?? ''} onChange={e => setSelectedDb(e.target.value)}
+        <select id="db-select" className="ui-select" value={selectedDb ?? ''} onChange={e => switchDb(e.target.value)}
           title={selectedDb ? `表示するデータベース（ファイル ${selectedDb}）` : '表示するデータベース'}>
           {databases.map(db => <option key={db} value={db} title={db}>{dbLabels[db] || db}</option>)}
         </select>
@@ -1756,6 +1819,13 @@ export default function App() {
           </div>
         </div>
 
+        {/* 11-25: 選んだ株（チップ）。パスの無い DB では出さない */}
+        {pathGroups.length > 0 && (<>
+          <span className="ui-divider" />
+          <ChipsBar strains={selState.strains} open={showChipList} setOpen={setShowChipList}
+            onReveal={name => { if (naTrav) return; if (trvH === 0) setTrvH(360); setTimeout(() => { if (!travApiRef.current?.revealHap(name)) showHint(`Linear に ${name} の行が無い`) }, trvH === 0 ? 1500 : 0) }} />
+        </>)}
+
         <span className="ui-divider" />
 
         {/* ── パネルの切り替え ── */}
@@ -1763,6 +1833,9 @@ export default function App() {
           <button className={'ui-btn' + (showPaths ? ' is-on' : '')} aria-pressed={showPaths}
             title="左にパスの一覧を出す。選んだパスがリボン・比較・絞り込みの対象になる"
             onClick={() => setShowPaths(m => !m)} data-tiny="P">Paths</button>
+          <button className={'ui-btn' + (rightW > 0 ? ' is-on' : '')} aria-pressed={rightW > 0} data-testid="toggle-inspector"
+            title="右に調べる窓（inspector）を出す。グラフのノード・Linear の片をクリックすると開く"
+            onClick={() => setRightW(w => w > 0 ? 0 : RIGHT_W0)} data-short="Insp" data-tiny="I">Inspector</button>
           {/* 11-16: Alignment は旧版の扱い（ユーザ決定）。リードは Linear の塩基段で見るのが現行。Linear が使えない（パスの無い）グラフと、開いている間だけ上部バーに出す */}
           {(naTrav || bottomH > 0) && (
           <button className={'ui-btn' + (bottomH > 0 ? ' is-on' : '')} aria-pressed={bottomH > 0}
@@ -1939,23 +2012,16 @@ export default function App() {
               background: 'var(--ui-panel)', borderRight: '1px solid var(--ui-border)',
               display: 'flex', flexDirection: 'column', fontSize: 'var(--ui-fs)', color: 'var(--ui-text)',
             }}>
-              {/* 11-06 UI 見直し: 見出し＋単位の選択、絞り込み、操作の行、一覧 */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 12px 8px' }} title="選んだパスはリボン描画・比較・絞り込みの対象になる">
+              {/* 11-06 UI 見直し: 見出し、絞り込み、操作の行、一覧。11-25: 単位の選択を無くし、株（ハプロタイプ）をサンプルごとにまとめて出す。選んだ株は上部バーのチップ・Linear と同じ集合 */}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '12px 12px 8px' }} title="選んだ株はグラフのリボン・Linear の行の印・絞り込みの対象になる（上部バーのチップと同じ）">
                 <span style={{ fontWeight: 600, flex: 1 }}>Paths</span>
-                <label htmlFor="ribbon-level" className="ui-sr">パスの単位</label>
-                <select id="ribbon-level" className="ui-select ui-select-sm" value={ribbonLevel} onChange={e => setRibbonLevel(e.target.value as 'none' | RibbonLevel)}>
-                  <option value="none">None</option>
-                  <option value="sample">Sample</option>
-                  <option value="haplotype">Haplotype</option>
-                  {(ribbonContig || !ribbonHapcov) && <option value="contig">Contig</option>}
-                </select>
               </div>
-              {ribbonLevel === 'none' && (
+              {pathGroups.length === 0 && (
                 <div style={{ padding: '0 12px 12px', color: 'var(--ui-muted)', fontSize: 'var(--ui-fs-sm)', lineHeight: 1.6 }}>
-                  Choose a level to list paths.
+                  このグラフにはパスが無い（または読み込み中）。
                 </div>
               )}
-              {ribbonLevel !== 'none' && (
+              {pathGroups.length > 0 && (
                 <>
                   {devMode && <div style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '0 12px 8px' }}>
                     <span title="super-node の総塩基の θ% 以上を通れば通過。既定 0=少しでも通れば通過（表示フィルタと同じ基準）。上げると混雑は減るが、バブルは 1 ハプロタイプが総塩基の 1/アリル数しか覆えないためリボンが落ちやすい">θ {Math.round(ribbonTheta * 100)}%</span>
@@ -1973,66 +2039,84 @@ export default function App() {
                       <option value="cov">Length</option>
                     </select>
                   </div>
-                  {(() => { const off = pathGroups.length === 0; const noSel = off || ribbonSel.size === 0
+                  {(() => { const noSel = ribbonSel.size === 0
                     return (
                       <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '0 12px 8px', flexWrap: 'wrap', fontSize: 'var(--ui-fs-sm)' }}>
-                        <span style={{ color: 'var(--ui-muted)', marginRight: 'auto' }}>{ribbonSel.size ? `${ribbonSel.size} of ${pathGroups.length}` : `${pathGroups.length} paths`}</span>
-                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={selectAllRibbon} disabled={off} title="表示中（絞り込みの結果）を全部選ぶ">All</button>
-                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={invertRibbon} disabled={off} title="表示中（絞り込みの結果）の選択を反転">Invert</button>
-                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => { setRibbonSel(new Map()); setRibbonHidden(false) }} disabled={noSel}
-                          title={ribbonSel.size ? `選択を全部外す（${ribbonSel.size} 個）` : '選択なし'}>Clear</button>
+                        <span style={{ color: 'var(--ui-muted)', marginRight: 'auto' }}>{ribbonSel.size ? `${ribbonSel.size} of ${pathGroups.length}` : `${pathGroups.length} haplotypes`}</span>
+                        <CopyBtn text={(ribbonSel.size ? [...ribbonSel.keys()] : sortedPathGroups.filter(g => !ribbonSearch || g.key.toLowerCase().includes(ribbonSearch.toLowerCase())).map(g => g.key)).join('\n')} title={ribbonSel.size ? '選んだ株の名前をコピー（1 行に 1 つ）' : '一覧の株の名前をコピー（絞り込みの結果、1 行に 1 つ）'} />
+                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={selectAllRibbon} title="表示中（絞り込みの結果）を全部選ぶ">All</button>
+                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={invertRibbon} title="表示中（絞り込みの結果）の選択を反転">Invert</button>
+                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => { sel.clearStrains(); setRibbonHidden(false) }} disabled={noSel}
+                          title={ribbonSel.size ? `選んだ株をすべて外す（${ribbonSel.size} 個。上部バーの「すべて解除」と同じ）` : '選択なし'}>Clear</button>
                       </div>
                     ) })()}
-                  {(() => { const noSel = pathGroups.length === 0 || ribbonSel.size === 0
+                  {(() => { const noSel = ribbonSel.size === 0
                     return (
                       <div style={{ display: 'flex', gap: 6, padding: '0 12px 8px', flexWrap: 'wrap' }}>
                         <button className={'ui-btn ui-btn-sm' + (ribbonHidden ? ' is-on' : '')} onClick={() => setRibbonHidden(h => !h)} disabled={noSel}
                           title="選択は保ったまま、グラフのリボンを一時的に隠す">{ribbonHidden ? 'Show ribbons' : 'Hide ribbons'}</button>
                         {hapIdx && (
                           <button className={'ui-btn ui-btn-sm' + (hapFilter ? ' is-on' : '')} onClick={() => setHapFilter(v => !v)}
-                            title={ribbonSel.size === 0 ? '選んだパスが通るノードだけ描く（先に一覧でパスを選ぶ）'
-                              : hapFilter ? '選んだパスが通るノードだけ描いている（押すと全体に戻す）'
-                              : `選んだパスが通るノードだけ描く。表示予算を超える場所でも深い層まで出せる（${hapIdx.nHap} hap の索引${hapIdx.mode === 'bucket' ? '・近似と厳密判定' : ''}）`}>
+                            title={ribbonSel.size === 0 ? '選んだ株が通るノードだけ描く（先に一覧で株を選ぶ）'
+                              : hapFilter ? '選んだ株が通るノードだけ描いている（押すと全体に戻す）'
+                              : `選んだ株が通るノードだけ描く。表示予算を超える場所でも深い層まで出せる（${hapIdx.nHap} hap の索引${hapIdx.mode === 'bucket' ? '・近似と厳密判定' : ''}）`}>
                             Selected only
                           </button>
                         )}
                       </div>
                     ) })()}
-                  {/* 11-22: リボンの矢印の意味（単位で規則が違う）。コンティグ＝道筋（drawRoute）の全体に進む向き、サンプル・ハプロタイプ＝逆位の区間だけ参照と逆の向き */}
                   {ribbonSel.size > 0 && (
                     <div data-testid="ribbon-arrow-note" style={{ padding: '0 12px 6px', fontSize: 'var(--ui-fs-xs)', color: 'var(--ui-muted)' }}
-                      title={ribbonLevel === 'contig' ? 'コンティグのリボンは、コンティグが通る順の道筋に、進む向きの矢印を順向き・逆向きとも付ける' : 'サンプル・ハプロタイプのリボンは、参照と逆向きに通る区間（逆位）だけに、暗い縁と進む向きの矢印を付ける'}>
-                      {ribbonLevel === 'contig' ? '矢印＝コンティグの進む向き（全体に付く）' : '矢印＝逆位の区間だけ（参照と逆向き）'}
+                      title="株のリボンは、参照と逆向きに通る区間（逆位）だけに、暗い縁と進む向きの矢印を付ける">
+                      矢印＝逆位の区間だけ（参照と逆向き）
                     </div>
                   )}
                   <div style={{ overflowY: 'auto', flex: 1, padding: '0 4px 8px', borderTop: '1px solid var(--ui-border)' }}>
                     {(() => {
-                      // 11-22: 行を詰める（28 → 20 px）。選んだパスは一覧の上に固定（sticky。スクロールしても見える）、外せば元の並びに戻る。
-                      //   選んだものは絞り込み（検索）と 300 件の上限に関係なく出す
+                      // 11-22: 行を詰める（20 px）。選んだ株は一覧の上に固定（sticky）。選んだものは絞り込みと 300 件の上限に関係なく出す。
+                      // 11-25: 残りはサンプルごとにまとめる（ハプロタイプが 2 つ以上のサンプルは見出しの行。見出しのクリック＝そのサンプルの株を全部選ぶ・外す）
                       const q = ribbonSearch.toLowerCase()
                       const selG = sortedPathGroups.filter(g => ribbonSel.has(g.key))
                       const rest = sortedPathGroups.filter(g => !ribbonSel.has(g.key) && (!q || g.key.toLowerCase().includes(q))).slice(0, 300)
-                      const row = (g: PathGroup) => {
-                        const sel = ribbonSel.get(g.key)
+                      const sampleOf = (k: string) => k.split('#')[0]
+                      const nInSample = new Map<string, PathGroup[]>(); for (const g of sortedPathGroups) { const sm = sampleOf(g.key); if (!nInSample.has(sm)) nInSample.set(sm, []); nInSample.get(sm)!.push(g) }
+                      const row = (g: PathGroup, indent = false) => {
+                        const sl = ribbonSel.get(g.key)
                         return (
-                          <button key={g.key} onClick={() => toggleRibbonGroup(g)} className="ui-menu-item" aria-pressed={!!sel}
-                            title={g.total_cov != null ? `${g.key}: グラフの中のパスの長さ ${g.total_cov >= 1e6 ? (g.total_cov / 1e6).toFixed(2) + ' Mb' : g.total_cov >= 1e3 ? (g.total_cov / 1e3).toFixed(1) + ' kb' : g.total_cov + ' bp'}${ribbonLevel !== 'contig' ? `（コンティグ ${g.n_contigs}）` : ''}` : undefined}
-                            style={{ minHeight: 20, padding: '1px 8px', gap: 6, background: sel ? 'var(--ui-accent-weak)' : undefined }}>
+                          <button key={g.key} onClick={() => toggleRibbonGroup(g)} className="ui-menu-item" aria-pressed={!!sl} data-strain={g.key}
+                            title={g.total_cov != null ? `${g.key}: グラフの中のパスの長さ ${g.total_cov >= 1e6 ? (g.total_cov / 1e6).toFixed(2) + ' Mb' : g.total_cov >= 1e3 ? (g.total_cov / 1e3).toFixed(1) + ' kb' : g.total_cov + ' bp'}（コンティグ ${g.n_contigs}）` : undefined}
+                            style={{ minHeight: 20, padding: indent ? '1px 8px 1px 22px' : '1px 8px', gap: 6, background: sl ? 'var(--ui-accent-weak)' : undefined }}>
                             <span style={{ width: 11, height: 11, borderRadius: 3, flex: '0 0 auto',
-                              border: sel ? 'none' : '1px solid var(--ui-border-strong)',
-                              background: sel ? '#' + sel.color.toString(16).padStart(6, '0') : 'transparent' }} />
+                              border: sl ? 'none' : '1px solid var(--ui-border-strong)',
+                              background: sl ? '#' + sl.color.toString(16).padStart(6, '0') : 'transparent' }} />
                             <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{g.key}</span>
-                            {ribbonLevel !== 'contig' && <span style={{ color: 'var(--ui-muted)', fontSize: 'var(--ui-fs-xs)' }} title="コンティグの数">{g.n_contigs}</span>}
+                            <span style={{ color: 'var(--ui-muted)', fontSize: 'var(--ui-fs-xs)' }} title="コンティグの数">{g.n_contigs}</span>
                           </button>
                         )
+                      }
+                      const out: JSX.Element[] = []; const done = new Set<string>()
+                      for (const g of rest) {
+                        const sm = sampleOf(g.key); const all = nInSample.get(sm) ?? [g]
+                        if (all.length < 2 || sm === g.key) { out.push(row(g)); continue }
+                        if (done.has(sm)) continue; done.add(sm)
+                        const members = rest.filter(x => sampleOf(x.key) === sm)
+                        const allOn = all.every(x => ribbonSel.has(x.key))
+                        out.push(
+                          <button key={'smp:' + sm} className="ui-menu-item" data-sample={sm} onClick={() => sel.setMany(all.map(x => x.key), !allOn)}
+                            title={`サンプル ${sm} の株（${all.length} 個）を${allOn ? 'すべて外す' : 'すべて選ぶ'}`}
+                            style={{ minHeight: 20, padding: '1px 8px', gap: 6, fontWeight: 600, color: 'var(--ui-muted)' }}>
+                            <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{sm}</span>
+                            <span style={{ fontSize: 'var(--ui-fs-xs)' }}>{all.length} haps</span>
+                          </button>)
+                        for (const x of members) out.push(row(x, true))
                       }
                       return (<>
                         {selG.length > 0 && (
                           <div data-testid="paths-pinned" style={{ position: 'sticky', top: 0, zIndex: 1, background: 'var(--ui-panel, #fff)', borderBottom: '1px solid var(--ui-border)', maxHeight: 220, overflowY: 'auto', paddingTop: 2 }}>
-                            {selG.map(row)}
+                            {selG.map(g => row(g))}
                           </div>
                         )}
-                        {rest.map(row)}
+                        {out}
                       </>)
                     })()}
                   </div>
@@ -2159,8 +2243,13 @@ export default function App() {
                   onHeavyView={glyphs => setHeavyModal(prev => prev ?? glyphs)}
                   onRibbonEdited={() => { ribbonEditedRef.current = true }}
                   onNodesEdited={g => setPendingEdits(prev => [...prev, g])}
-                  onNodeSelect={node => {
-                    setSelectedNode(node)
+                  onEdgeSelect={(e, layer) => { setPairPick(null); sel.setFocus({ kind: 'edge', source: e.source, target: e.target, layer }) }}
+                  focusEdge={focus?.kind === 'edge' ? { source: focus.source, target: focus.target } : null}
+                  onNodeSelect={(node, shift) => {
+                    const cur = selectedNodeRef.current
+                    if (shift && node && !editMode && cur && cur.id != null && node.id != null && cur.node_name !== node.node_name && sel.get().focus?.kind === 'node') {   // 11-25: Shift＋クリック → P → Q の株の区間
+                      setPairPick({ a: { name: cur.node_name, id: cur.id }, b: { name: node.node_name, id: node.id } }); openRight(); return }
+                    focusNode(node)   // 11-25: いま調べているもの（何も無い所のクリックは外す）
                     if (trvH > 0 && node && /^n\d+$/.test(node.node_name)) travApiRef.current?.locateNodes([node.node_name])   // 通過: ノード → 座標の位置へ
                     // 近接モード: クリック点からグラフ距離フラッド。背景クリック(node=null)で解除。
                     if (floodMode) {
@@ -2339,7 +2428,6 @@ export default function App() {
                           {' · '}
                           <span
                             onClick={() => {
-                              if (ribbonLevel === 'none') setRibbonLevel('sample')
 
                               if (ribbonSel.size > 0) setHapFilter(true)
                               else showHint('パスリボンのリストでサンプル/ハプロタイプを選ぶと、'
@@ -2491,38 +2579,29 @@ export default function App() {
         />
 
         {/* Right panel — node detail */}
-        <div style={{ width: rightW, flexShrink: 0, overflowY: 'auto', background: 'var(--ui-panel)', borderLeft: '1px solid var(--ui-border)' }}>
+        <div style={{ width: rightW, flexShrink: 0, overflowY: 'auto', background: 'var(--ui-panel)', borderLeft: '1px solid var(--ui-border)', userSelect: 'text', WebkitUserSelect: 'text' }}>   {/* 11-25: 右パネルの文字は選んでコピーできる（body は user-select: none） */}
           {rightW > 80 && (
             <>
-            {/* 11-17: リードの検索は上部バーの Find → Read へ移した。ここは閉じるボタンと、複数当たったときの候補だけ */}
-            <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '4px 6px 0' }}>
-              <button className="ui-btn ui-btn-sm" onClick={() => setRightW(0)} title="右パネルを閉じる（ノードのクリック・リードの検索でまた開く）" aria-label="右パネルを閉じる">×</button>
-            </div>
-            <div style={{ padding: readResults && readResults.length > 1 ? '0 14px 8px' : 0, borderBottom: readResults && readResults.length > 1 ? '1px solid var(--ui-border)' : 'none' }}>
-              {readResults && readResults.length > 1 && (
-                <div style={{ marginTop: 4, maxHeight: 90, overflowY: 'auto' }}>
-                  {readResults.map(r => (
-                    <div key={r.aln_id} onClick={() => void focusRead(r)} title={`aln_id ${r.aln_id}`}
-                      style={{ fontSize: 10, fontFamily: 'monospace', padding: '2px 4px', cursor: 'pointer', borderRadius: 2,
-                        background: selectedReadAln?.aln_id === r.aln_id ? '#fff3bf' : 'transparent' }}>
-                      aln {r.aln_id} · {r.n_segments}節 · {r.sample_id ?? '?'}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-            {selectedReadAln ? (
-              <div style={{ padding: '12px 14px', fontSize: 12,
-                            userSelect: 'text', WebkitUserSelect: 'text', cursor: 'text' }}>
-                <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between',
-                  borderBottom: '1px solid var(--ui-border)', paddingBottom: 8, marginBottom: 10 }}>
-                  <div style={{ fontWeight: 700, fontSize: 12, color: 'var(--ui-text)', wordBreak: 'break-all', flex: 1 }}>
-                    {selectedReadAln.read_name ?? `aln_id ${selectedReadAln.aln_id}`}
+            {/* 11-25: 調べる窓（inspector、設計 selection-inspector.md §4）。いま調べているもの（selection.ts の focus）を、決まった順の節で出す */}
+            {!naTrav && pathGroups.length > 0 && selectedDb && (showIvForm || !focus ? <IntervalForm db={selectedDb} haps={pathGroups.map(g => g.key)} refHap={refHapDb} onClose={focus ? () => setShowIvForm(false) : undefined} />
+              : <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '4px 10px 0' }}><button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => setShowIvForm(true)} title="株と、コンティグか参照の座標を入れて株の区間を作る">区間を入力…</button></div>)}
+            {focus?.kind === 'read' && readResults && readResults.length > 1 && (
+              <div style={{ padding: '6px 14px 8px', borderBottom: '1px solid var(--ui-border)', maxHeight: 110, overflowY: 'auto' }}>
+                <div style={{ fontSize: 11, color: 'var(--ui-muted)', marginBottom: 2 }}>当たった整列 {readResults.length} 件</div>
+                {readResults.map(r => (
+                  <div key={r.aln_id} onClick={() => void focusRead(r)} title={`aln_id ${r.aln_id}`}
+                    style={{ fontSize: 10, fontFamily: 'monospace', padding: '2px 4px', cursor: 'pointer', borderRadius: 2,
+                      background: selectedReadAln?.aln_id === r.aln_id ? '#fff3bf' : 'transparent' }}>
+                    aln {r.aln_id} · {r.n_segments}節 · {r.sample_id ?? '?'}
                   </div>
-                  <button onClick={() => { clearReadFocus(); setReadResults(null) }} title="選択と強調を解除"
-                    style={{ border: 'none', background: 'none', cursor: 'pointer', color: '#adb5bd',
-                      fontSize: 15, lineHeight: 1, padding: '0 2px' }}>×</button>
-                </div>
+                ))}
+              </div>
+            )}
+            {focus?.kind === 'read' ? (
+              <Inspector kind="リード" title={selectedReadAln ? (selectedReadAln.read_name ?? `aln_id ${selectedReadAln.aln_id}`) : (focus.name ?? `aln_id ${focus.aln}`)} copy={selectedReadAln?.read_name ?? focus.name ?? String(focus.aln)}
+                onClear={() => { clearReadFocus(); setReadResults(null) }}>
+                {selectedReadAln ? (<>
+                  <Section id="overview">
                 <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <tbody>
                     {([
@@ -2549,7 +2628,8 @@ export default function App() {
                     </button>
                   )}
                 </div>
-                {/* 経路ノード（このアライメントが通る全ノード） */}
+                  </Section>
+                  <Section id="path" extra={`${selectedReadAln.n_segments} ノード`}>
                 <div style={{ marginTop: 10, borderTop: '1px solid var(--ui-border)', paddingTop: 8 }}>
                   <div style={{ fontWeight: 600, fontSize: 11, color: 'var(--ui-muted)', marginBottom: 6, letterSpacing: '0.04em' }}>
                     Path ({selectedReadAln.n_segments} nodes)
@@ -2569,15 +2649,15 @@ export default function App() {
                     </div>
                   ))}
                 </div>
-              </div>
-            ) : selectedNode ? (
-              // ノード詳細はコピペできるよう選択可(index.html の body user-select:none を subtree で上書き)。
-              <div style={{ padding: '12px 14px', fontSize: 12,
-                            userSelect: 'text', WebkitUserSelect: 'text', cursor: 'text' }}>
-                <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--ui-text)', marginBottom: 10,
-                  wordBreak: 'break-all', borderBottom: '1px solid var(--ui-border)', paddingBottom: 8 }}>
-                  {segName(selectedNode.node_name)}
-                </div>
+                  </Section>
+                </>) : <div style={{ padding: 14, color: 'var(--ui-muted)' }}>読み込み中…</div>}
+              </Inspector>
+            ) : focus?.kind === 'node' && pairPick && selectedDb ? (
+              <PairPick db={selectedDb} a={pairPick.a} b={pairPick.b} onCancel={() => setPairPick(null)} />
+            ) : focus?.kind === 'node' ? (
+              <Inspector kind={/^n\d+$/.test(focus.name) ? 'ノード（葉）' : 'ノード'} title={segName(focus.name)} copy={segName(focus.name)} onClear={() => sel.clearFocus()}>
+                {selectedNode && selectedNode.node_name === focus.name ? (<>
+                  <Section id="overview">
                 <table style={{ width: '100%', borderCollapse: 'collapse' }}>
                   <tbody>
                     {/* ★ 値は「無いかもしれない」前提で組み立てる。描画の高速経路(nx=fast)は R-Tree
@@ -2608,33 +2688,11 @@ export default function App() {
                     ))}
                   </tbody>
                 </table>
-                {/* A3: 参照座標(ref_bp)。クリックしたノードが ref_bp を持つときだけ表示。 */}
-                {selectedNode.ref_bp != null && (
-                  <div style={{ marginTop: 10, borderTop: '1px solid var(--ui-border)', paddingTop: 8 }}>
-                    <div style={{ fontWeight: 600, fontSize: 11, color: 'var(--ui-muted)', marginBottom: 6, letterSpacing: '0.04em' }}>
-                      Ref position{refKey ? ` (${refKey})` : ''}
-                    </div>
-                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                      <tbody>
-                        {(([
-                          ['Contig', refContigs.get(Number(selectedNode.ref_contig_id))?.name ?? `#${selectedNode.ref_contig_id}`],
-                          ['Position',   fmtBpDetail(Number(selectedNode.ref_bp))],
-                          ...(selectedNode.ref_bp_end != null && Number(selectedNode.ref_bp_end) !== Number(selectedNode.ref_bp)
-                            ? [['Span', `${fmtBpDetail(Number(selectedNode.ref_bp))} – ${fmtBpDetail(Number(selectedNode.ref_bp_end))}`]]
-                            : []),
-                          ['Confidence', selectedNode.ref_multi ? 'Multiple (approx.)'
-                                 : selectedNode.is_anchor ? 'Exact' : 'Inferred'],
-                        ] as [string, string | number][])).map(([k, v]) => (
-                          <tr key={k}>
-                            <td style={{ color: 'var(--ui-muted)', paddingBottom: 5, paddingRight: 8, whiteSpace: 'nowrap' }}>{k}</td>
-                            <td style={{ color: 'var(--ui-text)', wordBreak: 'break-all' }}>{v}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-                {/* アノテーション詳細: バンド / 領域 / 遺伝子(選択ノードに重なるもの)。遺伝子クリックで hull 表示。 */}
+                    {selectedNode.ref_bp != null && (
+                      <KV rows={[['参照の位置', `${refContigs.get(Number(selectedNode.ref_contig_id))?.name ?? `#${selectedNode.ref_contig_id}`}:${Number(selectedNode.ref_bp).toLocaleString()}`
+                        + (selectedNode.ref_bp_end != null && Number(selectedNode.ref_bp_end) !== Number(selectedNode.ref_bp) ? `–${Number(selectedNode.ref_bp_end).toLocaleString()}` : '')
+                        + `（${refKey ? refKey + '、' : ''}${selectedNode.ref_multi ? '複数・近似' : selectedNode.is_anchor ? '厳密' : '推定'}）`, `${refContigs.get(Number(selectedNode.ref_contig_id))?.name ?? selectedNode.ref_contig_id}:${Number(selectedNode.ref_bp)}${selectedNode.ref_bp_end != null && Number(selectedNode.ref_bp_end) !== Number(selectedNode.ref_bp) ? '-' + Number(selectedNode.ref_bp_end) : ''}`]]} />
+                    )}
                 {(selectedNode.band_id != null || selectedNode.region_class != null || selectedNodeFeatures.length > 0) && (
                   <div style={{ marginTop: 10, borderTop: '1px solid var(--ui-border)', paddingTop: 8 }}>
                     <div style={{ fontWeight: 600, fontSize: 11, color: 'var(--ui-muted)', marginBottom: 6, letterSpacing: '0.04em' }}>Annotations</div>
@@ -2684,63 +2742,52 @@ export default function App() {
                     )}
                   </div>
                 )}
-                {/* ノードを通るパス（11-11）: ハプロタイプごとに、通る回数とコンティグ名 */}
-                {nodePaths && nodePaths.available && (
-                  <div style={{ marginTop: 12 }}>
-                    <div style={{ fontWeight: 600, fontSize: 11, color: 'var(--ui-muted)', marginBottom: 6, letterSpacing: '0.04em' }}
-                      title="このノードを通るパス（コンティグ）をハプロタイプごとにまとめたもの。×n はそのハプロタイプが通る回数">
-                      Paths ({nodePaths.haps.length} haplotypes{nodePaths.total !== nodePaths.haps.length ? `, ${nodePaths.total} contigs` : ''})
+                    <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 8 }}>
+                      <button className="ui-btn ui-btn-sm" onClick={() => graphRef.current?.navigateTo(selectedNode.xCoord, selectedNode.yCoord, selectedNode.id, selectedNode.layer)} title="グラフをこのノードに寄せる">グラフで寄せる</button>
+                      {!naTrav && <button className="ui-btn ui-btn-sm" onClick={() => goLinear({ kind: 'node', names: [selectedNode.node_name] })} title="Linear を開いて、このノードの合意座標の前後へ範囲を移す（今の段が Nodes・Bases ならその段で）">Linear で見る</button>}
                     </div>
-                    <div style={{ maxHeight: 220, overflowY: 'auto', fontSize: 12, userSelect: 'text' }}>
-                      {nodePaths.haps.map(h => (
-                        <div key={h.hap} style={{ display: 'flex', gap: 6, padding: '1px 0', alignItems: 'baseline' }}>
-                          <span style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{h.hap}</span>
-                          {h.copies != null && h.copies > 1 && <span style={{ color: 'var(--ui-warn)', fontWeight: 600 }}>×{h.copies}</span>}
-                          <span style={{ color: 'var(--ui-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={h.contigs.join(', ')}>{h.contigs.join(', ')}</span>
-                        </div>
-                      ))}
-                      {!nodePaths.haps.length && <div style={{ color: 'var(--ui-muted)' }}>No paths</div>}
-                    </div>
-                  </div>
-                )}
-                {/* 葉ノードの塩基配列(leaf_seq)。葉のみ・--emit-seq 済 DB のみ。巨大配列は先頭のみ+全長取得ボタン。 */}
-                {leafSeq?.available && leafSeq.leaf && leafSeq.seq != null && (
-                  <div style={{ marginTop: 10, borderTop: '1px solid var(--ui-border)', paddingTop: 8 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                      marginBottom: 6 }}>
-                      <span style={{ fontWeight: 600, fontSize: 11, color: 'var(--ui-muted)' }}>
-                        Sequence · {(leafSeq.len ?? 0).toLocaleString()} bp
-                      </span>
-                      <button
-                        onClick={() => navigator.clipboard?.writeText(leafSeq.seq ?? '')}
-                        className="ui-btn ui-btn-sm" title="表示中の配列をコピー">Copy</button>
-                    </div>
-                    <div style={{ fontFamily: 'monospace', fontSize: 11, lineHeight: 1.4, color: 'var(--ui-text)',
-                      wordBreak: 'break-all', whiteSpace: 'pre-wrap', maxHeight: 200, overflowY: 'auto',
-                      background: '#f8f9fa', border: '1px solid var(--ui-border)', borderRadius: 3, padding: 6,
-                      userSelect: 'text', WebkitUserSelect: 'text' }}>
-                      {leafSeq.seq}
-                    </div>
-                    {leafSeq.truncated && !leafSeqFull && (
-                      <div style={{ marginTop: 5, fontSize: 10, color: 'var(--ui-muted)' }}>
-                        First {(leafSeq.seq.length).toLocaleString()} of {(leafSeq.len ?? 0).toLocaleString()} bp.
-                        <button
-                          onClick={() => {
-                            if (!selectedDb || !selectedNode) return
-                            fetchLeafSeq(selectedDb, selectedNode.node_name, true)
-                              .then(r => { setLeafSeq(r); setLeafSeqFull(true) }).catch(() => {})
-                          }}
-                          className="ui-btn ui-btn-sm" style={{ marginLeft: 6 }}>
-                          Load all
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div style={{ padding: 20, color: 'var(--ui-muted)', fontSize: 'var(--ui-fs-sm)', textAlign: 'center', marginTop: 12, lineHeight: 1.7 }}>
-                Select a node to inspect.
+                  </Section>
+                  {nodePaths?.available && selectedNode.id != null && selectedDb && (
+                    <Section id="strains" extra={`${nodePaths.haps.length} 株（コンティグ ${nodePaths.total} 本）`}>
+                      <NodeStrains db={selectedDb} nodeId={selectedNode.id} strains={selState.strains}
+                        onShowPaths={haps => { sel.replace(haps); setShowPaths(true); setRibbonHidden(false) }}
+                        onShowLinear={haps => openLinearAt([selectedNode.node_name], { haps, label: `${segName(selectedNode.node_name)} を通る株` })} />
+                    </Section>
+                  )}
+                  {!naReads && selectedNode.id != null && selectedDb && (
+                    <Section id="reads" extra={/^n\d+$/.test(selectedNode.node_name) ? undefined : '（葉だけ）'}>
+                      <NodeReads db={selectedDb} nodeId={selectedNode.id} />
+                    </Section>
+                  )}
+                  {leafSeq?.available && leafSeq.leaf && leafSeq.seq != null && (
+                    <Section id="seq" extra={`${(leafSeq.len ?? 0).toLocaleString()} bp`}>
+                      <SeqBox name={`${selectedNode.node_name}`} seq={leafSeq.seq} len={leafSeq.len ?? leafSeq.seq.length} truncated={!!leafSeq.truncated && !leafSeqFull}
+                        onLoadAll={() => { if (!selectedDb || !selectedNode) return; fetchLeafSeq(selectedDb, selectedNode.node_name, true).then(r => { setLeafSeq(r); setLeafSeqFull(true) }).catch(() => {}) }}
+                        ext={{ name: selectedNode.node_name, organism: refSpeciesOf(refHapDb).organism, ucscDb: refSpeciesOf(refHapDb).ucscDb, resultKey: 'node:' + selectedNode.node_name,
+                          getSeq: async () => { if (!selectedDb) return ''; const r = leafSeq.truncated && !leafSeqFull ? await fetchLeafSeq(selectedDb, selectedNode.node_name, true) : leafSeq; return r?.seq ?? '' } }} />
+                    </Section>
+                  )}
+                  {selectedDb && <CompareSection db={selectedDb} cur={focus} />}
+                </>) : <div style={{ padding: 14, color: 'var(--ui-muted)' }}>読み込み中…</div>}
+              </Inspector>
+            ) : focus?.kind === 'edge' && selectedDb ? (
+              <EdgeInspector key={`${focus.source}-${focus.target}@${focus.layer}`} db={selectedDb} f={focus} strains={selState.strains}
+                onNode={name => { fetchNodesByName(selectedDb, [name]).then(ns => { if (ns[0]) focusNode(ns[0]) }).catch(() => {}) }}
+                onShowPaths={haps => { sel.replace(haps); setShowPaths(true); setRibbonHidden(false) }}
+                onShowLinear={haps => openLinearAt([focus.source, focus.target], { haps, label: `辺 ${segName(focus.source)} — ${segName(focus.target)} を通る株` })}
+                onGoLinear={naTrav ? undefined : haps => { goLinear({ kind: 'node', names: [focus.source, focus.target] }); void waitTrav().then(h => setTimeout(() => h?.emphasize(haps, `辺 ${segName(focus.source)} — ${segName(focus.target)} を通る株`), 1500)) }} />
+            ) : focus?.kind === 'interval' ? (() => { const iv = intervalLabel(focus)
+              return (
+                <Inspector kind="株の区間" title={<>{focus.hap} <span style={{ fontWeight: 400 }}>{iv.ctg}:{iv.range}</span></>} copy={`${focus.hap}\t${iv.ctg}:${focus.start + 1}-${focus.end}`}
+                  sub={`${iv.len.toLocaleString()} bp${focus.dir != null ? `、合意座標の向きに対して ${focus.dir < 0 ? '←' : '→'}` : ''}`} onClear={() => sel.clearFocus()}>
+                  {selectedDb && <IntervalSections db={selectedDb} f={focus} refHap={refHapDb}
+                    getExt={async () => { const h = travApiRef.current; return h ? h.extFor(focus.path, focus.start, focus.end) : null }}
+                    onGoLinear={naTrav ? undefined : () => goLinear({ kind: 'path', path: focus.path, start: focus.start, end: focus.end })}
+                    onRoute={naTrav ? undefined : () => { if (trvH === 0) setTrvH(360); setTimeout(() => travApiRef.current?.openRoute(focus.path), trvH === 0 ? 1500 : 0) }} />}
+                  {selectedDb && <CompareSection db={selectedDb} cur={focus} />}
+                </Inspector>) })() : (
+              <div style={{ padding: 20, color: 'var(--ui-muted)', fontSize: 'var(--ui-fs-sm)', textAlign: 'center', marginTop: 12, lineHeight: 1.7 }} data-testid="inspector-empty">
+                グラフのノード、Linear の片をクリックするか、Linear の株の行を Shift＋ドラッグすると、ここに詳細が出ます。グラフでノードを調べている間に別のノードを Shift＋クリックすると、その 2 つの間の株の区間を作れる。
               </div>
             )}
             </>
@@ -2748,6 +2795,7 @@ export default function App() {
         </div>
       </div>
 
+      {cmpWin && selectedDb && <CompareWindow key={cmpWin.run} db={selectedDb} {...cmpWin} onJump={j => void cmpJump(j)} onClose={() => setCmpWin(null)} />}
       {/* ── Bottom panel ──────────────────────────────────────────── */}
       {/* Alignment のハンドルは、閉じているときは「下に Traversals が無い」場合だけ出す。
           Traversals が開いていると、その直上にこのハンドルが来て、Traversals を広げようとした
@@ -2879,13 +2927,9 @@ export default function App() {
               const [a, b, c, d] = q.full; const bw = Math.max(c - a, 1e-9), bh = Math.max(d - b, 1e-9); const px = bw * 0.15, py = bh * 0.15
               graphRef.current?.fitBounds(a - px, b - py, c + px, d + py)
             }}
-            onSelectHap={hap => onBlockSelectHap(hap, hap)}
-            onSelectHaps={onTravSelectHaps}
-            onSelectContig={onTravSelectContig}
             onGraphRange={onTravGraphRange}
             onReady={h => { travApiRef.current = h; if (h && pendingTravState.current) { const st = pendingTravState.current; pendingTravState.current = null; setTimeout(() => h.setState(st), 1500) } if (!h) { setTrvRange(null); setTrvFilter(null); setTrvColors(null); setTrvHov(null) } }}
             onHoverNodes={onTravHover}
-            hapMarks={selHapMarks}
           />
         </div>
       )}
@@ -2893,3 +2937,17 @@ export default function App() {
     </div>
   )
 }
+
+// 11-26（段階 3）: 辺の Inspector（見出しと節。中身は components/EdgePanel.tsx）
+function EdgeInspector({ db, f, strains, onNode, onShowPaths, onShowLinear, onGoLinear }: { db: string; f: Extract<Focus, { kind: 'edge' }>; strains: Map<string, import('./selection').Strain>
+  onNode: (n: string) => void; onShowPaths: (h: string[]) => void; onShowLinear: (h: string[]) => void; onGoLinear?: (h: string[]) => void }) {
+  const info = useEdgeInfo(db, f.layer, f.source, f.target)
+  return (
+    <Inspector kind={info && info.layer >= info.leafLayer ? '辺（葉）' : '辺'} title={`${segName(f.source)} — ${segName(f.target)}`} copy={`${segName(f.source)}\t${segName(f.target)}`}
+      sub={info && !info.error ? `層 ${info.layer}` : undefined} onClear={() => sel.clearFocus()}>
+      {!info ? <div style={{ padding: 14, color: 'var(--ui-muted)' }}>読み込み中…</div>
+        : info.error ? <div style={{ padding: 14, color: 'var(--ui-warn, #b45309)' }}>{info.error}</div>
+        : <EdgeSections db={db} info={info} strains={strains} label={segName} onNode={onNode} onShowPaths={onShowPaths} onShowLinear={onShowLinear} onGoLinear={onGoLinear} />}
+    </Inspector>)
+}
+

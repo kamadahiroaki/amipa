@@ -53,7 +53,7 @@ Export… in the Bases-stage bar saves sequences as FASTA.
 
 The selector next to it chooses rows: All rows, Visible rows, Selected haplotypes.
 
-The window opened by clicking an insertion box saves or copies that insertion's FASTA.
+The sequence section of the Inspector saves or copies the FASTA of a haplotype interval or a node (clicking an insertion box makes that insertion a haplotype interval).
 
 ## External resources and citations
 
