@@ -41,6 +41,9 @@ const PRESETS: Record<string, Preset> = {
   },
   local: {},
 }
+// 空の値（compose の "${AMIPA_DB_WORKERS:-}" のように、未設定を空文字で渡したもの）は未設定として扱う。
+//   残すと数値の読みで 0 になり、DB worker が 0 本（メインで読む）になる
+for (const k of new Set(Object.values(PRESETS).flatMap(p => Object.keys(p)))) if (process.env[k] === '') delete process.env[k]
 export const PROFILE = process.env.AMIPA_PROFILE || ''
 export const PROFILE_APPLIED: Record<string, string> = {}
 if (PROFILE) {
