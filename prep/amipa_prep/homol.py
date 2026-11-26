@@ -76,7 +76,7 @@ def prof_report(title):
     log(f"計時 {title}（合計 {tot:.1f}s）: " + "  ".join(f"{k} {v:.1f}s" for k, v in sorted(PROF.items(), key=lambda x: -x[1])))
     log("その印の直後の RSS の最大: " + "  ".join(f"{k} {v:.1f}G" for k, v in sorted(PEAK.items(), key=lambda x: -x[1])[:8]))
     if PROF_BYTES:
-        log("書いた/読んだ量: " + "  ".join(f"{k} {v / 2**30:.2f}GiB" for k, v in PROF_BYTES.items()))
+        log("量: " + "  ".join(f"{k} {v:,.0f}" for k, v in PROF_BYTES.items()))
 
 
 def rss_gb():
@@ -384,6 +384,7 @@ def main():
     ap.add_argument("--part-windows", type=float, default=1.5e8, help="1 回の分割で扱う窓の数の目安")
     ap.add_argument("--chunk-windows", type=float, default=1e7, help="対を作る塊の窓の数（メモリの目安）")
     ap.add_argument("--min-score", type=float, default=10.0, help="これより弱いリンクは書かない")
+    ap.add_argument("--prof-near", action="store_true", help="測定: 距離の上限で対を早く捨てたときの減り方をログに出す")
     ap.add_argument("--k-only", action="store_true", help="k の表だけ出して終わる")
     a = ap.parse_args()
 
@@ -583,6 +584,7 @@ def main():
         tp = lap("B1 間隔", tp)
         rmax = a.rmult * sp
         n_distinct = n_min = 0
+        NEAR = {}
         C = []
         for r in range(R):
             if not os.path.exists(bucket_path(t, r, "k")):
@@ -596,6 +598,18 @@ def main():
             tp = lap("B2 桶を読む", tp)
             K, Wt, Mt = sort_reduce(K, Wt, Mt)
             tp = lap("B3 桶を並べて畳む", tp)
+            if a.prof_near:
+                # 測定: 距離で早く捨てたら対の記録（Σm）と異なる対がどれだけ減るか（c = 100, 1000）
+                A0 = (K >> np.uint64(33)).astype(np.int64); B0 = ((K >> np.uint64(1)) & np.uint64((1 << 32) - 1)).astype(np.int64)
+                d0 = np.hypot(x[A0] - x[B0], y[A0] - y[B0]) / max(sp, 1e-300)
+                for cc in (100.0, 1000.0):
+                    nr = d0 <= cc
+                    NEAR[f"near{cc:g}_m"] = NEAR.get(f"near{cc:g}_m", 0) + float(Mt[nr].sum())
+                    NEAR[f"near{cc:g}_pairs"] = NEAR.get(f"near{cc:g}_pairs", 0) + int(nr.sum())
+                NEAR["all_m"] = NEAR.get("all_m", 0) + float(Mt.sum())
+                NEAR["all_pairs"] = NEAR.get("all_pairs", 0) + int(K.size)
+                del A0, B0, d0, nr
+                tp = lap("B3x 測定（距離の内訳）", tp)
             n_distinct += K.size
             keep = Mt >= a.min_kmers
             n_min += int(keep.sum())
@@ -617,6 +631,9 @@ def main():
         A = (K >> np.uint64(33)).astype(np.int64); B = ((K >> np.uint64(1)) & np.uint64((1 << 32) - 1)).astype(np.int64)
         O = (K & np.uint64(1)).astype(np.int8)
         tp = lap("B5 層の対をつなぐ", tp)
+        if a.prof_near:
+            log(f"  層 {L} の距離の内訳: " + "  ".join(f"{kk} {vv:,.0f}" for kk, vv in NEAR.items()))
+            NEAR.clear()
         PROF_BYTES["層の対（m>=min）の行"] = PROF_BYTES.get("層の対（m>=min）の行", 0) + K.size
         # 下の層の証拠を集める（細かい層の対の最良の score を親の対へ）
         best = score.copy(); best_up = np.zeros(K.size, np.int16); fbest = frac.copy()
