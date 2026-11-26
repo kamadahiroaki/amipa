@@ -779,7 +779,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   const rows = t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ? AND nanch >= ? ORDER BY hid, pid, i0').all(x1, x0, effFloor(minAnchors, x0, x1)) as TravRow[]
   const gcols = new Set((gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).map(c => c.name)); const hasProj = gcols.has('proj')   // 参照の注釈を写した遺伝子（genes_project.py）: proj＝元の gid、frac＝一致率
   // 11-18: orth ＝ ハプロタイプ別の注釈（HPRC の CAT など）の遺伝子が対応する参照の遺伝子の gid（genes_build.py）。写しでなく株自身の注釈だが、株の間で束ねるときは proj と同じに使う
-  const q = gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0${hasProj ? ', g.proj, g.frac' : ''}${gcols.has('orth') ? ', g.orth' : ''}${gcols.has('gset') ? ', g.gset' : ''} FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ?`)
+  const SELG = `SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0${hasProj ? ', g.proj, g.frac' : ''}${gcols.has('orth') ? ', g.orth' : ''}${gcols.has('gset') ? ', g.gset' : ''} FROM gene g JOIN gene_tok k ON k.gid = g.gid`
   // 11-20: 遺伝子の組（genex の無い経路）。gset 2 ＝ 注釈のある株への写し（Projection の組だけ）。それ以外は gsOf の既定（写し 3・注釈 orth あり 1・他 3）
   const GS = gsetMask(gset); const gsRow = (g: any) => g.gset === 2 ? 2 : gsOf({ proj: g.proj, orth: g.orth })
   const idmapG = withNodes ? idOf(t) : null
@@ -787,9 +787,22 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   // まず件数だけ数え、多すぎる範囲（全景など）はトークンを読まずに断る
   // 11-26（v2-bugs）: 数えるのも読むのも行を流して 256 行ごとに検査点（count(*)・.all() の中では止められず、.genex の無いヒト v2 では 1 本の通過に
   //   75 秒を超えることがあり、上限と取り消しが効かなかった。パスの遺伝子を全部たどり gene_tok を 1 行ずつ引くため）
-  const qn = gdb.prepare('SELECT 1 FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ? LIMIT ?').pluck()
-  const countUpTo = (pid: number, a: number, b: number, cap: number): number => { let n = 0; for (const _ of qn.iterate(pid, a, b, cap) as Iterable<unknown>) { if ((++n & 255) === 0) checkCancel() } return n }
-  const allOf = (pid: number, a: number, b: number): any[] => { const out: any[] = []; for (const g of q.iterate(pid, a, b) as Iterable<any>) { out.push(g); if ((out.length & 255) === 0) checkCancel() } return out }
+  //   トークンの区間で引く索引が無いので、どちらも「パスの遺伝子を全部たどる」。当たりが少ないと 1 行返るまでの 1 歩でパスを全部なめてしまうため、
+  //   パスの遺伝子を (start, gid) の順に 512 行ずつ区切って読み（idx_gene_pid の順。並べ替え無し）、区間の判定は JS で
+  const PAGE = 512
+  const qB = gdb.prepare(`${SELG} WHERE g.pid = ? AND g.start > ? ORDER BY g.start, g.gid LIMIT ${PAGE}`), qA = gdb.prepare(`${SELG} WHERE g.pid = ? AND g.start = ? AND g.gid > ? ORDER BY g.gid LIMIT ${PAGE}`)
+  const eachGene = (pid: number, fn: (g: any) => boolean | void): void => {   // fn が true を返したら止める
+    let ls = -Number.MAX_SAFE_INTEGER, lg = -1
+    for (;;) { checkCancel()
+      const tie = lg >= 0 ? qA.all(pid, ls, lg) as any[] : []
+      const page = tie.length >= PAGE ? tie : tie.concat(qB.all(pid, ls) as any[])
+      if (!page.length) return
+      for (const g of page) { if (fn(g)) return }
+      const z = page[page.length - 1]; ls = z.start; lg = z.gid
+      if (tie.length < PAGE && page.length - tie.length < PAGE) return   // 最後の頁
+    } }
+  const countUpTo = (pid: number, a: number, b: number, cap: number): number => { let n = 0; eachGene(pid, g => { if (g.e0 > a && g.s0 < b) n++; return n >= cap }); return n }
+  const allOf = (pid: number, a: number, b: number): any[] => { const out: any[] = []; eachGene(pid, g => { if (g.e0 > a && g.s0 < b) out.push(g) }); return out }
   const winOf = (r: TravRow): [number, number] => { const Lt = r.i1 - r.i0 + 1; const span = Math.max(1, r.x1 - r.x0); const wx0 = Math.max(x0, r.x0), wx1 = Math.min(x1, r.x1)
     const fa = r.dir >= 0 ? (wx0 - r.x0) / span : (r.x1 - wx1) / span, fb = r.dir >= 0 ? (wx1 - r.x0) / span : (r.x1 - wx0) / span
     const pad = Math.max(2000, 0.2 * (fb - fa) * Lt + 0.02 * Lt); return [Math.max(r.i0, Math.floor(r.i0 + fa * Lt - pad)), Math.min(r.i1 + 1, Math.ceil(r.i0 + fb * Lt + pad))] }
@@ -1108,9 +1121,12 @@ export function travFindGene(t: Trav, q: string, limit = 60): any {
     //   作り直しになった）。並べずに流し、8,192 行ごとに検査点を見ながら、同じ順（名前の前方一致が先・name・pid）の上位 limit 件を JS で保つ（結果は同じ）
     type CH = [number, string | null, number, number]   // gid, name, pid, 前方一致
     const cmpC = (a: CH, b: CH) => (b[3] - a[3]) || (a[1] === b[1] ? 0 : a[1] == null ? -1 : b[1] == null ? 1 : a[1] < b[1] ? -1 : 1) || (a[2] - b[2])
+    //   当たりが少ないと 1 行返るまでの 1 歩で表をなめてしまい検査点に来ないので、rowid の区間（262,144 行）ごとに区切って問い合わせる
     const top: CH[] = []; let nIt = 0
-    for (const r of gdb.prepare("SELECT gid, name, pid, (name LIKE ? COLLATE NOCASE) AS pre FROM gene_name WHERE name LIKE ? COLLATE NOCASE OR locus LIKE ? COLLATE NOCASE OR product LIKE ? COLLATE NOCASE")
-      .raw().iterate(qq + '%', qq + '%', qq + '%', '%' + qq + '%') as Iterable<CH>) { if ((++nIt & 8191) === 0) checkCancel(); r[3] = r[3] ? 1 : 0; top.push(r); if (top.length > 8 * limit) { top.sort(cmpC); top.length = limit } }
+    const stF = gdb.prepare("SELECT gid, name, pid, (name LIKE ? COLLATE NOCASE) AS pre FROM gene_name WHERE rowid >= ? AND rowid < ? AND (name LIKE ? COLLATE NOCASE OR locus LIKE ? COLLATE NOCASE OR product LIKE ? COLLATE NOCASE)").raw()
+    const maxRow = Number((gdb.prepare('SELECT max(rowid) AS m FROM gene_name').get() as { m: number | null })?.m ?? 0); const CH_ROWS = 262_144
+    for (let lo = 0; lo <= maxRow; lo += CH_ROWS) { checkCancel()
+      for (const r of stF.iterate(qq + '%', lo, lo + CH_ROWS, qq + '%', qq + '%', '%' + qq + '%') as Iterable<CH>) { if ((++nIt & 8191) === 0) checkCancel(); r[3] = r[3] ? 1 : 0; top.push(r); if (top.length > 8 * limit) { top.sort(cmpC); top.length = limit } } }
     top.sort(cmpC); if (top.length > limit) top.length = limit
     const canon = top.map(r => [r[0]] as [number])
     const one = gdb.prepare('SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.gid = ?')
