@@ -24,11 +24,12 @@ LOD の木（<db>.ncol の layer_index・node_name・parent_name）。注釈・�
   7. スーパーノードごとに score の上位 topk 本を残す（A 側・B 側のどちらかで上位なら残す）。
 
 出力: SQLite（既定 <db>.homol）
-  links(layer, a, b, a_name, b_name, ori, score, nlp_m, w, m, ew, bp_est, lca_up)
+  links(layer, a, b, a_name, b_name, ori, score, nlp_m, w, m, ew, bp_est, lca_up, frac)
     a, b は層の中の行の番号（0 始まり、rowid = 層の最初の rowid + a）、a < b。a_name・b_name は ncol と同じ整数の名前。
     ori 0 = 同じ向き、1 = 逆相補。score = 重みの有意性（-log10 p）、nlp_m = 個数 m の有意性、ew = E[W]。
     bp_est = m（共有する k-mer の始点の数。長い共有区間では共有塩基数 - (k-1) に等しい。短い区間が多いと過小）。
     lca_up = 何層上で初めて同じ祖先に入るか（入らなければ -1）。
+    frac = m / min(U_A, U_B)（小さい側の窓のうち相手と共有する k-mer の割合。大きさの違う層どうしで比べやすい）。
   meta(key, value)、kstats(k, f, r, score)、dstats(d, n)、layers(layer, n_nodes, n_pairs_raw, n_pairs_kept, ...)
 
 使い方:
@@ -518,7 +519,7 @@ def main():
     con.execute("CREATE TABLE layers(layer INTEGER, n_nodes INTEGER, pairs_raw INTEGER, pairs_distinct INTEGER, "
                 "pairs_min INTEGER, pairs_adj INTEGER, pairs_nest INTEGER, pairs_kept INTEGER)")
     con.execute("CREATE TABLE links(layer INTEGER, a INTEGER, b INTEGER, a_name INTEGER, b_name INTEGER, ori INTEGER, "
-                "score REAL, nlp_m REAL, w REAL, m INTEGER, ew REAL, bp_est INTEGER, lca_up INTEGER)")
+                "score REAL, nlp_m REAL, w REAL, m INTEGER, ew REAL, bp_est INTEGER, lca_up INTEGER, frac REAL)")
     con.executemany("INSERT INTO kstats VALUES (?,?,?,?,?)", [(int(r[0]), r[1], r[2], r[3], int(r[4])) for r in ktab])
     nz = np.nonzero(dhist)[0]
     con.executemany("INSERT INTO dstats VALUES (?,?)", [(int(d), int(dhist[d])) for d in nz])
@@ -592,23 +593,24 @@ def main():
             em = fac * S2
             score = -pois_logsf(Wt / cdisp, ew / cdisp) / math.log(10)
             nlp_m = -pois_logsf(Mt.astype(np.float64), em) / math.log(10)
+            frac = Mt / np.maximum(1.0, np.minimum(Ucur[A], Ucur[B]))
             sel = score >= a.min_score
-            C.append(tuple(x[sel] for x in (A, B, O, Wt, Mt, lca, score, nlp_m, ew)))
+            C.append(tuple(x[sel] for x in (A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac)))
         del ek, ptr, nbr
         if C:
-            A, B, O, Wt, Mt, lca, score, nlp_m, ew = (np.concatenate([c[i] for c in C]) for i in range(9))
+            A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac = (np.concatenate([c[i] for c in C]) for i in range(10))
         else:
-            A = B = Mt = lca = np.empty(0, np.int64); O = np.empty(0, np.int8); Wt = score = nlp_m = ew = np.empty(0)
+            A = B = Mt = lca = np.empty(0, np.int64); O = np.empty(0, np.int8); Wt = score = nlp_m = ew = frac = np.empty(0)
         del C
         # スーパーノードごとの上位 topk
         keepk = _topk_mask(A, B, score, a.topk)
-        A, B, O, Wt, Mt, lca, score, nlp_m, ew = (x[keepk] for x in (A, B, O, Wt, Mt, lca, score, nlp_m, ew))
+        A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac = (x[keepk] for x in (A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac))
         o = np.lexsort((B, A))
-        A, B, O, Wt, Mt, lca, score, nlp_m, ew = (x[o] for x in (A, B, O, Wt, Mt, lca, score, nlp_m, ew))
+        A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac = (x[o] for x in (A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac))
         nm = names[t]
         rows = zip([L] * A.size, A.tolist(), B.tolist(), nm[A].tolist(), nm[B].tolist(), O.tolist(),
-                   score.tolist(), nlp_m.tolist(), Wt.tolist(), Mt.tolist(), ew.tolist(), Mt.tolist(), lca.tolist())
-        con.executemany("INSERT INTO links VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+                   score.tolist(), nlp_m.tolist(), Wt.tolist(), Mt.tolist(), ew.tolist(), Mt.tolist(), lca.tolist(), frac.tolist())
+        con.executemany("INSERT INTO links VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
         con.execute("INSERT INTO layers VALUES (?,?,?,?,?,?,?,?)",
                     (L, nN, int(raw_per_layer[t]), n_distinct, n_min, n_adj, n_nest, int(A.size)))
         tot_kept += A.size
@@ -617,7 +619,7 @@ def main():
     meta = dict(k=k, k_auto=kauto, dmax=a.dmax, topk=a.topk, min_kmers=a.min_kmers, min_score=a.min_score, nest_up=a.nest_up, hop=a.hop,
                 leaves=N, bp=G, windows=W_total, kmers_used=int(n_used), S1=S1, S2=S2, cdisp=cdisp,
                 db=os.path.abspath(db), layers=[[int(x) for x in l] for l in layers], seconds=round(time.time() - T0, 1),
-                version="homol-proto-1")
+                version="homol-proto-2")
     con.executemany("INSERT INTO meta VALUES (?,?)", [(kk, json.dumps(v)) for kk, v in meta.items()])
     con.execute("CREATE INDEX links_a ON links(layer, a)")
     con.execute("CREATE INDEX links_b ON links(layer, b)")
