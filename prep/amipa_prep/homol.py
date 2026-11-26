@@ -18,7 +18,9 @@
      frac も同じく子孫の最大（小さい側の窓に対する共有 k-mer の割合）。
   7. 経験的な較正: 層ごとに log(U_A U_B) の分位で区間に分け、区間の中の score の分布での上側の割合 → qcal = -log10(割合)。
      分布の分位は calib 表（kind=size。距離の区間ごとの分布は kind=dist、報告用）。
-  8. 残す対: レイアウトの距離 <= R_L（R_L = rmult × 層の間隔。間隔は最近傍距離の中央値）かつ best >= min_score。
+  8. 残す対: レイアウトの距離 <= R_L（R_L = rmult × 層の間隔。間隔は最近傍距離の中央値）かつ
+     （score >= min_score または best >= best_factor × min_score）。best だけで切ると、上の層では反復どうしの子の対が
+     ほとんどすべての対を通してしまう（chr20-22 の L1 で 93%）ので、下の層の証拠だけで残すには強い証拠を要る。
      topk > 0 ならスーパーノードごとに best の上位 topk 本（既定は制限しない）。
      グラフ上の隣接や同じ親に入る対は除かない（lca_up に何層上で同じ祖先に入るかを残す）。
 
@@ -351,6 +353,8 @@ def main():
     ap.add_argument("--dmax", type=int, default=32)
     ap.add_argument("--topk", type=int, default=0, help="スーパーノードごとに best の上位この本数だけ残す（0 = 制限しない）")
     ap.add_argument("--rmult", type=float, default=100.0, help="層の距離の上限 R_L = rmult × 層の間隔（最近傍距離の中央値）。inf で無制限")
+    ap.add_argument("--best-factor", type=float, default=10.0,
+                    help="自分の score が min_score に届かない対は、下の層の証拠 best が best_factor × min_score 以上なら残す")
     ap.add_argument("--calib-bins", type=int, default=10, help="大きさ（log U_A·U_B）の較正の区間の数")
     ap.add_argument("--min-kmers", type=int, default=4)
     ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp"))
@@ -616,7 +620,7 @@ def main():
                                 (L, "dist", bnum, float(dedges[bnum]), float(dedges[bnum + 1]), int(sel.sum()), *map(float, pc)))
         near = dlay <= rmax
         n_near = int(near.sum())
-        keep = near & (best >= a.min_score)
+        keep = near & ((score >= a.min_score) | (best >= a.best_factor * a.min_score))
         if a.topk > 0 and keep.any():
             idx = np.nonzero(keep)[0]
             km = _topk_mask(A[idx], B[idx], best[idx], a.topk)
@@ -644,7 +648,7 @@ def main():
         log(f"層 {L:2d}: ノード {nN:,} 対 raw {raw_per_layer[t]:,} 異なる {n_distinct:,} m>={a.min_kmers} {n_min:,} "
             f"間隔 {sp:.4g} R {rmax:.4g} 近い {n_near:,} 残す {sel.size:,} 次数 p50/p99/max {dstat}  {time.time() - t1:.1f}s rss={rss_gb():.1f}G")
         del K, A, B, O, Wt, Mt, ew, score, frac, best, best_up, fbest, qcal, dlay, dn
-    meta = dict(k=k, k_auto=kauto, dmax=a.dmax, topk=a.topk, min_kmers=a.min_kmers, min_score=a.min_score, rmult=a.rmult,
+    meta = dict(k=k, k_auto=kauto, dmax=a.dmax, topk=a.topk, min_kmers=a.min_kmers, min_score=a.min_score, best_factor=a.best_factor, rmult=a.rmult,
                 calib_bins=a.calib_bins, leaves=N, bp=G, windows=W_total, kmers_used=int(n_used), S1=S1, S2=S2, cdisp=cdisp,
                 db=os.path.abspath(db), layers=[[int(x) for x in l] for l in layers], seconds=round(time.time() - T0, 1),
                 version="homol-proto-3")
