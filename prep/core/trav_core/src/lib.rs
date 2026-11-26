@@ -452,6 +452,99 @@ fn cut_pairs<'py>(py: Python<'py>, ptok: &str, off: u64, p_off: PyReadonlyArray1
     let d = PyDict::new_bound(py); d.set_item("u", u.into_pyarray_bound(py))?; d.set_item("v", v.into_pyarray_bound(py))?; Ok(d)
 }
 
+// ---------------------------------------------------------------- 4. 通過（_trav_path）
+
+fn add_segs(pi: usize, h: i64, vi: &[usize], xv: &[i64], cuts: &[i64], fill: i64, min_anchors: i64, cum: &[i64], segs: &mut Vec<[i64; 12]>) {
+    let n = vi.len();
+    let mut st = vec![0usize]; st.extend(cuts.iter().map(|&c| c as usize));
+    let mut en: Vec<usize> = cuts.iter().map(|&c| c as usize).collect(); en.push(n);
+    for (s0, e0) in st.into_iter().zip(en) {
+        if ((e0 as i64) - (s0 as i64)) < min_anchors { continue; }
+        let (i0, i1) = (vi[s0], vi[e0 - 1]);
+        let x0 = *xv[s0..e0].iter().min().unwrap(); let x1 = *xv[s0..e0].iter().max().unwrap();
+        let d = (xv[e0 - 1] - xv[s0]).signum(); let d = if d == 0 { 1 } else { d };
+        segs.push([pi as i64, h, i0 as i64, i1 as i64, x0, x1, d, 0, (e0 - s0) as i64, cum[i1 + 1] - cum[i0], cum[i0], fill]);
+    }
+}
+
+/// items（除外していないパス）の通過の片・コピーの重なり・単調性の違反の着地点。trav_build.py の _trav_path と同じ値
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn trav_segs<'py>(py: Python<'py>, ptok: &str, off: u64, p_off: PyReadonlyArray1<i64>, items: PyReadonlyArray1<i64>, phap: PyReadonlyArray1<i64>,
+                  anchor: PyReadonlyArray1<bool>, hasx: PyReadonlyArray1<bool>, anym: PyReadonlyArray1<bool>, multi_off: PyReadonlyArray1<i64>, multi_vals: PyReadonlyArray1<i64>, need_once: bool,
+                  x: PyReadonlyArray1<i64>, bp: PyReadonlyArray1<i64>, fold: PyReadonlyArray1<bool>, eps: i64, jj: i64, min_anchors: i64, gap_fill: bool, threads: usize) -> PyResult<Bound<'py, PyDict>> {
+    let p_off = p_off.as_slice()?; let items: Vec<usize> = items.as_slice()?.iter().map(|&x| x as usize).collect(); let phap = phap.as_slice()?;
+    let anchor = anchor.as_slice()?; let hasx = hasx.as_slice()?; let anym = anym.as_slice()?; let mu = Multi { off: multi_off.as_slice()?, vals: multi_vals.as_slice()? };
+    let xa_ = x.as_slice()?; let bp = bp.as_slice()?; let fold = fold.as_slice()?;
+    let tk = Toks::open(ptok, off, p_off)?;
+    type R = (Vec<[i64; 12]>, Vec<[i64; 10]>, Vec<i64>);
+    let res: Vec<R> = py.allow_threads(|| par_map(&items, threads, || (), |_st, t, _k, pi| {
+        tk.read(pi, t); let h = phap[pi]; let mh = mu.of(h as usize); let n = t.len();
+        let mok: Vec<bool> = t.iter().map(|&v| !(need_once && is_multi(v as usize, anym, mh))).collect();
+        let xs: Vec<i64> = (0..n).map(|k| { let v = t[k] as usize; if anchor[v] && mok[k] { xa_[v] } else { -1 } }).collect();
+        let vi: Vec<usize> = (0..n).filter(|&k| xs[k] >= 0).collect();
+        let mut cum = vec![0i64; n + 1]; for k in 0..n { cum[k + 1] = cum[k] + bp[t[k] as usize]; }
+        let mut segs: Vec<[i64; 12]> = Vec::new(); let mut brk = Vec::new(); let (mut cuts, mut kinds) = (Vec::new(), Vec::new());
+        if vi.len() as i64 >= min_anchors {
+            let xv: Vec<i64> = vi.iter().map(|&k| xs[k]).collect(); segment(&xv, eps, jj, fold, &mut cuts, &mut kinds);
+            for (c, &kd) in cuts.iter().zip(kinds.iter()) { if kd == 1 { brk.push(xv[*c as usize]); } }
+            add_segs(pi, h, &vi, &xv, &cuts, 0, min_anchors, &cum, &mut segs);
+        }
+        if gap_fill {
+            let xg_all: Vec<i64> = (0..n).map(|k| { let v = t[k] as usize; if hasx[v] && mok[k] { xa_[v] } else { -1 } }).collect();
+            let va: Vec<usize> = (0..n).filter(|&k| xg_all[k] >= 0).collect();
+            if va.len() as i64 >= min_anchors {
+                let mut ins = vec![0i32; n + 1]; for sg in &segs { ins[sg[2] as usize] += 1; ins[sg[3] as usize + 1] -= 1; }
+                let mut inside = vec![false; n]; let mut acc = 0i32; for k in 0..n { acc += ins[k]; inside[k] = acc > 0; }
+                let vg: Vec<usize> = va.iter().copied().filter(|&k| !inside[k]).collect();
+                if vg.len() as i64 >= min_anchors {
+                    let mut ci = vec![0i64; n]; let mut c = 0i64; for k in 0..n { if inside[k] { c += 1; } ci[k] = c; }
+                    let mut g0 = 0usize;
+                    for g in 1..=vg.len() {
+                        if g < vg.len() && ci[vg[g]] == ci[vg[g - 1]] { continue; }
+                        if (g - g0) as i64 >= min_anchors {
+                            let vv = &vg[g0..g]; let xg: Vec<i64> = vv.iter().map(|&k| xg_all[k]).collect();
+                            let (mut cg, mut kg) = (Vec::new(), Vec::new()); segment(&xg, eps, jj, fold, &mut cg, &mut kg);
+                            add_segs(pi, h, vv, &xg, &cg, 1, min_anchors, &cum, &mut segs);
+                        }
+                        g0 = g;
+                    }
+                }
+            }
+            segs.sort_by_key(|sg| sg[2]);   // 安定な並べ替え（Python の list.sort と同じ）
+        }
+        // コピー番号
+        let mut byx: Vec<usize> = (0..segs.len()).filter(|&i| segs[i][11] == 0).collect(); byx.sort_by_key(|&i| segs[i][4]);
+        let mut groups: Vec<(i64, i64, Vec<usize>)> = Vec::new();
+        for &i in &byx {
+            let (x0, x1) = (segs[i][4], segs[i][5]);
+            let g = groups.iter().position(|gg| { let ov = gg.1.min(x1) - gg.0.max(x0); (ov as f64) >= 0.5 * ((x1 - x0).min(gg.1 - gg.0) as f64) });
+            match g { None => groups.push((x0, x1, vec![i])), Some(q) => { let gg = &mut groups[q]; gg.0 = gg.0.min(x0); gg.1 = gg.1.max(x1); gg.2.push(i); } }
+        }
+        let mut cps: Vec<[i64; 10]> = Vec::new();
+        for gg in &groups {
+            if gg.2.len() < 2 { continue; }
+            let mut mem = gg.2.clone(); mem.sort_by_key(|&i| segs[i][2]);
+            for (c, &i) in mem.iter().enumerate() { segs[i][7] = c as i64 + 1; }
+            for ai in 0..mem.len() { for bi in ai + 1..mem.len() {
+                let (aa, bb) = (segs[mem[ai]], segs[mem[bi]]); let (xo0, xo1) = (aa[4].max(bb[4]), aa[5].min(bb[5]));
+                if xo1 - xo0 + 1 < min_anchors { continue; }
+                let span = |sg: &[i64; 12]| { let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+                    for k in sg[2]..=sg[3] { let xx = xs[k as usize]; if xx >= xo0 && xx <= xo1 { lo = lo.min(k); hi = hi.max(k); } }
+                    if lo == i64::MAX { (sg[2], sg[2]) } else { (lo, hi) } };
+                let (sa, sb) = (span(&aa), span(&bb));
+                cps.push([pi as i64, h, xo0, xo1, sa.0, sa.1, sb.0, sb.1, cum[sa.1 as usize + 1] - cum[sa.0 as usize], cum[sb.1 as usize + 1] - cum[sb.0 as usize]]);
+            } }
+        }
+        (segs, cps, brk)
+    }));
+    let d = PyDict::new_bound(py);
+    let (mut sg, mut so, mut cp, mut co, mut bx, mut bo) = (Vec::new(), vec![0i64], Vec::new(), vec![0i64], Vec::new(), vec![0i64]);
+    for (a, b, c) in res { for r in a { sg.extend_from_slice(&r); } so.push(sg.len() as i64 / 12); for r in b { cp.extend_from_slice(&r); } co.push(cp.len() as i64 / 10); bx.extend(c); bo.push(bx.len() as i64); }
+    for (k, v) in [("segs", sg), ("seg_off", so), ("cps", cp), ("cp_off", co), ("brk", bx), ("brk_off", bo)] { d.set_item(k, v.into_pyarray_bound(py))?; }
+    Ok(d)
+}
+
 #[pymodule]
 fn trav_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(stage1, m)?)?;
@@ -462,6 +555,7 @@ fn trav_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(reloc, m)?)?;
     m.add_function(wrap_pyfunction!(f1, m)?)?;
     m.add_function(wrap_pyfunction!(cut_pairs, m)?)?;
+    m.add_function(wrap_pyfunction!(trav_segs, m)?)?;
     m.add("FORMAT", 1)?;
     Ok(())
 }

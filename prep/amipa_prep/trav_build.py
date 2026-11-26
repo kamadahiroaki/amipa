@@ -1140,7 +1140,18 @@ def _trav_path(pi):
                         return (int(sel.min()), int(sel.max())) if sel.size else (seg[2], seg[2])
                     sa, sb = span(A_), span(B_); cps.append((pi, int(h), int(xo0), int(xo1), sa[0], sa[1], sb[0], sb[1], int(cum[sa[1] + 1] - cum[sa[0]]), int(cum[sb[1] + 1] - cum[sb[0]])))
     return segs, cps, brk
-for segs, cps, brk in pmap(_trav_path, range(NP), ptok_w, "通過"):   # パスの bp（pbp）は 1 の読みで数えた
+def _trav_core_all():
+    """trav_core の通過（_trav_path と同じ値をパスの順に）"""
+    ne = [pi for pi in range(NP) if not (excl[pi] and a.min_anchors > 0)]
+    r_ = _tc(TC.trav_segs, _items(ne), PHAP, strong if a.seg_anchors == 'strong' else hasx, hasx, ANYMULTI, MOFF, MVALS, not a.seg_multi, X.astype(np.int64, copy=False),
+             bp.astype(np.int64), fold, int(a.eps), int(a.J), int(a.min_anchors), bool(a.gap_fill and a.seg_anchors == 'strong'), _NWC)
+    sg, so, cp, co, bx, bo = r_["segs"].reshape(-1, 12).tolist(), r_["seg_off"], r_["cps"].reshape(-1, 10).tolist(), r_["cp_off"], r_["brk"].tolist(), r_["brk_off"]
+    k = 0
+    for pi in range(NP):
+        if k < len(ne) and ne[k] == pi:
+            yield sg[so[k]:so[k + 1]], [tuple(c_) for c_ in cp[co[k]:co[k + 1]]], [(x_, int(phap[pi])) for x_ in bx[bo[k]:bo[k + 1]]]; k += 1
+        else: yield [], [], []
+for segs, cps, brk in (pmap(_trav_path, range(NP), ptok_w, "通過") if TC is None else _trav_core_all()):   # パスの bp（pbp）は 1 の読みで数えた
     breaks_rev.extend(brk); copies.extend(cps)
     for sg in segs:
         trav.append(tuple(sg))
