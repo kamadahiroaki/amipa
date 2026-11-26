@@ -113,9 +113,9 @@ def _pmap(fn, items, weight):
             if nx is not None: pend.append(ex.submit(run1, nx))
             yield from r
 ptok_w = lambda pi: int(p_off[pi + 1] - p_off[pi])
-def seed_from_ref(prefix):
+def seed_ref_part(prefix):
     """種（11-02）: 参照パスのトークンの順位。参照に無いノードは、各パスで直前に通った順位のあるノードの値（先頭は次の値）を前に埋め、パスをまたいだ平均 + 0.5。
-    最後に順位へ直す（同点はノード番号順）。古い木の dcol（参照の骨格＋補間の合意列）と同じ考え方を distill だけで作る"""
+    最後に順位へ直す（同点はノード番号順）。古い木の dcol（参照の骨格＋補間の合意列）と同じ考え方を distill だけで作る。ここは参照パスの順位まで"""
     refs = [pi for pi, n in enumerate(names) if (sample_of(n).lower() == prefix.lower() if prefix else pi == 0)]   # 11-17: 頭の一致でなく sample の一致（大小無視）
     # 参照の alt・random・chrUn などの断片は種に使わない（全ゲノム MC の GRCh38 は 2,580 本のうち主な染色体 24 本）。最長の 1% 以上の長さのパスだけ
     if len(refs) > 1:
@@ -126,32 +126,50 @@ def seed_from_ref(prefix):
         bnd_.append(r0)
         t = tok(pi).astype(np.int64); new_ = np.isnan(seed[t]); u, first = np.unique(t[new_], return_index=True); o = np.argsort(first)
         seed[u[o]] = r0 + np.arange(u.size); r0 += u.size
-    ssum = np.zeros(N + 1); scnt = np.zeros(N + 1)
-    def _seed_path(pi):
-        t = tok(pi).astype(np.int64); v = seed[t]; k = ~np.isnan(v)
-        if not k.any() or k.all(): return None
-        idx = np.where(k, np.arange(t.size), -1); last = np.maximum.accumulate(idx); fst = int(np.flatnonzero(k)[0])
-        fill = np.where(last >= 0, v[np.maximum(last, 0)], v[fst]); m = ~k
-        return t[m].astype(np.int64), fill[m]
-    for r_ in pmap(_seed_path, range(NP), ptok_w, "種"):
-        if r_ is None: continue
-        tm, fm = r_; _add_at(ssum, tm, fm); _add1_at(scnt, tm)   # 11-02: パスごとにノード数の長さの bincount を足していた（パス数 × ノード数。全ゲノムで 80 分）
+    return refs, seed, r0, bnd_
+def _seed_path_t(t, seed):
+    t = t.astype(np.int64); v = seed[t]; k = ~np.isnan(v)
+    if not k.any() or k.all(): return None
+    idx = np.where(k, np.arange(t.size), -1); last = np.maximum.accumulate(idx); fst = int(np.flatnonzero(k)[0])
+    fill = np.where(last >= 0, v[np.maximum(last, 0)], v[fst]); m = ~k
+    return t[m].astype(np.int64), fill[m]
+def seed_finish(refs, seed, r0, bnd_, ssum, scnt):
     un = np.isnan(seed) & (scnt > 0); seed[un] = ssum[un] / scnt[un] + 0.5
     seed[np.isnan(seed)] = r0 + 1
     rank = np.empty(N + 1, np.int64); rank[np.lexsort((np.arange(N + 1), seed))] = np.arange(N + 1)
     log(f"種: 参照パス {len(refs)} 本（{names[refs[0]]} …）順位 {int(r0):,}、前埋め {int(un.sum()):,}、どのパスも参照に届かない {int((seed == r0 + 1).sum()):,}")
     global seed_bounds, seed_paths; seed_paths = list(refs); seed_bounds = np.searchsorted(np.sort(seed), np.array(bnd_ + [r0 + 1]), side="left")   # 参照パスごとの種の順位の区切り（大きな塊の並べ直しに使う）
     return rank
+def _seed_ordered(seed):
+    """前埋めの和をパスの順に足す（以前と同じ順）。和が 2^53 を超えて丸めが起きうるときだけ使う"""
+    ssum = np.zeros(N + 1); scnt = np.zeros(N + 1)
+    for r_ in pmap(lambda pi: _seed_path_t(tok(pi), seed), range(NP), ptok_w, "種"):
+        if r_ is None: continue
+        tm, fm = r_; _add_at(ssum, tm, fm); _add1_at(scnt, tm)   # 11-02: パスごとにノード数の長さの bincount を足していた（パス数 × ノード数。全ゲノムで 80 分）
+    return ssum, scnt
 seed_bounds = None; seed_paths = []
 KAHN_STALL = (np.zeros(0, np.int64), np.zeros(0, np.int64))
+SEEDP = None   # 参照パスの順位まで（前埋めは 1 の走査で一緒に足す。trav-speed）
 if a.seed_synteny:
     con0 = sqlite3.connect("file:%s?mode=ro" % a.seed_synteny, uri=True); dt, n_, b_ = con0.execute("select dtype,n,blob from arrays where name='dcol'").fetchone(); dcol = np.frombuffer(b_, np.dtype(dt)).astype(np.int64); con0.close()
 else:
     # 参照の選び方は前処理の全段で 1 つ（pathnames.resolve_ref、11-17）
     a.seed_ref, _why = resolve_ref(names, a.seed_ref or None, distill_ref_samples(D)); log(f"参照: {a.seed_ref}（{_why}）")
-    dcol = seed_from_ref(a.seed_ref)
+    SEEDP = seed_ref_part(a.seed_ref)
 log(f"ノード {N:,} パス {NP} ハプロタイプ {H}")
 
+def _rep_of(pi, h, t, m):
+    """6. 反復（出現単位）: パス pi（ハプロタイプ h、トークン t）の m（そのハプロタイプで 2 回以上出るノード）の連なり"""
+    out = []
+    if not m.any(): return out
+    e = np.diff(np.concatenate(([0], m.view(np.int8), [0]))); st = np.flatnonzero(e == 1); en = np.flatnonzero(e == -1); cum = np.concatenate(([0], np.cumsum(bp[t])))
+    ms, me = [int(st[0])], [int(en[0])]
+    for s_, e_ in zip(st[1:], en[1:]):
+        if s_ - me[-1] <= a.rep_gap and cum[s_] - cum[me[-1]] <= a.rep_gap_bp: me[-1] = int(e_)
+        else: ms.append(int(s_)); me.append(int(e_))
+    for s_, e_ in zip(ms, me):
+        if cum[e_] - cum[s_] >= a.rep_min_bp: out.append((pi, int(h), s_, e_, int(cum[e_] - cum[s_])))
+    return out
 # ---- 1 の数えの部品（trav-speed, 11-27）: スレッドごとに N+1 の数えの配列を 1 組だけ持って使い回す（使った所だけ 0 に戻す） ----
 _TL = _th_local = __import__("threading").local()
 def _tbuf():
@@ -214,14 +232,17 @@ MULTI = [np.zeros(0, np.int64)] * H
 cnt1 = np.zeros(N + 1, np.int32); cntm = np.zeros(N + 1, np.int32)
 import threading as _th
 _mlock = _th.Lock()
-def _multi_hap(h, ts=None):
+def _multi_hap(h, ts, reps_of):
     # ハプロタイプごとの数え上げをスレッドで。cnt1・cntm への足し込みは整数なので順に依らず同じ（足す所だけ鍵をかける）
     ps = [pi for pi in paths_of[h] if not excl[pi]]
     if not ps: return
     # trav-speed（11-27）: 以前は np.bincount(minlength=N+1) と N+1 の真偽の配列 2 本をハプロタイプごとに確保し（v2 全ゲノムで 1 回 1.6 GB × 464）、
     #   混んだノードでは新しいページの確保（直接の回収）で段全体が 10 倍遅れた。スレッドごとの数えの配列を使い回し、トークンで触れた所だけを見る。値は同じ
-    c_, _l = _tbuf(); tl = [ts[pi] if ts is not None else tok(pi) for pi in ps]
+    c_, _l = _tbuf(); tl = [ts[pi] for pi in ps]
     for t in tl: _count_add(t, c_)
+    for pi, t in zip(ps, tl):   # 反復（6）: multi(t, h)＝このハプロタイプ（除外を除く）で 2 回以上＝c_[t] >= 2
+        r_ = _rep_of(pi, int(phap[pi]), t, c_[t] >= 2)
+        if r_: reps_of[pi] = r_
     with _mlock:
         nm = 0
         for t in tl: nm += _count_apply(t, c_, cnt1, cntm)
@@ -230,14 +251,26 @@ def _multi_hap(h, ts=None):
         mh.sort(); MULTI[h] = mh
 # trav-speed（11-27）: 関係（冗長コンティグ）と出現回数を、ハプロタイプのトークンを 1 回読んで続けて数える。冗長かどうかは同じハプロタイプの
 #   パスだけで決まるので、そのハプロタイプの関係を書いてから出現回数を数えれば以前（全ハプロタイプの関係 → 出現回数）と同じ。以前は p_tok を 3 回なめていた
-excl = np.zeros(NP, bool)
+#   同じ読みで、種の前埋めの和（参照の順位は整数なので 2^53 未満なら足す順に依らず同じ値。超えたらパスの順に足し直す）・反復（6）・パスの bp も数える
+excl = np.zeros(NP, bool); pbp = [0] * NP; reps_of = {}
+if SEEDP is not None: ssum = np.zeros(N + 1); scnt = np.zeros(N + 1); _slock = _th.Lock()
 def _relmulti_hap(h):
     ts = {pi: tok(pi) for pi in paths_of[h]}
+    if SEEDP is not None:
+        for pi in paths_of[h]:
+            r_ = _seed_path_t(ts[pi], SEEDP[1])
+            if r_ is not None:
+                with _slock: _add_at(ssum, r_[0], r_[1]); _add1_at(scnt, r_[0])
+    for pi in paths_of[h]: pbp[pi] = int(bp[ts[pi]].sum())
     if len(paths_of[h]) >= 2:
         for pi, rv in _rel_hap(h, ts): relation[pi] = rv; excl[pi] = rv == 1
-    _multi_hap(h, ts)
+    _multi_hap(h, ts, reps_of)
 for _ in pmap(_relmulti_hap, range(H), _hap_w, "関係と出現回数"): pass
 assert np.array_equal(excl, relation == 1)
+reps = [r_ for pi in range(NP) for r_ in reps_of.get(pi, ())]; del reps_of   # パスの順（以前の 6 の走査と同じ並び）
+if SEEDP is not None:
+    if float(ssum.max(initial=0.0)) > 2.0 ** 53: log("種: 前埋めの和が 2^53 を超えるのでパスの順に足し直す"); ssum, scnt = _seed_ordered(SEEDP[1])
+    dcol = seed_finish(*SEEDP, ssum, scnt); del ssum, scnt
 cnt1[0] = cntm[0] = 0
 ANYMULTI = cntm > 0   # どれかのハプロタイプで 2 回以上出るノード（ほとんどのトークンはここで落ちるので、二分探索はその分だけ）
 # trav-speed（11-27）: トークンの選び出しを 1 回の numba のループに（以前は numpy の配列演算を 6〜8 回、それぞれ一時配列を確保していた）。値は同じ
@@ -609,14 +642,20 @@ def _reloc_once(X_, minB=RELOC_MIN):
         if cl and min(cl[-1][1], r_[1]) - max(cl[-1][0], r_[0]) >= 0.5 * min(cl[-1][1] - cl[-1][0], r_[1] - r_[0]): cl[-1][0] = min(cl[-1][0], r_[0]); cl[-1][1] = max(cl[-1][1], r_[1]); cl[-1][2].append(r_)
         else: cl.append([r_[0], r_[1], [r_]])
     cands = []
+    # trav-speed（11-27）: 株の数え（cover・carr）を全株の片の配列で一度に（以前は束ごとに全株の片を Python で回し、束の数 × 片の数）。
+    #   cover は他の条件を満たす束だけで数える（値は同じ。他の条件で落ちる束の cover は使われない）
+    SH_ = np.array([h_ for h_, ss in segs_by_hap.items() for _ in ss], np.int64); SA_ = np.array([a_ for ss in segs_by_hap.values() for a_, _ in ss], np.int64); SB_ = np.array([b_ for ss in segs_by_hap.values() for _, b_ in ss], np.int64)
+    _nh = lambda m: int(np.unique(SH_[m]).size)
     for lo, hi, rs in cl:
         # 支持: 新しい場所（A と C の間）に挟まる株の数。対抗: いまの場所の両端のどちらかを通過が切れずにまたぐ株の数（＝いまの置き方を支持する株）。
         # 新しい場所の支持が対抗より多く 3 株以上、片の大きさが座標全体の 1/4 以下のときだけ移す（ゲノムの大半を動かすのは置き直しでなく別の問題）
         insm = float(np.median([r_[3] for r_ in rs])); rs = [r_ for r_ in rs if abs(r_[3] - insm) <= a.J]   # 同じ挿入点の株だけ数える
-        sup = len({r_[2] for r_ in rs}); cover = sum(1 for h_, ss in segs_by_hap.items() if any((a_ < lo - 2 and b > lo + 2) or (a_ < hi - 2 and b > hi + 2) for a_, b in ss))
+        sup = len({r_[2] for r_ in rs})
         ins = float(np.median([r_[3] for r_ in rs]))
-        if sup >= max(3, 0.2 * H) and sup > cover and hi - lo + 1 <= R // 4 and not (lo - 5 * a.J <= ins <= hi + 5 * a.J):
-            carr = sum(1 for h_, ss in segs_by_hap.items() if any(min(hi, b) >= max(lo, a_) for a_, b in ss))   # その片を持つ株
+        if sup >= max(3, 0.2 * H) and hi - lo + 1 <= R // 4 and not (lo - 5 * a.J <= ins <= hi + 5 * a.J):
+            cover = _nh(((SA_ < lo - 2) & (SB_ > lo + 2)) | ((SA_ < hi - 2) & (SB_ > hi + 2)))
+            if not sup > cover: continue
+            carr = _nh(np.minimum(hi, SB_) >= np.maximum(lo, SA_))   # その片を持つ株
             cands.append((sup, cover, lo, hi, ins, 1 if sum(r_[4] for r_ in rs) >= 0 else -1, carr))
     if os.environ.get('RELOC_DEBUG'):
         for lo, hi, rs in sorted(cl, key=lambda c: -len(c[2]))[:8]: log(f'  cluster x {lo}-{hi} recs {len(rs)} haps {len({r_[2] for r_ in rs})} ins med {np.median([r_[3] for r_ in rs]):.0f} cover {sum(1 for h_, ss in segs_by_hap.items() if any((a_ < lo - 2 and b > lo + 2) or (a_ < hi - 2 and b > hi + 2) for a_, b in ss))} R/4 {R//4}')
@@ -969,9 +1008,8 @@ breaks_rev = []                # (x, hap) 単調性の違反（後ろ向き）�
 cov = np.zeros(R + 2, np.int32)
 def _trav_path(pi):
     brk = []; cps = []
-    t = tok(pi)
-    if excl[pi] and a.min_anchors > 0: return [], [], [], int(bp[t].sum())   # trav-speed: 除外したコンティグは錨を使わない（片なし）。パスの bp だけ
-    h = phap[pi]; mult_ok = (True if a.seg_multi else once(t, h)) & (not excl[pi])
+    if excl[pi] and a.min_anchors > 0: return [], [], []   # trav-speed: 除外したコンティグは錨を使わない（片なし）ので読まない
+    t = tok(pi); h = phap[pi]; mult_ok = (True if a.seg_multi else once(t, h)) & (not excl[pi])
     use = (strong[t] if a.seg_anchors == 'strong' else hasx[t]) & mult_ok; xs = np.where(use, X[t], -1); vi = np.flatnonzero(xs >= 0)
     cum = np.concatenate(([0], np.cumsum(bp[t]))); segs = []
     def add_segs(vi_, xv_, cuts_, fill=0):
@@ -1023,10 +1061,9 @@ def _trav_path(pi):
                         ii = np.arange(seg[2], seg[3] + 1); xx = xs[ii]; sel = ii[(xx >= xo0) & (xx <= xo1)]
                         return (int(sel.min()), int(sel.max())) if sel.size else (seg[2], seg[2])
                     sa, sb = span(A_), span(B_); cps.append((pi, int(h), int(xo0), int(xo1), sa[0], sa[1], sb[0], sb[1], int(cum[sa[1] + 1] - cum[sa[0]]), int(cum[sb[1] + 1] - cum[sb[0]])))
-    return segs, cps, brk, int(cum[-1])
-pbp = [0] * NP   # パスの bp（trav-speed: 出力の前の全走査をやめ、通過の走査で数える。値は bp[tok].sum() と同じ整数）
-for (segs, cps, brk, pb_), pi_ in zip(pmap(_trav_path, range(NP), ptok_w, "通過"), range(NP)):
-    pbp[pi_] = pb_; breaks_rev.extend(brk); copies.extend(cps)
+    return segs, cps, brk
+for segs, cps, brk in pmap(_trav_path, range(NP), ptok_w, "通過"):   # パスの bp（pbp）は 1 の読みで数えた
+    breaks_rev.extend(brk); copies.extend(cps)
     for sg in segs:
         trav.append(tuple(sg))
         if not sg[11]: ends[sg[4]] += 1; ends[sg[5] + 1] += 1; cov[sg[4]] += 1; cov[sg[5] + 1] -= 1
@@ -1070,22 +1107,7 @@ for q0, q1 in zip(keepb, keepb[1:]):
     atoms.append((x0, x1, int(xbp[x1] - xbp[x0]), int(np.median(cov[x0:x1])) if x1 > x0 else 0, ntangle))
 log(f"原子（持続度 >= {a.floor_bp} bp）{len(atoms):,}")
 
-# ---- 6. 反復（出現単位） ----
-reps = []
-def _rep_path(pi):
-    out = []
-    if excl[pi]: return out
-    t = tok(pi); h = phap[pi]; m = multi(t, h)
-    if not m.any(): return out
-    e = np.diff(np.concatenate(([0], m.view(np.int8), [0]))); st = np.flatnonzero(e == 1); en = np.flatnonzero(e == -1); cum = np.concatenate(([0], np.cumsum(bp[t])))
-    ms, me = [int(st[0])], [int(en[0])]
-    for s_, e_ in zip(st[1:], en[1:]):
-        if s_ - me[-1] <= a.rep_gap and cum[s_] - cum[me[-1]] <= a.rep_gap_bp: me[-1] = int(e_)
-        else: ms.append(int(s_)); me.append(int(e_))
-    for s_, e_ in zip(ms, me):
-        if cum[e_] - cum[s_] >= a.rep_min_bp: out.append((pi, int(h), s_, e_, int(cum[e_] - cum[s_])))
-    return out
-for r_ in pmap(_rep_path, range(NP), ptok_w, "反復"): reps.extend(r_)
+# ---- 6. 反復（出現単位）: 1 の読みで数えた（_rep_of） ----
 log(f"反復の連なり {len(reps):,}")
 
 # ---- 出力 ----
@@ -1106,7 +1128,11 @@ CREATE TABLE arrays(name TEXT PRIMARY KEY, dtype TEXT, n INTEGER, blob BLOB);
 """)
 cur.executemany("INSERT INTO haps VALUES (?,?)", list(enumerate(haps)))
 cur.executemany("INSERT INTO paths VALUES (?,?,?,?,?,?,?,?)", [(pi, names[pi], int(phap[pi]), int(orient[pi]), int(relation[pi]), int(excl[pi]), int(p_off[pi + 1] - p_off[pi]), pbp[pi]) for pi in range(NP)])
-nz = np.flatnonzero((kind > 0)); cur.executemany("INSERT INTO nodes VALUES (?,?,?,?,?,?)", [(int(n), int(X[n]), int(kind[n]), int(cnt1[n]), int(cntm[n]), float(spread[n])) for n in nz])
+def _node_rows(nz, B=1 << 20):
+    # trav-speed: 行の値は以前の (int(n), int(X[n]), …, float(spread[n])) と同じ。numpy の要素を 1 つずつ変換せず、塊ごとに tolist で作る（全ゲノム v2 で 1.1 億行）
+    for k in range(0, nz.size, B):
+        n_ = nz[k:k + B]; yield from zip(n_.tolist(), X[n_].tolist(), kind[n_].tolist(), cnt1[n_].tolist(), cntm[n_].tolist(), spread[n_].tolist())
+nz = np.flatnonzero((kind > 0)); cur.executemany("INSERT INTO nodes VALUES (?,?,?,?,?,?)", _node_rows(nz))
 cur.executemany("INSERT INTO trav VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?)", trav)
 cur.executemany("INSERT INTO bounds VALUES (?,?,?)", [(int(edges[q]), int(sup[q]) if sup[q] < 10**9 else 0, float(persist[q])) for q in range(edges.size)])
 cur.executemany("INSERT INTO reps VALUES (NULL,?,?,?,?,?)", reps); cur.executemany("INSERT INTO copies VALUES (NULL,?,?,?,?,?,?,?,?,?,?)", copies); cur.executemany("INSERT INTO atoms VALUES (NULL,?,?,?,?,?)", atoms)
