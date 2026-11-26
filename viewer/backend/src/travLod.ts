@@ -1,0 +1,190 @@
+// Linear の広い窓の詳細度の段（ピラミッド）<db>.linlod を読む（11-26、linear-lod）。作り方と形式は prep/amipa_prep/trav_linlod.py。
+//
+// 広い窓の /api/trav/range は、これまで窓の全行を読んで株 × 画素の列の要約をその場で作っていた（travSummary.ts。ヒト v2 の全体表示で
+// 42 万行・CPU 4〜5 秒）。ここでは窓の画素の幅 c（bp/画素）に対して W_L ≤ c < 2·W_L の段 L を選び、窓に掛かるビン（画面の列の 1〜2 倍）と、
+// その段で詳細になる行（幅 ≥ 3 ビン、反復の連なり）だけを読む。読む量は「株の数 × 画面の列の数」と詳細の行の数で決まり、窓の行の数に依らない。
+// 応答の形は travSummary.ts の summarize と同じ（画面は変えない）。ビンから列へは、列に掛かるビンの濃さを覆う割合で足す（Σ A·r、1 で頭打ち）。幅 2 ビン未満の片は位置と幅で持ち、列の幅で 1 画素以上にして重ねる。
+// 使わない（null を返し、呼び手がその場の要約に回す）: .linlod が無い・.trav/.travx と合わない・床が既定と違う・紫の印（dups）を求められた・
+//   窓が細かすぎる（c < W0）・窓の行が要約の閾値以下
+import Database from 'better-sqlite3'
+import fs from 'fs'
+import type { Trav, TravRow, CopyRow } from './trav'
+import { bpOfXAtoms } from './travSummary'
+import { checkCancel } from './travCancel'
+
+interface LinLod {
+  db: Database.Database; W0: number; nlev: number; floor: number; B: number; H: number
+  maxw: Record<string, number>; maxwc: Record<string, number>; maxwr: Record<string, number>
+  tcols: string[]; ccols: string[]; rcols: string[]
+  nbk: number; small: number
+  q: { cnt: Database.Statement; lod: Database.Statement; det: Database.Statement; detc: Database.Statement; detr: Database.Statement; bst: Database.Statement; bstFirst: Database.Statement }
+}
+const cache = new Map<string, LinLod | null>()
+const RS = 36   // trav_linlod.py の REC
+const SUB = Number(process.env.AMIPA_LINLOD_SUB ?? 1)
+
+export function openLinLod(t: Trav): LinLod | null {
+  const f = t.file.replace(/\.trav$/, '') + '.linlod'; const key = f + '\t' + t.mtime   // .trav を作り直したら開き直す
+  if (cache.has(key)) return cache.get(key)!
+  let r: LinLod | null = null
+  if ((process.env.AMIPA_TRAV_LOD ?? '1') === '0' || !t.tx) { cache.set(key, null); return null }
+  try {
+    if (fs.existsSync(f)) {
+      const db = new Database(f, { readonly: true, fileMustExist: true })
+      const m = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map(x => [x.key, x.value]))
+      const xb = (t.tx.db.prepare("SELECT value FROM meta WHERE key = 'built'").get() as { value: string } | undefined)?.value ?? ''
+      const sz = String(fs.statSync(t.file).size)
+      if (m.trav_size !== sz || m.travx_built !== xb) { console.log(`[linlod] ${f} は .trav/.travx と合わない（作り直しが要る: amipa prep upgrade --only linlod）。その場の要約を使う`); db.close() }
+      else {
+        const tc = JSON.parse(m.tcols) as string[], cc = JSON.parse(m.ccols) as string[], rc = JSON.parse(m.rcols) as string[]
+        r = { db, W0: Number(m.W0), nlev: Number(m.nlev), floor: Number(m.floor), B: Number(m.B), H: Number(m.H), maxw: JSON.parse(m.maxw), maxwc: JSON.parse(m.maxwc), maxwr: JSON.parse(m.maxwr), tcols: tc, ccols: cc, rcols: rc, nbk: Number(m.nbk ?? 0), small: Number(m.small ?? 2),
+          q: {
+            cnt: db.prepare('SELECT cs, ce, ct, ccs, cce FROM lod WHERE lv = ? AND bin = ?').raw(true),
+            lod: db.prepare('SELECT bin, z FROM lod WHERE lv = ? AND bin BETWEEN ? AND ?').raw(true),
+            det: db.prepare(`SELECT ${tc.join(', ')}, dx, dxa, dxb FROM det WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
+            detc: db.prepare(`SELECT ${cc.join(', ')} FROM detc WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
+            detr: db.prepare(`SELECT ${rc.join(', ')} FROM detr WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
+            bst: db.prepare('SELECT x0, z FROM bst WHERE k = ? AND x0 BETWEEN ? AND ? ORDER BY x0').raw(true),
+            bstFirst: db.prepare('SELECT x0 FROM bst WHERE k = ? AND x0 <= ? ORDER BY x0 DESC LIMIT 1').raw(true),
+          } }
+      }
+    }
+  } catch (e) { console.log('[linlod] ' + String(e)); r = null }
+  cache.set(key, r); return r
+}
+
+const SF = { COV: 1, INV: 2, SPARSE: 4, DISP: 8, COMMON: 16, COPY: 32, REP: 64 } as const
+/** 境界の持続度の順位（降順、同点は x の昇順。画面の makeBlocks の安定な並べ替えと同じ） */
+function boundRanks(t: Trav): Map<number, number> {
+  const c = (t as any).__brank as Map<number, number> | undefined; if (c) return c
+  const o = t.bounds.map((b, i) => ({ x: b.x, p: b.persistence, i })).sort((a, b) => b.p - a.p || a.x - b.x)
+  const m = new Map<number, number>(); o.forEach((b, r) => m.set(b.x, r)); (t as any).__brank = m; return m
+}
+const b64 = (a: ArrayBufferView) => Buffer.from(a.buffer, a.byteOffset, a.byteLength).toString('base64')
+
+/** 段を使えれば応答（travRangeX の要約の形）、使えなければ null */
+export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: number; minOverlap: number; dups: boolean; pxw: number; bx: number[] | null; sumMin: number; cdir: number[] | null }, bpOf: (x: number) => number): any | null {
+  const LL = openLinLod(t); if (!LL) return null
+  const ma = Math.min(opts.minAnchors, Math.max(10, Math.floor((x1 - x0 + 1) * 0.1)))   // effFloor
+  if (ma !== LL.floor || opts.minOverlap > 0 || opts.dups || !(opts.pxw > 0)) return null
+  const pxw = opts.pxw; const b0 = bpOfXAtoms(t, x0), b1 = bpOfXAtoms(t, x1 + 1); const s = Math.max(1e-9, (b1 - b0) / pxw)
+  // 列 1 画素に 2〜4 ビン（SUB=1）。細かい片（幅 small ビン未満）は列の幅で 1 画素以上にするので、small ≥ 2^(SUB+1) が要る
+  let L = Math.floor(Math.log2(s / LL.W0)) - SUB; if (!(L >= 0)) return null; L = Math.min(L, LL.nlev - 1)
+  const W = LL.W0 * 2 ** L; const nbn = Math.max(1, Math.ceil(LL.B / W))
+  const k0 = Math.max(0, Math.min(nbn - 1, Math.floor(b0 / W))), k1 = Math.max(k0, Math.min(nbn - 1, Math.ceil(b1 / W) - 1))
+  // 窓の行の数は両端のビンの累積の 2 値（ビンの中身を読む前に、要約にならない窓を返す）
+  const ca = LL.q.cnt.get(L, k0) as [number, number, number, number, number] | undefined, cb = LL.q.cnt.get(L, k1 + 1) as [number, number, number, number, number] | undefined
+  if (!ca || !cb) return null
+  const ntrav = cb[0] - ca[1]
+  if (ntrav <= opts.sumMin) return null
+  const ncopies = cb[3] - ca[4]
+  const zs = new Map<number, Buffer>(); for (const [k, z] of LL.q.lod.all(L, k0, k1) as [number, Buffer | null][]) if (z) zs.set(k, z)
+  checkCancel()
+  // ---- 詳細の行（その段で幅 ≥ 3 ビン、反復の連なり）: lv ≥ L の段ごとに x0 の範囲を 1 回ずつ ----
+  const C = LL.tcols; const ix = (n: string) => C.indexOf(n)
+  const I = { id: ix('id'), pid: ix('pid'), hid: ix('hid'), i0: ix('i0'), i1: ix('i1'), x0: ix('x0'), x1: ix('x1'), dir: ix('dir'), copy: ix('copy'), nanch: ix('nanch'), bp: ix('bp'), bp0: ix('bp0'), fill: ix('fill'),
+    rep: ix('rep'), trim0: ix('trim0'), trim1: ix('trim1'), cs: ix('cs'), ce: ix('ce'), fs: ix('fs'), fe: ix('fe'), cs0: ix('cs0'), ceL: ix('ceL') }
+  const nc = C.length
+  const rows: TravRow[] = []
+  for (let lv = L; lv <= LL.nlev; lv++) {
+    const mw = LL.maxw[String(lv)] ?? 0
+    for (const r of LL.q.det.all(lv, x0 - mw, x1, x0) as any[][]) {
+      const p = t.paths[r[I.pid]]; const rep = r[I.rep]
+      const o: any = { id: r[I.id], pid: r[I.pid], hid: r[I.hid], i0: r[I.i0], i1: r[I.i1], x0: r[I.x0], x1: r[I.x1], dir: r[I.dir], copy: r[I.copy], nanch: r[I.nanch], bp: r[I.bp], bp0: r[I.bp0], fill: r[I.fill],
+        rep: rep < 0 ? undefined : rep === 1, pn: p ? p.path : '', cs: r[I.cs], ce: r[I.ce], fs: !!r[I.fs], fe: !!r[I.fe], cs0: !!r[I.cs0], ce1: false, ceL: !!r[I.ceL] }
+      if (r[I.trim0] >= 0) o.trim = [r[I.trim0], r[I.trim1]]
+      if (r[nc]) { o.dx = r[nc]; if (r[nc + 1] != null) o.dxi = [r[nc + 1], r[nc + 2]] }
+      rows.push(o as TravRow)
+    }
+  }
+  rows.sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
+  checkCancel()
+  const copies: CopyRow[] = []; const CC = LL.ccols
+  for (let lv = L; lv <= LL.nlev; lv++) { const mw = LL.maxwc[String(lv)] ?? 0; for (const v of LL.q.detc.all(lv, x0 - mw, x1, x0) as any[][]) { const o: any = {}; for (let k = 0; k < CC.length; k++) o[CC[k]] = v[k]; copies.push(o as CopyRow) } }
+  copies.sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.id - b.id)
+  const RC = LL.rcols; const ri = (n: string) => RC.indexOf(n); const R_ = { id: ri('id'), pid: ri('pid'), hid: ri('hid'), i0: ri('i0'), i1: ri('i1'), bp: ri('bp'), x0: ri('x0'), x1: ri('x1') }
+  const reps: any[] = []
+  for (let lv = L; lv <= LL.nlev; lv++) { const mw = LL.maxwr[String(lv)] ?? 0; for (const v of LL.q.detr.all(lv, x0 - mw, x1, x0) as any[][]) reps.push({ id: v[R_.id], pid: v[R_.pid], hid: v[R_.hid], i0: v[R_.i0], i1: v[R_.i1], bp: v[R_.bp], x0: v[R_.x0], x1: v[R_.x1] }) }
+  // ---- ビンの株ごとの値（窓のビン k0..k1 の密な配列） ----
+  const K = k1 - k0 + 1
+  // a・ra＝幅 2 ビン以上の細い行・反復の塗り、m・mp・mw（mr・rp・rw）＝幅 2 ビン未満のものの数・始まり（ビンの割合）・幅（ビンの数）
+  type HB = { a: Float32Array; au: Float32Array; ca: Float32Array; ra: Float32Array; f: Uint8Array; fu: Uint8Array; ds: Uint8Array; rf: Uint32Array; rfu: Uint32Array; m: Uint16Array; mp: Float32Array; mw: Float32Array; mr: Uint16Array; rp: Float32Array; rw: Float32Array; lr: Uint32Array; lp: Float32Array; lw: Float32Array; lf: Uint8Array }
+  const hb = new Map<number, HB>(); const perHap: Record<number, number> = {}
+  let nNarrow = 0
+  for (let k = k0; k <= k1; k++) {
+    const z = zs.get(k); if (!z) continue
+    for (let o = 0; o + RS <= z.length; o += RS) {
+      const h = z.readUInt16LE(o); let e = hb.get(h)
+      if (!e) { e = { a: new Float32Array(K), au: new Float32Array(K), ca: new Float32Array(K), ra: new Float32Array(K), f: new Uint8Array(K), fu: new Uint8Array(K), ds: new Uint8Array(K), rf: new Uint32Array(K), rfu: new Uint32Array(K), m: new Uint16Array(K), mp: new Float32Array(K), mw: new Float32Array(K), mr: new Uint16Array(K), rp: new Float32Array(K), rw: new Float32Array(K), lr: new Uint32Array(K), lp: new Float32Array(K), lw: new Float32Array(K), lf: new Uint8Array(K) }; hb.set(h, e) }
+      const j = k - k0
+      e.a[j] = z[o + 2] / 255; e.au[j] = z[o + 3] / 255; e.ca[j] = z[o + 4] / 255; e.ra[j] = z[o + 5] / 255; e.f[j] = z[o + 6]; e.fu[j] = z[o + 7]; e.ds[j] = z[o + 8]
+      const ns = z.readUInt16LE(o + 10), nx = z.readUInt16LE(o + 12); e.rf[j] = z.readUInt32LE(o + 14); e.rfu[j] = z.readUInt32LE(o + 18)
+      e.m[j] = z.readUInt16LE(o + 22); e.mp[j] = z[o + 24] / 255; e.mw[j] = z[o + 25] * LL.small / 255; e.mr[j] = z.readUInt16LE(o + 26); e.rp[j] = z[o + 28] / 255; e.rw[j] = z[o + 29] * LL.small / 255
+      e.lf[j] = z[o + 9]; e.lr[j] = z.readUInt32LE(o + 30); e.lp[j] = z[o + 34] / 255; e.lw[j] = z[o + 35] * LL.small / 255
+      const add = ns + (k === k0 ? nx : 0); if (add) { perHap[h] = (perHap[h] || 0) + add; nNarrow += add }
+    }
+  }
+  for (const r of rows) perHap[r.hid] = (perHap[r.hid] || 0) + 1
+  checkCancel()
+  // ---- ビン → 画面の列 ----
+  const N = Math.max(1, Math.ceil(pxw))
+  const H: { hid: number; a: string; f: string; au: string; fu: string; ca: string; ra: string }[] = []
+  const q8 = (v: number) => Math.round(255 * v)
+  for (const [h, e] of [...hb].sort((p, q) => p[0] - q[0])) {
+    const A = new Uint8Array(N), AU = new Uint8Array(N), CA = new Uint8Array(N), RA = new Uint8Array(N), F = new Uint8Array(N), FU = new Uint8Array(N)
+    for (let c = 0; c < N; c++) {
+      const cs_ = b0 + c * s, ce_ = cs_ + s
+      const ja = Math.max(k0, Math.floor(cs_ / W)), jb = Math.min(k1, Math.ceil(ce_ / W) - 1)
+      let sa = 0, sau = 0, sca = 0, sra = 0; let fBest = 0, fRank = -1, fuBest = 0, fuRank = -1, orb = 0
+      for (let k = ja; k <= jb; k++) {
+        const j = k - k0; const ov = Math.min(ce_, (k + 1) * W) - Math.max(cs_, k * W); if (ov <= 0) continue
+        const r = Math.min(1, ov / s); const own = (k + 0.5) * W >= cs_ && (k + 0.5) * W < ce_   // 印はビンの中央を含む列にだけ（隣の列に滲ませない）
+        sa += e.a[j] * r; sau += e.au[j] * r; sca += e.ca[j] * r; sra += e.ra[j] * r   // ビンは列の中で横に並ぶ片なので覆う割合を足す（重ねる合成は 1 本の行が 2 ビンに跨ると薄くなる）
+        const fv = e.f[j]; orb |= fv & (SF.COPY | SF.REP); const fm = fv & ~(SF.COPY | SF.REP)
+        // 印＝最後に描いた細い片（塗り順の番号 rf が大きい方）
+        if (own && fm && e.rf[j] >= fRank) { fBest = fm; fRank = e.rf[j] }   // 幅 small ビン以上の細い行の印（細かい片の印は下で画素の幅から）
+        if (own && e.fu[j] && e.rfu[j] >= fuRank) { fuBest = e.fu[j]; fuRank = e.rfu[j] }
+      }
+      let pa = 1 - Math.min(1, sa), pau = 1 - Math.min(1, sau), pca = 1 - Math.min(1, sca), pra = 1 - Math.min(1, sra)
+      // 細かい片（幅 2 ビン未満）: 画面と同じく 1 画素以上の幅にして、始まりの位置から列に重ねる
+      const jm = Math.max(k0, Math.floor((cs_ - Math.max(s, LL.small * W) - 3 * s) / W))
+      for (let k = jm; k <= jb; k++) { const j = k - k0
+        if (e.m[j]) { const p = (k + e.mp[j]) * W; const ov = (Math.min(ce_, p + Math.max(s, e.mw[j] * W)) - Math.max(cs_, p)) / s; if (ov > 0) pa *= Math.pow(1 - Math.min(1, ov), e.m[j]) }
+        // 細かい片の印（そのビンで始まる最後のもの）: 画面と同じく画素で、塗り [p, p+max(1,w)) が列の半分以上（列に印が無ければ少しでも）→ 塗りの印、
+        //   逆位は紫の枠 [p, p + max(1, w − 2) + 2) が半分以上、転座・置き違いは左端の 1 画素が半分以上。同じ片の中では枠・破線が塗りの後
+        if (e.lr[j]) { const p = (k + e.lp[j]) * W; const wpx = Math.max(1, e.lw[j] * W / s); const r0 = e.lr[j] - 1; const lf = e.lf[j]
+          const ovOf = (wd: number) => (Math.min(ce_, p + wd * s) - Math.max(cs_, p)) / s
+          const of = ovOf(wpx)
+          if (of > 0 && (of >= 0.5 || fRank < 0) && r0 >= fRank) { fBest = lf & (SF.COV | SF.SPARSE); fRank = r0 }
+          if ((lf & SF.INV) && ovOf(Math.max(1, wpx - 2) + 2) >= 0.5 && r0 + 0.5 >= fRank) { fBest = SF.INV; fRank = r0 + 0.5 }
+          else if ((lf & (SF.DISP | SF.COMMON)) && ovOf(1) >= 0.5 && r0 + 0.5 >= fRank) { fBest = (fBest & ~SF.INV) | (lf & (SF.DISP | SF.COMMON)); fRank = r0 + 0.5 } }
+        if (e.mr[j]) { const p = (k + e.rp[j]) * W; const ov = (Math.min(ce_, p + Math.max(s, e.rw[j] * W)) - Math.max(cs_, p)) / s; if (ov > 0) pra *= Math.pow(1 - 0.9 * Math.min(1, ov), e.mr[j]) } }
+      A[c] = q8(1 - pa); AU[c] = q8(1 - pau); CA[c] = q8(1 - pca); RA[c] = q8(1 - pra); F[c] = fBest | orb; FU[c] = fuBest
+    }
+    H.push({ hid: h, a: b64(A), f: b64(F), au: b64(AU), fu: b64(FU), ca: b64(CA), ra: b64(RA) })
+  }
+  // ---- 木の並びの株 × ブロックの状態（0 無し・1 順・2 逆・3 両方）----
+  //   ブロックの境界（窓の端を除く）がすべて持続度の上位 2^k 個に入る段 k の区間（表 bst）の OR。区間は全行（床 50）の向きから前計算
+  let bstate: string | undefined
+  const bx = opts.bx
+  if (bx && bx.length >= 2 && LL.nbk > 0) {
+    const nb = bx.length - 1; const st = new Uint8Array(t.H * nb)
+    const rk = boundRanks(t); let maxr = 0, ok = true
+    for (let i = 1; i < nb; i++) { const r = rk.get(bx[i]); if (r == null) { ok = false; break } maxr = Math.max(maxr, r) }
+    const k = ok ? Math.min(LL.nbk - 1, Math.ceil(Math.log2(maxr + 1))) : LL.nbk - 1
+    // 窓に掛かる区間: 始まりが窓の始まり以下の最後の区間から、窓の終わりまで
+    const first = LL.q.bstFirst.get(k, bx[0]) as [number] | undefined
+    const iv = LL.q.bst.all(k, first ? first[0] : -1, bx[nb] - 1) as [number, Buffer][]
+    const blockAt = (x: number) => { let lo = 0, hi = nb - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (bx[m + 1] - 1 < x) lo = m + 1; else hi = m } return lo }
+    for (let i = 0; i < iv.length; i++) {
+      const a = Math.max(iv[i][0], bx[0]), e = Math.min(i + 1 < iv.length ? iv[i + 1][0] - 1 : bx[nb] - 1, bx[nb] - 1); if (e < a) continue
+      const z = iv[i][1]
+      for (let bi = blockAt(a); bi < nb && bx[bi] <= e; bi++) for (let h = 0; h < t.H; h++) { const v = (z[h >> 2] >> ((h & 3) * 2)) & 3; if (v) st[h * nb + bi] |= v }
+    }
+    if (!ok) console.log('[linlod] ブロックの境界が持続度の境界と合わない（区間の段の最も細かいもので近似）')
+    bstate = b64(st)
+  }
+  const ntok = Math.round(cb[2] - ca[2]) + 1000 * ntrav
+  return { x0, x1, bp0: bpOf(x0), bp1: bpOf(x1 + 1), trav: rows, copies, reps, perHap, dups: [], colsScan: { ntok, max: 0, nrows: ntrav }, ntrav, ncopies,
+    sum: { pxw, N, b0, b1, nNarrow, H, bx: bx ?? null }, bstate, lod: { L, W, k0, k1 } }
+}

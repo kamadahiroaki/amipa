@@ -19,6 +19,7 @@ import { bubbleMsaRanges } from './msa'
 import { readsSourceFor } from './msaReads'
 import { GffStore } from './gffStore'
 import { summarize, SUM_MIN } from './travSummary'
+import { lodRange } from './travLod'
 
 export const TRAV_SUFFIX = '.trav'
 
@@ -339,7 +340,7 @@ export function travChroms(t: Trav): { x0: number; x1: number; name: string; ref
 // 占めるので、床を範囲の座標数の 1 割（下限は構築の最小 10）まで下げる。chr202122v2 x 1,085,725–1,085,925 で、HG03492#1 の 2 回目の通過（錨 48）が隠れ、
 // その株にだけあるノードがグラフの絞り込みからも漏れた
 export function effFloor(minAnchors: number, x0: number, x1: number): number { return Math.min(minAnchors, Math.max(10, Math.floor((x1 - x0 + 1) * 0.1))) }
-export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; hid?: number; dups?: boolean; pxw?: number; bx?: number[] | null } = {}): any {
+export function travRange(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; hid?: number; dups?: boolean; pxw?: number; bx?: number[] | null; lod?: boolean } = {}): any {
   const tm: [string, number][] = []; let tl = Date.now(); const lap = (k: string) => { const n = Date.now(); tm.push([k, n - tl]); tl = n }   // 段ごとの時間（遅いときだけログ）
   // hid を指定したらその株の通過だけ（11-11: 画面が参照の株の通過だけを要るのに全株・全ゲノムを取り、ヒトで 27 MB の応答になっていた）。反復・コピー・重なりも付けない
   if (opts.hid != null && Number.isFinite(opts.hid)) {
@@ -386,8 +387,13 @@ export function txRows(t: Trav, x0: number, x1: number, hid?: number, minNanch =
   }
   return out
 }
-function travRangeX(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; dups?: boolean; pxw?: number; bx?: number[] | null }): any {
+function travRangeX(t: Trav, x0: number, x1: number, opts: { minOverlap?: number; minAnchors?: number; dups?: boolean; pxw?: number; bx?: number[] | null; lod?: boolean }): any {
   const mo = opts.minOverlap ?? 0; const ma = effFloor(opts.minAnchors ?? 0, x0, x1)
+  // 11-26: 広い窓は詳細度の段（<db>.linlod、travLod.ts）から。窓の全行を読まない。使えなければ下のその場の要約へ
+  if (opts.pxw && opts.pxw > 0 && opts.lod !== false) {
+    const S = lodRange(t, x0, x1, { minAnchors: opts.minAnchors ?? 0, minOverlap: mo, dups: !!opts.dups, pxw: opts.pxw, bx: opts.bx ?? null, sumMin: SUM_MIN, cdir: contigDirs(t) }, x => bpOf(t, x))
+    if (S) { S.colsScan.max = COLS_SCAN_MAX; return S }
+  }
   const floored = txRows(t, x0, x1, undefined, ma); const colsScan = colsScanOf(floored, x0, x1)   // travCols と同じ通過（床だけで絞る）で
   const out = floored.filter(r => mo <= 0 || Math.min(r.x1, x1) - Math.max(r.x0, x0) + 1 >= mo)
     .sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)

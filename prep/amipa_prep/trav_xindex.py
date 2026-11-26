@@ -22,6 +22,7 @@
 - chroms(x0, x1, name, ref) … 全体図の染色体の帯（以前の travChroms と同じ規則）
 - meta … format, R, shifts, offsets, trav_size, trav_mtime（.trav が変わったら作り直す目印）, cdir（パスごとの主な向き、JSON）
 - atom_stats(minanch, z) … viewer の /api/trav/atoms の応答（zlib の JSON、minanch 50）。trav_atoms.py（11-25）
+最後に <db>.linlod（Linear の広い窓の詳細度の段、trav_linlod.py、11-26）も作る。
 <out>.travx.arr（位置を指定して読む固定幅の配列。先頭 4096 バイトが JSON の見出し {name: [offset, dtype, n]}）:
 - xbp (int64, R+1) … 座標 → 累積 bp
 - nleafcum (int64, R+2) … nleafcum[x] ＝ x_fill（錨はその座標、錨でない葉は直前の錨の座標）が x 未満の葉の数。範囲の葉の数は 2 値の差
@@ -321,3 +322,10 @@ with open(out + ".arr.tmp", "wb") as f:
         f.seek(hdr[nm][0]); f.write(np.ascontiguousarray(a).tobytes())
 os.replace(out + ".arr.tmp", out + ".arr")
 log(f"→ {out}.arr（{os.path.getsize(out + '.arr')/1e9:.2f} GB、{', '.join(arrs)}）")
+# 11-26: Linear の広い窓の詳細度の段 <db>.linlod（trav_linlod.py）。.trav・.travx に依るので、ここで作れば trav 段のやり直し（--redo trav）で必ず作り直される。
+#   置き場所は <out>（<db>.travx.tmp か <db>.travx）から。.trav・.travx の後の mv の前でも、viewer は .trav の大きさと .travx の built で組を確かめる
+del arrs
+import gc; gc.collect()
+import trav_linlod
+_ll = out[:-len(".travx.tmp")] if out.endswith(".travx.tmp") else (out[:-len(".travx")] if out.endswith(".travx") else out)
+trav_linlod.build(trav, out, _ll + ".linlod")

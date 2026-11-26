@@ -103,6 +103,7 @@ type Summ = { ncopies: number; pxw: number; N: number; byHid: Map<number, { a: U
 let summ: Summ | null = null
 const SF = { COV: 1, INV: 2, SPARSE: 4, DISP: 8, COMMON: 16, COPY: 32, REP: 64 }
 const NO_SUMM = PARAMS.get('summ') === '0'   // 比較・撮影用: 要約を使わず全行を取る
+const NO_LOD = PARAMS.get('lod') === '0'   // 11-26 比較用: 詳細度の段（.linlod）を使わず、その場の要約を取る
 let hapOrder: number[] = [], baseOrder: number[] = [], atomStats: AtomStat[] = [], refTrav: Trav[] = []
 let treeRoot: Clade | null = null   // 表示範囲の木（描画用）
 let atomCum: number[] = []        // 原子 i の開始 bp（root.atoms の順）
@@ -521,7 +522,7 @@ async function loadRange() {
     // 合意座標の並びでは本体の幅（画素）とブロックの境界を渡し、広い窓なら要約で受ける（各行の並びは片の並べ替えに全行が要るので渡さない）
     const coordMode = ($('mode') as HTMLSelectElement).value === 'coord'; const bk0 = coordMode ? makeBlocks() : []
     const bgq = root && view[0] <= 0 && view[1] >= root.R - 2 ? '&pri=bg' : ''   // 11-25: 全体表示は後回し（From graph・狭い範囲を先に）
-    const sq = coordMode && !NO_SUMM && bk0.length ? `&pxw=${bodyPx()}&bx=${[...bk0.map(b => b.x0), bk0[bk0.length - 1].x1 + 1].join(',')}` : ''
+    const sq = coordMode && !NO_SUMM && bk0.length ? `&pxw=${bodyPx()}&bx=${[...bk0.map(b => b.x0), bk0[bk0.length - 1].x1 + 1].join(',')}${NO_LOD ? '&lod=0' : ''}` : ''
     const r = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}${($('showdup') as HTMLInputElement).checked ? '&dups=1' : ''}${sq}${bgq}`)
     if (my !== loading) return
     const j = await r.json()
