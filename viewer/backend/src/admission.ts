@@ -26,9 +26,11 @@ export function kindOf(p: string): Kind {
   return 'main'
 }
 // 1 利用者あたりの同時数の上限（種類ごと）。0 は無制限
+//   ブラウザの HTTP/1.1 は 1 オリジン 6 本までだが、取り消した要求の接続が閉じたことをサーバが知る前に次の要求が届くので、数え方の上では 6 を超える
+//   （負荷試験で Linear が 1 人 8 本に達し、8 本の上限で断った）。上限は HTTP/2 で数十本を一度に投げられたときの歯止めとして、それより上に置く
 const PER_CLIENT: Record<Kind, number> = {
-  tile: envN('AMIPA_CLIENT_TILE_MAX', 16), trav: envN('AMIPA_CLIENT_TRAV_MAX', 8), bg: envN('AMIPA_CLIENT_BG_MAX', 4),
-  cmp: envN('AMIPA_CLIENT_CMP_MAX', 1), py: envN('AMIPA_CLIENT_PY_MAX', 2), main: envN('AMIPA_CLIENT_MAIN_MAX', 12),
+  tile: envN('AMIPA_CLIENT_TILE_MAX', 24), trav: envN('AMIPA_CLIENT_TRAV_MAX', 16), bg: envN('AMIPA_CLIENT_BG_MAX', 6),
+  cmp: envN('AMIPA_CLIENT_CMP_MAX', 1), py: envN('AMIPA_CLIENT_PY_MAX', 3), main: envN('AMIPA_CLIENT_MAIN_MAX', 24),
 }
 // 全体の列の上限（worker 1 本あたり）。これを超えて待っている要求があれば、新しい要求は断る
 const QUEUE_PER_WORKER = envN('AMIPA_QUEUE_PER_WORKER', 24)
