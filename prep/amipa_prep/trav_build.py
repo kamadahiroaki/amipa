@@ -52,7 +52,31 @@ def _max_at(a, idx, v):
 
 D = a.distill
 # p_tok は mmap せず、パスの区間を pread で読む（仮想メモリが p_tok の大きさに比例しないように。p_ori は使わないので開かない。scale, 11-21）
-p_tok = NpyRange(D + "/p_tok.npy"); p_off = np.load(D + "/p_off.npy"); id_map = np.load(D + "/id_map.npy")
+# trav-speed（11-27）: p_tok はこの段で 20 回近く頭から終わりまで読む。全ゲノム v2 では 152.8 GB・stripe 1（1 つの OST）で、混んだノードでは
+#   スレッドごとの pread が 1 回の全走査あたり 500 s かかった（読み待ち。cpu は 1.5 コア）。大きいときは最初に 1 回だけ順に読んで $TMPDIR
+#   （ノードのローカル・quota の外）へ写し、以降はそれを読む（中身は同じ。段の終わりに消す）。AMIPA_TRAV_LOCAL=0 で写さない・=1 で大きさに依らず写す
+P_TOK_PATH = D + "/p_tok.npy"; _LOCAL_DIR = None
+def _local_copy():
+    global P_TOK_PATH, _LOCAL_DIR
+    mode = os.environ.get("AMIPA_TRAV_LOCAL", "auto"); src = D + "/p_tok.npy"; size = os.path.getsize(src)
+    if mode == "0" or (mode == "auto" and size < (4 << 30)): return
+    import tempfile, shutil, atexit
+    tdir = os.environ.get("TMPDIR") or tempfile.gettempdir()
+    try: free = shutil.disk_usage(tdir).free
+    except OSError: return
+    if free < size + max(20 << 30, size // 4): log(f"p_tok をローカルに写さない（{tdir} の空き {free / 1e9:.0f} GB < {size / 1e9:.0f} GB＋余裕）"); return
+    _LOCAL_DIR = tempfile.mkdtemp(prefix="trav_ptok.", dir=tdir); atexit.register(shutil.rmtree, _LOCAL_DIR, True)
+    dst = os.path.join(_LOCAL_DIR, "p_tok.npy"); t0_ = time.time()
+    with open(src, "rb", buffering=0) as fi, open(dst, "wb", buffering=0) as fo:
+        buf = bytearray(64 << 20); mv = memoryview(buf)
+        while True:
+            k = fi.readinto(buf)
+            if not k: break
+            fo.write(mv[:k])
+    if os.path.getsize(dst) != size: raise IOError("p_tok の写しの大きさが合わない")
+    P_TOK_PATH = dst; log(f"p_tok をローカルに写した: {size / 1e9:.1f} GB・{time.time() - t0_:.0f} s（{tdir}）")
+_local_copy()
+p_tok = NpyRange(P_TOK_PATH); p_off = np.load(D + "/p_off.npy"); id_map = np.load(D + "/id_map.npy")
 names = open(D + "/p_names.txt").read().splitlines(); NP = len(names); N = len(id_map)
 _sid = np.load(D + "/s_id.npy"); _sbp = np.load(D + "/s_bp.npy"); bp = np.zeros(N + 1, np.int64); bp[_sid] = _sbp
 def hap_of(nm):
@@ -83,7 +107,7 @@ if not os.environ.get("AMIPA_TRAV_PY"):
     if TC is not None and p_tok.dtype != np.int32:
         if os.environ.get("AMIPA_REQUIRE_CORES") == "1": raise SystemExit(f"trav_core は int32 の p_tok だけ読む（{p_tok.dtype}）")
         TC = None
-PT = (D + "/p_tok.npy", int(p_tok.off), p_off.astype(np.int64))   # trav_core に渡す（ファイル・データの始まり・パスの区切り）
+PT = (P_TOK_PATH, int(p_tok.off), p_off.astype(np.int64))   # trav_core に渡す（ファイル・データの始まり・パスの区切り）
 def _items(pis): return np.asarray(list(pis), np.int64)
 # ---- トークンの走査の並列（v2-speed, 11-24） ----
 # パスごとの計算（トークンの読み・強い錨の抜き出し・補間の位置など）をスレッドで並べ、結果をパスの順に受け取って、親（呼び出し側）が
