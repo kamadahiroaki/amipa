@@ -1,0 +1,11 @@
+[build-system]
+requires = ["maturin>=1.0,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "homol_core"
+version = "0.1.0"
+requires-python = ">=3.9"
+description = "Rust core for the AMIPA homol stage (k-mer co-occurrence between supernodes)"
+
+[tool.maturin]

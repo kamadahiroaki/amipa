@@ -78,7 +78,8 @@ if DEFAULT_DECOMPOSER not in DECOMPOSERS:
 # ann（参照座標の反復・変異の注釈、Traversals の塩基の段）は --ann-rmsk / --ann-vcf / --ann-bed のときだけ。
 # insann（株の側の挿入配列を RepeatMasker＋Dfam と minimap2 で手元で分類、Linear の札）は --insann-lib のときだけ（既定は作らない）。
 # tiled は reads の後: 葉層のリード支持(rs)を edges_t に焼き込むため。reads を後から足したら tiled も作り直す
-STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "tiled", "bundle"]
+# homol（レイアウトで近い相同な組、homol.py、11-27）は --homol のときだけ。.tiled の格子を使うので tiled の後
+STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "tiled", "homol", "bundle"]
 
 STATE_VERSION = 1
 PREP_REV = prov.prep_version()   # 段の記録と manifest の provenance に残す（分からなければ None）
@@ -311,6 +312,8 @@ class Bundle:
         self.gdens = Path(str(self.db) + ".gdens")     # 遺伝子の密度のピラミッド（gene_density.py、11-26）
         self.insann = Path(str(self.db) + ".insann")   # 株の側の挿入配列の分類（insann_build.py、11-24）
         self.ann = Path(str(self.db) + ".ann")         # 参照座標の反復・変異の注釈（ann_build.py）。.annot（band/gene/region）とは別
+        self.homol = Path(str(self.db) + ".homol")     # レイアウトで近い相同な組（homol.py、11-27。viewer の Homology）
+        self.ncol = Path(str(self.db) + ".ncol")       # 本体の nodes の列（emit が書く。ncol.py build でも作れる）
         self.reads_dir = self.root / "reads"
         self.state_path = self.root / "state.json"
         self.tree = self.work / "graph.tree"
@@ -467,6 +470,17 @@ def thread_env(n: int) -> dict:
     return {"OMP_NUM_THREADS": str(n), "OPENBLAS_NUM_THREADS": str(n),
             "MKL_NUM_THREADS": str(n), "NUMEXPR_NUM_THREADS": str(n),
             "VECLIB_MAXIMUM_THREADS": str(n), "NUMPY_MADVISE_HUGEPAGE": "0"}
+
+
+def homol_stage(b: Bundle, a, py: str) -> "Stage":
+    """homol 段（build_stages と upgrade --only homol が共用）"""
+    tmp = str(b.homol) + ".tmp"
+    cmd = [py, str(PKG / "homol.py"), "--db", str(b.db), "--out", tmp, "--threads", str(max(1, int(a.threads))),
+           "--rmult", str(getattr(a, "homol_rmult", 300.0)), "--min-score", str(getattr(a, "homol_min_score", 10.0))]
+    return Stage("homol", [cmd, ["mv", "-f", tmp, str(b.homol)]],
+                 inputs=[b.db, b.distill, b.ncol, b.tiled], outputs=[b.homol],
+                 env={**thread_env(1), "NUMBA_NUM_THREADS": "1"}, key_exclude=["--threads"], cleanup=[tmp],
+                 note="レイアウトで近い相同な組（葉の中の k-mer の共有、層ごと。viewer の Homology）")
 
 
 def build_stages(b: Bundle, a) -> dict:
@@ -870,6 +884,11 @@ def build_stages(b: Bundle, a) -> dict:
             note="描画用タイル索引（Z-order clustered サイドカー。空間索引・hap マスク・辺の hb/rs）",
         )
 
+    # 相同な組（--homol のとき。11-27）: 葉の中の k-mer の共有から、レイアウトで近いスーパーノードの対を層ごとに出す。
+    #   注釈もパスも使わない。.tiled の格子（g_L）でタイル順に並べるので tiled の後。--threads は出力を変えない（Rust core の並列）
+    if getattr(a, "homol", False) and ("tiled" in st or b.tiled.exists()):
+        st["homol"] = homol_stage(b, a, py)
+
     # manifest（最後に必ず作り直す）
     st["bundle"] = Stage(
         "bundle", [["<internal:manifest>"]], inputs=[b.db], outputs=[b.root / "manifest.json"],
@@ -959,6 +978,14 @@ def _other_sidecars(b: Bundle) -> list:
     return out
 
 
+def _old_manifest(b: Bundle) -> dict:
+    """今の manifest.json（無い・読めなければ {}）。upgrade で書き直すとき、作ったときにしか分からない値を引き継ぐ"""
+    try:
+        return json.loads((b.root / "manifest.json").read_text())
+    except Exception:
+        return {}
+
+
 def write_manifest(b: Bundle, hash_limit_gb: float, a=None) -> None:
     import sqlite3
     con = sqlite3.connect(f"file:{b.db}?mode=ro", uri=True)
@@ -999,7 +1026,7 @@ def write_manifest(b: Bundle, hash_limit_gb: float, a=None) -> None:
         "features": [x for x in meta.get("features", "").split(",") if x],
         "emitter_rev": meta.get("emitter_rev"),
         # LOD 木の材料（どのバブル分解器・どの割り当て方で作ったか）
-        "lod": {"decomposer": getattr(a, "decomposer", None), "flood": getattr(a, "flood", None)} if a is not None else None,
+        "lod": {"decomposer": getattr(a, "decomposer", None), "flood": getattr(a, "flood", None)} if a is not None else _old_manifest(b).get("lod"),
         "db_built_at": meta.get("built_at"),
         "files": files,
         "total_bytes": sum(f["bytes"] for f in files),
@@ -1008,6 +1035,13 @@ def write_manifest(b: Bundle, hash_limit_gb: float, a=None) -> None:
         # どの GFA から・どの注釈とリードで・どの版で作ったか（provenance.collect。段の鍵には入らない）
         "provenance": prov.collect(b.root, b.name, state, meta),
     }
+    if b.homol.exists():   # 11-27: 相同な組の索引の要約（viewer の Homology が使う）
+        try:
+            ch = sqlite3.connect(f"file:{b.homol}?mode=ro", uri=True)
+            hm = {k: json.loads(v) for k, v in ch.execute("SELECT key, value FROM meta")}; ch.close()
+            man["homol"] = {k: hm.get(k) for k in ("format", "k", "dmax", "rmult", "min_score", "best_factor", "links", "impl")}
+        except Exception as e:
+            log(f"manifest: {b.homol.name} を読めない（{e}）")
     out = b.root / "manifest.json"
     out.write_text(json.dumps(man, indent=2, ensure_ascii=False) + "\n")
     log(f"manifest.json: {len(files)} files / {human(man['total_bytes'])}")
@@ -1258,6 +1292,8 @@ def cmd_upgrade(a) -> None:
                 t0 = time.time(); gene_density.build(str(b.genes), str(b.trav), str(b.gdens), log=log); log(f"gdens: {b.gdens.name} {time.time() - t0:.1f} s")
     if "restamp" in want and b.genes.exists():   # 既に analyze で目印がずれた出力一式（11-26 以前の upgrade）を直す。既定には入れない
         stamp_sidecars(None)
+    if "homol" in want:   # 11-27: 相同な組の索引（段 homol と同じもの。段の鍵を state.json に記録し、manifest を書き直す）
+        upgrade_homol(b, a)
     if "linlod" in want:
         if not (b.travx.exists() and b.trav.exists()): log("linlod: .travx か .trav が無いので飛ばす")
         else:
@@ -1273,6 +1309,36 @@ def cmd_upgrade(a) -> None:
                 t0 = time.time(); env = {**os.environ, **thread_env(1), "NUMBA_NUM_THREADS": "1"}
                 subprocess.run([sys.executable, str(PKG / "trav_linlod.py"), str(b.trav), str(b.travx), str(b.linlod)], check=True, env=env)
                 log(f"linlod: {b.linlod.name}（{b.linlod.stat().st_size / 1e6:.1f} MB）{time.time() - t0:.1f} s")
+
+
+def upgrade_homol(b: Bundle, a) -> None:
+    b.mkdirs()
+    s = homol_stage(b, a, sys.executable)
+    miss = s.missing_inputs()
+    if miss:
+        log(f"homol: 入力が無いので飛ばす（{', '.join(miss)}）。.ncol が無ければ python3 prep/amipa_prep/ncol.py build {b.db}")
+        return
+    state = b.load_state()
+    rec = state.setdefault("stages", {}).get("homol", {})
+    if rec.get("status") == "done" and rec.get("key") == s.key() and s.outputs_ok() and not a.force:
+        log("homol: 既にある（入力も設定も変わっていない）")
+        return
+    log(f"[homol] {s.note}")
+    t0 = time.time(); usage = {}
+    try:
+        for c in s.cmds:
+            u = run_cmd(c, b.logs / "homol.log", s.env, False)
+            for k, v in u.items(): usage[k] = round(usage.get(k, 0) + v, 2) if k.endswith("_s") else max(usage.get(k, 0), v)
+    except SystemExit:
+        for f in s.cleanup:
+            Path(f).unlink(missing_ok=True)
+        raise
+    state["stages"]["homol"] = {"status": "done", "key": s.key(), "secs": round(time.time() - t0, 1), "usage": usage,
+                                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "prep_rev": PREP_REV,
+                                "outputs": [str(o) for o in s.outputs], "cmds": [[str(x) for x in c] for c in s.cmds], "via": "upgrade"}
+    b.save_state(state)
+    write_manifest(b, a.hash_limit_gb, None)
+    log(f"homol: {b.homol.name}（{b.homol.stat().st_size / 1e6:.1f} MB）{time.time() - t0:.1f} s")
 
 
 def cmd_rename(a) -> None:
@@ -1578,6 +1644,8 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         # rcompact（11-21）: SQLite の頁キャッシュ 2 GB＋Python。時間は .reads の大きさに比例（実測は sequential-io.md §7.7）
         #   reads-fast（11-26）: 新規の reads は詰め直した形で書くので何もしない。追記の後は run の併合でページを直接書く（写さない）
         "rcompact":  dict(slots=1, total=8, hours=0.1 + g / 100),
+        # homol（11-27 の実測で直す。下の値は全ゲノム v1 の Rust core の実測から）
+        "homol":     dict(slots=min(16, t), total=clamp(0.35 * g + 6, 4, 64), hours=0.05 + g / 200),
         "bundle":    dict(slots=1, total=8, hours=0.1),
     }
 
@@ -1681,6 +1749,10 @@ def add_common(p, need_gfa=False):
                         "無いと viewer で開けない。試験目的以外では付けない）")
     p.add_argument("--threads", type=int, default=len(os.sched_getaffinity(0)),
                    help="並列度。バブル分解とレイアウトに効く（lod は再現性のため常に 1）")
+    p.add_argument("--homol", action="store_true",
+                   help="相同な組の索引 <name>.db.homol を作る（viewer の Homology。既定は作らない）。既存の出力一式には prep upgrade --only homol")
+    p.add_argument("--homol-rmult", type=float, default=300.0, help="homol: 残す対の距離の上限（その層のノードの間隔の何倍か、既定 300）")
+    p.add_argument("--homol-min-score", type=float, default=10.0, help="homol: 残す対の score（-log10 p）の下限（既定 10）")
     # release-2612: 段ごとの子・スレッドの数（0 = 既定）。どれも出力を変えないので段の鍵に入らない。1 本のジョブで全段を流すとき、
     #   ジョブの s_vmem×スロットはいちばん大きい段で決まるので、短い段の並列を絞って山を下げる（amipa-lab notes demo-rebuild-2026-12 §12）
     p.add_argument("--hapw-workers", type=int, default=0, help="lod の hap 重みの子（spawn）の数（既定 min(--threads, 4)）")
@@ -1831,8 +1903,12 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,restamp のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens。gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す）")
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,restamp,homol のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens。gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol。homol は既定に入らない）")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
+    p_up.add_argument("--threads", type=int, default=len(os.sched_getaffinity(0)), help="homol の並列度（出力は変えない）")
+    p_up.add_argument("--homol-rmult", type=float, default=300.0, help="homol: 残す対の距離の上限（層のノードの間隔の何倍か、既定 300）")
+    p_up.add_argument("--homol-min-score", type=float, default=10.0, help="homol: 残す対の score の下限（既定 10）")
+    p_up.add_argument("--hash-limit-gb", type=float, default=2.0, help="manifest に sha256 を入れる大きさの上限 GB（homol を足したときに manifest を書き直す）")
 
     p_rn = sub.add_parser("rename", help="出力一式の名前を付け替える（<name>.db* とディレクトリ、名前やパスの記録をすべて）")
     p_rn.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
