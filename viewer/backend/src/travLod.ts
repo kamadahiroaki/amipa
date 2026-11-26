@@ -21,6 +21,13 @@ interface LinLod {
   q: { cnt: Database.Statement; lod: Database.Statement; det: Database.Statement; detc: Database.Statement; detr: Database.Statement; bst: Database.Statement; bstFirst: Database.Statement }
 }
 const cache = new Map<string, LinLod | null>()
+/** demo-workers: /api/admin/mem 用。DB ごとに持っている配列の大きさ */
+export function linlodCacheBytes(): Record<string, number> | null {
+  const out: Record<string, number> = {}
+  const sz = (o: any, d = 3): number => { if (!o || typeof o !== 'object') return 0; if (typeof o.byteLength === 'number') return o.byteLength; if (d <= 0) return 0; let s = 0; for (const v of (o instanceof Map ? o.values() : Object.values(o))) s += sz(v, d - 1); return s }
+  for (const [k, v] of cache) { const n = sz(v); if (n >= 1e6) out[k.replace(/^.*\//, '')] = n }
+  return Object.keys(out).length ? out : null
+}
 const RS = 56   // trav_linlod.py の REC
 
 export function openLinLod(t: Trav): LinLod | null {

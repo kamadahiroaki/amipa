@@ -35,6 +35,7 @@ const N_WORKERS = (() => {
 interface Pending {
   job: QueryJob
   res: Response
+  client: string
   pid?: string
   resolve: (r: WorkerReply) => void
   reject: (e: unknown) => void
@@ -83,6 +84,7 @@ const TERMINATE_GRACE_MS = (() => {
 let slots: Slot[] = []
 let cancelFlags: Int32Array | null = null
 const queue: Pending[] = []
+const lastServed = new Map<string, number>(); let servedSeq = 0
 let nextId = 1
 const inflight = new Map<number, { slot: Slot; p: Pending }>()
 let disabled = false
@@ -203,7 +205,12 @@ function pump() {
   while (queue.length > 0) {
     const slot = slots.find(s => !s.busy)
     if (!slot) return
-    const p = queue.shift()!
+    // demo-workers: 待っている利用者のうち、最後に worker を渡してから長く経った人の、いちばん古い要求（人ごとに順番に）。
+    //   以前は届いた順で、1 人がパンを続けると、その人のタイルの要求が列を埋め、後から来た人の 1 枚目が後ろで待った
+    let bi = 0
+    for (let i = 1; i < queue.length; i++) { const c = queue[i].client; if (c !== queue[bi].client && (lastServed.get(c) ?? 0) < (lastServed.get(queue[bi].client) ?? 0)) bi = i }
+    const p = queue.splice(bi, 1)[0]
+    lastServed.set(p.client, ++servedSeq)
     // ① 投入前チェック: 順番待ちの間に見捨てられていたら worker を使わない。
     //    メインのループは空いているので res.closed はこの時点で正しい（遅延チェック不要）。
     if (p.res.closed || p.res.destroyed) {
@@ -245,7 +252,7 @@ export function runOnWorker(job: QueryJob, res: Response, pid?: string): Promise
   if (!poolAvailable()) return Promise.reject(new Error('pool unavailable'))
   return new Promise<WorkerReply>((resolve, reject) => {
     if (pid) pidQueued.add(pid)
-    queue.push({ job, res, pid, resolve, reject })
+    queue.push({ job, res, client: String((res.locals as any)?.client || ''), pid, resolve, reject })
     pump()
   })
 }

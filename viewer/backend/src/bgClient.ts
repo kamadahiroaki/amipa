@@ -11,8 +11,9 @@ import { attachWorker } from './sharedState'
 
 const USE_WORKER = (process.env.AMIPA_BG_WORKER ?? '1') !== '0'
 let w: Worker | null = null; let nextId = 1; let busy = false
-type Job = { id: number; op: string; q: any; res: Response; gone: boolean }
+type Job = { id: number; op: string; q: any; res: Response; gone: boolean; client: string }
 const queue: Job[] = []
+const lastServed = new Map<string, number>(); let servedSeq = 0
 const pending = new Map<number, Job>()
 
 function worker(): Worker {
@@ -39,7 +40,9 @@ function worker(): Worker {
 }
 function pump(): void {
   while (!busy && queue.length) {
-    const j = queue.shift()!
+    let bi = 0   // demo-workers: 利用者ごとに順番に（workerPool.ts と同じ）
+    for (let i = 1; i < queue.length; i++) { const c = queue[i].client; if (c !== queue[bi].client && (lastServed.get(c) ?? 0) < (lastServed.get(queue[bi].client) ?? 0)) bi = i }
+    const j = queue.splice(bi, 1)[0]; lastServed.set(j.client, ++servedSeq)
     if (j.gone || j.res.destroyed) continue   // 取り消された要求は計算しない
     busy = true; pending.set(j.id, j); worker().postMessage({ id: j.id, op: j.op, q: j.q })
   }
@@ -47,7 +50,7 @@ function pump(): void {
 export function sendBg(req: Request, res: Response, op: string): void {
   const q = { ...(req.query as Record<string, any>) }
   if (!USE_WORKER) { const r = runBgOp(op, q); res.status(r.status).json(r.json); return }
-  const j: Job = { id: nextId++, op, q, res, gone: false }
+  const j: Job = { id: nextId++, op, q, res, gone: false, client: String((res.locals as any)?.client || '') }
   res.on('close', () => { if (!res.writableEnded) j.gone = true })
   queue.push(j); pump()
 }

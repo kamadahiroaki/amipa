@@ -19,7 +19,7 @@ import { bubbleMsaRanges } from './msa'
 import { readsSourceFor } from './msaReads'
 import { GffStore } from './gffStore'
 import { summarize, SUM_MIN, bpOfXAtoms } from './travSummary'
-import { lodRange, linlodRoot } from './travLod'
+import { lodRange, linlodRoot, linlodCacheBytes } from './travLod'
 import { sharedArray, onEvict } from './sharedState'
 
 export const TRAV_SUFFIX = '.trav'
@@ -608,6 +608,14 @@ export function ensureCols(t: Trav): boolean {
   t.bpOfDense = bpe ? new Int32Array(bpe.sab) : new Int32Array(N)
   return true
 }
+// demo-workers（11-26）: .trav の arrays 表の配列を台帳（sharedState.ts）で共有して読む。無ければ null。
+//   ヒト v2 で id_map 1.1 GB・x_fill 544 MB・合意の並び 1.1 GB・元の id の索引 1.6 GB。以前は Linear の worker ごとに持った
+function sharedBlob(t: Trav, name: string): SharedArrayBuffer | null {
+  const group = path.basename(t.dbFile)
+  const e = sharedArray(group + ':' + t.mtime + ':' + name, group, alloc => { const r = arrRow(t.db, name); if (!r) return null; const sab = alloc(r.blob.byteLength); Buffer.from(sab).set(r.blob); return { sab, meta: {} } })
+  return e ? e.sab : null
+}
+const xfillOf = (t: Trav): Int32Array | null => { const c = (t as any).__xfill; if (c !== undefined) return c; const sab = sharedBlob(t, 'x_fill'); const v = sab ? new Int32Array(sab) : null; (t as any).__xfill = v; return v }
 // 通過 r の、窓 [x0, x1] に当たるトークン区間を distill から読む。はみ出す通過は（x が錨の番号に比例するとして）区間を見積もり、読んだ端の錨が窓の中なら広げて読み直す
 function windowTokens(t: Trav, r: TravRow, pi: number, x0: number, x1: number): { toks: Float64Array; s0: number; nread: number; tRead: number } {
   const X = t.xOfDense!, K = t.kindOfDense!, dist = t.dist!
@@ -719,8 +727,8 @@ export function denseOf(t: Trav): (v: number) => number {
 }
 function idMapOf(t: Trav): BigInt64Array {
   const c = (t as any).__idmap as BigInt64Array | undefined; if (c) return c
-  const im = arrRow(t.db, 'id_map')
-  const arr = im ? new BigInt64Array(im.blob.buffer.slice(im.blob.byteOffset, im.blob.byteOffset + im.blob.byteLength)) : new BigInt64Array(0)
+  const sab = sharedBlob(t, 'id_map')
+  const arr = sab ? new BigInt64Array(sab) : new BigInt64Array(0)
   ;(t as any).__idmap = arr; return arr
 }
 // 窓の通過と、通過ごとの窓のトークンの読み手（11-12）。タイル（.xtiles）と索引（.travx）があればそれを、無ければ distill と全ゲノムの配列（従来）
@@ -1052,8 +1060,16 @@ export function travNodeSet(t: Trav, x0: number, x1: number, minAnchors = 50, ma
 // ---- ノード名 → 座標（グラフ → パネル）: n<元 id> を id_map の逆引きで dense に、x_of_dense で座標に。錨でないノードは x=-1 ----
 function origIndex(t: Trav): { ids: Float64Array; order: Uint32Array } {
   const c = (t as any).__origIdx; if (c) return c
-  const im = idMapOf(t); const n = im.length; const ids = new Float64Array(n); for (let i = 0; i < n; i++) ids[i] = Number(im[i])
-  const order = new Uint32Array(n); for (let i = 0; i < n; i++) order[i] = i
+  // demo-workers: ids（Float64）と order（Uint32）を 1 つの SharedArrayBuffer に並べて台帳で共有する（ヒト v2 で 1.6 GB）
+  const group = path.basename(t.dbFile); let built: { ids: Float64Array; order: Uint32Array } | null = null
+  const e = sharedArray(group + ':' + t.mtime + ':origIdx', group, alloc => { const im = idMapOf(t); const n = im.length; const sab = alloc(n * 12); const ids = new Float64Array(sab, 0, n); const order = new Uint32Array(sab, n * 8, n)
+    for (let i = 0; i < n; i++) ids[i] = Number(im[i]); origSort(ids, order); built = { ids, order }; return { sab, meta: { n } } })
+  if (built) { (t as any).__origIdx = built; return built }
+  const n = Number(e!.meta.n); const r0 = { ids: new Float64Array(e!.sab, 0, n), order: new Uint32Array(e!.sab, n * 8, n) }; (t as any).__origIdx = r0; return r0
+}
+function origSort(ids: Float64Array, order: Uint32Array): void {
+  const n = ids.length
+  for (let i = 0; i < n; i++) order[i] = i
   let sorted = true; for (let i = 1; i < n; i++) if (ids[i] < ids[i - 1]) { sorted = false; break }
   if (!sorted) {   // (id, 添字) を 1 つの数に詰めて比較関数なしで並べる（4.8M 個で 1 s 未満。比較関数つきだと 20 s 超）。id が大きすぎて詰められないときだけ比較関数
     let maxId = 0; for (let i = 0; i < n; i++) if (ids[i] > maxId) maxId = ids[i]
@@ -1061,7 +1077,6 @@ function origIndex(t: Trav): { ids: Float64Array; order: Uint32Array } {
     if (n < SH && maxId < 536870912) { const keys = new Float64Array(n); for (let i = 0; i < n; i++) keys[i] = ids[i] * SH + i; keys.sort(); for (let k = 0; k < n; k++) order[k] = keys[k] % SH }
     else { const arr = Array.from(order); arr.sort((a, b) => ids[a] - ids[b]); order.set(arr) }
   }
-  const r = { ids, order }; (t as any).__origIdx = r; return r
 }
 export function travLocate(t: Trav, names: string[]): any {
   if (!ensureCols(t)) return { error: 'distill か x_of_dense が無い', nodes: [] }
@@ -1070,7 +1085,7 @@ export function travLocate(t: Trav, names: string[]): any {
   const hasSuper = (() => { const c = (t as any).__hasSuper; if (c != null) return c; const r = t.db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='super'").get() as { n: number }; (t as any).__hasSuper = r.n > 0; return r.n > 0 })()
   const qs = hasSuper ? t.db.prepare('SELECT x, frac, bp, xmin, xmax FROM super WHERE name = ?') : null
   // 錨でない葉の座標（x_fill: 同じパスで直前の錨の x の bp 多数決。xfill_build.py が足す）
-  const XF: Int32Array | null = (() => { const c = (t as any).__xfill; if (c !== undefined) return c; const r = arrRow(t.db, 'x_fill'); const v = r ? new Int32Array(r.blob.buffer.slice(r.blob.byteOffset, r.blob.byteOffset + r.blob.byteLength)) : null; (t as any).__xfill = v; return v })()
+  const XF: Int32Array | null = xfillOf(t)
   // 上限は画面側の送る上限（120,000）と同じに（11-05: 5,000 で切っていたため、見えているノードが多い広い表示で 6 割が灰色のままだった。fly16 全体 12,303 個）
   // 11-12: スーパーノードの座標は super 表を名前で 1 件ずつ引く（初回 1 件 1〜7 ms）。1 要求で 1.5 秒を超えたら残りは「まだ」（kind −3）で返し、
   //   画面が次の問い合わせで引き直す（列を数十秒ふさがない）。本来の直し方は合意座標をグラフのタイルに持たせること（plans/viewer-cold-bounded.md ①）
@@ -1117,7 +1132,7 @@ export function travNodeOri(t: Trav, name: string): any {
   const d = denseOf(t)(Number(m[1])); if (d < 0) return { kind: 'none', note: '.trav に無い葉', haps: [] }
   const X = t.xOfDense!; let x = X[d]
   if (x < 0) {   // 11-26: x_fill は 1 回だけ読む（以前は呼ぶたびに配列を丸ごと読み直していた。全ゲノムで 1 回 約 250 ms・326 MB）
-    let XF = (t as any).__xfill as Int32Array | null | undefined; if (XF === undefined) { const r = arrRow(t.db, 'x_fill'); XF = r ? new Int32Array(r.blob.buffer.slice(r.blob.byteOffset, r.blob.byteOffset + r.blob.byteLength)) : null; (t as any).__xfill = XF }
+    const XF = xfillOf(t)
     if (XF && XF[d] >= 0) x = XF[d] }
   if (x < 0) return { kind: 'none', note: '合意座標の無いノード', haps: [] }
   const xt = t.xt; const tc = x >> xt.S; const t0 = Math.max(0, tc - 1), t1 = Math.min(xt.ntile - 1, tc + 1)
@@ -1324,8 +1339,8 @@ function readsDbOf(t: Trav): ReadsDb | null {
 }
 function denseOfX(t: Trav): Int32Array {
   const c = (t as any).__dox as Int32Array | undefined; if (c) return c
-  const dx = arrRow(t.db, 'dense_of_x')
-  const arr = dx ? new Int32Array(dx.blob.buffer.slice(dx.blob.byteOffset, dx.blob.byteOffset + dx.blob.byteLength)) : new Int32Array(0)
+  const sab = sharedBlob(t, 'dense_of_x')
+  const arr = sab ? new Int32Array(sab) : new Int32Array(0)
   ;(t as any).__dox = arr; return arr
 }
 // 座標ごとの深さ <db>.xdepth（prep/amipa_prep/reads_xdepth.py）: 段 L（1・64・4096 座標）の区画の平均と深さ 0 の割合を、ブロック（4096 区画）× サンプルの zlib で持つ
@@ -1609,8 +1624,11 @@ function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?
 function orderArray(t: Trav): Float64Array | null {
   const c = (t as any).__order; if (c !== undefined) return c
   if (!ensureCols(t)) { (t as any).__order = null; return null }
-  const X = t.xOfDense!; const xf = arrRow(t.db, 'x_fill'); const XF = xf ? new Int32Array(xf.blob.buffer.slice(xf.blob.byteOffset, xf.blob.byteOffset + xf.blob.byteLength)) : null
-  const o = new Float64Array(X.length); for (let i = 0; i < X.length; i++) { const x = X[i]; o[i] = x < 0 && XF && i < XF.length && XF[i] >= 0 ? XF[i] : x }
+  const X = t.xOfDense!; const group = path.basename(t.dbFile)
+  const e = sharedArray(group + ':' + t.mtime + ':order', group, alloc => { const XF = xfillOf(t)
+    const o = new Float64Array(alloc(X.length * 8)); for (let i = 0; i < X.length; i++) { const x = X[i]; o[i] = x < 0 && XF && i < XF.length && XF[i] >= 0 ? XF[i] : x }
+    return { sab: o.buffer as SharedArrayBuffer, meta: {} } })
+  const o = e ? new Float64Array(e.sab) : null
   ;(t as any).__order = o; return o
 }
 export function travMsa(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number }): any {
@@ -1625,13 +1643,27 @@ export function travMsa(t: Trav, req: any, opt: { label?: string; flank?: number
 
 // demo-workers（11-26）: この isolate が抱える DB ごとの状態の大きさ（/api/admin/mem 用）。配列は byteLength、メモリに読んだサイドカーはファイルの大きさ
 const abBytes = (a: any) => (a && typeof a.byteLength === 'number' ? a.byteLength : 0)
+function deepBytes(o: any, depth = 4, seen = new Set<any>()): number {
+  if (!o || typeof o !== 'object' || seen.has(o)) return 0; seen.add(o)
+  const n = abBytes(o); if (n) return n
+  if (depth <= 0) return 0
+  let s = 0; const vals = o instanceof Map ? [...o.values()] : Array.isArray(o) ? (o.length > 2000 ? [] : o) : Object.values(o)
+  for (const v of vals) s += deepBytes(v, depth - 1, seen)
+  return s
+}
 export function travMemReport(): any[] {
   const out: any[] = []
+  const g: Record<string, number> = {}; for (const [k, v] of gdensCache) { const n = deepBytes(v); if (n >= 1e6) g[k.slice(-60)] = n }
+  if (Object.keys(g).length) out.push({ db: '(gdensCache)', arrays: g, sidecarInMem: {}, xtilesCache: 0 })
+  try { const lod = linlodCacheBytes(); if (lod) out.push({ db: '(linlod)', arrays: lod, sidecarInMem: {}, xtilesCache: 0 }) } catch { /* */ }
   for (const [f, t] of cache) {
     const d: any = t.dist || null
     const inMem = (file: string | null | undefined) => { try { return file && SIDECAR_MEM_MAX && fs.statSync(file).size <= SIDECAR_MEM_MAX ? fs.statSync(file).size : 0 } catch { return 0 } }
     const gp = (() => { try { return genesPathOf(t) } catch { return null } })()
-    out.push({ db: path.basename(t.dbFile), arrays: { xOfDense: abBytes(t.xOfDense), kindOfDense: abBytes(t.kindOfDense), bpOfDense: abBytes(t.bpOfDense), xbp: abBytes(t.xbp) },
+    const arrays: Record<string, number> = {}
+    for (const [k, v] of Object.entries(t as any)) { const n = abBytes(v); if (n >= 1e6) arrays[k] = n }   // 配列の欄（__dox など後から付く物も）
+    for (const [k, v] of Object.entries((t.tx as any) || {})) { const n = abBytes(v); if (n >= 1e6) arrays['tx.' + k] = n }
+    out.push({ db: path.basename(t.dbFile), arrays,
       distill: d && typeof d.memBytes === 'function' ? d.memBytes() : null,
       sidecarInMem: { trav: inMem(f), genes: t.genesDb ? inMem(gp) : 0, refx: (t as any).__refx ? inMem(f.replace(/\.trav$/, '.refx')) : 0 },
       xtilesCache: t.xt ? t.xt.cacheBytes : 0 })
