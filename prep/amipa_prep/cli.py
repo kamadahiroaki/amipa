@@ -55,6 +55,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tempfile
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parent                  # …/prep/amipa_prep
@@ -379,8 +380,11 @@ class Bundle:
 # ───────────────────────────── 段の定義 ─────────────────────────────
 
 class Stage:
-    def __init__(self, name, cmds, inputs, outputs, env=None, note="", mkdirs=(), key_exclude=(), cleanup=()):
+    def __init__(self, name, cmds, inputs, outputs, env=None, note="", mkdirs=(), key_exclude=(), cleanup=(), scratch=None):
         self.name = name
+        # genes-v3 G1: (ファイル, 要る空き) … 段の途中のこのファイルを --tmp（別のファイルシステムで空きがあるとき）に置いて読み書きし、
+        #   ["mv", "-f", ファイル, 行き先] の直前に 1 回だけ写し戻す。鍵は元のコマンドで計算する（置き場は出力を変えない）
+        self.scratch = scratch
         self.cleanup = list(cleanup)  # 失敗したときに消す途中のファイル（11-17: genes の途中物が 12 GB 残った）
         # 鍵の計算から外すオプション（値が環境で変わるだけで**出力を変えない**もの）。
         # ここに入れないと「何も変えていないのに毎回やり直し」になる。
@@ -705,6 +709,7 @@ def build_stages(b: Bundle, a) -> dict:
             + (["--gff-index-ref", a.gff_index_ref] if getattr(a, "gff_index_ref", None) else []) \
             + (["--gff-attrs", a.gff_attrs] if getattr(a, "gff_attrs", "full") != "full" else []) \
             + (["--gff-skip-types", a.gff_skip_types] if getattr(a, "gff_skip_types", None) else []) \
+            + (["--format", str(a.genes_format)] if getattr(a, "genes_format", 6) != 6 else []) \
             + ["--ref-key", ref]
         gins = ([Path(a.gff_dir)] if getattr(a, "gff_dir", None) else []) + ([Path(a.gff_index)] if getattr(a, "gff_index", None) else [])
         # 11-20: 遺伝子の組。annot（既定）= 株の注釈、注釈の無い株には参照の写し。annot,proj = 注釈のある株にも参照を写す（viewer で注釈と写しを切り替え・比べる）
@@ -739,6 +744,9 @@ def build_stages(b: Bundle, a) -> dict:
             inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex, b.gdens], env=thread_env(1),
             cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", str(b.gdens) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz", b.work / "genes.gcol"],
             key_exclude=["--tmp", "--threads", "--readers"],   # 一時領域の場所と読むプロセスの数は出力を変えない
+            # genes-v3 G1: .genes は --tmp（出力と別のファイルシステムで空きがあれば）で作り、後段もそこで読んで、最後に 1 回だけ写す
+            #   （全ゲノム v2 の gsearch は Lustre 上の .genes の飛び読みで 4,343 s、手元の写しで 579 s。中身は同じ）
+            scratch=(str(b.genes) + ".tmp", genes_scratch_need(a)),
             note="株ごとの遺伝子（GFF → パスのトークン範囲、参照の注釈を写す）",
         )
 
@@ -765,7 +773,8 @@ def build_stages(b: Bundle, a) -> dict:
         # v2-speed: RepeatMasker を塊に分けて同時に走らせる（既定は 2×--threads 塊を --threads 本ずつ、1 本 -pa 1。塊の切れ目を RepeatMasker の
         #   バッチの境に合わせるので、当たりは 1 本で走らせたものと同じ。v2 chr20 で 534 → 180 s）。
         #   ノードを越えて分けるときは insann_build.py の --step rm-split / rm-chunk（アレイジョブ）/ rm-merge を先に流しておく
-        icmd += ["--chunks", str(getattr(a, "insann_rm_chunks", 0) or max(1, 2 * a.threads))]
+        #   genes-v3 G5: 既定（0）は insann_build.py が入力の塩基から決める（2 Mbp に 1 塊、同時に走らせる数の 2〜8 倍）。どれかが終わったら次を入れる
+        icmd += ["--chunks", str(getattr(a, "insann_rm_chunks", 0) or 0)]
         if getattr(a, "insann_rm_procs", 0): icmd += ["--rm-procs", str(a.insann_rm_procs)]
         st["insann"] = Stage("insann", [icmd], inputs=[b.distill, Path(a.insann_lib)] + ([b.trav] if "trav" in st else []), outputs=[b.insann],
                              env=thread_env(a.threads), key_exclude=["--threads", "--work", "--tmp", "--chunks", "--rm-procs"], note="株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、手元で）")
@@ -921,6 +930,33 @@ def _tree_vm(pid: int) -> tuple:
         return vm, rss
     except OSError:
         return 0, 0
+
+
+def scratch_place(s, a):
+    """genes-v3 G1: 段の途中のファイル（Stage.scratch）を --tmp に置くか決める。置くなら (元のパス, 手元のパス)。
+    --tmp が無い・出力と同じファイルシステム・空きが足りないときは None（その場で読み書きする。以前と同じ）"""
+    if not s.scratch or not getattr(a, "tmp", None) or getattr(a, "dry_run", False): return None
+    path, need = s.scratch; path = str(path)
+    try:
+        td = Path(a.tmp); td.mkdir(parents=True, exist_ok=True); od = Path(path).parent
+        if os.stat(td).st_dev == os.stat(od).st_dev:
+            log(f"[{s.name}] {Path(path).name} は出力の場所で作る（--tmp {td} が同じファイルシステム）"); return None
+        free = shutil.disk_usage(td).free
+        if free < need:
+            log(f"[{s.name}] {Path(path).name} は出力の場所で作る（--tmp の空き {human(free)} < 見積もり {human(need)}）"); return None
+        d = Path(tempfile.mkdtemp(prefix=f"amipa-{s.name}.", dir=td)); loc = d / Path(path).name
+    except OSError as e:
+        log(f"[{s.name}] --tmp を使わない（{e}）"); return None
+    log(f"[{s.name}] {Path(path).name} を {d} で作って読み、最後に 1 回だけ写す（見積もり {human(need)}、空き {human(free)}）")
+    return path, str(loc)
+
+
+def scratch_copy_back(path, loc):
+    """手元の写しを元の場所へ（更新時刻も写す。.gsearch・.genex は .genes の大きさと時刻を目印に持つ）"""
+    t0 = time.time(); st = os.stat(loc)
+    shutil.copyfile(loc, path + ".copying"); os.utime(path + ".copying", ns=(st.st_atime_ns, st.st_mtime_ns)); os.replace(path + ".copying", path)
+    shutil.rmtree(Path(loc).parent, ignore_errors=True)
+    log(f"  {Path(path).name} を写し戻した（{human(st.st_size)}、{time.time() - t0:.0f}s）")
 
 
 def run_cmd(cmd, log_path: Path, env_extra: dict, dry: bool) -> dict:
@@ -1155,14 +1191,20 @@ def execute(b: Bundle, a, want: list[str]) -> None:
         for d in s.mkdirs:
             Path(d).mkdir(parents=True, exist_ok=True)
         t0 = time.time(); usage = {}
+        sc = scratch_place(s, a)   # genes-v3 G1: (元のファイル, 手元の写し) か None
         try:
             for c in s.cmds:
                 if c[0] == "<internal:manifest>":
                     write_manifest(b, a.hash_limit_gb, a)
                 else:
-                    u = run_cmd(c, b.logs / f"{name}.log", s.env, a.dry_run)
+                    if sc and [str(x) for x in c[:3]] == ["mv", "-f", sc[0]]:
+                        scratch_copy_back(*sc); sc = None
+                    cc = [sc[1] if (sc and str(x) == sc[0]) else x for x in c] if sc else c
+                    u = run_cmd(cc, b.logs / f"{name}.log", s.env, a.dry_run)
                     for k, v in u.items(): usage[k] = round(usage.get(k, 0) + v, 2) if k.endswith("_s") else max(usage.get(k, 0), v)
+            if sc: scratch_copy_back(*sc); sc = None   # mv の無い段（写し戻すだけ）
         except SystemExit:
+            if sc: shutil.rmtree(Path(sc[1]).parent, ignore_errors=True)
             for f in s.cleanup:
                 try:
                     Path(f).unlink()
@@ -1277,6 +1319,23 @@ def cmd_upgrade(a) -> None:
             else:
                 old = b.genes.stat().st_size; t0 = time.time(); c.execute("ANALYZE gene"); c.commit(); c.close(); log(f"analyze: {b.genes.name} の gene {time.time() - t0:.1f} s")
                 stamp_sidecars(old)
+    if "genes6" in want:   # genes-v3: .genes を format 6（GFF の行の数値の列を遺伝子の順の zstd の塊に）へ。genes 段は流し直さない
+        if not b.genes.exists(): log("genes6: .genes が無いので飛ばす")
+        else:
+            import genes_v6
+            old = b.genes.stat().st_size
+            if genes_v6.convert(str(b.genes), getattr(a, "tmp", None) or None, max(1, int(getattr(a, "threads", 1) or 1)), True, log):
+                # .genex・.gsearch・.gdens は .genes の大きさ・時刻を目印に持つ。中身（遺伝子・トークン）は同じなので目印だけ書き直す
+                st = b.genes.stat()
+                for side in (b.genex, b.gsearch, b.gdens):
+                    if not side.exists(): continue
+                    c2 = sqlite3.connect(str(side)); row = c2.execute("SELECT value FROM meta WHERE key='genes_size'").fetchone()
+                    if row and str(row[0]) == str(old):
+                        c2.execute("INSERT OR REPLACE INTO meta VALUES ('genes_size', ?)", (str(st.st_size),))
+                        if c2.execute("SELECT 1 FROM meta WHERE key='genes_mtime'").fetchone(): c2.execute("UPDATE meta SET value=? WHERE key='genes_mtime'", (str(int(st.st_mtime)),))
+                        c2.commit(); log(f"{side.name}: .genes の目印を書き直した（{old} → {st.st_size}）")
+                    else: log(f"{side.name}: 目印 {row[0] if row else None} が変換前の .genes（{old}）と合わない → 書き直さない（作り直しが要る）")
+                    c2.close()
     if "gdens" in want:   # 11-26: 遺伝子の密度のピラミッド（gene_density.py）。既にあって目印が合えば飛ばす（--force でやり直す）
         if not (b.genes.exists() and b.trav.exists()): log("gdens: .genes か .trav が無いので飛ばす")
         else:
@@ -1518,6 +1577,16 @@ def gff_plain_bytes(gff_dir, gff_index=None, gff_index_ref=None) -> int:
     return gff_plain_stats(gff_dir, gff_index, gff_index_ref)[0]
 
 
+def genes_scratch_need(a) -> int:
+    """genes 段の .genes を --tmp で作るときに要る空きの見積もり（genes-v3 G1）。.genes と読む子の塊が同時に置かれる。
+    伸長後の注釈の大きさ（gff_plain_stats）の 0.55 倍＋20 GB（format 5 の全ゲノム v1: 伸長後 約 200 GB → .genes 30 GB と塊の SQLite）"""
+    try:
+        tot, _ = gff_plain_stats(getattr(a, "gff_dir", None), getattr(a, "gff_index", None), getattr(a, "gff_index_ref", None))
+    except Exception:
+        tot = 0
+    return int(0.55 * tot) + (20 << 30)
+
+
 def gff_plain_stats(gff_dir, gff_index=None, gff_index_ref=None):
     """--gff-dir のファイルの伸長後の大きさの目安（圧縮は 25 倍とみなす。GENCODE v50 の GFF3 は gz で 29 倍）と、ファイルの数。
     11-18: 索引があれば索引の（--gff-index-ref で絞った）ファイルと、置き場の索引に無いファイル"""
@@ -1730,6 +1799,8 @@ def add_common(p, need_gfa=False):
     p.add_argument("--gff-attrs", choices=["full", "compact"], default="full",
                    help="compact: 子の行（exon・CDS など）の属性から親と同じものを落とす（HPRC の CAT で 4 分の 1。GFF の書き出しは元どおりにならない）")
     p.add_argument("--gff-skip-types", default=None, help="読まない GFF の型（カンマ区切り。例 intron,start_codon,stop_codon）")
+    p.add_argument("--genes-format", type=int, choices=[5, 6], default=6,
+                   help="<name>.db.genes の形（既定 6: GFF の行の数値の列を遺伝子の順の zstd の塊に。5: 以前の SQLite の表。中身は同じ。既存の 5 は upgrade --only genes6 で 6 に）")
     p.add_argument("--genes-keep-gcol", action="store_true",
                    help="genes 段の作業ファイル work/genes.gcol（遺伝子の列。genelof・genevar・genex がこの段の中で読む）を消さずに残す（調べもの用）")
     p.add_argument("--gene-sets", choices=["annot", "annot,proj"], default="annot",
@@ -1740,7 +1811,7 @@ def add_common(p, need_gfa=False):
     p.add_argument("--ann-bed", action="append", default=None, metavar="SAMPLE=BED", help="サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可")
     p.add_argument("--insann-lib", default=None, help="株の側の挿入配列を分類する反復ライブラリ（FASTA。Dfam の curated 版から insann_lib.py で作る。RepBase は使わない）。"
                    "指定したときだけ <name>.db.insann を作る（RepeatMasker と minimap2 が PATH に要る）")
-    p.add_argument("--insann-rm-chunks", type=int, default=0, help="RepeatMasker の入力を分ける塊の数（0 = 2×--threads。1 = 分けない）。結果は変わらない（塊の切れ目は RepeatMasker のバッチの境）")
+    p.add_argument("--insann-rm-chunks", type=int, default=0, help="RepeatMasker の入力を分ける塊の数（0 = 入力の塩基から決める: 2 Mbp に 1 塊、同時に走らせる数の 2〜8 倍。1 = 分けない）。結果は変わらない（塊の切れ目は RepeatMasker のバッチの境）")
     p.add_argument("--insann-min-bp", type=int, default=50, help="分類する挿入の最小の長さ（bp、既定 50）")
     p.add_argument("--insann-ref-fasta", default=None, help="minimap2 の参照（既定はグラフの参照パスを綴ったもの）")
     p.add_argument("--no-trav", action="store_true",
@@ -1904,9 +1975,11 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,restamp,homol のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens。gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol。homol は既定に入らない）")
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,restamp,homol,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens。gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、"
+                      "genes6＝.genes を format 6 に変換（GFF の行の数値の列を遺伝子の順の塊に。中身は同じで小さく、閲覧側は 5・6 のどちらも読める））")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
-    p_up.add_argument("--threads", type=int, default=len(os.sched_getaffinity(0)), help="homol の並列度（出力は変えない）")
+    p_up.add_argument("--tmp", default=os.environ.get("AMIPA_TMP"), help="genes6 の変換の作業場所（速い手元のディスク。既定は .genes と同じ場所）")
+    p_up.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "0") or 0) or len(os.sched_getaffinity(0)), help="homol の並列度・genes6 の塊の圧縮のスレッド数（出力は変えない）")
     p_up.add_argument("--homol-rmult", type=float, default=300.0, help="homol: 残す対の距離の上限（層のノードの間隔の何倍か、既定 300）")
     p_up.add_argument("--homol-min-score", type=float, default=10.0, help="homol: 残す対の score の下限（既定 10）")
     p_up.add_argument("--hash-limit-gb", type=float, default=2.0, help="manifest に sha256 を入れる大きさの上限 GB（homol を足したときに manifest を書き直す）")

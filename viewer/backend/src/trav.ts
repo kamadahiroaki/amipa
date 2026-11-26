@@ -18,6 +18,7 @@ import { openGeneX, genexCount, genexRows, genexChildren } from './genex'
 import { bubbleMsaRanges } from './msa'
 import { readsSourceFor } from './msaReads'
 import { GffStore } from './gffStore'
+import { FeatStore } from './featStore'
 import { summarize, SUM_MIN, bpOfXAtoms } from './travSummary'
 import { lodRange, linlodRoot, linlodCacheBytes } from './travLod'
 import { sharedArray, onEvict } from './sharedState'
@@ -817,6 +818,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   const SELG = `SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0${hasProj ? ', g.proj, g.frac' : ''}${gcols.has('orth') ? ', g.orth' : ''}${gcols.has('gset') ? ', g.gset' : ''} FROM gene g JOIN gene_tok k ON k.gid = g.gid`
   // 11-20: 遺伝子の組（genex の無い経路）。gset 2 ＝ 注釈のある株への写し（Projection の組だけ）。それ以外は gsOf の既定（写し 3・注釈 orth あり 1・他 3）
   const GS = gsetMask(gset); const gsRow = (g: any) => g.gset === 2 ? 2 : gsOf({ proj: g.proj, orth: g.orth })
+  const fst = FeatStore.isV6(gdb) ? new FeatStore(gdb) : null
   const idmapG = withNodes ? idOf(t) : null
   const out: any[] = []; let n = 0; const T0 = Date.now()
   // まず件数だけ数え、多すぎる範囲（全景など）はトークンを読まずに断る
@@ -861,7 +863,11 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
     const rd = (a: number, b: number): ArrayLike<number> => (cache && a >= cache.lo && b <= cache.lo + cache.toks.length ? cache.toks.subarray(a - cache.lo, b - cache.lo) : dist.read(pi, a, b))
     // 子（エキソン・CDS・UTR）もこの通過の遺伝子の分をまとめて引く（以前は遺伝子ごとに 1 回）
     const chMap = new Map<number, any[]>()
-    if (rows.length <= 400 && gs.length) { const ids = gs.map(g => g.gid); for (let i = 0; i < ids.length; i += 900) { const part = ids.slice(i, i + 900)
+    if (rows.length <= 400 && gs.length && fst) {   // genes-v3 format 6: 子は fcol の塊から（gid ごと。並びは (gid, s0, fid)）
+      const KT = new Set(['CDS', 'cds', 'exon', 'five_prime_UTR', 'three_prime_UTR', 'UTR'])
+      const rs = fst.rowsForGids(gs.map(g => g.gid)).filter(c => c.has && c.type != null && KT.has(c.type)).sort((a, b) => a.gid! - b.gid! || a.s0 - b.s0 || a.fid - b.fid)
+      for (const c of rs) { const a = chMap.get(c.gid!); if (a) a.push(c); else chMap.set(c.gid!, [c]) }
+    } else if (rows.length <= 400 && gs.length) { const ids = gs.map(g => g.gid); for (let i = 0; i < ids.length; i += 900) { const part = ids.slice(i, i + 900)
       for (const c of gdb.prepare(`SELECT f.gid, f.type, f.phase, f.strand, f.parent, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.gid IN (${part.map(() => '?').join(',')}) AND f.type IN ('CDS','cds','exon','five_prime_UTR','three_prime_UTR','UTR') ORDER BY f.gid, t.s0`).all(...part) as any[]) { const a = chMap.get(c.gid); if (a) a.push(c); else chMap.set(c.gid, [c]) } } }
     for (const g of gs) {
       if (++n > GENES_MAX) return { tooMany: true, n, max: GENES_MAX, genes: [] }
@@ -1478,11 +1484,19 @@ export function travGeneLof(t: Trav, gids: number[]): any {
   const dist = t.dist!; const idf = idOf(t); const mdb = getDb(t.dbFile)
   const hasProj = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'proj')
   const hasQc = !!gdb.prepare("SELECT 1 FROM sqlite_master WHERE name = 'gene_qc'").get()
-  const qParts = gdb.prepare("SELECT f.parent, f.pid, t.s0, t.e0, t.so, t.eo, f.start, f.end FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.gid = ? AND f.type IN ('CDS','cds') ORDER BY f.fid")
+  // genes-v3 .genes format 6: feature の VIEW は無い。gid の行は fcol の塊から（下の 3 つの問い合わせと同じ行・並び）
+  const fst = FeatStore.isV6(gdb) ? new FeatStore(gdb) : null
+  const fcache = new Map<number, ReturnType<FeatStore['rowsGidRange']>>()
+  const frows = (gid: number) => { let v = fcache.get(gid); if (!v) { v = fst!.rowsGidRange(gid, gid).sort((a, b) => a.fid - b.fid); if (fcache.size > 4096) fcache.clear(); fcache.set(gid, v) } return v }
+  const isCds = (t: string | null) => t === 'CDS' || t === 'cds'
+  const qParts = fst ? { all: (gid: number) => frows(gid).filter(r => isCds(r.type) && r.has).map(r => ({ parent: r.parent, pid: r.pid, s0: r.s0, e0: r.e0, so: r.so, eo: r.eo, start: r.start, end: r.end })) }
+    : gdb.prepare("SELECT f.parent, f.pid, t.s0, t.e0, t.so, t.eo, f.start, f.end FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.gid = ? AND f.type IN ('CDS','cds') ORDER BY f.fid")
   // 11-24 .genes format 5: attrs は GFF の行の塊（gffStore.ts）。親ごとに最初の CDS の行だけ伸長して引く
   const gst = GffStore.isV5(gdb) ? new GffStore(gdb) : null
-  const qAttrs = gst ? gdb.prepare("SELECT parent, fid FROM feature WHERE gid = ? AND type IN ('CDS','cds') ORDER BY fid") : gdb.prepare("SELECT parent, attrs FROM feature WHERE gid = ? AND type IN ('CDS','cds') ORDER BY fid")
-  const qSec = gdb.prepare("SELECT 1 FROM feature WHERE gid = ? AND coalesce(parent, -1) = ? AND type = 'stop_codon_redefined_as_selenocysteine' LIMIT 1")
+  const qAttrs = fst ? { all: (gid: number) => frows(gid).filter(r => isCds(r.type)).map(r => ({ parent: r.parent, fid: r.fid, lineno: r.lineno })) }
+    : gst ? gdb.prepare("SELECT parent, fid FROM feature WHERE gid = ? AND type IN ('CDS','cds') ORDER BY fid") : gdb.prepare("SELECT parent, attrs FROM feature WHERE gid = ? AND type IN ('CDS','cds') ORDER BY fid")
+  const qSec = fst ? { get: (gid: number, par: number) => frows(gid).some(r => (r.parent ?? -1) === par && r.type === 'stop_codon_redefined_as_selenocysteine') ? 1 : undefined }
+    : gdb.prepare("SELECT 1 FROM feature WHERE gid = ? AND coalesce(parent, -1) = ? AND type = 'stop_codon_redefined_as_selenocysteine' LIMIT 1")
   const hasOrth = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'orth')
   const qGene = gdb.prepare(`SELECT gid, strand, pseudo${hasProj ? ', proj' : ', NULL AS proj'}${hasOrth ? ', orth' : ', NULL AS orth'} FROM gene WHERE gid = ?`)
   const qQc = hasQc ? gdb.prepare('SELECT unanch FROM gene_qc WHERE gid = ?') : null
@@ -1490,7 +1504,7 @@ export function travGeneLof(t: Trav, gids: number[]): any {
   const ginfo = new Map<number, { strand: string; pseudo: boolean; proj: number | null; orth: number | null }>()
   const gi = (gid: number) => { let v = ginfo.get(gid); if (!v) { const r = qGene.get(gid) as any; if (!r) return null; v = { strand: r.strand, pseudo: !!r.pseudo, proj: r.proj ?? null, orth: r.orth ?? null }; ginfo.set(gid, v) } return v }
   const attrCache = new Map<number, Map<string, string>>()
-  const attrsOf = (gid: number) => { let m = attrCache.get(gid); if (!m) { m = new Map(); for (const r of qAttrs.all(gid) as any[]) { const k = String(r.parent); if (!m.has(k)) m.set(k, (gst ? gst.attrsOf(r.fid) : r.attrs) || '') } attrCache.set(gid, m) } return m }
+  const attrsOf = (gid: number) => { let m = attrCache.get(gid); if (!m) { m = new Map(); for (const r of qAttrs.all(gid) as any[]) { const k = String(r.parent); if (!m.has(k)) m.set(k, (gst ? gst.attrsOf(r.fid, r.lineno) : r.attrs) || '') } attrCache.set(gid, m) } return m }
   const flagsOf = (src: number, par: string): [number, boolean, boolean] => { const f = annFlags(attrsOf(src).get(par) ?? '', !!gi(src)?.pseudo); return [f[0], f[1] || !!qSec.get(src, par === 'null' ? -1 : Number(par)), f[2]] }
   // CDS を組み立てる（parent を指定しなければ規則で選ぶ）
   const assemble = (gid: number, strand: string, wantPar: string | null): { cds: string; npiece: number; par: string } | null => {

@@ -56,6 +56,7 @@ From: python:3.9-slim-bookworm
     #   --cleanenv でも防げない。ホスト側 .so の GLIBCXX 不一致で import に失敗する）
     export PYTHONNOUSERSITE=1
     export PYTHONPATH=/opt/amipa/prep/amipa_prep
+    export AMIPA_REQUIRE_RUST=1   # genes 段の Rust の core（cds_core）が読めなければ Python に戻らず止まる（genes-v3）
 
 %runscript
     exec amipa "$@"
@@ -64,6 +65,7 @@ From: python:3.9-slim-bookworm
     billi decompose --help >/dev/null 2>&1 && echo "billi OK"
     /opt/bubblefinder/bin/BubbleFinder --help >/dev/null 2>&1 && echo "BubbleFinder OK"
     python3 -c "import emit_core, reads_core, tiled_core, cds_core, homol_core, numpy, scipy, numba, infomap, Bio, zstandard; print('imports OK')"
+    python3 -c "import cds_core; assert hasattr(cds_core, 'GffParser') and hasattr(cds_core, 'lof_run') and hasattr(cds_core, 'var_run'); print('cds_core (GFF reader, CDS) OK')"
     test -f /opt/amipa/prep/amipa_prep/templates/schema.db && echo "template OK"
     python3 /opt/amipa/prep/amipa_prep/cli.py --help >/dev/null && echo "amipa prep OK"
     amipa licenses > /dev/null && echo "NOTICE OK"

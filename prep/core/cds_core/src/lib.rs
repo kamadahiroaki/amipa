@@ -939,8 +939,11 @@ fn nw_ops(a: &[u8], b: &[u8], w: i64, wide: bool) -> (Vec<u8>, bool) {
     if wide { nw64(a, b, w, MISM, GOPEN, GEXT) } else { nw(a, b, w, MISM, GOPEN, GEXT) }
 }
 
+mod gff;
+
 #[pymodule]
 fn cds_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<gff::GffParser>()?;
     m.add_function(wrap_pyfunction!(nw_ops, m)?)?;
     m.add_function(wrap_pyfunction!(lof_run, m)?)?;
     m.add_function(wrap_pyfunction!(var_run, m)?)?;

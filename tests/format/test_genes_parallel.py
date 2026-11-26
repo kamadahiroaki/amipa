@@ -94,7 +94,8 @@ def dump(path):
     c = sqlite3.connect(path); out = {}
     out["__master__"] = sorted(c.execute("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall())
     for (t,) in c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall():
-        rows = c.execute(f'SELECT rowid, * FROM "{t}" ORDER BY rowid').fetchall()
+        try: rows = c.execute(f'SELECT rowid, * FROM "{t}" ORDER BY rowid').fetchall()
+        except sqlite3.OperationalError: rows = sorted(c.execute(f'SELECT * FROM "{t}"').fetchall())   # WITHOUT ROWID（fdict）
         if t == "meta":
             rows = sorted((k, re.sub(r", \d{4}-\d\d-\d\d \d\d:\d\d$", "", v)) for _, k, v in rows if k != "built")
         out[t] = rows
@@ -102,9 +103,10 @@ def dump(path):
 
 
 def arrays(path):
-    with np.load(path) as z:
-        d = {k: z[k] for k in z.files}
-    m = json.loads(str(d.pop("meta"))); m.pop("built", None)
+    """gcol を読む側（GcolFile）と同じに: int32 で書いた列は COLS の型に戻す。meta の built・parts・narrow（genes-v3）は比べない"""
+    gf = gcol.GcolFile(path); d = {k: gf.read(k) for k in gf.m if k != "meta"}; gf.close()
+    with np.load(path) as z: m = json.loads(str(z["meta"]))
+    for k in ("built", "parts", "narrow"): m.pop(k, None)
     return d, m
 
 
@@ -161,8 +163,55 @@ def same_v5(v4, v5, gc4, gc5):
     built = gcol.build(v5, log=lambda m: None); mb = json.loads(str(built.pop("meta"))); mb.pop("built", None)
     ok, why = same_arrays(arrays(gc5), (built, mb))
     check(ok, "format 5: gcol.build（.genes から）が同じ", why)
-    n_cat = b.execute("SELECT count(*) FROM feat_cat WHERE proper_orf = 1 AND frameshift = 0").fetchone()[0]
-    check(n_cat >= 5, "format 5: CAT の数値の属性（feat_cat）", n_cat)
+    # genes-v3 G3: 誰も読まない feat_cat・idx_feat_pid・idx_feat_parent は作らない
+    names = {r[0] for r in b.execute("SELECT name FROM sqlite_master")}
+    check(not ({"feat_cat", "idx_feat_pid", "idx_feat_parent"} & names) and "idx_feat_gid" in names, "format 5: feat_cat・idx_feat_pid・idx_feat_parent を作らない（idx_feat_gid は張る）", names)
+    n_sup = b.execute("SELECT count(*) FROM feat WHERE sup IS NOT NULL").fetchone()[0]
+    check(n_sup >= 0, "format 5: sup の列", n_sup)
+
+
+def same_v6(v5, v6, gc5, gc6):
+    """genes-v3 format 6（fcol の列の塊）: 行の値は format 5 の feat ⋈ feature_tok と同じ、他の表・書き出し・gcol も同じ"""
+    import featcols, gffstore, zstandard
+    a, b = sqlite3.connect(v5), sqlite3.connect(v6)
+    check(b.execute("SELECT value FROM meta WHERE key='format'").fetchone()[0] == "6" and featcols.is_v6(b), "format 6 の印（meta・fcol）")
+    names = {r[0] for r in b.execute("SELECT name FROM sqlite_master")}
+    check(not ({"feat", "feature", "feature_tok", "idx_feat_gid", "feat_cat"} & names), "format 6: feat・feature・feature_tok・idx_feat_gid が無い", names)
+    for t in ("gene", "gene_tok", "gene_atom", "junc_gene", "gff_header", "path_gff", "gene_qc", "fdict", "pcontig", "facc", "feat_id"):
+        q = f"SELECT * FROM {t} ORDER BY 1, 2" if t == "fdict" else f"SELECT rowid, * FROM {t} ORDER BY rowid"
+        x = a.execute(q).fetchall(); y = b.execute(q).fetchall()
+        check(x == y, f"format 6: {t} が format 5 と同じ", (x[:2], y[:2]))
+    fs = featcols.FeatStore(b); R = featcols._cat(list(fs.iter_blocks())); o = np.argsort(R["fid"], kind="stable"); R = {k: v[o] for k, v in R.items()}
+    ft, tk = featcols.feat_tuples(b, R)
+    x = a.execute("SELECT fid, pid, seqid, source, type, start, end, score, strand, phase, parent, gid, lineno, sup FROM feature ORDER BY fid").fetchall()
+    check(x == ft, "format 6: fcol の行が format 5 の VIEW feature と同じ", [(p, q) for p, q in zip(x, ft) if p != q][:2])
+    x = a.execute("SELECT fid, s0, e0, so, eo FROM feature_tok ORDER BY fid").fetchall()
+    check(x == [t for t in tk if t is not None], "format 6: fcol の feature_tok が format 5 と同じ")
+    gids = sorted({r[0] for r in a.execute("SELECT gid FROM feat WHERE gid IS NOT NULL")}); bad = []
+    for g_ in gids:
+        y = fs.rows_gid_range(g_, g_); xs = sorted(r[0] for r in a.execute("SELECT fid FROM feat WHERE gid = ?", (g_,)))
+        if sorted(y["fid"].tolist()) != xs: bad.append(g_)
+    check(not bad, "format 6: 遺伝子ごとの行（塊の索引で引く）が format 5 の gid の索引と同じ", bad[:5])
+    lno = dict(a.execute("SELECT fid, lineno FROM feat WHERE lineno IS NOT NULL"))
+    check(fs.lineno_of(list(lno)) == lno, "format 6: fid → 行番号（flno）")
+    zd = zstandard.ZstdDecompressor(); bad = []
+    for (bb, txt, f5) in a.execute("SELECT b, txt, fids FROM gffblk ORDER BY b"):
+        t6, f6 = b.execute("SELECT txt, fids FROM gffblk WHERE b = ?", (bb,)).fetchone()
+        if zd.decompress(t6) != zd.decompress(txt) or not np.array_equal(np.frombuffer(zd.decompress(f5), np.int32), featcols.decode_fids(np.frombuffer(zd.decompress(f6), np.int32))): bad.append(bb)
+    check(not bad, "format 6: gffblk の行が同じ・fids（差分）を戻すと format 5 と同じ", bad[:3])
+    old = [r[0] for r in a.execute("SELECT fid FROM feat")]
+    check(gffstore.Store(a).attrs_of(old) == gffstore.Store(b).attrs_of(old), "format 6: 1 行の属性（flno の行番号で塊を引く）が format 5 と同じ")
+    ok, why = same_arrays(arrays(gc5), arrays(gc6))
+    check(ok, "format 6: gcol の全配列が format 5 と同じ", why)
+    built = gcol.build(v6, log=lambda m: None); mb = json.loads(str(built.pop("meta"))); mb.pop("built", None)
+    ok, why = same_arrays(arrays(gc6), (built, mb))
+    check(ok, "format 6: gcol.build（.genes から）が同じ", why)
+
+
+def same_all(p1, p2, label, skip=("meta",)):
+    A, B = dump(p1), dump(p2)
+    bad = [t for t in sorted(set(A) | set(B)) if t not in skip and A.get(t) != B.get(t)]
+    check(not bad, label, [(t, (A.get(t) or [])[:2], (B.get(t) or [])[:2]) for t in bad[:2]])
 
 
 def main():
@@ -195,9 +244,38 @@ def main():
                 check(ok, f"--threads {thr}: gcol（つないだもの）が gcol.build（.genes から SQL）と同じ", why)
             # format 5（GFF の行は zstd の塊）: 中身は format 4 と同じ（表・VIEW feature・塊から引く attrs・id・acc・書き出し）
             v5, v5gc = os.path.join(d, f"v5.{int(into)}.genes"), os.path.join(d, f"v5.{int(into)}.gcol.npz")
-            rc, msg = run([f"{PREP}/genes_build.py"] + common + ["--threads", "3", "--project", "--gcol-out", v5gc, "--tmp", d, "--gff-block-bytes", "300", "--out", v5] + xi)
+            rc, msg = run([f"{PREP}/genes_build.py"] + common + ["--threads", "3", "--format", "5", "--project", "--gcol-out", v5gc, "--tmp", d, "--gff-block-bytes", "300", "--out", v5] + xi)
             check(rc == 0, "format 5（--gff-block-bytes 300 で塊を多く）が通る", msg)
             if not rc: same_v5(old, v5, ogc, v5gc)
+            # genes-v3 G4: 注釈ファイルの読みを Python（--gff-py）にしても、Rust（cds_core.GffParser。GTF は Python に後戻り）と全表・gcol が同じ
+            try:
+                import cds_core; have_rust = hasattr(cds_core, "GffParser")
+            except ImportError:
+                have_rust = False
+            if os.environ.get("AMIPA_REQUIRE_RUST") == "1": check(have_rust, "Rust の core（cds_core.GffParser）が入っている（イメージ）")
+            for fmt in ("5", "6"):
+                outs = {}
+                for py in ((False, True) if have_rust else (True,)):
+                    o_, g_ = os.path.join(d, f"f{fmt}{'py' if py else 'rs'}.{int(into)}.genes"), os.path.join(d, f"f{fmt}{'py' if py else 'rs'}.{int(into)}.gcol.npz")
+                    rc, msg = run([f"{PREP}/genes_build.py"] + common + ["--threads", "3", "--format", fmt, "--project", "--gcol-out", g_, "--tmp", d, "--gff-block-bytes", "300", "--out", o_]
+                                  + xi + (["--gff-py"] if py else []))
+                    check(rc == 0, f"format {fmt}・{'Python' if py else 'Rust'} の読みが通る", msg)
+                    if not py: check("（Rust）" in msg, "Rust の経路を通った（GTF 以外の注釈ファイル）", msg[-400:])
+                    outs[py] = (o_, g_)
+                if len(outs) == 2 and not FAIL:
+                    same_all(outs[False][0], outs[True][0], f"format {fmt}: Rust と Python の読みで .genes の全表・sqlite_master が同じ")
+                    ok, why = same_arrays(arrays(outs[False][1]), arrays(outs[True][1]))
+                    check(ok, f"format {fmt}: Rust と Python の読みで gcol の全配列が同じ", why)
+                if fmt == "5" and not FAIL: same_all(v5, outs[True][0], "format 5: --gff-py の .genes が以前の format 5 と同じ")
+                if fmt == "6" and not FAIL: same_v6(v5, outs[True][0], v5gc, outs[True][1])
+            # genes-v3: 既存の format 5 を upgrade --only genes6 の変換（genes_v6.py）で 6 に → 中身は 5 と同じ
+            if not FAIL:
+                import shutil, genes_v6
+                cv = os.path.join(d, f"conv.{int(into)}.genes"); shutil.copyfile(v5, cv)
+                ok_ = genes_v6.convert(cv, d, 2, True, log=lambda m: None)
+                check(ok_, "upgrade genes6: format 5 → 6 の変換が通る（照合つき）")
+                same_v6(v5, cv, v5gc, v5gc)
+                same_all(outs[True][0], cv, "upgrade genes6: 変換したものが format 6 で作ったものと全表で同じ（meta を除く）", skip=("meta", "fcol", "flno"))
             c = sqlite3.connect(old)
             n_orth = c.execute("SELECT count(*) FROM gene WHERE orth IS NOT NULL").fetchone()[0]
             n_proj = c.execute("SELECT count(*) FROM gene WHERE proj IS NOT NULL").fetchone()[0]

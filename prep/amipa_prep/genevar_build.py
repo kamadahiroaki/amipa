@@ -51,8 +51,33 @@ ap.add_argument("--seq-mem-gb", type=float, default=48.0, help="s_seq をメモ�
 ap.add_argument("--max-cells", type=float, default=2e8, help="整列の格子の上限（超える写しは状態 5）")
 ap.add_argument("--py", action="store_true", help="CDS の組み立て・整列・分類を Python（numpy/numba）で（11-21 以前の経路。既定は Rust の cds_core。出力は同じ）")
 ap.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "1") or 1), help="Rust の組み立て・整列のスレッド数（パスごとに並列。出力は変わらない）")
+ap.add_argument("--no-split", action="store_true", help="大きな gcol でも 1 本で流す（既定は元の遺伝子の組に分けて子プロセスで順に。genes-v3 G6）")
 a = ap.parse_args(); t0 = time.time()
 def log(m): print(f"[{time.time()-t0:7.1f}s] {m}", flush=True)
+
+# genes-v3 G6: gcol の feature 側が大きいとき（全ゲノム）は、元の遺伝子を N 組に分け（--part k --nparts N と同じ）、組ごとに新しいプロセス（spawn）で順に流して
+#   npz をつなぐ。1 つのプロセスが持つ CDS の片・辞書が 1/N になる（v2 で仮想 128 GB）。行は組の順に並ぶ（1 本のときと行の順は違うが、遺伝子ごとの値・事象は同じ。
+#   genex は遺伝子ごとに引くので .genex は同じ）。AMIPA_GENEVAR_PART_ROWS（既定 2 億行）ごとに 1 組
+if a.nparts == 1 and not a.no_split and a.gcol and os.path.exists(a.gcol):
+    _gf = gcol.GcolFile(a.gcol); _nf = _gf.n("f_fid"); _gf.close()
+    _N = -(-_nf // int(os.environ.get("AMIPA_GENEVAR_PART_ROWS", "200000000")))
+    if _N > 1:
+        import subprocess
+        log(f"gcol の feature 側 {_nf:,} 行 → 元の遺伝子を {_N} 組に分けて順に流す")
+        outs = []
+        for k in range(_N):
+            pk = f"{a.out}.part{k}.npz"
+            cmd = [sys.executable, os.path.abspath(__file__), a.genes, a.distill, pk, "--part", str(k), "--nparts", str(_N), "--band", str(a.band), "--gcol", a.gcol,
+                   "--seq-mem-gb", str(a.seq_mem_gb), "--max-cells", str(a.max_cells), "--threads", str(a.threads)] + (["--py"] if a.py else [])
+            r = subprocess.run(cmd)
+            if r.returncode != 0: sys.exit(f"[genevar] 組 {k} が失敗（{r.returncode}）")
+            outs.append(pk)
+        Z = [dict(np.load(p_, allow_pickle=True)) for p_ in outs]
+        merged = {k: (Z[0][k] if k == "ev_names" else np.concatenate([z[k] for z in Z])) for k in Z[0]}   # ev_names は種類の名前の表（組ごとに同じ）
+        np.savez(a.out, **merged)
+        for p_ in outs: os.remove(p_)
+        log(f"→ {a.out}（{len(merged['gid']):,} 行、{_N} 組をつないだ）")
+        sys.exit(0)
 
 EV = ["synonymous", "missense", "stop_gained", "stop_lost", "start_lost", "inframe_ins", "inframe_del", "frameshift"]
 SYN, MIS, SG, SL, STL, INS, DEL, FS = range(8)
@@ -132,7 +157,14 @@ def cat_many(fids):
     ok = (j >= 0) & (ks[np.maximum(j, 0)] == fids)
     for f_, i_ in zip(fids[ok].tolist(), o_[j[ok]].tolist()): out[f_] = _ctxt[_coff[i_]:_coff[i_ + 1]].decode()
     return out
-TX = gcol.tx_of(D)   # 11-21: CDS の親の行 → (id, CAT の source_transcript)。注釈の A で、注釈が写した元の参照の転写産物を選ぶ
+if len(C):   # genes-v3 G6: 転写産物の id・元の転写産物は、この組の CDS の親の分だけ（全ゲノム v2 の 1.9 億転写産物の辞書を作らない。引くのは CDS の親だけ）
+    _tm = np.isin(D["t_fid"], np.unique(C[:, 1]))
+    _ti = np.flatnonzero(_tm)
+    _io, _it, _so, _st = D["t_ioff"], D["t_itxt"].tobytes(), D["t_soff"], D["t_stxt"].tobytes()
+    TX = {int(f): (_it[_io[i]:_io[i + 1]].decode(), _st[_so[i]:_so[i + 1]].decode()) for f, i in zip(D["t_fid"][_ti].tolist(), _ti.tolist())}
+    del _tm, _ti, _io, _it, _so, _st
+else: TX = {}
+# 11-21: CDS の親の行 → (id, CAT の source_transcript)。注釈の A で、注釈が写した元の参照の転写産物を選ぶ
 _GA = (D["g_gid"].astype(np.int64), D["g_pid"].astype(np.int64), D["g_proj"].astype(np.int64), D["g_orth"].astype(np.int64))   # 対の下ごしらえ（11-25）
 del D
 
@@ -667,6 +699,7 @@ if use_rust:
     try:
         import cds_core
     except ImportError:
+        if os.environ.get("AMIPA_REQUIRE_RUST") == "1": sys.exit("cds_core（Rust）が読めない。prep のイメージでは必ず入っている（AMIPA_REQUIRE_RUST=1）。イメージを焼き直す")
         log("cds_core（Rust）が無いので Python の経路で（prep コンテナには入っている。手元なら prep/core/cds_core を maturin build して入れる）"); use_rust = False
 if not use_rust:
     for key in ref_order: ref_cds(*key)
