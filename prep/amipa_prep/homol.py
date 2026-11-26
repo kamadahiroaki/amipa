@@ -56,6 +56,29 @@ def log(*a):
     print(f"[homol {time.time() - T0:7.1f}s]", *a, file=sys.stderr, flush=True)
 
 
+PROF = {}
+PROF_BYTES = {}
+PEAK = {}
+
+
+def lap(name, t0):
+    """計時: 前の印からの経過を name に足し、今の時刻を返す"""
+    t = time.perf_counter()
+    PROF[name] = PROF.get(name, 0.0) + (t - t0)
+    r = rss_gb()
+    if r > PEAK.get(name, 0.0):
+        PEAK[name] = r
+    return t
+
+
+def prof_report(title):
+    tot = sum(PROF.values())
+    log(f"計時 {title}（合計 {tot:.1f}s）: " + "  ".join(f"{k} {v:.1f}s" for k, v in sorted(PROF.items(), key=lambda x: -x[1])))
+    log("その印の直後の RSS の最大: " + "  ".join(f"{k} {v:.1f}G" for k, v in sorted(PEAK.items(), key=lambda x: -x[1])[:8]))
+    if PROF_BYTES:
+        log("書いた/読んだ量: " + "  ".join(f"{k} {v / 2**30:.2f}GiB" for k, v in PROF_BYTES.items()))
+
+
 def rss_gb():
     try:
         with open("/proc/self/status") as f:
@@ -433,7 +456,9 @@ def main():
     shift = 64 - pbits
     cnt_parts = np.zeros(P, np.int64)
     dummy_h = np.empty(0, np.uint64); dummy_n = np.empty(0, np.int32); dummy_s = np.empty(0, np.uint8)
+    tp = time.perf_counter()
     _scan(seq, kb_off0, kb_off1, k, shift, 0, True, cnt_parts, dummy_h, dummy_n, dummy_s)
+    lap("A0 窓を数える", tp)
     log(f"窓 {cnt_parts.sum():,}（N を含む窓を除く）、分割 {P}（最大 {cnt_parts.max():,}）")
 
     dhist = np.zeros(4097, np.int64)
@@ -449,12 +474,15 @@ def main():
     for pp in range(P):
         t1 = time.time()
         n_p = int(cnt_parts[pp])
+        tp = time.perf_counter()
         hh = np.empty(n_p, np.uint64); nn = np.empty(n_p, np.int32); ss = np.empty(n_p, np.uint8)
         got = _scan(seq, kb_off0, kb_off1, k, shift, pp, False, cnt_parts, hh, nn, ss)
         assert got == n_p
+        tp = lap("A1 k-mer の列挙", tp)
         o = np.argsort(hh)
         hh = hh[o]; nn = nn[o]; ss = ss[o]
         del o
+        tp = lap("A2 窓の並べ替え", tp)
         # k-mer の境界で塊に切る
         cuts = [0]
         step = int(a.chunk_windows)
@@ -468,18 +496,23 @@ def main():
             h_ = hh[cuts[ci]:cuts[ci + 1]]; n_ = nn[cuts[ci]:cuts[ci + 1]]; s_ = ss[cuts[ci]:cuts[ci + 1]]
             cnt_layer = np.zeros(nL, np.int64)
             base0 = np.zeros(nL, np.int64)
+            tp = time.perf_counter()
             _groups(h_, n_, s_, anc, a.dmax, False, cnt_layer, np.empty(0, np.uint64), np.empty(0, np.float64), base0, dhist, sums)
+            tp = lap("A3 対を数える", tp)
             base = np.concatenate([[0], np.cumsum(cnt_layer)[:-1]]).astype(np.int64)
             tot = int(cnt_layer.sum())
             keys = np.empty(tot, np.uint64); ww = np.empty(tot, np.float64)
             _groups(h_, n_, s_, anc, a.dmax, True, cnt_layer, keys, ww, base, dhist, sums)
+            tp = lap("A4 対を作る", tp)
             raw_per_layer += cnt_layer
             tot_p += tot
             for t in range(nL):
                 s0 = base[t]; s1 = s0 + cnt_layer[t]
                 if s1 <= s0:
                     continue
+                tp = time.perf_counter()
                 uk, uw, um = sort_reduce(keys[s0:s1], ww[s0:s1])
+                tp = lap("A5 塊の中で並べて畳む", tp)
                 bA = ((uk >> np.uint64(33)).astype(np.int64) * R) // nNs[t]
                 if R == 1:
                     groups = [(0, slice(None))]
@@ -487,6 +520,7 @@ def main():
                     ob = np.argsort(bA, kind="stable"); uk, uw, um, bA = uk[ob], uw[ob], um[ob], bA[ob]
                     st = np.searchsorted(bA, np.arange(R + 1))
                     groups = [(r, slice(st[r], st[r + 1])) for r in range(R) if st[r + 1] > st[r]]
+                tp = lap("A6 桶に分ける", tp)
                 for r, sl in groups:
                     with open(bucket_path(t, r, "k"), "ab") as f:
                         uk[sl].tofile(f)
@@ -494,10 +528,14 @@ def main():
                         uw[sl].astype(np.float32).tofile(f)
                     with open(bucket_path(t, r, "m"), "ab") as f:
                         um[sl].astype(np.int32).tofile(f)
+                PROF_BYTES["桶に書いた"] = PROF_BYTES.get("桶に書いた", 0) + uk.size * 16
+                PROF_BYTES["桶に書いた行"] = PROF_BYTES.get("桶に書いた行", 0) + uk.size
+                tp = lap("A7 桶へ書く", tp)
             del keys, ww
         del hh, nn, ss
         log(f"分割 {pp + 1}/{P}: 窓 {n_p:,} 塊 {len(cuts) - 1} 対 {tot_p:,}  {time.time() - t1:.1f}s rss={rss_gb():.1f}G")
     del seq
+    prof_report("段 A（k-mer → 対 → 桶）")
 
     S1, S2, n_used = sums
     U = float(W_total)
@@ -528,7 +566,9 @@ def main():
     nz = np.nonzero(dhist)[0]
     con.executemany("INSERT INTO dstats VALUES (?,?)", [(int(d), int(dhist[d])) for d in nz])
 
+    tp = time.perf_counter()
     X, Y = load_xy(ncp, layers)
+    lap("B0 座標を読む", tp)
     Ucur = Uleaf.astype(np.float64)
     tot_kept = 0
     prop = None  # 1 つ細かい層の対を親へ写したもの (keys, best, src_layer_t, frac)
@@ -538,19 +578,24 @@ def main():
         if t < nL - 1:
             Ucur = np.bincount(parent_idx[t + 1], weights=Ucur, minlength=nN)
         x = X[t]; y = Y[t]
+        tp = time.perf_counter()
         sp = spacing(x, y)
+        tp = lap("B1 間隔", tp)
         rmax = a.rmult * sp
         n_distinct = n_min = 0
         C = []
         for r in range(R):
             if not os.path.exists(bucket_path(t, r, "k")):
                 continue
+            tp = time.perf_counter()
             K = np.fromfile(bucket_path(t, r, "k"), np.uint64)
             Wt = np.fromfile(bucket_path(t, r, "w"), np.float32).astype(np.float64)
             Mt = np.fromfile(bucket_path(t, r, "m"), np.int32).astype(np.int64)
             for what in "kwm":
                 os.remove(bucket_path(t, r, what))
+            tp = lap("B2 桶を読む", tp)
             K, Wt, Mt = sort_reduce(K, Wt, Mt)
+            tp = lap("B3 桶を並べて畳む", tp)
             n_distinct += K.size
             keep = Mt >= a.min_kmers
             n_min += int(keep.sum())
@@ -561,6 +606,8 @@ def main():
             score = -pois_logsf(Wt / cdisp, ew / cdisp) / math.log(10)
             frac = Mt / np.maximum(1.0, np.minimum(Ucur[A], Ucur[B]))
             C.append((K, Wt, Mt, ew, score, frac))
+            tp = lap("B4 期待値と score", tp)
+        tp = time.perf_counter()
         if C:
             K, Wt, Mt, ew, score, frac = (np.concatenate([c[i] for c in C]) for i in range(6))
         else:
@@ -569,6 +616,8 @@ def main():
         # 桶は A の範囲の順、桶の中はキーの順 → 全体でキーの順
         A = (K >> np.uint64(33)).astype(np.int64); B = ((K >> np.uint64(1)) & np.uint64((1 << 32) - 1)).astype(np.int64)
         O = (K & np.uint64(1)).astype(np.int8)
+        tp = lap("B5 層の対をつなぐ", tp)
+        PROF_BYTES["層の対（m>=min）の行"] = PROF_BYTES.get("層の対（m>=min）の行", 0) + K.size
         # 下の層の証拠を集める（細かい層の対の最良の score を親の対へ）
         best = score.copy(); best_up = np.zeros(K.size, np.int16); fbest = frac.copy()
         if prop is not None and prop[0].size and K.size:
@@ -578,6 +627,7 @@ def main():
             up = pb > best[j]
             best[j[up]] = pb[up]; best_up[j[up]] = pu[up] + 1
             fbest[j] = np.maximum(fbest[j], pf)
+        tp = lap("B6 下の層の best を受ける", tp)
         # 次の（粗い）層へ渡す
         if t > 0 and K.size:
             pi = parent_idx[t]
@@ -590,6 +640,7 @@ def main():
             del pa, pb_, ne, lo_, hi_, pkey, o
         else:
             prop = None
+        tp = lap("B7 親の対へ写す", tp)
         # 大きさの層ごとの経験的な較正（score の分布）
         qcal = np.zeros(K.size)
         lsz = np.log10(np.maximum(1.0, Ucur[A]) * np.maximum(1.0, Ucur[B]))
@@ -606,6 +657,7 @@ def main():
                 pc = np.percentile(ss, [50, 90, 99, 99.9])
                 con.execute("INSERT INTO calib VALUES (?,?,?,?,?,?,?,?,?,?)",
                             (L, "size", bnum, float(edges[bnum]), float(edges[min(bnum + 1, edges.size - 1)]), int(ss.size), *map(float, pc)))
+        tp = lap("B8 較正", tp)
         # レイアウトの距離
         dlay = np.hypot(x[A] - x[B], y[A] - y[B]).astype(np.float64)
         dn = dlay / sp if sp > 0 else dlay
@@ -618,6 +670,7 @@ def main():
                     pc = np.percentile(score[sel], [50, 90, 99, 99.9])
                     con.execute("INSERT INTO calib VALUES (?,?,?,?,?,?,?,?,?,?)",
                                 (L, "dist", bnum, float(dedges[bnum]), float(dedges[bnum + 1]), int(sel.sum()), *map(float, pc)))
+        tp = lap("B9 距離", tp)
         near = dlay <= rmax
         n_near = int(near.sum())
         keep = near & ((score >= a.min_score) | (best >= a.best_factor * a.min_score))
@@ -626,6 +679,7 @@ def main():
             km = _topk_mask(A[idx], B[idx], best[idx], a.topk)
             keep[:] = False; keep[idx[km]] = True
         sel = np.nonzero(keep)[0]
+        tp = lap("B10 選ぶ", tp)
         # lca_up は残すものだけ
         lca = np.full(sel.size, -1, np.int64)
         ca = A[sel].astype(np.int32); cb = B[sel].astype(np.int32)
@@ -641,7 +695,9 @@ def main():
         rows = zip([L] * sel.size, A[sel].tolist(), B[sel].tolist(), nm[A[sel]].tolist(), nm[B[sel]].tolist(), O[sel].tolist(),
                    best[sel].tolist(), best_up[sel].tolist(), score[sel].tolist(), qcal[sel].tolist(), Wt[sel].tolist(),
                    Mt[sel].tolist(), ew[sel].tolist(), fbest[sel].tolist(), dlay[sel].tolist(), dn[sel].tolist(), lca.tolist())
+        tp = lap("B11 lca・次数", tp)
         con.executemany("INSERT INTO links VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        tp = lap("B12 SQLite へ書く", tp)
         con.execute("INSERT INTO layers VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (L, nN, int(raw_per_layer[t]), n_distinct, n_min, float(sp), float(rmax), n_near, int(sel.size), *dstat))
         tot_kept += sel.size
@@ -653,9 +709,12 @@ def main():
                 db=os.path.abspath(db), layers=[[int(x) for x in l] for l in layers], seconds=round(time.time() - T0, 1),
                 version="homol-proto-3")
     con.executemany("INSERT INTO meta VALUES (?,?)", [(kk, json.dumps(v)) for kk, v in meta.items()])
+    tp = time.perf_counter()
     con.execute("CREATE INDEX links_a ON links(layer, a)")
     con.execute("CREATE INDEX links_b ON links(layer, b)")
     con.commit(); con.close()
+    lap("B13 索引", tp)
+    prof_report("全体（段 A＋段 B）")
     os.replace(out + ".tmp", out)
     shutil.rmtree(tmp, ignore_errors=True)
     log(f"完了: {tot_kept:,} 本 -> {out}（{os.path.getsize(out) / 2**20:.1f} MiB） rss={rss_gb():.1f}G")
