@@ -88,9 +88,11 @@ async function fetchT(url: string, init: RequestInit = {}, ms = REQ_MS): Promise
   let r: Response
   // 読むだけの要求は、接続の失敗（サーバが閉じた keep-alive の接続に載った、など。取り消し・時間切れでないもの）なら 1 回だけやり直す
   const idem = !init.method || init.method === 'GET'
-  try { r = await fetch(url, { ...init, signal: ac.signal }) } catch (e) {
-    if (!(idem && !timedOut && !ac.signal.aborted && (e as any)?.name === 'TypeError')) { done(); throw toErr(e) }
-    try { r = await fetch(url, { ...init, signal: ac.signal }) } catch (e2) { done(); throw toErr(e2) } }
+  //   11-26: 2 回まで、間を空けて（煙試験で 1 回のやり直しも other side closed になった。接続の池に閉じられた接続が複数残っていると、次もそれに当たる）
+  for (let k = 0; ; k++) {
+    try { r = await fetch(url, { ...init, signal: ac.signal }); break } catch (e) {
+      if (!(k < 2 && idem && !timedOut && !ac.signal.aborted && (e as any)?.name === 'TypeError')) { done(); throw toErr(e) }
+      await new Promise(res => setTimeout(res, 300 * (k + 1))) } }
   // 本文を読み終えるまで上限を効かせる（json()・text() を包む）
   const wrap = <T,>(f: () => Promise<T>) => () => f().then(v => { done(); return v }, e => { done(); throw toErr(e) })
   return new Proxy(r, { get(t, k) { if (k === 'json' || k === 'text' || k === 'arrayBuffer') return wrap(() => (t as any)[k]()); const v = (t as any)[k]; return typeof v === 'function' ? v.bind(t) : v } })
