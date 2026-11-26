@@ -881,6 +881,16 @@ else:
         if _cap < W:
             log(f"読む子の本数 {W} → {_cap}（仮想メモリの上限 {_lim / (1 << 30):.0f} GB の 6 割 ÷ 1 本 {_per / (1 << 30):.0f} GB）")
             W = _cap
+    else:   # genes-v3: スケジューラの上限が無い計算機（手元の作業機）では、使えるメモリ（/proc/meminfo の MemAvailable）の 8 割で抑える
+        try:
+            _av = next(int(l.split()[1]) * 1024 for l in open("/proc/meminfo") if l.startswith("MemAvailable:"))
+            _per_rss = float(os.environ.get("AMIPA_GENES_READER_RSS_GB", "10")) * (1 << 30)   # 1 本の RSS の見積り（全ゲノムのヒトの CAT 1 ファイルで Rust の経路 約 10 GB）
+            _cap = max(1, int(0.8 * _av / _per_rss))
+            if _cap < W:
+                log(f"読む子の本数 {W} → {_cap}（使えるメモリ {_av / (1 << 30):.0f} GB の 8 割 ÷ 1 本 {_per_rss / (1 << 30):.0f} GB）")
+                W = _cap
+        except (OSError, StopIteration, ValueError):
+            pass
 log(f"注釈ファイル {len(order)} を {W} プロセスで読む（塊の置き場 {CHUNK}）")
 ref_gid = {}; n_orth = 0; n_orth_miss = 0
 foff = 0; goff = 0; n_cds = 0; n_cross = 0; n_badlen = 0
