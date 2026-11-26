@@ -9,7 +9,7 @@ type Preset = Record<string, string>
 const PRESETS: Record<string, Preset> = {
   'demo-8c32g': {
     AMIPA_DB_WORKERS: '3',            // グラフのタイル（/nodes・/edges）。I/O 待ちが主なのでコア数より少なめで足りる
-    AMIPA_TRAV_WORKERS: '2',          // Linear の計算（CPU）。配列は共有（sharedState.ts）なので本数を増やしてもメモリは増えにくい
+    AMIPA_TRAV_WORKERS: '3',          // Linear の計算（CPU）。配列は共有（sharedState.ts）なので本数を増やしてもメモリは増えにくい。うち 1 本は軽い要求のために空けておく（AMIPA_TRAV_LIGHT_RESERVE）
     AMIPA_ROUTE_WORKERS: '2',         // メインで同期に DB を引いていた API（inspector・遺伝子の一覧など）を worker で（routeWorker.ts）
     AMIPA_PY_RUNNERS: '2',
     AMIPA_PY_EXEC_MAX: '3',
@@ -25,7 +25,8 @@ const PRESETS: Record<string, Preset> = {
   },
   'demo-16c64g': {
     AMIPA_DB_WORKERS: '6',
-    AMIPA_TRAV_WORKERS: '4',
+    AMIPA_TRAV_WORKERS: '6',
+    AMIPA_TRAV_LIGHT_RESERVE: '2',
     AMIPA_ROUTE_WORKERS: '3',
     AMIPA_PY_RUNNERS: '3',
     AMIPA_PY_EXEC_MAX: '4',

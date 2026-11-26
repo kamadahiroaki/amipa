@@ -80,11 +80,20 @@ function maybePreempt(nj: TJob): void {
   if (!best || !best.slot) return
   best.preempted = true; best.npre = (best.npre ?? 0) + 1; Atomics.store(best.slot.cancel, 0, best.id)
 }
-/** 次に渡す要求: 優先度の最も高いもの。同じ優先度の中では、最後に渡してから長く経った利用者のもの（その人の中では古い順） */
+// demo-workers: 軽い要求（優先度 2 以下: 根・範囲・地点の refx・locate など）のために、worker を RESERVE 本空けておく。重い要求（遺伝子・列・リード・
+//   塩基の段・後回し）は N − RESERVE 本までしか同時に走らせない。負荷試験（8 コア・20 人）で、遺伝子のレーン（全ゲノムで 1 本 90 s）と塩基の段が
+//   2 本の worker を両方ふさぎ、全体表示の範囲も地点の移動も列（最大 46 本）の後ろで 100 s 以上待った
+const RESERVE = (() => { const v = Number(process.env.AMIPA_TRAV_LIGHT_RESERVE); return Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), N_WORKERS - 1) : (N_WORKERS > 1 ? 1 : 0) })()
+const heavy = (j: TJob) => j.pr >= 3
+/** 次に渡す要求: 優先度の最も高いもの。同じ優先度の中では、最後に渡してから長く経った利用者のもの（その人の中では古い順）。
+ *  重い要求の枠が埋まっていれば重い要求は選ばない（-1 なら渡せる要求が無い） */
 function pickNext(): number {
+  const heavyRunning = slots.filter(s => s.job && heavy(s.job)).length
+  const heavyOk = heavyRunning < N_WORKERS - RESERVE
   let bi = -1
   for (let i = 0; i < tqueue.length; i++) {
-    const j = tqueue[i]; if (bi < 0) { bi = i; continue }
+    const j = tqueue[i]; if (!heavyOk && heavy(j)) continue
+    if (bi < 0) { bi = i; continue }
     const b = tqueue[bi]
     if (j.pr < b.pr) { bi = i; continue }
     if (j.pr === b.pr && j.client !== b.client && (lastServed.get(j.client) ?? 0) < (lastServed.get(b.client) ?? 0)) bi = i
@@ -96,7 +105,8 @@ function tpump(): void {
     for (let i = tqueue.length - 1; i >= 0; i--) if (tqueue[i].gone || !tqueue[i].alive()) tqueue.splice(i, 1)   // 接続が切れた要求は計算せずに捨てる
     if (!tqueue.length) return
     const free = slots.filter(s => !s.job); if (!free.length) return
-    const bi = pickNext(); const j = tqueue.splice(bi, 1)[0]
+    const bi = pickNext(); if (bi < 0) return
+    const j = tqueue.splice(bi, 1)[0]
     // 同じ DB を最後に計算した worker があればそれへ（その worker の SQLite・xtiles の写しが温まっている）
     const s = free.find(x => x.lastDb === j.db) || free.find(x => !x.lastDb) || free[0]
     run(s, j)
@@ -146,7 +156,7 @@ export function callTrav(op: string, q: Record<string, any>, client = 'internal'
 
 /** demo-workers: Traversals の worker の isolate のメモリ（/api/admin/mem） */
 export function travMem(gc = false): Promise<any[]> { return Promise.all(slots.map(s => askMem(s.w, 'trav' + s.idx, 3000, gc))) }
-export function travStats() { return { workers: slots.length, alive: slots.filter(s => s.w).length, busy: slots.filter(s => s.job).length, queued: tqueue.length, restarts: slots.reduce((a, s) => a + s.restarts, 0) } }
+export function travStats() { return { workers: slots.length, reserve: RESERVE, heavy: slots.filter(s => s.job && heavy(s.job)).length, alive: slots.filter(s => s.w).length, busy: slots.filter(s => s.job).length, queued: tqueue.length, restarts: slots.reduce((a, s) => a + s.restarts, 0) } }
 
 /** 起動時に worker を立てておく（初回の要求で ts-node の読み込みを待たないように） */
 export function warmTrav(): void { if (USE_WORKER) for (const s of slots) workerOf(s) }
