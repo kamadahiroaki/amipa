@@ -24,7 +24,7 @@
 
 ![画面の各部分](../../images/guide/first-screen.png)
 
-1. DB の選択。一覧には DB の表示名（例 HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes）が出る。URL の `db=` はファイル名。横の ⓘ で、その DB をどのグラフから作ったか（元の GFA の名前・大きさ・入手元、作り方、参照、ハプロタイプの数、注釈とリードの入力、作った版）を見られる。設定（歯車）の About からも開ける
+1. DB の選択。一覧には DB の表示名（例 HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes）が出る。URL の `db=` はファイル名。横の ⓘ で、その DB をどのグラフから作ったか（元の GFA の名前・大きさ・入手元、作り方、参照、ハプロタイプの数、注釈とリードの入力、作った版）を見られる。設定（歯車）の About からも開ける。その中の Sources & citation に、データの出典・利用条件・引用の仕方がある。グラフの画面の右下の 1 行の出典を押しても同じ節が開く。設定の About the data には全 DB の出典が並ぶ
 2. 検索（Find）。左の選択欄で、何を探すか（Node・Locus・Gene・Read）を選ぶ
 3. 上部のメニュー。Graph（グラフの描き方）、Annotations（注釈の塗りと名前）、Export（書き出し）
 4. 選んだ株。Paths・Linear・右のパネルで選んだ株が色の付いたチップで並ぶ。× で 1 つ外し、すべて解除で全部外す

@@ -250,9 +250,228 @@ def collect(root: Path, name: str, state: dict, db_meta: dict | None = None) -> 
     for sid, n in _sqlite_rows(Path(str(db) + ".reads"), "SELECT sample_id, n_reads FROM read_src ORDER BY sample_no"):
         reads.append({"sample": sid, "n_reads": n, "inputs": si["reads_inputs"].get(sid, [])})
     prov["reads"] = reads
+    cr = build_credits(prov, state)
+    prov["credits"] = cr["credits"]
+    if cr.get("credit_line"):
+        prov["credit_line"] = cr["credit_line"]
+    if cr.get("credits_file"):
+        prov["credits_file"] = cr["credits_file"]
     if state.get("renames"):
         prov["renamed_from"] = [r.get("from_name") for r in state["renames"]]
     return prov
+
+
+# ───────────────────────────── 出典と引用（credits） ─────────────────────────────
+#
+# manifest の provenance.credits は、画面の「Sources & citation」に出す一覧。1 件ごとに
+#   key, role, name, provider, version, url, accession, license, license_url, terms_url,
+#   citation（[{text, doi}]）, acknowledgement, notes
+# prep が分かるもの（グラフ・グラフを作った道具・insann の道具とライブラリ）は既定で入れる。
+# 利用者は --credits <JSON> で足す・上書きする（同じ key の既定は利用者の値で上書き、"omit": true で外す）。
+# JSON は state.json の "credits" に丸ごと入れる（段の鍵に入らない。relabel で書き換えられる）。
+
+CREDIT_ROLES = ("graph", "assembly", "annotation", "reads", "variants", "repeat-library", "tool", "other")
+CREDIT_FIELDS = ("key", "role", "name", "provider", "version", "url", "accession", "license", "license_url",
+                 "terms_url", "citation", "acknowledgement", "notes")
+
+# 道具の既定の引用（名前の小文字 → 項目）。prep が使った・グラフの作り方として記録されたものだけに付く
+TOOL_CREDITS = {
+    "minigraph-cactus": {
+        "name": "Minigraph-Cactus", "url": "https://github.com/ComparativeGenomicsToolkit/cactus", "license": "MIT",
+        "citation": [{"text": "Hickey G, Monlong J, Ebler J, et al. Pangenome graph construction from genome alignments with Minigraph-Cactus. Nat Biotechnol 42, 663-673 (2024).",
+                      "doi": "10.1038/s41587-023-01793-w"}]},
+    "pggb": {
+        "name": "PGGB", "url": "https://github.com/pangenome/pggb", "license": "MIT",
+        "citation": [{"text": "Garrison E, Guarracino A, Heumos S, et al. Building pangenome graphs. Nat Methods 21, 2008-2012 (2024).",
+                      "doi": "10.1038/s41592-024-02430-3"}]},
+    "minigraph": {
+        "name": "Minigraph", "url": "https://github.com/lh3/minigraph", "license": "MIT",
+        "citation": [{"text": "Li H, Feng X, Chu C. The design and construction of reference pangenome graphs with minigraph. Genome Biol 21, 265 (2020).",
+                      "doi": "10.1186/s13059-020-02168-z"}]},
+    "repeatmasker": {
+        "name": "RepeatMasker", "url": "https://www.repeatmasker.org/", "license": "Open Software License v2.1",
+        "citation": [{"text": "Smit AFA, Hubley R, Green P. RepeatMasker Open-4.0. 2013-2015. http://www.repeatmasker.org"}]},
+    "dfam": {
+        "name": "Dfam", "url": "https://www.dfam.org/", "license": "CC0 1.0",
+        "citation": [{"text": "Storer J, Hubley R, Rosen J, Wheeler TJ, Smit AF. The Dfam community resource of transposable element families, sequence models, and genome annotations. Mob DNA 12, 2 (2021).",
+                      "doi": "10.1186/s13100-020-00230-y"}]},
+    "minimap2": {
+        "name": "minimap2", "url": "https://github.com/lh3/minimap2", "license": "MIT",
+        "citation": [{"text": "Li H. Minimap2: pairwise alignment for nucleotide sequences. Bioinformatics 34, 3094-3100 (2018).",
+                      "doi": "10.1093/bioinformatics/bty191"}]},
+}
+
+
+def _norm_citation(c) -> list:
+    """引用を [{text, doi}] に揃える。文字列・1 件の dict・その配列を受ける。doi は https://doi.org/ を外す"""
+    if c is None or c == "":
+        return []
+    items = c if isinstance(c, list) else [c]
+    out = []
+    for it in items:
+        if isinstance(it, str):
+            it = {"text": it}
+        if not isinstance(it, dict):
+            raise ValueError(f"citation は文字列か {{text, doi}} の形: {it!r}")
+        d = {k: str(it[k]).strip() for k in ("text", "doi") if it.get(k)}
+        if "doi" in d:
+            d["doi"] = re.sub(r"^(https?://(dx\.)?doi\.org/|doi:)", "", d["doi"], flags=re.I)
+        if d:
+            out.append(d)
+    return out
+
+
+def _key_of(it: dict) -> str:
+    return str(it.get("key") or f"{it.get('role', '')}:{it.get('name', '')}").strip().lower()
+
+
+def normalize_credits(obj) -> tuple[dict, list[str]]:
+    """--credits の JSON を検査して揃える。({credit_line, credits, replace_defaults}, 警告)。
+    配列だけでもよい（credits の一覧とみなす）。形が違えば ValueError"""
+    warns: list[str] = []
+    if isinstance(obj, list):
+        obj = {"credits": obj}
+    if not isinstance(obj, dict):
+        raise ValueError("--credits の JSON は {\"credits\": [...]} か配列")
+    for k in obj:
+        if k not in ("credit_line", "credits", "replace_defaults", "$schema", "comment"):
+            warns.append(f"知らない項目を無視した: {k}")
+    out: dict = {"credits": []}
+    if obj.get("credit_line"):
+        out["credit_line"] = str(obj["credit_line"]).strip()
+    if obj.get("replace_defaults"):
+        out["replace_defaults"] = True
+    items = obj.get("credits") or []
+    if not isinstance(items, list):
+        raise ValueError("credits は配列")
+    for i, it in enumerate(items):
+        if not isinstance(it, dict):
+            raise ValueError(f"credits[{i}] がオブジェクトでない")
+        if it.get("omit"):
+            if not it.get("key"):
+                raise ValueError(f"credits[{i}]: omit には key が要る")
+            out["credits"].append({"key": str(it["key"]).strip().lower(), "omit": True})
+            continue
+        role = str(it.get("role") or "").strip()
+        if role not in CREDIT_ROLES:
+            raise ValueError(f"credits[{i}]: role は {', '.join(CREDIT_ROLES)} のどれか: {role!r}")
+        if not str(it.get("name") or "").strip():
+            raise ValueError(f"credits[{i}]: name が無い")
+        d: dict = {}
+        for k in CREDIT_FIELDS:
+            if k == "citation":
+                cit = _norm_citation(it.get("citation"))
+                if cit:
+                    d["citation"] = cit
+            elif it.get(k) not in (None, ""):
+                d[k] = str(it[k]).strip()
+        for k in it:
+            if k not in CREDIT_FIELDS and k != "omit":
+                warns.append(f"credits[{i}]（{d['name']}）: 知らない項目を無視した: {k}")
+        d["key"] = _key_of(d)
+        out["credits"].append(d)
+    return out, warns
+
+
+def load_credits_file(path) -> tuple[dict, list[str]]:
+    p = Path(path)
+    try:
+        obj = json.loads(p.read_text())
+    except OSError as e:
+        raise ValueError(f"--credits を読めない: {p}: {e}")
+    except ValueError as e:
+        raise ValueError(f"--credits が JSON でない: {p}: {e}")
+    out, warns = normalize_credits(obj)
+    out["file"] = p.name
+    out["sha256"] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out, warns
+
+
+def set_credits(state: dict, path) -> tuple[bool, list[str]]:
+    """--credits の値を state に書く。None なら何もしない、"" なら消す。(変えたか, 警告)"""
+    if path is None:
+        return False, []
+    if str(path).strip() == "":
+        had = "credits" in state
+        state.pop("credits", None)
+        return had, []
+    cr, warns = load_credits_file(path)
+    changed = state.get("credits") != cr
+    state["credits"] = cr
+    return changed, warns
+
+
+def default_credits(prov: dict) -> list[dict]:
+    """prep が分かる出典: 入力のグラフ、グラフの作り方、insann の道具とライブラリ"""
+    out = []
+    src = prov.get("source") or {}
+    g = prov.get("graph") or {}
+    if src.get("url") or src.get("gfa"):
+        d = {"key": "graph", "role": "graph", "name": src.get("gfa") or "input graph"}
+        if src.get("url"):
+            d["url"] = src["url"]
+        if src.get("variant"):
+            d["version"] = str(src["variant"])
+        if g.get("builder"):
+            d["notes"] = f"built with {g['builder']}"
+        out.append(d)
+    b = (g.get("builder") or "").strip().lower()
+    if b in TOOL_CREDITS:
+        out.append({"key": f"tool:{b}", "role": "tool", **TOOL_CREDITS[b]})
+    for t in (prov.get("annotations") or {}).get("insann_sources") or []:
+        nm = (t.get("name") or "")
+        low = nm.lower()
+        if t.get("kind") == "reference":
+            continue
+        if low.startswith("dfam"):
+            d = {"key": "repeat-library:dfam", "role": "repeat-library", **TOOL_CREDITS["dfam"], "name": nm}
+        elif low.split()[0:1] and low.split()[0] in TOOL_CREDITS:
+            k = low.split()[0]
+            d = {"key": f"tool:{k}", "role": "tool", **TOOL_CREDITS[k]}
+        else:
+            d = {"key": f"tool:{low}", "role": "tool", "name": nm}
+        for k_src, k_dst in (("version", "version"), ("license", "license"), ("url", "url")):
+            if t.get(k_src):
+                d[k_dst] = t[k_src]
+        if not any(x["key"] == d["key"] for x in out):
+            out.append(d)
+    return out
+
+
+def build_credits(prov: dict, state: dict) -> dict:
+    """既定の出典に、利用者の --credits を重ねる。{credits, credit_line?, credits_file?}"""
+    user = state.get("credits") or {}
+    base = [] if user.get("replace_defaults") else default_credits(prov)
+    by = {d["key"]: i for i, d in enumerate(base)}
+    for u in user.get("credits") or []:
+        k = u.get("key") or _key_of(u)
+        if u.get("omit"):
+            if k in by:
+                base[by[k]] = None
+            continue
+        if k in by and base[by[k]] is not None:
+            merged = dict(base[by[k]]); merged.update(u)
+            base[by[k]] = merged
+        else:
+            by[k] = len(base); base.append(dict(u))
+    items = [d for d in base if d]
+    # 利用者の並べ方を優先: 利用者が書いたものを先に（書いた順）、残りの既定を後に
+    order = {(_key_of(u) if not u.get("key") else u["key"]): i for i, u in enumerate(user.get("credits") or [])}
+    items.sort(key=lambda d: (0, order[d["key"]]) if d["key"] in order else (1, 0))
+    out: dict = {"credits": items}
+    if user.get("credit_line"):
+        out["credit_line"] = user["credit_line"]
+    else:
+        provs = []
+        for d in items:
+            pv = d.get("provider")
+            if pv and d.get("role") != "tool" and pv not in provs:
+                provs.append(pv)
+        if provs:
+            out["credit_line"] = "Data: " + ", ".join(provs)
+    if user.get("file"):
+        out["credits_file"] = {"file": user["file"], "sha256": user.get("sha256")}
+    return out
 
 
 def label_of(state: dict) -> str | None:

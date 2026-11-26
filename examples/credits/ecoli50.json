@@ -1,0 +1,44 @@
+{
+  "credit_line": "Data: Garrison et al. 2024 (Zenodo), NCBI",
+  "credits": [
+    {
+      "key": "graph",
+      "role": "graph",
+      "name": "PGGB graph of 50 E. coli assemblies (ecoli50)",
+      "provider": "Garrison et al. 2024 (Zenodo)",
+      "url": "https://zenodo.org/records/7937947",
+      "accession": "doi:10.5281/zenodo.7937947",
+      "license": "CC BY 4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "citation": [
+        {
+          "text": "Garrison E, Guarracino A, Heumos S, et al. Building pangenome graphs. Nat Methods 21, 2008-2012 (2024).",
+          "doi": "10.1038/s41592-024-02430-3"
+        },
+        {
+          "text": "Guarracino A. Pangenomes of multiple species for the \"Building pangenome graphs\" publication. Zenodo (2023).",
+          "doi": "10.5281/zenodo.7937947"
+        }
+      ]
+    },
+    {
+      "role": "annotation",
+      "name": "NCBI RefSeq genome annotations of the strains (GFF)",
+      "provider": "NCBI",
+      "accession": "GCF_000148365.1 (E. coli ABU 83972, reference path) and the other strains' GCF accessions",
+      "url": "https://www.ncbi.nlm.nih.gov/datasets/genome/",
+      "license": "No restrictions from NCBI (NCBI data policy)",
+      "license_url": "https://www.ncbi.nlm.nih.gov/home/about/policies/"
+    },
+    {
+      "role": "reads",
+      "name": "E. coli K-12 MG1655 PacBio HiFi reads (first 30,000 reads)",
+      "provider": "NCBI SRA",
+      "accession": "SRR23036722 (BioProject PRJNA922510)",
+      "url": "https://www.ncbi.nlm.nih.gov/bioproject/PRJNA922510",
+      "notes": "Aligned to the graph with GraphAligner 1.0.20.",
+      "license": "No restrictions from NCBI (NCBI data policy)",
+      "license_url": "https://www.ncbi.nlm.nih.gov/home/about/policies/"
+    }
+  ]
+}

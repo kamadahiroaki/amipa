@@ -110,6 +110,7 @@ Accepted by `run`, `add-*` and `relabel`. The values are kept in `state.json` an
 | `--source-md5 HEX` | md5 (or sha256) of the file at `--source-url`. If the GFA was converted from the distributed file (e.g. a GBZ with `vg convert`), give the value of the distributed file and describe the conversion in `--source-note`. prep does not compute it |
 | `--variant TEXT` | Graph variant (e.g. `full`, `clip`, `d9`) |
 | `--builder TEXT` | How the graph was built (e.g. `Minigraph-Cactus`, `PGGB`, `Minigraph`). If omitted, guessed from the file name (GFA headers do not record it) |
+| `--credits FILE` | Sources and citations of the data (JSON), shown in the viewer under Sources & citation. Entries prep can derive (the input graph, the graph builder, the tools and library used to classify insertions) are added automatically; entries in the file with the same `key` override them. A new file replaces the previous one as a whole. Format: [Sources and citation](db-format.md#sources-and-citation-credits) |
 
 The name, size and modification time of the input GFA are recorded automatically when `--gfa` is given to `run` (no content hash is computed). For older DBs without this record, `relabel --gfa FILE` adds it afterwards.
 

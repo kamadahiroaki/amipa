@@ -1,0 +1,42 @@
+{
+  "credit_line": "Data: Minigraph-Cactus pangenomes, NCBI",
+  "credits": [
+    {
+      "key": "graph",
+      "role": "graph",
+      "name": "Minigraph-Cactus pangenome of 17 soybean assemblies (17-soybean-mc-2022-09-26)",
+      "provider": "Minigraph-Cactus pangenomes",
+      "version": "2022-09-26",
+      "url": "https://s3-us-west-2.amazonaws.com/human-pangenomics/publications/mc_2022/mc_pangenomes/17-soybean-mc-2022-09-26/17-soybean-mc-2022-09-26.gfa.gz",
+      "license": "No license stated (provided as is)",
+      "terms_url": "https://github.com/ComparativeGenomicsToolkit/cactus/blob/master/doc/mc-pangenomes/README.md",
+      "citation": [
+        {
+          "text": "Hickey G, Monlong J, Ebler J, et al. Pangenome graph construction from genome alignments with Minigraph-Cactus. Nat Biotechnol 42, 663-673 (2024).",
+          "doi": "10.1038/s41587-023-01793-w"
+        }
+      ],
+      "notes": "All 17 assemblies are public NCBI GenBank records; reference Glycine_max_v4.0 (GCF_000004515.6)."
+    },
+    {
+      "role": "annotation",
+      "name": "NCBI genome annotations of 8 soybean assemblies (GFF)",
+      "provider": "NCBI",
+      "accession": "Glycine_max_v4.0: GCF_000004515.6; GmBRS537.a1.v2: GCA_012273815.2; WHFS_GmWF7: GCA_014282035.1; ASM2049715v1: GCA_020497155.1; WHFS_GmHX3: GCA_014282145.1; WHFS_GmZH13: GCA_014282085.1; WHFS_GmJY: GCA_014282095.1; WHFS_GsojaF: GCA_014282345.1",
+      "url": "https://www.ncbi.nlm.nih.gov/datasets/genome/",
+      "citation": [
+        {
+          "text": "Chu JS-C, Peng B, Tang K, et al. Eight soybean reference genome resources from varying latitudes and agronomic traits. Sci Data 8, 164 (2021).",
+          "doi": "10.1038/s41597-021-00947-2"
+        },
+        {
+          "text": "Kim MS, Lee T, Baek J, et al. Genome assembly of the popular Korean soybean cultivar Hwangkeum. G3 11, jkab272 (2021).",
+          "doi": "10.1093/g3journal/jkab272"
+        }
+      ],
+      "notes": "Citations cover the WHFS assemblies and ASM2049715v1 (Hwangkeum); the other assemblies are cited by their accessions.",
+      "license": "No restrictions from NCBI (NCBI data policy)",
+      "license_url": "https://www.ncbi.nlm.nih.gov/home/about/policies/"
+    }
+  ]
+}

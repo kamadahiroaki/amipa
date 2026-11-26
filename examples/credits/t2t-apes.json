@@ -1,0 +1,41 @@
+{
+  "credit_line": "Data: T2T Consortium (Primates)",
+  "credits": [
+    {
+      "key": "graph",
+      "role": "graph",
+      "name": "Minigraph-Cactus pangenome of T2T ape genomes (10-t2t-apes-mc-2023v2)",
+      "provider": "T2T Consortium (Primates)",
+      "version": "2023v2",
+      "url": "https://cgl.gi.ucsc.edu/data/cactus/t2t-apes/10-t2t-apes-mc-2023v2/",
+      "license": "CC0 1.0",
+      "license_url": "https://github.com/marbl/Primates#data-reuse-and-license",
+      "citation": [
+        {
+          "text": "Yoo D, Rhie A, Hebbar P, et al. Complete sequencing of ape genomes. Nature 641, 401-418 (2025).",
+          "doi": "10.1038/s41586-025-08816-3"
+        },
+        {
+          "text": "Makova KD, Pickett BD, Harris RS, et al. The complete sequence and comparative analysis of ape sex chromosomes. Nature 630, 401-411 (2024).",
+          "doi": "10.1038/s41586-024-07473-2"
+        }
+      ],
+      "notes": "Haplotypes: hs1 (CHM13), hg38, HG002 (GCA_018852605.2, GCA_018852615.2), chimpanzee mPanTro3 (GCA_028858775.2, GCA_028858805.2), bonobo mPanPan1 (GCA_028858825.2, GCA_028858845.2), gorilla mGorGor1 (GCA_028885475.2, GCA_028885495.2)."
+    },
+    {
+      "role": "assembly",
+      "name": "T2T-CHM13 v2.0 (hs1)",
+      "provider": "T2T Consortium",
+      "accession": "GCA_009914755.4",
+      "url": "https://github.com/marbl/CHM13",
+      "license": "CC0 1.0",
+      "citation": [
+        {
+          "text": "Nurk S, Koren S, Rhie A, et al. The complete sequence of a human genome. Science 376, 44-53 (2022).",
+          "doi": "10.1126/science.abj6987"
+        }
+      ],
+      "acknowledgement": "We would appreciate if you would acknowledge and cite the \"Telomere-to-Telomere\" (T2T) Consortium for the creation of this data."
+    }
+  ]
+}

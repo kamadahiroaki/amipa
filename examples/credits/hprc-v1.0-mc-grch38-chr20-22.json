@@ -1,0 +1,127 @@
+{
+  "credit_line": "Data: HPRC, GENCODE, UCSC, GIAB",
+  "credits": [
+    {
+      "key": "graph",
+      "role": "graph",
+      "name": "HPRC Release 1 Minigraph-Cactus graph, GRCh38-based (v1.0), chr20-22",
+      "provider": "HPRC",
+      "version": "v1.0 (clip)",
+      "url": "https://s3-us-west-2.amazonaws.com/human-pangenomics/pangenomes/freeze/freeze1/minigraph-cactus/hprc-v1.0-mc-grch38.gfa.gz",
+      "license": "Public domain (HPRC data use statement)",
+      "terms_url": "https://humanpangenome.org/data-use/",
+      "citation": [
+        {
+          "text": "Liao WW, Asri M, Ebler J, et al. A draft human pangenome reference. Nature 617, 312-324 (2023).",
+          "doi": "10.1038/s41586-023-05896-x"
+        }
+      ],
+      "acknowledgement": "We would like to acknowledge the Human Pangenome Reference Consortium (BioProject ID: PRJNA730823) and its funder, the National Human Genome Research Institute (NHGRI).",
+      "notes": "Components of chr20, chr21 and chr22 extracted from the whole-genome graph."
+    },
+    {
+      "role": "annotation",
+      "name": "GENCODE release 46 (comprehensive gene annotation, GFF3)",
+      "provider": "GENCODE",
+      "version": "46",
+      "url": "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_46/gencode.v46.annotation.gff3.gz",
+      "license": "Open access (EMBL-EBI terms of use)",
+      "terms_url": "https://www.gencodegenes.org/pages/data_access.html",
+      "citation": [
+        {
+          "text": "Mudge JM, Carbonell-Sala S, Diekhans M, et al. GENCODE 2025: reference gene annotation for human and mouse. Nucleic Acids Res 53, D966-D975 (2025).",
+          "doi": "10.1093/nar/gkae1078"
+        }
+      ]
+    },
+    {
+      "role": "annotation",
+      "name": "GRCh38 cytogenetic bands (cytoBand)",
+      "version": "hg38",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/cytoBand.txt.gz",
+      "citation": [
+        {
+          "text": "Casper J, Speir ML, et al. The UCSC Genome Browser database: 2026 update. Nucleic Acids Res 54, D1331-D1335 (2026).",
+          "doi": "10.1093/nar/gkaf1250"
+        }
+      ],
+      "provider": "UCSC Genome Browser",
+      "license": "Free for public and commercial use (UCSC data license)",
+      "license_url": "https://genome.ucsc.edu/license/",
+      "terms_url": "https://genome.ucsc.edu/conditions.html"
+    },
+    {
+      "role": "annotation",
+      "name": "HPRC Year 1 CAT gene annotations of the assemblies",
+      "provider": "HPRC",
+      "version": "Year1_assemblies_v2_genbank_CAT_genes",
+      "url": "https://github.com/human-pangenomics/HPP_Year1_Assemblies/tree/main/annotation_index",
+      "license": "Public domain (HPRC data use statement)",
+      "terms_url": "https://humanpangenome.org/data-use/",
+      "citation": [
+        {
+          "text": "Fiddes IT, Armstrong J, Diekhans M, et al. Comparative Annotation Toolkit (CAT) - simultaneous clade and personal genome annotation. Genome Res 28, 1029-1038 (2018).",
+          "doi": "10.1101/gr.233460.117"
+        },
+        {
+          "text": "Liao WW, Asri M, Ebler J, et al. A draft human pangenome reference. Nature 617, 312-324 (2023).",
+          "doi": "10.1038/s41586-023-05896-x"
+        }
+      ],
+      "acknowledgement": "We would like to acknowledge the Human Pangenome Reference Consortium (BioProject ID: PRJNA730823) and its funder, the National Human Genome Research Institute (NHGRI)."
+    },
+    {
+      "role": "annotation",
+      "name": "GRCh38 RepeatMasker annotation (rmsk)",
+      "version": "hg38 (RepeatMasker open-4.0.3, RepBase 20130422)",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/rmsk.txt.gz",
+      "citation": [
+        {
+          "text": "Casper J, Speir ML, et al. The UCSC Genome Browser database: 2026 update. Nucleic Acids Res 54, D1331-D1335 (2026).",
+          "doi": "10.1093/nar/gkaf1250"
+        },
+        {
+          "text": "Smit AFA, Hubley R, Green P. RepeatMasker Open-4.0. 2013-2015. http://www.repeatmasker.org"
+        }
+      ],
+      "provider": "UCSC Genome Browser",
+      "license": "Free for public and commercial use (UCSC data license)",
+      "license_url": "https://genome.ucsc.edu/license/",
+      "terms_url": "https://genome.ucsc.edu/conditions.html"
+    },
+    {
+      "role": "variants",
+      "name": "GIAB v4.2.1 small-variant benchmark (HG002, HG003, HG004; VCF and benchmark regions)",
+      "version": "NISTv4.2.1 GRCh38",
+      "url": "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/AshkenazimTrio/",
+      "citation": [
+        {
+          "text": "Wagner J, Olson ND, Harris L, et al. Benchmarking challenging small variants with linked and long reads. Cell Genomics 2, 100128 (2022).",
+          "doi": "10.1016/j.xgen.2022.100128"
+        }
+      ],
+      "notes": "NIST asks to be acknowledged as the source of the data.",
+      "provider": "GIAB (NIST)",
+      "license": "NIST data, not subject to copyright in the United States",
+      "license_url": "https://www.nist.gov/open/license",
+      "terms_url": "https://www.nist.gov/programs-projects/genome-bottle"
+    },
+    {
+      "role": "reads",
+      "name": "GIAB Ashkenazi trio PacBio HiFi Revio reads (HG002 48x, HG003 46x, HG004 36x)",
+      "version": "PacBio_HiFi-Revio_20231031",
+      "url": "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/data/AshkenazimTrio/",
+      "citation": [
+        {
+          "text": "Zook JM, Catoe D, McDaniel J, et al. Extensive sequencing of seven human genomes to characterize benchmark reference materials. Sci Data 3, 160025 (2016).",
+          "doi": "10.1038/sdata.2016.25"
+        }
+      ],
+      "notes": "Primary alignments of the GRCh38 BAM files converted to FASTQ and aligned to the graph with vg giraffe.",
+      "provider": "GIAB (NIST)",
+      "license": "NIST data, not subject to copyright in the United States",
+      "license_url": "https://www.nist.gov/open/license",
+      "terms_url": "https://www.nist.gov/programs-projects/genome-bottle"
+    }
+  ]
+}

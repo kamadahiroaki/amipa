@@ -74,6 +74,44 @@ graph.amipa/
 | `annotations` | 注釈の入力のファイル名（`gene`・`band`・`region`・`gff_index`・`rmsk`・`vcf`・`bed`・`insann_lib`）と、挿入配列の分類に使った道具と版（`insann_sources`） | 段のコマンド行、`.insann` の `sources` 表 |
 | `reads` | リードのサンプル、整列の数、入力の GAF のファイル名 | `.reads`、段のコマンド行 |
 | `renamed_from` | 付け替える前の名前（古い順） | `amipa prep rename` |
+| `credits` | データの出典と引用（下記） | prep が分かるもの、続いて `--credits` |
+| `credit_line` | グラフの画面の隅に出す 1 行（例 `Data: HPRC, GENCODE, UCSC`） | `--credits`。無ければソフトウェア以外の項目の `provider` から作る |
+| `credits_file` | `--credits` のファイルの名前と sha256 | `--credits` |
+
+### 出典と引用（credits）
+
+閲覧側は `credits` を DB の情報の Sources & citation に出す（リンク、ライセンスや利用条件、引用文とコピーのボタン、謝辞の文）。`credit_line` があると、グラフの画面の右下に 1 行の出典が出て、押すとその節が開く。設定の About the data には、サーバにある全 DB の出典と、短い免責の文が並ぶ。
+
+prep が自分で入れる項目は次のとおり: `graph`（入力の GFA と `--source-url`）、`tool:<作り方>`（Minigraph-Cactus・PGGB・Minigraph とその論文）、`.insann` のある DB では `tool:repeatmasker`・`repeat-library:dfam`・`tool:minimap2`。ほかのもの（注釈のファイル、変異、リード、アセンブリ、利用条件）は `--credits` で渡す:
+
+```json
+{
+  "credit_line": "Data: HPRC, GENCODE",
+  "credits": [
+    {"key": "graph", "role": "graph", "name": "HPRC Release 1 Minigraph-Cactus graph (v1.0)", "provider": "HPRC",
+     "url": "https://...", "license": "Public domain (HPRC data use statement)", "terms_url": "https://humanpangenome.org/data-use/",
+     "citation": [{"text": "Liao WW, et al. A draft human pangenome reference. Nature 617, 312-324 (2023).", "doi": "10.1038/s41586-023-05896-x"}],
+     "acknowledgement": "We would like to acknowledge the Human Pangenome Reference Consortium ..."},
+    {"role": "annotation", "name": "GENCODE release 46", "provider": "GENCODE", "version": "46", "url": "https://..."},
+    {"key": "tool:minimap2", "omit": true}
+  ]
+}
+```
+
+| 項目 | 意味 |
+|---|---|
+| `role` | `graph`・`assembly`・`annotation`・`reads`・`variants`・`repeat-library`・`tool`・`other` のどれか（必須）。閲覧側はこの単位でまとめて出す |
+| `name` | 何のデータか（必須） |
+| `key` | 重ね合わせに使う名前。prep が入れた項目と同じ key なら、その項目の値を上書きする。`"omit": true` で外す。既定は `<role>:<name>` の小文字 |
+| `provider`・`version`・`url`・`accession` | 配布元、版、入手先、アクセッション番号 |
+| `license`・`license_url`・`terms_url` | ライセンスや利用条件と、そのページ |
+| `citation` | 文字列、`{"text", "doi"}`、またはその配列。`https://doi.org/` の接頭辞は外す |
+| `acknowledgement` | 配布元が求める謝辞の文（原文のまま） |
+| `notes` | その他（変換の手順など） |
+
+一番外: `credit_line`（任意）、`credits`（配列。配列だけのファイルも受ける）、`replace_defaults`（`true` で prep が入れる項目を使わない）。知らない項目は警告して捨てる。既存の DB は `amipa prep relabel --out DIR --credits FILE` で作り直さずに書き換えられる。`--credits ""` で渡したものを消す。公開されているパンゲノムの例は `examples/credits/` にある。
+
+データを公開の場で配信する前に、各出典の条件を確かめること。項目は配布元の記載を写したもので、閲覧側はそれを表示するだけである。
 
 閲覧側は `GET /api/dbinfo`（一覧の表示名）と `GET /api/dbinfo?db=<ファイル名>`（出所）でこれを返す。配信用のディレクトリが各 DB のファイルへのリンクを並べている場合は、リンクの先のディレクトリの `manifest.json` を読む（`db` の欄が合うものだけ）。本体だけを別の場所へ複製して配るときは、横に `<db のファイル名>.manifest.json`（出力一式の `manifest.json` へのリンクか複製）を置くとそれを先に読む。
 

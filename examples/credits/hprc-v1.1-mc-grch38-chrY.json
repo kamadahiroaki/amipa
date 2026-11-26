@@ -1,0 +1,54 @@
+{
+  "credit_line": "Data: HPRC, GENCODE, UCSC",
+  "credits": [
+    {
+      "key": "graph",
+      "role": "graph",
+      "name": "HPRC Release 1 Minigraph-Cactus graph, GRCh38-based (v1.1, chrY)",
+      "provider": "HPRC",
+      "version": "v1.1 (clip)",
+      "url": "https://s3-us-west-2.amazonaws.com/human-pangenomics/pangenomes/freeze/freeze1/minigraph-cactus/hprc-v1.1-mc-grch38/hprc-v1.1-mc-grch38.chroms/chrY.vg",
+      "license": "Public domain (HPRC data use statement)",
+      "terms_url": "https://humanpangenome.org/data-use/",
+      "citation": [
+        {
+          "text": "Liao WW, Asri M, Ebler J, et al. A draft human pangenome reference. Nature 617, 312-324 (2023).",
+          "doi": "10.1038/s41586-023-05896-x"
+        }
+      ],
+      "acknowledgement": "We would like to acknowledge the Human Pangenome Reference Consortium (BioProject ID: PRJNA730823) and its funder, the National Human Genome Research Institute (NHGRI).",
+      "notes": "chrY.vg converted to GFA with vg 1.56.0."
+    },
+    {
+      "role": "annotation",
+      "name": "GENCODE release 46 (comprehensive gene annotation, GFF3)",
+      "provider": "GENCODE",
+      "version": "46",
+      "url": "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_46/gencode.v46.annotation.gff3.gz",
+      "license": "Open access (EMBL-EBI terms of use)",
+      "terms_url": "https://www.gencodegenes.org/pages/data_access.html",
+      "citation": [
+        {
+          "text": "Mudge JM, Carbonell-Sala S, Diekhans M, et al. GENCODE 2025: reference gene annotation for human and mouse. Nucleic Acids Res 53, D966-D975 (2025).",
+          "doi": "10.1093/nar/gkae1078"
+        }
+      ]
+    },
+    {
+      "role": "annotation",
+      "name": "GRCh38 cytogenetic bands (cytoBand)",
+      "version": "hg38",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/cytoBand.txt.gz",
+      "citation": [
+        {
+          "text": "Casper J, Speir ML, et al. The UCSC Genome Browser database: 2026 update. Nucleic Acids Res 54, D1331-D1335 (2026).",
+          "doi": "10.1093/nar/gkaf1250"
+        }
+      ],
+      "provider": "UCSC Genome Browser",
+      "license": "Free for public and commercial use (UCSC data license)",
+      "license_url": "https://genome.ucsc.edu/license/",
+      "terms_url": "https://genome.ucsc.edu/conditions.html"
+    }
+  ]
+}

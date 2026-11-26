@@ -1,6 +1,7 @@
 // DB の情報（どのグラフから・どの注釈とリードで・どの版で作ったか）。中身は manifest.json の label・provenance
 // （prep が書き、prep relabel で書き換える）。backend の /api/dbinfo?db= が返す。上部バーの DB の一覧の横の ⓘ と、設定の About から開く。
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { CreditsList, DISCLAIMER } from './Credits'
 
 export interface DbInfo {
   db: string
@@ -23,7 +24,8 @@ function Row({ k, v }: { k: string; v: ReactNode }) {
   return (<><span>{k}</span><b>{v}</b></>)
 }
 
-export function DbInfoDialog({ db, onClose }: { db: string; onClose: () => void }) {
+export function DbInfoDialog({ db, onClose, focus, onShowAll }: { db: string; onClose: () => void; focus?: 'credits'; onShowAll?: () => void }) {
+  const creditsRef = useRef<HTMLElement | null>(null)
   const [info, setInfo] = useState<DbInfo | null>(null)
   const [err, setErr] = useState<string | null>(null)
   useEffect(() => {
@@ -35,6 +37,7 @@ export function DbInfoDialog({ db, onClose }: { db: string; onClose: () => void 
       .catch(e => { if (live) setErr(String(e?.message ?? e)) })
     return () => { live = false }
   }, [db])
+  useEffect(() => { if (info && focus === 'credits') creditsRef.current?.scrollIntoView({ block: 'start' }) }, [info, focus])
   const p = info?.provenance
   const src = p?.source ?? {}
   const g = p?.graph ?? {}
@@ -62,6 +65,12 @@ export function DbInfoDialog({ db, onClose }: { db: string; onClose: () => void 
             {!info.manifest && <div style={{ fontSize: 12, color: 'var(--ui-muted)' }}>この DB には manifest.json が無いので、出所は分かりません。</div>}
           </section>
           {p && (<>
+            <section className="ui-section" ref={creditsRef} id="db-info-credits">
+              <h3>Sources & citation</h3>
+              <CreditsList credits={p.credits} />
+              <div style={{ fontSize: 11, color: 'var(--ui-faint)', lineHeight: 1.45 }}>{DISCLAIMER}</div>
+              {onShowAll && <button className="ui-link" style={{ alignSelf: 'flex-start', fontSize: 12 }} onClick={onShowAll}>Sources and terms of all databases</button>}
+            </section>
             <section className="ui-section">
               <h3>Source graph</h3>
               <div className="ui-kv">
