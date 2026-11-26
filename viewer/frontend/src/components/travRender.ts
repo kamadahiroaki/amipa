@@ -75,16 +75,38 @@ const PARAMS = opts.params ?? new URLSearchParams(''); const SYNC = PARAMS.get('
 // 範囲に依る要求（行・列・遺伝子・リードなど）は、範囲を変えたら取り消す（11-11: サーバは順番待ちのうちに取り消された要求を計算せずに捨てる）
 let navAC = new AbortController()
 const NAV_FREE = /\/api\/trav\/(root|chroms|atoms|locate|ann)\b/
-async function getJson(url: string): Promise<{ ok: boolean; status: number; json: () => Promise<any> }> {
+// 11-26（v2-bugs）: 要求ごとの時間の上限（本文を読み終えるまで）。サーバは要求ごとに 120 秒（後回しの要求は 60 秒）で計算を止めて 503 を返すが、
+//   返事そのものが来ない（接続が詰まる・worker の作り直し）ときも画面が待ち続けないように、画面の側でも上限を持つ。?reqms= で変えられる
+const REQ_MS = Math.max(1000, Number(PARAMS.get('reqms')) || 150_000)
+/** fetch に時間の上限を足す。外の signal（範囲を変えたときの取り消し）も効く。時間切れは TimeoutError（name）で投げる */
+async function fetchT(url: string, init: RequestInit = {}, ms = REQ_MS): Promise<Response> {
+  const ac = new AbortController(); const outer = init.signal; let timedOut = false
+  const onOuter = () => ac.abort(); if (outer) { if (outer.aborted) ac.abort(); else outer.addEventListener('abort', onOuter, { once: true }) }
+  const tm = setTimeout(() => { timedOut = true; ac.abort() }, ms)
+  const done = () => { clearTimeout(tm); outer?.removeEventListener('abort', onOuter) }
+  const toErr = (e: unknown) => { if (timedOut) { const te = new Error(`応答が ${Math.round(ms / 1000)} 秒のうちに返らない`); te.name = 'TimeoutError'; return te } return e }
+  let r: Response
+  // 読むだけの要求は、接続の失敗（サーバが閉じた keep-alive の接続に載った、など。取り消し・時間切れでないもの）なら 1 回だけやり直す
+  const idem = !init.method || init.method === 'GET'
+  try { r = await fetch(url, { ...init, signal: ac.signal }) } catch (e) {
+    if (!(idem && !timedOut && !ac.signal.aborted && (e as any)?.name === 'TypeError')) { done(); throw toErr(e) }
+    try { r = await fetch(url, { ...init, signal: ac.signal }) } catch (e2) { done(); throw toErr(e2) } }
+  // 本文を読み終えるまで上限を効かせる（json()・text() を包む）
+  const wrap = <T,>(f: () => Promise<T>) => () => f().then(v => { done(); return v }, e => { done(); throw toErr(e) })
+  return new Proxy(r, { get(t, k) { if (k === 'json' || k === 'text' || k === 'arrayBuffer') return wrap(() => (t as any)[k]()); const v = (t as any)[k]; return typeof v === 'function' ? v.bind(t) : v } })
+}
+// free＝範囲を変えても取り消さない（窓に依らない読み: 参照の株の通過など）。11-26: 以前は参照の株の通過（全ゲノム、ヒト v2 で数 MB）が範囲の移動で
+//   本文の途中で取り消され、空の応答の .trav に .filter を掛けて unhandledRejection になった（煙試験の trav・不具合 E）。取り消されると参照の札も出ないままだった
+async function getJson(url: string, o: { free?: boolean } = {}): Promise<{ ok: boolean; status: number; json: () => Promise<any> }> {
   if (!SYNC) {
-    try { const r = await fetch(url, NAV_FREE.test(url) ? undefined : { signal: navAC.signal }); return { ok: r.ok, status: r.status, json: () => r.json().catch(e => { if ((e as any)?.name === 'AbortError') return {}; throw e }) } }   // 11-16: 本文を読む途中の取り消しも受け止める
-    catch (e) { if ((e as any)?.name === 'AbortError') return { ok: false, status: 0, json: async () => ({}) }; throw e }
+    try { const r = await fetchT(url, o.free || NAV_FREE.test(url) ? {} : { signal: navAC.signal }); return { ok: r.ok, status: r.status, json: () => r.json().catch(e => { if ((e as any)?.name === 'AbortError') return {}; if ((e as any)?.name === 'TimeoutError') return { error: String((e as any).message), timeout: true }; throw e }) } }   // 11-16: 本文を読む途中の取り消しも受け止める
+    catch (e) { if ((e as any)?.name === 'AbortError') return { ok: false, status: 0, json: async () => ({}) }; if ((e as any)?.name === 'TimeoutError') { const m = String((e as any).message); return { ok: false, status: 504, json: async () => ({ error: m, timeout: true }) } }; throw e }
   }
   const x = new XMLHttpRequest(); x.open('GET', url, false); x.send(null); const txt = x.responseText
   return { ok: x.status >= 200 && x.status < 300, status: x.status, json: async () => JSON.parse(txt) }
 }
 // リードの名前（11-12）: ブロックの段のリードは名前なしで届く。ホバーしたリードだけ引き、次のホバーから出す
-async function readNameOf(r: { a: number; n: string }) { try { const j = await (await fetch(`/api/trav/readname?db=${encodeURIComponent(db)}&a=${r.a}`)).json(); r.n = j.n || `#${r.a}` } catch { r.n = `#${r.a}` } }
+async function readNameOf(r: { a: number; n: string }) { try { const j = await (await fetchT(`/api/trav/readname?db=${encodeURIComponent(db)}&a=${r.a}`)).json(); r.n = j.n || `#${r.a}` } catch { r.n = `#${r.a}` } }
 const cv = $('cv') as HTMLCanvasElement; let g = cv.getContext('2d')!; const tip = $('tip'); const ov = $('ov') as HTMLCanvasElement; const og = ov.getContext('2d')!
 // 塩基・ノードの段の見出し（11-11 に 70 → 50 px）
 // 11-12: 段ごとに見出しの行を決める（setHdr）。ノード段: ノードの箱（7 px）→ 参照／変異の印（4 px）。塩基段: 箱 → 基準の配列（12 px）→ 印。
@@ -111,7 +133,7 @@ let cols: Cols | null = null, colsNote = ''   // 錨の列（今の表示範囲�
 // 錨の列を開けるか（11-22）: /api/trav/range が返す走査量の見積もり（サーバが /api/trav/cols を断る判定と同じ式）。colsFail＝取りに行って断られた・失敗した理由
 let colsScan: { ntok: number; max: number; nrows: number } | null = null, colsFail = ''
 let genes: Gene[] = [], genesAll: Gene[] = [], genesNote = ''      // 遺伝子レーン（今の表示範囲、通過ごと）
-let gdens: { x0: number; x1: number; nbin: number; n: number[]; v: number[]; hasVar: boolean } | null = null   // 全景の遺伝子の密度（3）
+let gdens: { x0: number; x1: number; nbin: number; n: number[]; v: number[]; hasVar: boolean; hap?: string | null } | null = null   // 全景の遺伝子の密度（3）
 // ブロック・錨の列の段のリード（10-29）: /api/trav/reads。dep＝サンプルごとの列の深さ、reads＝整列ごとの掛かる列の片 [c0, c1, c0, c1, …]（多すぎると null）
 type TReads = { depAll?: Uint16Array; key: string; x0: number; x1: number; ncol: number; samples: string[]; dep: Uint16Array[]; zf?: Uint8Array[]; src?: string; level?: number; reads: { a: number; s: number; n: string; p: number[] }[] | null; overflow: boolean }
 let treads: TReads | null = null, treadsKey = ''
@@ -472,12 +494,14 @@ async function loadRoot() {
 }
 async function loadAtoms() {
   if (!root) return
-  const r = await getJson(`/api/trav/atoms?db=${encodeURIComponent(db)}&minanch=${numOf('minanch', 50)}&pri=bg`); atomStats = r.ok ? (await r.json()).atoms : []
+  const r = await getJson(`/api/trav/atoms?db=${encodeURIComponent(db)}&minanch=${numOf('minanch', 50)}&pri=bg`); const ja = r.ok ? await r.json() : null; atomStats = Array.isArray(ja?.atoms) ? ja.atoms : []
 }
 async function loadRefTrav() {
   if (!root) return
   const rh = (root as any).refHid as number | undefined; const refH = rh != null && rh >= 0 ? root.haps[rh] : root.haps.find(h => /^(GRCh38|CHM13)/.test(h.hap)); refTrav = []; refPts = new Map(); refPtsKey = ''
-  if (refH) { const rr = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=0&x1=${root.R}&minanch=1000&hid=${refH.hid}&pri=bg`); if (rr.ok) { refTrav = ((await rr.json()).trav as Trav[]).filter(t => t.hid === refH.hid); refPtsKey = ''; draw(); void loadRefPts() } }
+  if (refH) { const R0 = root; const rr = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=0&x1=${root.R}&minanch=1000&hid=${refH.hid}&pri=bg`, { free: true }); if (!rr.ok) return
+    const jr = await rr.json(); if (root !== R0 || !Array.isArray(jr?.trav)) return   // DB を変えた・取り消し・時間切れ
+    refTrav = (jr.trav as Trav[]).filter(t => t.hid === refH.hid); refPtsKey = ''; draw(); void loadRefPts() }
 }
 let rangeTimer: any = null
 function scheduleRange(ms = 120) { if (rangeTimer) clearTimeout(rangeTimer); $('busy').style.display = 'inline'; rangeTimer = setTimeout(() => { rangeTimer = null; loadRange() }, ms) }
@@ -524,7 +548,7 @@ async function loadRange() {
     const sq = coordMode && !NO_SUMM && bk0.length ? `&pxw=${bodyPx()}&bx=${[...bk0.map(b => b.x0), bk0[bk0.length - 1].x1 + 1].join(',')}` : ''
     const r = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}${($('showdup') as HTMLInputElement).checked ? '&dups=1' : ''}${sq}${bgq}`)
     if (my !== loading) return
-    const j = await r.json()
+    const j = await r.json(); if (my !== loading) return   // 11-26: 本文を読む途中で取り消されると {} が返る（次の読み込みが進んでいる）
     if (!j || j.error || !Array.isArray(j.trav)) { $('info').textContent = `範囲を読めない: ${j?.error ?? '応答が空'}`; $('info').style.color = '#c0392b'; $('busy').style.display = 'none'; return }   // 11-17: エラーの応答で落ちていた（地点の一覧の範囲外の地点など）
     rows = j.trav; copies = j.copies; reps = j.reps || []; dups = j.dups || []; perHap = j.perHap; sel = null
     summ = null; if (j.sum) { const S = j.sum; const byHid = new Map<number, { a: Uint8Array; f: Uint8Array; au: Uint8Array; fu: Uint8Array; ca: Uint8Array; ra: Uint8Array }>(); for (const h of S.H) byHid.set(h.hid, { a: u8(h.a), f: u8(h.f), au: u8(h.au), fu: u8(h.fu), ca: u8(h.ca), ra: u8(h.ra) }); summ = { pxw: S.pxw, N: S.N, byHid, ntrav: j.ntrav ?? rows.length, ncopies: j.ncopies ?? copies.length, bx: S.bx, bstate: j.bstate ? u8(j.bstate) : null } }
@@ -541,7 +565,7 @@ async function loadRange() {
       draw()
       const rc = await getJson(`/api/trav/cols?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&ncol=${Math.floor(bodyPx())}&minanch=${numOf('minanch', 50)}`)
       if (my !== loading) return
-      const jc = await rc.json()
+      const jc = await rc.json(); if (my !== loading) return
       if (jc.tooBig) { colsScan = { ntok: jc.ntok, max: jc.max, nrows: colsScan?.nrows ?? 0 }; colsNote = `Anchors: ${colsWhy()}` }   // 古い backend（colsScan を返さない）はここで初めて分かる
       else if (jc.error) { colsFail = `開けません（${jc.error}）`; colsNote = `Anchors: ${colsFail}` }
       else { const rc2: ColRow[] = (jc.rows as any[]).map(r => ({ ...r, pres: u8(r.pres), cls: u8(r.cls), ins: u16(r.ins), frq: r.frq ? u8(r.frq) : new Uint8Array(0), bpc: r.bpc ? u32(r.bpc) : new Uint32Array(0) })); cols = { x0: jc.x0, x1: jc.x1, ncol: jc.ncol, ntok: jc.ntok, nleaf: jc.nleaf, nanch: u16(jc.cols.nanch), ncls: u8(jc.cols.ncls), nrow: u16(jc.cols.nrow), major: u16(jc.cols.major), rows: rc2, byId: new Map(rc2.map(r => [r.id, r])) }; cols.majIns = majInsOf(cols) }
@@ -554,30 +578,32 @@ async function loadRange() {
       draw()
       const rg = await getJson(`/api/trav/genes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}${gsetQ()}`)
       if (my !== loading) return
-      const jg = await rg.json()
-      if (jg.tooMany) genesNote = `遺伝子: 多すぎる（${fmt(jg.n)} > ${fmt(jg.max)}。範囲を狭める）`; else if (jg.error) genesNote = `遺伝子: ${jg.error}`; else { genesAll = jg.genes as Gene[]; applyGeneSrc(); ogroups = (jg.groups || []) as OGroup[]; srcPres = jg.srcPres || null } renderGpres()
-      if (jg.tooMany) { try { const rd = await getJson(`/api/trav/genedensity?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&nbin=400&minanch=${numOf('minanch', 50)}&pri=bg`); const jd = await rd.json(); if (my === loading && !jd.error) gdens = jd } catch { /* 密度は無くてもよい */ } }
+      const jg = await rg.json(); if (my !== loading) return
+      if (jg.tooMany) genesNote = `遺伝子: 多すぎる（${fmt(jg.n)} > ${fmt(jg.max)}。範囲を狭める）`; else if (jg.error || !Array.isArray(jg.genes)) genesNote = `遺伝子: ${jg.error ?? '応答が空'}`; else { genesAll = jg.genes as Gene[]; applyGeneSrc(); ogroups = (jg.groups || []) as OGroup[]; srcPres = jg.srcPres || null } renderGpres()
+      // 11-26（v2-bugs）: 密度は待たない（後回しの要求。返ったら描く）。以前はここで待ち、ヒト v2 で密度が 900 秒を超えて返らず、行の後の要求（ノード・グラフ連動）と
+      //   「Loading…」の表示が止まったままになった
+      if (jg.tooMany) void (async () => { try { const rd = await getJson(`/api/trav/genedensity?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&nbin=400&minanch=${numOf('minanch', 50)}&pri=bg`); const jd = await rd.json(); if (my === loading && jd && !jd.error && Array.isArray(jd.n)) { gdens = jd; draw() } } catch { /* 密度は無くてもよい */ } })()
       // 11-12: 遺伝子の返事に機能喪失の目安（前計算）が載っていればそれを使い、/genelof を出さない
       if (genesAll.some(gn => (gn as any).lof)) { lof = new Map(genesAll.filter(gn => (gn as any).lof).map(gn => [gn.gid, (gn as any).lof])) }
-      else if (genesAll.length && genesAll.length <= 20000) { const gids = [...new Set(genesAll.filter(gn => geneKind(gn) === 'cds').map(gn => gn.gid))]; if (gids.length) void (async () => { try { const rl = await fetch('/api/trav/genelof', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, gids }) }); const jl = await rl.json(); if (my !== loading || !jl.genes) return; lof = new Map(Object.entries(jl.genes).map(([k, v]) => [Number(k), v as any])); renderGpres(); draw() } catch { /* 目安なので失敗は無視 */ } })() }
+      else if (genesAll.length && genesAll.length <= 20000) { const gids = [...new Set(genesAll.filter(gn => geneKind(gn) === 'cds').map(gn => gn.gid))]; if (gids.length) void (async () => { try { const rl = await fetchT('/api/trav/genelof', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, gids, pri: 'bg' }), signal: navAC.signal }); const jl = await rl.json(); if (my !== loading || !jl || !jl.genes) return; lof = new Map(Object.entries(jl.genes).map(([k, v]) => [Number(k), v as any])); renderGpres(); draw() } catch { /* 目安なので失敗は無視 */ } })() }
       if (genesNote) $('info').textContent += ' | ' + genesNote; else $('info').textContent += ` | 遺伝子 ${fmt(genes.length)}${genes.length < genesAll.length ? `（写し ${fmt(genesAll.length - genes.length)} を除く）` : ''}`
     }
     await loadIns(my); if (my !== loading) return; if (insNote) $('info').textContent += ' | ' + insNote
     const syncOn = ($('sync') as HTMLInputElement).checked, hideOn = ($('gfilter') as HTMLInputElement).checked && !!root && (view[1] - view[0] < 0.98 * (root.R - 1)); const fitNow = userMoved && (explicitFit || ($('gfit') as HTMLInputElement).checked); userMoved = false; explicitFit = false   /* 全体を見ているときは絞らない。寄せるのは「グラフを寄せる」か、場所を選んだとき（11-05） */
     if (cb.onRange && !syncOn && !hideOn && fitNow) {   // 塗らず絞らずに寄せるだけ
       const rn = await getJson(`/api/trav/nodes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&max=1500`); if (my !== loading) return
-      const jn = await rn.json(); rangeMode = 'none'; cb.onRange({ names: [], colors: null, fit: false, hide: false, direct: true, fitNames: (jn.names || []) as string[] })
+      const jn = await rn.json(); if (my !== loading) return; rangeMode = 'none'; cb.onRange({ names: [], colors: null, fit: false, hide: false, direct: true, fitNames: (jn.names || []) as string[] })
     } else if (cb.onRange && (syncOn || hideOn)) {
       // 塗り分けは常に「グラフに見えているノード」を座標に引く（葉・錨でない葉・スーパーノードのどれでも）。範囲のノード集合は、非表示（絞る）と寄せる先にだけ使う
       let setNames: string[] | null = null; let fitNames: string[] | undefined
       if (fitNow) {   // 寄せる先: 範囲全体から座標で等間隔に標本した錨（範囲のノード集合は株ごと・位置順で先頭に偏り、広い範囲では最初のブロック付近だけに寄っていた）
         const rn = await getJson(`/api/trav/nodes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&max=1500`); if (my !== loading) return
-        const jn = await rn.json(); fitNames = (jn.names || []) as string[]
+        const jn = await rn.json(); if (my !== loading) return; fitNames = (jn.names || []) as string[]
       }
       if (hideOn) {
         const rf = await getJson(`/api/trav/nodeset?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}&max=150000`)
         if (my !== loading) return
-        const jf = await rf.json(); if (!(jf.tooBig || jf.error || jf.truncated)) setNames = jf.names as string[]; else if (hideOn) $('info').textContent += ` | グラフを絞る: ${jf.error || `範囲が広すぎるので絞らない（ノード ${fmt(jf.n ?? 0)} 個以上。塗り分けだけ）`}`   /* 11-05: 打ち切った集合で絞ると範囲の先頭だけが残り、残りが消えた（fly16 の chrX 全体） */
+        const jf = await rf.json(); if (my !== loading) return; if (!(jf.tooBig || jf.error || jf.truncated)) setNames = jf.names as string[]; else if (hideOn) $('info').textContent += ` | グラフを絞る: ${jf.error || `範囲が広すぎるので絞らない（ノード ${fmt(jf.n ?? 0)} 個以上。塗り分けだけ）`}`   /* 11-05: 打ち切った集合で絞ると範囲の先頭だけが残り、残りが消えた（fly16 の chrX 全体） */
       }
       // 絞り（非表示）と塗り分けは別の通り道（10-28: 絞ると塗りが消え、塩基の段の見える範囲を送ると絞りが外れて上の層に戻っていた）
       if (hideOn && setNames) { rangeMode = 'set'; cb.onRange({ names: setNames, colors: null, fit: false, hide: true, fitNames }); await rangeByLocate(my, undefined, navAC.signal) }
@@ -629,7 +655,7 @@ async function locateMany(names: string[], signal?: AbortSignal): Promise<{ node
       let p: Promise<void> | null = null
       p = (async () => {
         try {
-          const r = await fetch('/api/trav/locate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, names: batch }), signal }); const j = await r.json()
+          const r = await fetchT('/api/trav/locate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, names: batch }), signal }); const j = await r.json()
           for (const n of (j.nodes || []) as LocNode[]) if (n.kind !== -3) locCache.set(n.name, n); if (j.hasFill != null) locHasFill = !!j.hasFill   // −3＝サーバの時間切れ（覚えず、次に引き直す）
         } catch { /* 取り消し・失敗: 名前は埋まらないまま（次に引き直す） */ }
         finally { for (const n of batch) if (locInflight.get(n) === p) locInflight.delete(n) }
@@ -750,7 +776,7 @@ async function routeDiff(x0: number, x1: number, pids: number[], axis: { kind: s
   if (!root) return { error: '読み込み中' }
   const bp = diffSpanBp(x0, x1); if (bp > DIFF_MAX_BP) return { error: `範囲 ${fmtbp(bp)} は広すぎます（${fmtbp(DIFF_MAX_BP)} 以下）` }
   const rc = await getJson(`/api/trav/cols?db=${encodeURIComponent(db)}&x0=${Math.floor(x0)}&x1=${Math.ceil(x1)}&ncol=200&minanch=10`); const jc = await rc.json()
-  if (jc.tooBig || jc.error) return { error: jc.error || '範囲が広すぎます' }
+  if (jc.tooBig || jc.error || !Array.isArray(jc.rows)) return { error: jc.error || (jc.tooBig ? '範囲が広すぎます' : '応答が空（取り消された）') }
   const okRows = (jc.rows as any[]).filter(r => r.tw0 >= 0)
   const pick = (f: (r: any) => boolean) => okRows.filter(f).sort((a, b) => (b.tw1 - b.tw0) - (a.tw1 - a.tw0))[0]
   const alt = pick(r => pids.includes(r.pid)); if (!alt) return { error: 'この範囲をこのコンティグが通らない' }
@@ -778,7 +804,7 @@ async function routeDiff(x0: number, x1: number, pids: number[], axis: { kind: s
   if (axis.kind === 'ref') { const rr = m.rows.find(r => (r as any).isref) ?? m.rows[0]; const ar = m.rows.find(r => r !== rr)!; return { ...diffEvents(rr.seq, ar.seq, refPosCols(m, rr.seq)), cols: m.cols!.length } }
   // ほかの株: 相手の行の塩基を数えて、相手のコンティグ上の位置にする（窓の端のトークンの位置は /trav/pathbp で bp の精度）
   const pr = m.rows.find(r => (r as any).pi === part.pid) ?? m.rows[0]; const ar = m.rows.find(r => r !== pr)!
-  let start = NaN; try { const j = await (await fetch('/api/trav/pathbp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, items: [[part.pid, part.tw0], [part.pid, part.tw1]], x0: xw[0], x1: xw[1] }) })).json()
+  let start = NaN; try { const j = await (await fetchT('/api/trav/pathbp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, items: [[part.pid, part.tw0], [part.pid, part.tw1]], x0: xw[0], x1: xw[1] }) })).json()
     const it = j && Array.isArray(j.items) ? j.items : null   // 応答は { items: [{ bp, len, exact }] }
     if (it && it[0] && it[0].bp >= 0) start = dirOf(part) >= 0 ? it[0].bp + 1 : (it[1] && it[1].bp >= 0 ? it[1].bp + it[1].len : NaN) } catch { /* */ }
   const n = m.cols!.length; const pos = new Float64Array(n); const step = dirOf(part) >= 0 ? 1 : -1; let k = -1
@@ -1010,7 +1036,7 @@ async function loadBaseAnn(B: BaseState) {
 async function loadBaseGenes(B: BaseState) {
   const my = baseGenesReq
   const r = await getJson(`/api/trav/genes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}&nodes=1${gsetQ(true)}`); const j = await r.json()
-  if (my !== baseGenesReq || base !== B || !j.genes) return
+  if (my !== baseGenesReq || base !== B || !Array.isArray(j.genes)) return
   const ncol = B.cols.length; const out: BGene[] = []
   for (const g of j.genes as Gene[]) { if (!g.nodes || !srcOk(g)) continue; const cols = new Uint8Array(ncol), kindOf = new Uint8Array(ncol); let c0 = ncol, c1 = -1
     for (const nm of g.nodes.names) for (const ci of (B.byNode.get(nm) || [])) { cols[ci] = 1; kindOf[ci] = 3; if (ci < c0) c0 = ci; if (ci > c1) c1 = ci }
@@ -1517,7 +1543,7 @@ async function insExt(it: InsItem): Promise<IvExt | null> {
   const hap = root.haps[it.hid]?.hap ?? '?'; const pn = rows.find(r => r.pid === it.pid)?.pn ?? ''; const ctg = contigOf(pn) || pn
   const ref = String((root as any).meta?.params?.seed_ref || 'GRCh38'); const human = /grch38|hg38|chm13/i.test(ref); const fly = /dm6|dmel/i.test(ref)
   const name = `${hap.replace(/#/g, '_')}_${ctg}_${it.cs}-${it.ce}`
-  const seqOf = async (refOrient: boolean) => { const r = await fetch(`/api/trav/insann/seq?db=${encodeURIComponent(db)}&id=${it.id}${refOrient ? '&ref=1' : ''}`); const j = await r.json(); if (j.error) throw new Error(j.error); return j.seq as string }
+  const seqOf = async (refOrient: boolean) => { const r = await fetchT(`/api/trav/insann/seq?db=${encodeURIComponent(db)}&id=${it.id}${refOrient ? '&ref=1' : ''}`); const j = await r.json(); if (j.error) throw new Error(j.error); return j.seq as string }
   const info = insTooltip(it, hap, ctg, insSources, extResults.get('ins:' + it.id)).slice(0, -1)
   { const used = new Set(it.src.split(',').filter(Boolean).map(Number)); for (const s0 of insSources) if (used.has(s0.sid) && s0.citation) info.push(`  引用（${s0.name}）: ${s0.citation}${s0.license ? `　ライセンス: ${s0.license}` : ''}`) }
   const single = !it.rc.includes('|')
@@ -1527,14 +1553,14 @@ async function insExt(it: InsItem): Promise<IvExt | null> {
       return { lines: [`${chr} ${it.rs + 1} ${it.rs} -/${s0.toUpperCase()} +`], keys: ['ins:' + it.id], note: `挿入（Ensembl の形式 ${chr} ${it.rs + 1} ${it.rs} -/…）` } }
     if (it.side === 'ref') { const s0 = await seqOf(true); if (s0.length > 5000) return { lines: [], keys: [], note: `参照だけの配列が ${s0.length.toLocaleString()} bp と長いので VEP には送らない（5,000 bp まで）` }
       return { lines: [`${chr} ${it.rs + 1} ${it.re} ${s0.toUpperCase()}/- +`], keys: ['ins:' + it.id], note: '参照だけの配列を、ほかの株での欠失として' } }
-    if (it.side === 'alt' && it.re > it.rs) { const j = await (await fetch(`/api/trav/insann/seq?db=${encodeURIComponent(db)}&id=${it.id}&ref=1`)).json(); if (j.error) throw new Error(j.error)
+    if (it.side === 'alt' && it.re > it.rs) { const j = await (await fetchT(`/api/trav/insann/seq?db=${encodeURIComponent(db)}&id=${it.id}&ref=1`)).json(); if (j.error) throw new Error(j.error)
       if (!j.refseq) return { lines: [], keys: [], note: '置き換えられた参照の配列がサイドカーに無い（1 万 bp を超えるか、古い形式）。塩基の段の VEP を使う' }
       if (j.refseq.length > 5000 || j.seq.length > 5000) return { lines: [], keys: [], note: `長すぎるので VEP には送らない（参照 ${j.refseq.length.toLocaleString()} bp・挿入 ${j.seq.length.toLocaleString()} bp、各 5,000 bp まで）` }
       return { lines: [`${chr} ${it.rs + 1} ${it.re} ${j.refseq.toUpperCase()}/${j.seq.toUpperCase()} +`], keys: ['ins:' + it.id], note: `参照の ${it.re - it.rs} bp を ${j.seq.length} bp で置き換える（Ensembl の形式 ${chr} ${it.rs + 1} ${it.re} REF/ALT）` } }
     return { lines: [], keys: [], note: '継ぎ目の挿入は VEP に送れない' }
   } : undefined
   let hits: string[] = []
-  try { const j = await (await fetch(`/api/trav/insann/allele?db=${encodeURIComponent(db)}&aid=${it.aid}`)).json(); if (j.hits?.length) hits = [`RepeatMasker の当たり ${j.hits.length}${j.allele?.rep != null && j.allele.rep !== it.aid ? '（同じ座位の代表のアレルのもの）' : ''}:`, ...(j.hits as any[]).slice(0, 8).map(h => `  ${h.qs + 1}–${h.qe}  ${h.name}（${h.cls}）${h.strand}  分岐 ${Number(h.div).toFixed(1)}%`), ...(j.hits.length > 8 ? [`  ほか ${j.hits.length - 8}`] : [])] } catch { /* 無くてもよい */ }
+  try { const j = await (await fetchT(`/api/trav/insann/allele?db=${encodeURIComponent(db)}&aid=${it.aid}`)).json(); if (j.hits?.length) hits = [`RepeatMasker の当たり ${j.hits.length}${j.allele?.rep != null && j.allele.rep !== it.aid ? '（同じ座位の代表のアレルのもの）' : ''}:`, ...(j.hits as any[]).slice(0, 8).map(h => `  ${h.qs + 1}–${h.qe}  ${h.name}（${h.cls}）${h.strand}  分岐 ${Number(h.div).toFixed(1)}%`), ...(j.hits.length > 8 ? [`  ほか ${j.hits.length - 8}`] : [])] } catch { /* 無くてもよい */ }
   return { title: `${hap} ${insLabel(it) || '挿入'}`, info: [...info, ...hits], name, getSeq: () => seqOf(false), organism: human ? 'Homo sapiens' : fly ? 'Drosophila melanogaster' : ref,
     ucscDb: /^grch38$/i.test(ref) ? 'hg38' : fly ? 'dm6' : /chm13/i.test(ref) ? 'hs1' : null, vcf, resultKey: 'ins:' + it.id }
 }
@@ -1699,7 +1725,7 @@ function drawCore() {
       for (let k = 0; k < D.nbin; k++) { if (!D.n[k]) continue; const xa = D.x0 + k * Wd / D.nbin, xb = D.x0 + (k + 1) * Wd / D.nbin; const pa = Math.max(LAB, X(xa)), pb = Math.min(W, X(xb)); if (pb <= pa) continue
         const h = Math.max(1, (OGH - 3) * D.n[k] / mx); g.fillStyle = '#0d7c86'; g.fillRect(pa, y0 + OGH - 1 - h, Math.max(1, pb - pa), h)
         if (D.v[k]) { const hv = Math.max(1, (OGH - 3) * D.v[k] / mx); g.fillStyle = '#d62728'; g.fillRect(pa, y0 + OGH - 1 - hv, Math.max(1, pb - pa), hv) } }
-      g.fillStyle = '#555'; g.font = '9px system-ui'; g.fillText(`遺伝子の密度（最大 ${mx.toFixed(0)}/区間${D.hasVar ? '、赤＝株で有無・コピー数が違う' : ''}。拡大すると個々の遺伝子）`, LAB + 4, y0 + 9)
+      g.fillStyle = '#555'; g.font = '9px system-ui'; g.fillText(`遺伝子の密度（${D.hap ? `${D.hap} の注釈、` : ''}最大 ${mx.toFixed(0)}/区間${D.hasVar ? '、赤＝株で有無・コピー数が違う' : ''}。拡大すると個々の遺伝子）`, LAB + 4, y0 + 9)
     }
     for (const o of ogroups) { if (o.x1 < v0 || o.x0 > v1) continue; const pa = Math.max(LAB, X(o.x0)), pb = Math.min(W, X(o.x1 + 1)); const w = Math.max(2, pb - pa); const core = o.nhap >= 0.9 * root.H; const nlg = ogTH > OGH ? (ogTH - 1) / OGL : 1; const ly = nlg > 1 ? y0 + 1 + (ogLane.get(o.og) || 0) * OGL : y0, lh = nlg > 1 ? OGL : OGH
       g.fillStyle = o.npseudo * 2 > o.n ? '#9a9a9a' : o.kind === 'rna' ? (core ? '#6c5ce7' : '#b89be0') : (core ? '#0d7c86' : '#8cc3c8'); const right = o.fwd * 2 >= o.n
@@ -2198,7 +2224,7 @@ async function ivDragEnd() {
     const inR = ($('mode') as HTMLSelectElement).value === 'rows'; const tr = inR ? (lastPieces.get(d.hid) || []).find(p => Math.min(p.px0, p.px1) <= d.px0 && Math.max(p.px0, p.px1) >= d.px0)?.tr : (mrowsByHap.get(d.hid) || []).find(r => r.x0 <= xOfPx(d.px0) && r.x1 >= xOfPx(d.px0))
     const t1 = tr && !tr.pn && tr.members ? tr.members.find(m => m.x0 <= xOfPx(d.px0) && m.x1 >= xOfPx(d.px0)) ?? tr.members[0] : tr; if (t1) q.set('row', String(t1.id)) }
   $('info').textContent = `株の区間を決めている… ${hap}`
-  try { const j = await (await fetch('/api/trav/interval?' + q)).json(); const c = j.cands?.[0]
+  try { const j = await (await fetchT('/api/trav/interval?' + q)).json(); const c = j.cands?.[0]
     if (!c) { $('info').textContent = `株の区間: ${(j.notes || []).join(' ') || '候補が無い'}`; return }
     if (extra) ivExt.set(ivKey(c.path, c.start, c.end), extra)
     selStore.setFocus({ kind: 'interval', hap: c.hap, path: c.path, start: c.start, end: c.end, pid: c.pid, t0: c.t0, t1: c.t1, x0: c.x0, x1: c.x1, dir: c.dir, origin: 'linear', note: [base ? `${RUNG_NAME[curRung()]} の段の Shift＋ドラッグ` : `${RUNG_NAME[curRung()]} の段の Shift＋ドラッグ`, c.exact ? '' : '端は近似', j.cands.length > 1 ? `候補 ${j.cands.length}（最初のもの）` : ''].filter(Boolean).join('・') })
@@ -2492,7 +2518,7 @@ async function findGene(q: string, enter: boolean) {
   gfAC?.abort(); const ac = new AbortController(); gfAC = ac
   const t0 = performance.now(); const slow = setTimeout(() => { if (gfAC === ac) { box.innerHTML = `<div class="hd">「${gfEsc(q)}」を検索中…</div>`; box.style.display = 'block' } }, 150)
   let j: any
-  try { const r = await fetch(`/api/trav/findgene?db=${encodeURIComponent(db)}&q=${encodeURIComponent(q)}&limit=${enter ? 200 : 60}`, { signal: ac.signal }); j = await r.json() }
+  try { const r = await fetchT(`/api/trav/findgene?db=${encodeURIComponent(db)}&q=${encodeURIComponent(q)}&limit=${enter ? 200 : 60}`, { signal: ac.signal }); j = await r.json() }
   catch (e) { clearTimeout(slow); if ((e as any)?.name === 'AbortError') return; box.innerHTML = `<div class="hd">検索に失敗: ${gfEsc(String(e))}</div>`; box.style.display = 'block'; return }
   clearTimeout(slow); if (gfAC !== ac) return
   const ms = Math.round(performance.now() - t0)
@@ -2773,14 +2799,14 @@ async function resolveTarget(t: Target): Promise<GoResult> {
     if (t.kind === 'x') return { ok: true, target: t, resolved: { x0: Math.max(0, t.x0), x1: Math.min(root.R - 1, t.x1) } }
     if (t.kind === 'ref' || t.kind === 'path') {
       const qs = t.kind === 'ref' ? `chrom=${enc(t.chrom)}${t.ref ? '&ref=' + enc(t.ref) : ''}` : `path=${enc(t.path)}`
-      const j = await (await fetch(`/api/trav/refx?db=${enc(db)}&${qs}&start=${t.start}&end=${t.end}`)).json()
+      const j = await (await fetchT(`/api/trav/refx?db=${enc(db)}&${qs}&start=${t.start}&end=${t.end}`)).json()
       if (!j.ok) return { ok: false, target: t, reason: j.reason || j.error || '見つからない' }
       // 11-23: 参照のこの区間が合意座標で離れた塊に分かれるとき（MAPT の逆位など）は、いちばん大きい塊を開き、ほかの塊は候補に
       const sp = Array.isArray(j.split) && j.split.length > 1 ? (j.split as { x0: number; x1: number; frac: number }[]).filter(c => c.frac >= 0.02) : null
       return { ok: true, target: t, resolved: { x0: j.x0, x1: j.x1 }, note: (j.gap ? `錨の無い所（最寄りの錨まで ${fmtbp(j.gapBp)}）` : '') + (sp && sp.length > 1 ? `合意座標で ${sp.length} か所に分かれる（大きい所を開いた）` : '') + (j.index ? '' : '（索引 .refx が無いので粗い）'), hits: sp && sp.length > 1 ? sp.map(c => ({ x0: c.x0, x1: c.x1, name: `${Math.round(c.frac * 100)}%` })) : j.alts }
     }
     if (t.kind === 'gene') {
-      const j = await (await fetch(`/api/trav/findgene?db=${enc(db)}&q=${enc(t.name)}&limit=300`)).json()   // 索引の無い DB は株ごとの当たりなので多めに（60 だと 1 遺伝子の株で埋まった）
+      const j = await (await fetchT(`/api/trav/findgene?db=${enc(db)}&q=${enc(t.name)}&limit=300`)).json()   // 索引の無い DB は株ごとの当たりなので多めに（60 だと 1 遺伝子の株で埋まった）
       let genes: { name: string; locus?: string; match?: string; x0: number; x1: number; places?: [number, number, number][] | null }[] = []
       if (j.genes) genes = (j.genes as any[]).filter(g => g.x0 >= 0)
       else { const by = new Map<string, any[]>(); for (const h of ((j.hits || []) as any[]).filter(h => h.x0 >= 0)) { const k = h.name || h.locus; if (!by.has(k)) by.set(k, []); by.get(k)!.push(h) }
@@ -2948,7 +2974,7 @@ async function exportBed() {
   const head = '#chrom\tstart\tend\thaplotype\tscore\tstrand\tpath\tcons_x0\tcons_x1\texact'
   if (cols && wantCols()) {   // 錨の列・塩基の段: 各行の窓の中の最初と最後の錨のトークンを、コンティグ上の位置に（.refx＋.xtiles で正確に）
     const rs = cols.rows.filter(r => r.tw0 >= 0); const items = rs.flatMap(r => [[r.pid, r.tw0], [r.pid, r.tw1]])
-    let j: any = null; try { j = await (await fetch('/api/trav/pathbp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, items, x0: Math.floor(view[0]), x1: Math.ceil(view[1]) }) })).json() } catch (e) { j = { error: String(e) } }
+    let j: any = null; try { j = await (await fetchT('/api/trav/pathbp', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, items, x0: Math.floor(view[0]), x1: Math.ceil(view[1]) }) })).json() } catch (e) { j = { error: String(e) } }
     const it = j && Array.isArray(j.items) ? j.items as { bp: number; len: number; exact: boolean }[] : null
     if (!it) { $('info').textContent = `BED: 位置を引けない（${j?.items?.error || j?.error || '?'}）。範囲を狭めて錨の列の段で`; return }
     const out = [head]; let ne = 0; const pnOf = new Map<number, string>(); for (const q of rows) if (q.pn) pnOf.set(q.pid, q.pn)
@@ -2982,7 +3008,7 @@ for (const b of host.querySelectorAll<HTMLButtonElement>('[data-exp]')) b.addEve
 async function openWalks(name: string) {
   const my = ++loading; walkNode = name; $('busy').style.display = 'inline'; $('busy').textContent = 'Reads…'; $('info').style.color = ''; $('info').textContent = `${name}: そこを通るリードから局所的な歩みを作っている…`
   let d: any
-  try { d = await (await fetch('/api/walks/msa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, node: name, radius: walkRadius, reads: { max: numOf('breadmax', 200), ...(readSel.length ? { samples: readSel } : {}) } }) })).json() } catch (e) { d = { error: String(e) } }
+  try { d = await (await fetchT('/api/walks/msa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, node: name, radius: walkRadius, reads: { max: numOf('breadmax', 200), ...(readSel.length ? { samples: readSel } : {}) } }) })).json() } catch (e) { d = { error: String(e) } }
   if (my !== loading) return; $('busy').style.display = 'none'
   if (d.error || !d.rows) { $('info').textContent = `${name}: ${d.error || '歩みを作れない'}`; $('info').style.color = '#c0392b'; return }
   const wr = (d.rows as any[]).filter(r => !r.read)
