@@ -32,7 +32,7 @@
 | `add-tiled` | 描画用のタイル索引を作り直す（本体は作り直さない） | tiled, bundle |
 | `relabel --out DIR` | 表示名と出所（`manifest.json` の `label`・`provenance`）だけを書き換える。DB とサイドカーには触らない。`--show` で今の値を表示する | — |
 | `rename --out DIR --name NEW` | DB の名前を付け替える（下記） | — |
-| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲の詳細度の段 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、以前の `analyze` で `.genes` の大きさが変わり `.genex`・`.gsearch` が使われなくなった出力一式の目印を直す。どれも無くても画面は動く（その場で計算する） | — |
+| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲の詳細度の段 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、以前の `analyze` で `.genes` の大きさが変わり `.genex`・`.gsearch` が使われなくなった出力一式の目印を直す。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 段。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す | homol（`--only homol` のとき） |
 
 `status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる段に関係しない選択肢は効かない。段の中身は [前処理の各段](pipeline.md) にある。
 
@@ -95,8 +95,11 @@
 | `--dry-run` | 走らせるコマンドを表示するだけ |
 | `--no-trav` | Linear の索引（`<db>.trav` など）を作らない。遺伝子の段も作らない |
 | `--no-tiled` | 描画用のタイル索引を作らない。無いと閲覧で開けないので、試験の目的以外では付けない |
+| `--homol` | レイアウトで近い相同なノードの組 `<db>.homol`（閲覧の Homology の線）を作る。既定は作らない |
+| `--homol-rmult X` | `homol` の距離の上限。各層のノードの典型的な間隔の何倍か（既定 300） |
+| `--homol-min-score X` | `homol` で残す組の値（−log10 p）の下限（既定 10） |
 
-`STAGE` に書ける段: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`bundle`（[前処理の各段](pipeline.md)）。
+`STAGE` に書ける段: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`homol`、`bundle`（[前処理の各段](pipeline.md)）。
 
 ### 表示名と出所
 
