@@ -8,6 +8,7 @@
 //   窓が細かすぎる（c < W0）・窓の行が要約の閾値以下
 import Database from 'better-sqlite3'
 import fs from 'fs'
+import zlib from 'zlib'
 import type { Trav, TravRow, CopyRow } from './trav'
 import { bpOfXAtoms } from './travSummary'
 import { checkCancel } from './travCancel'
@@ -51,6 +52,24 @@ export function openLinLod(t: Trav): LinLod | null {
     }
   } catch (e) { console.log('[linlod] ' + String(e)); r = null }
   cache.set(key, r); return r
+}
+
+/** .linlod の root 表（.trav を開くときの haps・paths・atoms・bounds の写し）。.trav の大きさと meta の built（生の値）が合うときだけ。無ければ null */
+export function linlodRoot(travFile: string, travBuiltRaw: string): { haps: string[]; paths: any[]; atoms: any[]; bounds: any[] } | null {
+  if ((process.env.AMIPA_TRAV_LOD ?? '1') === '0') return null
+  const f = travFile.replace(/\.trav$/, '') + '.linlod'
+  try {
+    if (!fs.existsSync(f)) return null
+    const db = new Database(f, { readonly: true, fileMustExist: true })
+    try {
+      const m = Object.fromEntries((db.prepare("SELECT key, value FROM meta WHERE key IN ('trav_size', 'trav_built')").all() as { key: string; value: string }[]).map(x => [x.key, x.value]))
+      if (m.trav_size !== String(fs.statSync(travFile).size) || m.trav_built == null || m.trav_built !== travBuiltRaw) return null
+      const hasRoot = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'root'").get(); if (!hasRoot) return null
+      const r = db.prepare("SELECT z FROM root WHERE name = 'all'").get() as { z: Buffer } | undefined; if (!r) return null
+      const j = JSON.parse(zlib.inflateSync(r.z).toString('utf8'))
+      return Array.isArray(j.haps) && Array.isArray(j.paths) && Array.isArray(j.atoms) && Array.isArray(j.bounds) ? j : null
+    } finally { db.close() }
+  } catch (e) { console.log('[linlod] root: ' + String(e)); return null }
 }
 
 const SF = { COV: 1, INV: 2, SPARSE: 4, DISP: 8, COMMON: 16, COPY: 32, REP: 64 } as const

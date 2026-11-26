@@ -15,6 +15,7 @@ viewer の広い窓の /api/trav/range は、窓の全行（ヒト v2 の全体�
   - 転座・置き違いの判定（隣の通過との距離、全株共通、参照で一続き）は全ゲノムの全行で 1 回（今の要約は窓の行だけで判定する。窓の端で違いうる）
 
 <db>.linlod（SQLite）:
+  root(name, z)      … viewer が .trav を開くときに読む haps・paths・atoms・bounds の写し（zlib の JSON、1 行）。.trav の大きさと meta の built（trav_built）が合うときだけ使う
   meta(key, value)   … format, W0, nlev, floor, B（bp の全長）, trav_size, travx_built（.trav・.travx が変わったら作り直す目印）, maxw（段ごとの詳細の行の x の幅の最大、JSON）
   lod(id, cs, ce, ct, ccs, cce, z)、id ＝ lv·2^32 + bin（rowid）。bin は 0..nb（nb＝段のビンの数。最後の 1 つは累積の終端）
       cs＝ビンの始まりより前に始まる行の数、ce＝ビンの始まりまでに終わる行の数（窓の行の数 ＝ cs[k1+1] − ce[k0]）、
@@ -29,7 +30,7 @@ viewer の広い窓の /api/trav/range は、窓の全行（ヒト v2 の全体�
 
 使い方: trav_linlod.py <db>.trav <db>.travx <out>.linlod [--w0 0] [--sub 2]
 """
-import argparse, json, math, os, sqlite3, sys, time
+import argparse, json, math, os, sqlite3, sys, time, zlib
 import numpy as np
 
 try:
@@ -470,10 +471,23 @@ def build(trav, travx, out, w0=0, sub=2):
     o.executemany(f"INSERT INTO detr VALUES ({', '.join('?' * (len(rcols) + 1))})", ((int(rlmax[k]),) + tuple(rps[k]) for k in np.nonzero(rlmax >= 0)[0]))
     maxwr = {L: max([rps[k][rc["x1"]] - rps[k][rc["x0"]] for k in np.nonzero(rlmax == L)[0]], default=0) for L in range(nlev + 1)}
     log(f"詳細の行 {len(dsel):,}・コピー {int((clmax >= 0).sum()):,}・反復 {int((rlmax >= 0).sum()):,}・セル計 {ncell:,}")
+    # ---- viewer が .trav を開くときに読む小さな表（haps・paths・atoms・bounds）の写し ----
+    # .trav（全ゲノム 7〜12 GB）の中でこれらの表のページは散らばり、cold の Lustre で開くのに 1〜3 秒かかった（v1 は atoms・bounds だけで 2 秒）。
+    # 1 つの塊（zlib の JSON）にして連続で読む。meta は .trav から読む（名前の付け替えで書き直されるため）。組は .trav の大きさと meta の built で確かめる
+    def rows_of(sql):
+        cur = tr.execute(sql); cn = [d[0] for d in cur.description]; return [dict(zip(cn, r)) for r in cur.fetchall()]
+    rootj = {"haps": [h for (h,) in tr.execute("SELECT hap FROM haps ORDER BY hid")],
+             "paths": rows_of("SELECT pid, path, hid, orient, relation, excluded, ntok, bp FROM paths ORDER BY pid"),
+             "atoms": rows_of("SELECT * FROM atoms ORDER BY x0"),
+             "bounds": rows_of("SELECT x, support, persistence FROM bounds ORDER BY x")}
+    rz = zlib.compress(json.dumps(rootj, separators=(",", ":"), ensure_ascii=False).encode("utf-8"), 6)
+    o.execute("CREATE TABLE root(name TEXT PRIMARY KEY, z BLOB)"); o.execute("INSERT INTO root VALUES ('all', ?)", (rz,))
+    traw = dict(tr.execute("SELECT key, value FROM meta").fetchall())
+    log(f"開くときの表の写し {len(rz) / 1e6:.1f} MB（paths {len(rootj['paths']):,}・atoms {len(rootj['atoms']):,}・bounds {len(rootj['bounds']):,}）")
     st = os.stat(A.trav)
     o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
     o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "4"), ("rs", str(RS)), ("W0", str(int(W0))), ("nlev", str(nlev)), ("sub", str(A.sub)), ("small", str(A.small)), ("det", str(A.det)), ("floor", str(FLOOR)), ("B", repr(B)), ("H", str(H)),
-                   ("trav_size", str(st.st_size)), ("travx_built", xmeta.get("built", "")), ("maxw", json.dumps(maxw)), ("maxwc", json.dumps(maxwc)), ("maxwr", json.dumps(maxwr)),
+                   ("trav_size", str(st.st_size)), ("trav_built", traw.get("built", "")), ("travx_built", xmeta.get("built", "")), ("maxw", json.dumps(maxw)), ("maxwc", json.dumps(maxwc)), ("maxwr", json.dumps(maxwr)),
                    ("tcols", json.dumps(xcols)), ("nbk", str(nk)), ("ccols", json.dumps(ccols)), ("rcols", json.dumps(rcols)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
     o.commit(); o.close()
     os.replace(tmp, A.out)
