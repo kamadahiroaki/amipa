@@ -140,7 +140,7 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 |---|---|---|
 | `--threads N` | 見えている CPU 数 | 並列度。バブル分解とレイアウトに効く。階層を組む段は再現性のため常に 1 |
 | `--par-workers N` | 0 | lod の hap 重みと emit の帯の走査の子の数をまとめて（0 = lod は min(--threads, 4)、emit は min(--threads, 8)） |
-| `--hapw-workers N`・`--ribbon-workers N`・`--cascade-workers N`・`--trav-workers N`・`--genes-readers N`・`--insann-rm-procs N` | 0（各段の既定） | 段ごとの子・スレッドの数。出力は変わらず、段の鍵にも入らない。1 本のジョブで全段を流すとき、いちばん大きい段の仮想メモリがジョブの上限（AGE の s_vmem×スロット）に収まるよう、短い段の並列を絞るgenes 段の注釈ファイルを読む子の既定は `--threads` で、ジョブの仮想メモリの上限の 6 割（1 本 15 GB、`AMIPA_GENES_READER_VMEM_GB`）、上限が無ければ使えるメモリの 8 割（1 本 10 GB、`AMIPA_GENES_READER_RSS_GB`）に収まる本数まで減らす |
+| `--hapw-workers N`・`--ribbon-workers N`・`--cascade-workers N`・`--trav-workers N`・`--genes-readers N`・`--insann-rm-procs N` | 0（各段の既定） | 段ごとの子・スレッドの数。出力は変わらず、段の鍵にも入らない。1 本のジョブで全段を流すとき、いちばん大きい段の仮想メモリがジョブの上限（AGE の s_vmem×スロット）に収まるよう、短い段の並列を絞る。genes 段の注釈ファイルを読む子の既定は `--threads` で、ジョブの仮想メモリの上限の 6 割（1 本 15 GB、`AMIPA_GENES_READER_VMEM_GB`）、上限が無ければ使えるメモリの 8 割（1 本 10 GB、`AMIPA_GENES_READER_RSS_GB`）に収まる本数まで減らす |
 | `--tmp DIR` | 環境変数 `AMIPA_TMP`、無ければ `$TMPDIR` → `/tmp` → `<out>/work/tmp` のうち空きが足りる最初のもの | DB の本体を組む一時領域。ノードローカルの速いディスクが望ましい。出力と別のファイルシステムで空きが足りれば、genes 段は `.genes` もここで作って読み、最後に 1 回だけ出力へ写す |
 | `--spill DIR` | 環境変数 `AMIPA_SPILL`、無ければ `--tmp` と同じ | ハプロタイプの帯などをディスクに逃がす場所。順次書きなので共有ファイルシステムでもよいが、必要量が DB より桁違いに大きいことがある |
 | `--mem-gib N` | 使えるメモリの 60% | レイアウトのメモリ予算 |
