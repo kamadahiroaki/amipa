@@ -3,7 +3,7 @@ import { contigOf } from '../pathNames'
 import { segName, onSegNames } from '../segNames'
 import { useEffect, useRef, forwardRef, useImperativeHandle } from 'react'
 import * as PIXI from 'pixi.js'
-import { fetchNodes, fetchEdges, fetchPickLayer, fetchCtgPath, fetchProgress, newPid, NodeData, EdgeData, Rect, CtgPathNode, CtgPathStep, RefContig, EditGesture, fetchBlockNodemap, fetchBlockSubgraph, fetchBlockNames, fetchBlockBbox, blockSelKey, type BlockSubgraph, type BlockSel } from '../api/client'
+import { fetchNodes, fetchEdges, fetchPickLayer, fetchCtgPath, fetchProgress, newPid, NodeData, EdgeData, Rect, CtgPathNode, CtgPathStep, RefContig, EditGesture, fetchBlockNodemap, fetchBlockSubgraph, fetchBlockNames, fetchBlockBbox, blockSelKey, type BlockSubgraph, type BlockSel, fetchHomol, type HomolLink } from '../api/client'
 import { stainToColor, GIE_COLORS, GENE_DENSITY_LOW, GENE_DENSITY_HIGH } from '../annotColors'
 // §8.2 Phase 3: 図版の幾何＋SVG 直列化は backend の純粋モジュールを共有する(ヘッドレス CLI と一本化)。
 import { buildGraphFigure, drawListToSvg, FIG_SCALE } from '../../../backend/src/figure/svgSerialize'
@@ -182,6 +182,7 @@ interface Props {
   onNodeSelect?: (node: NodeData | null, shift?: boolean) => void   // 11-25: shift＝Shift＋クリック（編集モードの外。株の区間の終点）
   onEdgeSelect?: (edge: EdgeData, layer: number) => void   // 11-26: 辺のクリック（ノードに当たらないとき）
   focusEdge?: { source: string; target: string } | null    // 11-26: いま調べている辺（太い橙で描く）
+  homolOn?: boolean       // 11-27: 相同な組（<db>.homol）を薄い線で重ねる。OFF のときは要求を出さない
   onLoadingChange?: (loading: boolean) => void
   /** 取得の進捗（取得中の行数 / 想定件数。total=0 は分母不明）。null で非表示。 */
   onFetchProgress?: (p: { rows: number; total: number } | null) => void
@@ -326,7 +327,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     nodeScale, edgeMin, mapMapq, hapSel, maxRows, onLodClamp, detailDepthMode, maxEdgePx, maxEdgeReads, showNodeNames, showNodeBp, labelScale, labelColor, labelOffset, showRefPos, refContigs, nodeColors,
     selectedPaths, ribbons, layerZoom, zoomWindow, worldBbox, layerOffset, suppressHeavyWarning,
     floodMode, floodResult, floodSeedComp, floodMaxHop, msaHighlight, msaHoverNodes, msaHoverColor, blockColors, onVisibleAtoms,
-    onViewportChange, onHeavyView, onNodeSelect, onEdgeSelect, focusEdge, onLoadingChange, onFetchProgress, onFastPath,
+    onViewportChange, onHeavyView, onNodeSelect, onEdgeSelect, focusEdge, homolOn, onLoadingChange, onFetchProgress, onFastPath,
     onRibbonEdited, onNodesEdited }, ref
 ) {
   const containerRef    = useRef<HTMLDivElement>(null)
@@ -369,6 +370,9 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
   const focusEdgeRef = useRef(focusEdge); focusEdgeRef.current = focusEdge
   const redrawRef = useRef<(() => void) | null>(null)
   useEffect(() => { redrawRef.current?.() }, [focusEdge?.source, focusEdge?.target])
+  const homolOnRef = useRef(!!homolOn)
+  const homolToggleRef = useRef<(() => void) | null>(null)
+  useEffect(() => { homolOnRef.current = !!homolOn; homolToggleRef.current?.() }, [homolOn])
   useEffect(() => { onLoadingRef.current     = onLoadingChange }, [onLoadingChange])
   useEffect(() => { onRibbonEditedRef.current = onRibbonEdited }, [onRibbonEdited])
   useEffect(() => { onNodesEditedRef.current = onNodesEdited }, [onNodesEdited])
@@ -763,6 +767,9 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     const pathLayer = new PIXI.Graphics()
     world.addChild(edgeLayer)
     world.addChild(nodeLayer)
+    // 11-27 相同な組の線: ノードの上・パスの下。座標は取得した矩形の中心を原点に（float32 の精度。描き直しは取得・ホバーのときだけ）
+    const homolLayer = new PIXI.Graphics()
+    world.addChild(homolLayer)
     world.addChild(pathLayer)  // on top of nodes
     pathLayerRef.current = pathLayer
     const ribbonLayer = new PIXI.Graphics()
@@ -1310,6 +1317,155 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     }
 
     // ── 描画 ─────────────────────────────────────────────────────────
+    // ── 11-27 相同な組（Homology）──────────────────────────────────────────────
+    // ON のときだけ、描いている層（displayLayer）の、画面の 1.5 倍の矩形に端点がある組を /api/homol で取り、薄い線で結ぶ。
+    //   ・取得は画面が 180 ms 止まってから（パンの間は要求を出さない）。新しい要求は前の要求を abort する（backend は走行中でも止まる）
+    //   ・取った矩形が画面を覆い、層が同じなら取り直さない。線は取得・ホバーのときだけ描き直す（パンの毎フレームは位置だけ）
+    //   ・本数は強い順に HOMOL_CAP 本まで（backend で間引き、間引いたら上の札に出す）
+    //   OFF の間は何も要求しない・何も描かない
+    const HOMOL_CAP = (() => { const v = Number(new URLSearchParams(window.location.search).get('homolcap')); return v > 0 ? Math.min(20000, v) : 2000 })()
+    const HOMOL_COL_SAME = 0x7048e8, HOMOL_COL_REV = 0xe8590c
+    let homol: { layer: number; rect: Rect; links: HomolLink[]; seen: number; thinned: boolean; partial: boolean; minScore: number } | null = null
+    let homolPending: { layer: number; rect: Rect } | null = null
+    let homolCtrl: AbortController | null = null
+    let homolTimer: ReturnType<typeof setTimeout> | null = null
+    let homolHover: HomolLink | null = null
+    let homolReqs = 0
+    let homolErr = ''
+    const homolNote = document.createElement('div')
+    homolNote.style.cssText = 'position:absolute;top:6px;left:50%;transform:translateX(-50%);z-index:5;pointer-events:none;display:none;' +
+      'font:12px/1.5 system-ui,sans-serif;color:#495057;background:rgba(255,255,255,0.88);border:1px solid #dee2e6;border-radius:4px;padding:1px 8px;white-space:nowrap'
+    const homolTip = document.createElement('div')
+    homolTip.style.cssText = 'position:absolute;z-index:6;pointer-events:none;display:none;max-width:360px;' +
+      'font:12px/1.5 system-ui,sans-serif;color:#212529;background:#fff;border:1px solid #ced4da;border-radius:4px;padding:4px 8px;box-shadow:0 2px 6px rgba(0,0,0,0.12)'
+    homolNote.dataset.amipa = 'homol-note'; homolTip.dataset.amipa = 'homol-tip'
+    el.appendChild(homolNote); el.appendChild(homolTip)
+    const covers = (a: Rect, b: Rect) => a.x1 <= b.x1 && a.x2 >= b.x2 && a.y1 <= b.y1 && a.y2 >= b.y2
+    const homolStrength = (best: number, minScore: number) => Math.max(0, Math.min(1, Math.log10(Math.max(1, best / Math.max(1e-9, minScore))) / 3))
+    const fmtNum = (v: number) => v >= 1e5 ? v.toExponential(1) : v >= 100 ? Math.round(v).toLocaleString('en-US') : v.toFixed(1)
+    function homolUpdateNote() {
+      if (!homolOnRef.current) { homolNote.style.display = 'none'; return }
+      const sw = (c: number) => `<span style="display:inline-block;width:14px;height:0;border-top:2px solid #${c.toString(16).padStart(6, '0')};vertical-align:middle;margin:0 3px 0 6px"></span> `
+      let t = 'Homology'
+      if (homolErr) t += ': ' + homolErr
+      else if (!homol) t += ': loading…'
+      else {
+        const n = homol.links.length
+        t += `: ${n.toLocaleString('en-US')} link${n === 1 ? '' : 's'}${sw(HOMOL_COL_SAME)}same strand${sw(HOMOL_COL_REV)}reverse complement`
+        if (homol.thinned) t += ` · thinned: the ${n.toLocaleString('en-US')} strongest of ${homol.partial ? 'more than ' : ''}${homol.seen.toLocaleString('en-US')}`
+        if (homol.layer !== Math.max(0, displayLayer) || homolPending) t += ' · updating…'
+      }
+      homolNote.innerHTML = t; homolNote.style.display = ''
+    }
+    function homolDraw() {
+      homolLayer.clear()
+      if (!homol) return
+      const r = homol.rect, ox = (r.x1 + r.x2) / 2, oy = (r.y1 + r.y2) / 2
+      homolLayer.position.set(ox, oy)
+      const ls = [...homol.links].sort((p, q) => p.best - q.best)   // 強いものを上に
+      for (const l of ls) {
+        const t = homolStrength(l.best, homol.minScore)
+        homolLayer.lineStyle(1, l.ori ? HOMOL_COL_REV : HOMOL_COL_SAME, 0.12 + 0.5 * t, 0.5, true)
+        homolLayer.moveTo(l.ax - ox, l.ay - oy); homolLayer.lineTo(l.bx - ox, l.by - oy)
+      }
+      const h = homolHover
+      if (h) {
+        const z = world.scale.x, c = h.ori ? HOMOL_COL_REV : HOMOL_COL_SAME
+        homolLayer.lineStyle(3 / z, c, 0.95, 0.5, false)
+        homolLayer.moveTo(h.ax - ox, h.ay - oy); homolLayer.lineTo(h.bx - ox, h.by - oy)
+        homolLayer.lineStyle(1.5 / z, c, 1, 0.5, false)
+        homolLayer.drawCircle(h.ax - ox, h.ay - oy, 5 / z); homolLayer.drawCircle(h.bx - ox, h.by - oy, 5 / z)
+      }
+      markDirty()
+    }
+    function homolClear() {
+      if (homolTimer) { clearTimeout(homolTimer); homolTimer = null }
+      if (homolCtrl) { homolCtrl.abort(); homolCtrl = null }
+      homol = null; homolPending = null; homolHover = null; homolErr = ''
+      homolLayer.clear(); homolLayer.visible = false; homolTip.style.display = 'none'; homolUpdateNote(); markDirty()
+    }
+    function homolFetch() {
+      homolTimer = null
+      if (!homolOnRef.current) return
+      const L = Math.max(0, displayLayer), rect = expandRect(getViewport(), 0.25)
+      if (homolCtrl) homolCtrl.abort()
+      const ctrl = new AbortController(); homolCtrl = ctrl; homolPending = { layer: L, rect }; homolReqs++
+      homolUpdateNote()
+      fetchHomol(dbFile, L, rect, HOMOL_CAP, ctrl.signal).then(res => {
+        if (homolCtrl !== ctrl) return
+        homolCtrl = null; homolPending = null
+        if (!res) return   // 中断・失敗: 次の描画で取り直す
+        if (!res.available) { homolErr = 'not available for this database'; homol = null; homolLayer.clear(); homolUpdateNote(); return }
+        homolErr = ''; homolHover = null; homolTip.style.display = 'none'
+        homol = { layer: L, rect, links: res.links ?? [], seen: res.seen ?? 0, thinned: !!res.thinned, partial: !!res.partial, minScore: res.min_score && res.min_score > 0 ? res.min_score : 10 }
+        homolDraw(); homolLayer.visible = homol.layer === Math.max(0, displayLayer); homolUpdateNote()
+      }).catch(() => { if (homolCtrl === ctrl) { homolCtrl = null; homolPending = null } })
+    }
+    // 描画のたびに呼ぶ（安い）: 今の層・画面を覆う結果が無く、取得中のものも覆わないなら、画面が止まってから取りに行く
+    function homolSync(L: number, vp: Rect) {
+      if (!homolOnRef.current) { if (homolLayer.visible) homolLayer.visible = false; return }
+      homolLayer.visible = !!homol && homol.layer === L
+      if (homol && homol.layer === L && covers(homol.rect, vp)) return
+      if (homolPending && homolPending.layer === L && covers(homolPending.rect, vp)) return
+      if (homolTimer) clearTimeout(homolTimer)
+      homolTimer = setTimeout(homolFetch, 180)
+      if (homol && homol.layer !== L) homolUpdateNote()
+    }
+    homolToggleRef.current = () => {
+      if (!homolOnRef.current) { homolClear(); return }
+      homolUpdateNote()
+      render()
+    }
+    // 画面の点に最も近い線（4 px 以内）
+    function findHomolAt(sx: number, sy: number): HomolLink | null {
+      if (!homolOnRef.current || !homol || !homolLayer.visible) return null
+      let best: HomolLink | null = null, bd = 4
+      const z = world.scale.x, px = world.position.x, py = world.position.y
+      for (const l of homol.links) {
+        const x1 = l.ax * z + px, y1 = l.ay * z + py, x2 = l.bx * z + px, y2 = l.by * z + py
+        if (sx < Math.min(x1, x2) - 4 || sx > Math.max(x1, x2) + 4 || sy < Math.min(y1, y2) - 4 || sy > Math.max(y1, y2) + 4) continue
+        const dx = x2 - x1, dy = y2 - y1, L2 = dx * dx + dy * dy, t = L2 > 0 ? Math.max(0, Math.min(1, ((sx - x1) * dx + (sy - y1) * dy) / L2)) : 0
+        const d = Math.hypot(x1 + t * dx - sx, y1 + t * dy - sy); if (d <= bd) { bd = d; best = l }
+      }
+      return best
+    }
+    function homolHoverAt(sx: number, sy: number): boolean {
+      const h = findHomolAt(sx, sy)
+      if (h !== homolHover) { homolHover = h; homolDraw() }
+      if (!h) { homolTip.style.display = 'none'; return false }
+      const up = h.up > 0 ? ` (from ${h.up} layer${h.up === 1 ? '' : 's'} below)` : ''
+      homolTip.innerHTML = `<div><b>${segName(h.an)}</b> ↔ <b>${segName(h.bn)}</b></div>` +
+        `<div>${h.ori ? 'reverse complement' : 'same strand'}</div>` +
+        `<div>best ${fmtNum(h.best)}${up} · score ${fmtNum(h.score)}</div>` +
+        `<div>shared k-mers ${h.m.toLocaleString('en-US')} (${(100 * h.frac).toFixed(0)}% of the smaller)</div>` +
+        `<div style="color:#868e96">click: go to the far end</div>`
+      const W = el.clientWidth, H = el.clientHeight
+      homolTip.style.display = ''
+      const tw = homolTip.offsetWidth || 240, th = homolTip.offsetHeight || 90
+      homolTip.style.left = Math.min(W - tw - 4, sx + 14) + 'px'; homolTip.style.top = (sy + 16 + th > H ? sy - th - 10 : sy + 16) + 'px'
+      return true
+    }
+    // クリックした点から遠い方の端へ移る（層は変えない）
+    function homolGoFar(h: HomolLink, sx: number, sy: number) {
+      const z = world.scale.x, px = world.position.x, py = world.position.y
+      const da = Math.hypot(h.ax * z + px - sx, h.ay * z + py - sy), db = Math.hypot(h.bx * z + px - sx, h.by * z + py - sy)
+      const far = da > db ? { x: h.ax, y: h.ay, id: h.a } : { x: h.bx, y: h.by, id: h.b }
+      homolHover = null; homolTip.style.display = 'none'
+      navigateRef.current?.(far.x, far.y, far.id)
+    }
+    ;(window as any).__amipaHomol = () => ({ on: homolOnRef.current, layer: homol?.layer ?? null, displayLayer, shown: homol?.links.length ?? 0, seen: homol?.seen ?? 0,
+      thinned: homol?.thinned ?? false, requests: homolReqs, pending: !!homolPending || !!homolTimer, visible: homolLayer.visible, note: homolNote.textContent, hover: homolHover?.lid ?? null })
+    ;(window as any).__amipaHomolOnScreen = (n = 10) => {   // 試験用: 線の上でノードにも辺にも当たらない画面の点（canvas の左上から CSS px と client 座標）
+      const out: { lid: number; sx: number; sy: number; cx: number; cy: number }[] = []; if (!homol) return out
+      const r = el.getBoundingClientRect(), z = world.scale.x, px = world.position.x, py = world.position.y
+      for (const l of homol.links) { if (out.length >= n) break
+        for (const f of [0.5, 0.35, 0.65, 0.2, 0.8]) { const sx = (l.ax + (l.bx - l.ax) * f) * z + px, sy = (l.ay + (l.by - l.ay) * f) * z + py
+          if (sx < 30 || sy < 40 || sx > el.clientWidth - 30 || sy > el.clientHeight - 30) continue
+          if (findNodeAt(sx, sy) || findHomolAt(sx, sy) !== l) continue
+          out.push({ lid: l.lid, sx, sy, cx: r.left + sx, cy: r.top + sy }); break } }
+      return out
+    }
+
     function render() {
       const viewport    = getViewport()
       const renderRect  = expandRect(viewport, RENDER_MARGIN)
@@ -1326,6 +1482,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       // LOD-A: 描画は displayLayer（＝現在画面に出ている層）。新層は maybePromote() でタイルが
       // 揃ってから displayLayer に昇格するので、層切替時に空の新層を描いて白飛びすることがない。
       const renderLayer = Math.max(0, displayLayer)
+      homolSync(renderLayer, viewport)
 
       // 格子解像度は「今表示中のタイルが載っている gz」= displayGz。curGridZ()（＝新しいカメラ zoom の gz）を
       // 使うと、層境界を跨いだ直後は旧 displayLayer のタイル（旧 gz）が見つからず真っ白になる。displayGz なら
@@ -3751,7 +3908,14 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         return
       }
 
-      if (!isDragging) return
+      if (!isDragging) {
+        // 11-27: 相同な組の線のホバー（ON のときだけ。canvas の上にいるときだけ）
+        if (homolOnRef.current && homol) { const inside = sx >= 0 && sy >= 0 && sx <= el.clientWidth && sy <= el.clientHeight && e.target === canvas
+          const on = inside && homolHoverAt(sx, sy); canvas.style.cursor = on ? 'pointer' : (alignPickModeRef.current ? 'crosshair' : 'grab')
+          if (!on && homolHover) { homolHover = null; homolDraw() } }
+        return
+      }
+      if (homolHover) { homolHover = null; homolTip.style.display = 'none'; homolDraw() }
       world.position.x += e.clientX - lastMouse.x
       world.position.y += e.clientY - lastMouse.y
       lastMouse = { x: e.clientX, y: e.clientY }
@@ -3800,6 +3964,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         let hit = findNodeAt(sx0, sy0)
         // 11-25: Shift＋クリック（株の区間の終点）は、当たらなければ画面で 6 px 以内の最も近いノード（1 bp の葉は小さくて外しやすい。外すと何も無い所のクリック＝解除になっていた）
         if (!hit && e.shiftKey) { let bd = 36; for (const v of visibleNodes) { if (hiddenNodeIds.has(v.id)) continue; const dx = v.xCoord * world.scale.x + world.position.x - sx0, dy = v.yCoord * world.scale.y + world.position.y - sy0; const d2 = dx * dx + dy * dy; if (d2 <= bd) { bd = d2; hit = v } } }
+        if (!hit && !e.shiftKey) { const hl = findHomolAt(sx0, sy0); if (hl) { ;(window as any).__amipaLastClick = { sx: sx0, sy: sy0, homol: hl.lid }; homolGoFar(hl, sx0, sy0); return } }   // 11-27: 相同な組の線 → 遠い方の端へ
         if (!hit && !e.shiftKey && onEdgeSelectRef.current) { const ed = findEdgeAt(sx0, sy0); if (ed) { ;(window as any).__amipaLastClick = { sx: sx0, sy: sy0, edge: `${ed.source}-${ed.target}` }; onEdgeSelectRef.current(ed, Math.max(0, displayLayer)); return } }   // 11-26: ノードに当たらなければ辺
         ;(window as any).__amipaLastClick = { sx: sx0, sy: sy0, hit: hit?.node_name ?? null }   // 試験用
         onNodeSelectRef.current?.(hit, e.shiftKey)
@@ -4031,6 +4196,10 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       //   先に宣言された effect が destroy 済みの app を触ってクラッシュする。
       fitToWorldRef.current = null
       reevalRef.current = null
+      homolToggleRef.current = null
+      if (homolTimer) clearTimeout(homolTimer)
+      if (homolCtrl) homolCtrl.abort()
+      homolNote.remove(); homolTip.remove()
       app.destroy(true)
       // DB 切替/アンマウント: 実行中の取得を全部 abort してから clearCache。
       // abort しても **backend で既に走り出したクエリは止まらない**（同期 API）が、
