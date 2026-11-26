@@ -83,6 +83,15 @@ fn attr_dict(raw: &[u8], unq: bool) -> Option<HashMap<Vec<u8>, Vec<u8>>> {
     Some(d)
 }
 
+/// attr_dict(raw)[key] と同じ（"=" のある片で鍵が key の最後の値。%XX は戻さない）
+fn dict_last<'a>(raw: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    let mut out = None;
+    for kv in raw.split(|&c| c == b';') {
+        if let (k, Some(v)) = split_once(kv, b'=') { if k == key { out = Some(v); } }
+    }
+    out
+}
+
 /// _id_par と同じ: (ID, Parent, gene_id)。ID・Parent は符号のまま、gene_id は %XX を戻す
 fn id_par(raw: &[u8]) -> Option<(Option<Vec<u8>>, Option<Vec<u8>>, Option<Vec<u8>>)> {
     let has = |pat: &[u8]| raw.windows(pat.len()).any(|w| w == pat);
@@ -333,7 +342,7 @@ impl GffParser {
                 buf.clear(); fl.clear(); ll.clear(); *size = 0; Ok(())
             };
             let mut hi = 0usize;
-            let mut push = |fid: i32, ln: i64, text: &[u8], buf: &mut Vec<u8>, fl: &mut Vec<i32>, ll: &mut Vec<i64>, size: &mut usize| -> PyResult<()> {
+            let push = |fid: i32, ln: i64, text: &[u8], buf: &mut Vec<u8>, fl: &mut Vec<i32>, ll: &mut Vec<i64>, size: &mut usize| -> PyResult<()> {
                 buf.extend_from_slice(text); buf.push(b'\n'); fl.push(fid); *size += nchars(text) + 1;
                 if fid != 0 { ll.push(ln); }
                 if *size >= block_bytes { flush(buf, fl, ll, size)?; }
@@ -368,9 +377,9 @@ impl GffParser {
             // 元の第 9 列（KEEP の行は Python が辞書を作る）。CDS は product・pseudo（辞書の値、%XX を戻したもの）
             let orig: PyObject = if is_keep { String::from_utf8_lossy(attrs(i)).to_string().into_py(py) } else { py.None() };
             let (prod, pse): (PyObject, PyObject) = if is_cds {
-                let d = match attr_dict(attrs(i), true) { Some(d) => d, None => { out.set_item("fallback", "%XX が UTF-8 でない")?; return Ok(out.into()); } };
-                let g = |k: &[u8]| -> PyObject { match d.get(k) { Some(v) => String::from_utf8_lossy(v).to_string().into_py(py), None => py.None() } };
-                (g(b"product"), g(b"pseudo"))
+                // 辞書（attr_dict）の product・pseudo と同じ値（"=" のある片の最後のもの、%XX を戻す）を、辞書を作らずに
+                let g = |k: &[u8]| -> Result<PyObject, ()> { match dict_last(attrs(i), k) { Some(v) => match unquote(v) { Some(u) => Ok(String::from_utf8_lossy(&u).to_string().into_py(py)), None => Err(()) }, None => Ok(py.None()) } };
+                match (g(b"product"), g(b"pseudo")) { (Ok(a), Ok(b)) => (a, b), _ => { out.set_item("fallback", "%XX が UTF-8 でない")?; return Ok(out.into()); } }
             } else { (py.None(), py.None()) };
             need_i.append(i as i64)?;
             need.append((s(&ids[i]), s(&pars[i]), orig, prod, pse, is_ref))?;

@@ -15,9 +15,21 @@ STARTS = (b"ATG", b"GTG", b"TTG")
 STARTS11 = STARTS + (b"CTG", b"ATT", b"ATC", b"ATA")
 
 
+_KV = [None, None]   # 直前に割った第 9 列（同じ文字列を tx_rank・ann_flags・cat_summary が続けて引く）
+
+
 def kv(attrs, key):
-    m = re.search(rf"(?:^|;){key}=([^;]*)", attrs or "")
-    return m.group(1) if m else ""
+    """第 9 列の key の最初の値（無ければ ""）。以前の re.search(rf"(?:^|;){key}=([^;]*)") と同じ値。genes-v3: 正規表現を毎回組まず、
+    1 つの文字列を 1 回だけ ; で割って最初の値を辞書に（全ゲノムの genes 段で 350 万回呼ばれ 13 s）"""
+    a = attrs or ""
+    c = _KV
+    if c[0] is not a:
+        d = {}
+        for seg in a.split(";"):
+            k, eq, v = seg.partition("=")
+            if eq and k not in d: d[k] = v
+        c[1] = d; c[0] = a
+    return c[1].get(key, "")
 
 
 def tx_rank(attrs):
