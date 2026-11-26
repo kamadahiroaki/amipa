@@ -62,6 +62,24 @@ log(f"別名の行 {len(attrs):,}")
 def attrs_of(fid): return parse_attrs(attrs.get(fid)) if fid is not None else {}
 
 def norm(s): return (s or "").strip().lower()
+# genes-v3 G9: 参照の注釈に対応しない（orth の無い）株の注釈の遺伝子は、写した元（CAT の source_gene。版番号と Liftoff のコピーの番号 _N を外したもの）ごとに
+#   1 項目にまとめる（全ゲノム v2 では株ごとに 1 行ずつ 810 万行あった）。項目の写しは全部の株の分をつなぐので、1 つの名前で全株の当たりが一覧できる。
+#   検索語はまとめた遺伝子全部の名前・locus と元の id。代表（gid・名前・種類）は gid の最も小さい遺伝子。参照の株の遺伝子はまとめない
+import re as _re
+from pathnames import split_path
+_gm = dict(g.execute("SELECT key, value FROM meta")); _REF = (_gm.get("ref") or "").lower()
+_refp = {pid for pid, path in tr.execute("SELECT pid, path FROM paths") if _REF and split_path(path)[0].lower() == _REF}
+def _sgkey(x): return _re.sub(r"\.\d+$", "", _re.sub(r"_\d+$", "", x)) if x else x
+grp = {}; members = {}; n_merged = 0
+for r in canon:
+    sg = attrs_of(r[7]).get("source_gene") if (r[1] not in _refp and r[7] is not None) else None
+    k = _sgkey(sg) if sg else None
+    if k is None: members[r[0]] = [r]; continue
+    q = grp.get(k)
+    if q is None: grp[k] = r[0]; members[r[0]] = [r]
+    else: members[q].append(r); n_merged += 1
+canon = [(m[0][0], m[0][1], m[0][2], (_sgkey(attrs_of(m[0][7]).get("source_gene")) if len(m) > 1 else m[0][3]), m[0][4], m[0][5], m[0][6], m[0][7]) for m in members.values()]
+log(f"写した元（source_gene）ごとにまとめた株の注釈の遺伝子 {n_merged:,}（項目 {len(canon):,}）")
 canon.sort(key=lambda r: (norm(r[2]) or norm(r[3]), r[0]))
 
 if os.path.exists(out): os.remove(out)
@@ -75,7 +93,8 @@ CREATE TABLE gprod(sid INTEGER PRIMARY KEY, p TEXT);
 """)
 keys = []; nplace = 0
 for sid, (gid, pid, name, locus, typ, pseudo, product, fid) in enumerate(canon, 1):
-    cs = cp.get(gid, [])
+    mem = members[gid]
+    cs = [c for m in mem for c in cp.get(m[0], [])]
     if cs:
         arr = np.array(cs, dtype=np.int64); arr = arr[np.argsort(arr[:, 1])]
         x0, x1 = int(arr[:, 1].min()), int(arr[:, 2].max()); nhap = len(set(arr[:, 0].tolist())); ncopy = len(arr)
@@ -95,14 +114,18 @@ for sid, (gid, pid, name, locus, typ, pseudo, product, fid) in enumerate(canon, 
     if product: o.execute("INSERT INTO gprod VALUES (?,?)", (sid, product.lower()))
     ks = {norm(name), norm(locus)}
     if locus and "." in locus: ks.add(norm(locus.rsplit(".", 1)[0]))
-    at = attrs_of(fid)
-    for k in ("gene_synonym", "Alias", "hgnc_id"):
-        for v in (at.get(k) or "").split(","): ks.add(norm(v))
+    for m in mem:   # まとめた遺伝子（genes-v3 G9）は全部の名前・locus も
+        if m is not mem[0] or len(mem) > 1:
+            ks.add(norm(m[2])); ks.add(norm(m[3]))
+            if m[3] and "." in m[3]: ks.add(norm(m[3].rsplit(".", 1)[0]))
+        at = attrs_of(m[7])
+        for k in ("gene_synonym", "Alias", "hgnc_id"):
+            for v in (at.get(k) or "").split(","): ks.add(norm(v))
     keys.extend((k, sid) for k in ks if k)
 keys.sort()
 o.executemany("INSERT OR IGNORE INTO gkey VALUES (?,?)", keys)
 st = os.stat(genes)
-o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "1"), ("n_gene", str(len(canon))), ("n_copy", str(n_copy)), ("n_key", str(len(keys))), ("n_multi_place", str(nplace)),
+o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "1"), ("n_gene", str(len(canon))), ("n_copy", str(n_copy)), ("n_key", str(len(keys))), ("n_multi_place", str(nplace)), ("n_merged_sg", str(n_merged)),
                ("built", time.strftime("%Y-%m-%d %H:%M")), ("genes_size", str(st.st_size)), ("genes_mtime", str(int(st.st_mtime)))])
 o.commit(); o.execute("VACUUM"); o.close()
 log(f"→ {out}（{os.path.getsize(out)/1e6:.1f} MB、遺伝子 {len(canon):,}、検索語 {len(keys):,}、場所が分かれる遺伝子 {nplace}）")

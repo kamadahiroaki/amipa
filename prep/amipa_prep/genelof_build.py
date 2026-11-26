@@ -79,6 +79,7 @@ def fast_path(C=C, save=True):
     try:
         import cds_core
     except ImportError:
+        if os.environ.get("AMIPA_REQUIRE_RUST") == "1": sys.exit("cds_core（Rust）が読めない。prep のイメージでは必ず入っている（AMIPA_REQUIRE_RUST=1）。イメージを焼き直す")
         log("cds_core（Rust）が無いので Python の経路で（prep コンテナには入っている。手元なら prep/core/cds_core を maturin build して入れる）"); return False
     _t = np.load(f"{a.distill}/p_tok.npy", mmap_mode="r"); _o = np.load(f"{a.distill}/p_ori.npy", mmap_mode="r")
     tdt, tof, tn, odt, oof = _t.dtype, _t.offset, _t.shape[0], _o.dtype, _o.offset; del _t, _o
@@ -265,6 +266,7 @@ if use_rust:
     try:
         import cds_core
     except ImportError:
+        if os.environ.get("AMIPA_REQUIRE_RUST") == "1": sys.exit("cds_core（Rust）が読めない。prep のイメージでは必ず入っている（AMIPA_REQUIRE_RUST=1）。イメージを焼き直す")
         log("cds_core（Rust）が無いので Python の経路で（prep コンテナには入っている。手元なら prep/core/cds_core を maturin build して入れる）"); use_rust = False
 if use_rust and (pr._f["p_tok"][1] != np.dtype("<i4") or pr._f["p_ori"][1] != np.dtype("u1")):
     log(f"p_tok・p_ori の型 {pr._f['p_tok'][1]}・{pr._f['p_ori'][1]} は cds_core が読めないので Python の経路で"); use_rust = False

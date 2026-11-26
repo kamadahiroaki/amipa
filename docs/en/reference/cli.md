@@ -32,7 +32,7 @@ Without containers, call `python3 prep/amipa_prep/cli.py` instead of `amipa prep
 | `add-tiled` | Rebuild the tile index for drawing (the main DB is not rebuilt) | tiled, bundle |
 | `relabel --out DIR` | Change only the display name and provenance (`label` and `provenance` in `manifest.json`). The DB and sidecars are not touched. `--show` prints the current values | — |
 | `rename --out DIR --name NEW` | Rename a DB (see below) | — |
-| `upgrade --out DIR` | Add only the precomputations that make the viewer faster to an existing DB: the per-atom counts in `.travx` (used when Linear opens), index statistics for `.genes` (`ANALYZE`), the level-of-detail pyramid `.linlod` for wide Linear windows, and the gene density pyramid `.gdens`. `--only atoms,analyze,linlod,gdens` runs the listed ones, `--force` redoes them. `.linlod` is rebuilt if it no longer matches `.trav` and `.travx`. `--only restamp` fixes bundles where an earlier `analyze` changed the size of `.genes` so that `.genex` and `.gsearch` were no longer used. The viewer works without any of them (it computes them on the fly) | — |
+| `upgrade --out DIR` | Add only the precomputations that make the viewer faster to an existing DB: the per-atom counts in `.travx` (used when Linear opens), index statistics for `.genes` (`ANALYZE`), the level-of-detail pyramid `.linlod` for wide Linear windows, and the gene density pyramid `.gdens`. `--only atoms,analyze,linlod,gdens` runs the listed ones, `--force` redoes them. `.linlod` is rebuilt if it no longer matches `.trav` and `.travx`. `--only restamp` fixes bundles where an earlier `analyze` changed the size of `.genes` so that `.genex` and `.gsearch` were no longer used. `--only genes6` converts a format 5 `.genes` to format 6 (same content, about a sixth of the size; `--tmp DIR` is a fast work area, `--threads N` the compression threads). It is not part of the default set. The viewer works without any of them (it computes them on the fly) | — |
 
 All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the same set of options; options unrelated to the stages a subcommand runs have no effect. The stages are described in [Preprocessing stages](pipeline.md).
 
@@ -58,6 +58,7 @@ All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the sa
 | `--gff-attrs {full,compact}` | `full` | `compact`: drop attributes equal to the parent's on child lines (smaller DB; the GFF written back differs from the input) |
 | `--gff-skip-types LIST` | — | GFF feature types not to read (comma-separated, e.g. `intron,start_codon,stop_codon`) |
 | `--gene-sets {annot,annot,proj}` | `annot` | `annot`: each haplotype's own annotation; haplotypes without one get the reference annotation projected. `annot,proj`: also project the reference onto annotated haplotypes (the viewer's Genes Source can then show Annotation, Projection or Both, so the two can be compared) |
+| `--genes-format {5,6}` | 6 | Layout of `<db>.genes`. 6 stores the per-line numbers of the GFF in compressed column blocks ordered by gene (about a sixth of the size of 5); 5 is the earlier SQLite tables. The content and the viewer's results are the same. An existing 5 can be converted with `upgrade --only genes6` |
 | `--genes-keep-gcol` | off | Keep the genes-stage working file `work/genes.gcol` (gene columns, read only within the stage) instead of deleting it at the end of the stage (for debugging) |
 | `--band FILE` | — | Chromosome bands (UCSC cytoBand, reference coordinates) |
 | `--gene FILE` | — | Reference genes (GTF/GFF3, reference coordinates; gene lines required) |
@@ -68,6 +69,7 @@ All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the sa
 | `--ann-vcf SAMPLE=VCF` | — | A sample's variants (reference coordinates). Repeatable |
 | `--ann-bed SAMPLE=BED` | — | A sample's benchmark regions (variants outside were not assessed). Repeatable |
 | `--insann-lib FASTA` | — | Repeat library for classifying strain-side insertions (built from curated Dfam with `insann_lib.py`). `<db>.insann` is built only when given. Needs RepeatMasker and minimap2 on PATH |
+| `--insann-rm-chunks N` | 0 | Number of RepeatMasker chunks. 0 picks it from the input size (one chunk per 2 Mbp, between 2 and 8 times `--insann-rm-procs`); 1 does not split. A new chunk starts as soon as any running one finishes. The result does not depend on the number (chunks are cut at RepeatMasker's batch boundaries) |
 | `--insann-min-bp N` | 50 | Minimum insertion length to classify |
 | `--insann-ref-fasta FASTA` | graph reference path | Reference for minimap2 |
 
@@ -139,7 +141,7 @@ Do not use it while a viewer has the DB open. After renaming, the URL parameter 
 | `--threads N` | visible CPUs | Parallelism; affects bubble decomposition and layout. The hierarchy stage always uses one thread for reproducibility |
 | `--par-workers N` | 0 | Child processes for lod hap weights and the emit ribbon scan together (0 = lod min(--threads, 4), emit min(--threads, 8)) |
 | `--hapw-workers N`, `--ribbon-workers N`, `--cascade-workers N`, `--trav-workers N`, `--genes-readers N`, `--insann-rm-procs N` | 0 (stage default) | Per-stage child processes or threads. They do not change the output and are not part of the stage keys. When one job runs every stage, lower the parallelism of short stages so that the largest stage's virtual memory fits the job limit (s_vmem × slots on AGE) |
-| `--tmp DIR` | env `AMIPA_TMP`, else the first of `$TMPDIR` → `/tmp` → `<out>/work/tmp` with enough space | Where the main DB is assembled. A fast node-local disk is best |
+| `--tmp DIR` | env `AMIPA_TMP`, else the first of `$TMPDIR` → `/tmp` → `<out>/work/tmp` with enough space | Where the main DB is assembled. A fast node-local disk is best. The genes stage also builds and reads `.genes` here and copies it to the output once at the end, when this directory is on a different filesystem from the output and has room for it |
 | `--spill DIR` | env `AMIPA_SPILL`, else same as `--tmp` | Where haplotype ribbons and similar data spill to disk. Sequential writes, so a shared filesystem is fine, but it can need far more space than the DB |
 | `--mem-gib N` | 60% of available memory | Memory budget for layout |
 | `--ribbon-disk` | off | Compute haplotype ribbons on disk, keeping memory roughly proportional to the node count (large graphs) |

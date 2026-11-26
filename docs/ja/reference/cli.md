@@ -32,7 +32,7 @@
 | `add-tiled` | 描画用のタイル索引を作り直す（本体は作り直さない） | tiled, bundle |
 | `relabel --out DIR` | 表示名と出所（`manifest.json` の `label`・`provenance`）だけを書き換える。DB とサイドカーには触らない。`--show` で今の値を表示する | — |
 | `rename --out DIR --name NEW` | DB の名前を付け替える（下記） | — |
-| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲の詳細度の段 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、以前の `analyze` で `.genes` の大きさが変わり `.genex`・`.gsearch` が使われなくなった出力一式の目印を直す。どれも無くても画面は動く（その場で計算する） | — |
+| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲の詳細度の段 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、以前の `analyze` で `.genes` の大きさが変わり `.genex`・`.gsearch` が使われなくなった出力一式の目印を直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数）。既定の組には入らない。どれも無くても画面は動く（その場で計算する） | — |
 
 `status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる段に関係しない選択肢は効かない。段の中身は [前処理の各段](pipeline.md) にある。
 
@@ -58,6 +58,7 @@
 | `--gff-attrs {full,compact}` | `full` | `compact`: 親のある行から親と同じ属性を落とす（DB が小さくなる。書き出す GFF は入力と同じにならない） |
 | `--gff-skip-types LIST` | — | 読まない GFF の型（カンマ区切り。例 `intron,start_codon,stop_codon`） |
 | `--gene-sets {annot,annot,proj}` | `annot` | `annot`: 株の注釈、注釈の無い株には参照の注釈を写す。`annot,proj`: 注釈のある株にも参照の注釈を写す（viewer の Genes の Source で Annotation・Projection・Both を切り替えられ、株の注釈と写しを比べられる） |
+| `--genes-format {5,6}` | 6 | `<db>.genes` の形。6 は GFF の行ごとの数値を遺伝子の順の圧縮した列の塊で持つ（5 の約 6 分の 1）。5 は以前の SQLite の表。中身と画面の結果は同じ。既存の 5 は `upgrade --only genes6` で変換できる |
 | `--genes-keep-gcol` | なし | genes 段の作業ファイル `work/genes.gcol`（遺伝子の列。段の中でだけ読む）を、段の終わりに消さずに残す（調べもの用） |
 | `--band FILE` | — | 染色体バンド（UCSC の cytoBand 形式、参照の座標） |
 | `--gene FILE` | — | 参照の遺伝子（GTF・GFF3、参照の座標。gene 行が要る） |
@@ -68,6 +69,7 @@
 | `--ann-vcf SAMPLE=VCF` | — | サンプルの変異（参照の座標）。複数可 |
 | `--ann-bed SAMPLE=BED` | — | サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可 |
 | `--insann-lib FASTA` | — | 株の側の挿入配列を分類する反復ライブラリ（Dfam の curated 版から `insann_lib.py` で作る）。指定したときだけ `<db>.insann` を作る。RepeatMasker と minimap2 が PATH に要る |
+| `--insann-rm-chunks N` | 0 | RepeatMasker の入力を分ける塊の数。0 は入力の大きさから決める（2 Mbp に 1 塊、`--insann-rm-procs` の 2〜8 倍）。1 は分けない。走っている塊のどれかが終われば次を始める。結果は塊の数に依らない（塊の切れ目は RepeatMasker のバッチの境） |
 | `--insann-min-bp N` | 50 | 分類する挿入の最小の長さ |
 | `--insann-ref-fasta FASTA` | グラフの参照パス | minimap2 の参照 |
 
@@ -139,7 +141,7 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 | `--threads N` | 見えている CPU 数 | 並列度。バブル分解とレイアウトに効く。階層を組む段は再現性のため常に 1 |
 | `--par-workers N` | 0 | lod の hap 重みと emit の帯の走査の子の数をまとめて（0 = lod は min(--threads, 4)、emit は min(--threads, 8)） |
 | `--hapw-workers N`・`--ribbon-workers N`・`--cascade-workers N`・`--trav-workers N`・`--genes-readers N`・`--insann-rm-procs N` | 0（各段の既定） | 段ごとの子・スレッドの数。出力は変わらず、段の鍵にも入らない。1 本のジョブで全段を流すとき、いちばん大きい段の仮想メモリがジョブの上限（AGE の s_vmem×スロット）に収まるよう、短い段の並列を絞る |
-| `--tmp DIR` | 環境変数 `AMIPA_TMP`、無ければ `$TMPDIR` → `/tmp` → `<out>/work/tmp` のうち空きが足りる最初のもの | DB の本体を組む一時領域。ノードローカルの速いディスクが望ましい |
+| `--tmp DIR` | 環境変数 `AMIPA_TMP`、無ければ `$TMPDIR` → `/tmp` → `<out>/work/tmp` のうち空きが足りる最初のもの | DB の本体を組む一時領域。ノードローカルの速いディスクが望ましい。出力と別のファイルシステムで空きが足りれば、genes 段は `.genes` もここで作って読み、最後に 1 回だけ出力へ写す |
 | `--spill DIR` | 環境変数 `AMIPA_SPILL`、無ければ `--tmp` と同じ | ハプロタイプの帯などをディスクに逃がす場所。順次書きなので共有ファイルシステムでもよいが、必要量が DB より桁違いに大きいことがある |
 | `--mem-gib N` | 使えるメモリの 60% | レイアウトのメモリ予算 |
 | `--ribbon-disk` | off | ハプロタイプの帯の計算をディスクに逃がし、メモリをノード数に比例する程度に抑える（大きいグラフ向け） |

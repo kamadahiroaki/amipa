@@ -563,6 +563,10 @@ pids_of = collections.defaultdict(list)
 for pid in annotated: pids_of[src_of[pid]].append(pid)
 path_gff_rows = [(pid, source_label(src_of[pid]), os.path.basename(files[src_of[pid]])) for pid in annotated if pid in pstart]
 def unver(x): return re.sub(r"\.\d+$", "", x) if x else x
+def unver_sg(x):
+    """source_gene の版番号を外す。genes-v3: CAT v1.3（Liftoff）の追加コピーの番号 `_N`（ENSG00000239945.1_5）も外す（以前は残って参照に対応しなかった）。
+    参照の側の id（unver）には使わない（`_数字` で終わる id を持つ注釈を壊さない）"""
+    return unver(re.sub(r"_\d+$", "", x)) if x else x
 inst = collections.defaultdict(list)
 if syn:
     for pid, atom, s0, e0 in syn.execute("SELECT pid, atom, s0, e0 FROM inst"): inst[pid].append((s0, e0, atom))
@@ -921,7 +925,7 @@ try:
         for (lg, pid, s, e, sd, typ, name, locus, prod, pseudo, lf, sg, rk1, rk2) in cur.execute("SELECT * FROM c.gene ORDER BY gid").fetchall():
             g = lg + goff; orth = None
             if sg:
-                orth = ref_gid.get(sg) or ref_gid.get(unver(sg))
+                orth = ref_gid.get(sg) or ref_gid.get(unver(sg)) or ref_gid.get(unver_sg(sg))
                 if orth: n_orth += 1
                 else: n_orth_miss += 1
             for k_ in (rk1, rk2):   # 参照の遺伝子 id → gid（版番号つきと無し。先に出たもの）

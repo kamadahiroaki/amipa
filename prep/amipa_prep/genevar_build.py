@@ -699,6 +699,7 @@ if use_rust:
     try:
         import cds_core
     except ImportError:
+        if os.environ.get("AMIPA_REQUIRE_RUST") == "1": sys.exit("cds_core（Rust）が読めない。prep のイメージでは必ず入っている（AMIPA_REQUIRE_RUST=1）。イメージを焼き直す")
         log("cds_core（Rust）が無いので Python の経路で（prep コンテナには入っている。手元なら prep/core/cds_core を maturin build して入れる）"); use_rust = False
 if not use_rust:
     for key in ref_order: ref_cds(*key)

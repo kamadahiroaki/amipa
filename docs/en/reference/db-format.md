@@ -28,7 +28,8 @@ graph.amipa/
   graph.db.genes       optional: per-strain genes; keeps the input GFF complete (below)
   graph.db.genex       optional, built with .genes: gene lane index and loss-of-function indications
   graph.db.gdens       optional, built with .genes: gene density (the gene band of the Linear overview)
-  graph.db.gsearch     optional, built with .genes: gene search index
+  graph.db.gsearch     optional, built with .genes: gene search index (one entry per reference gene; haplotype genes
+                       without a reference counterpart are grouped by the gene they were annotated from, CAT source_gene)
   graph.db.insann      optional: classification of strain-side insertions (RepeatMasker + Dfam, minimap2, with sources)
   graph.db.ann         optional: annotations in reference coordinates (RepeatMasker repeats, sample variants and benchmark regions)
   graph.db.segnames    optional: internal node names ↔ original segment names (only for non-integer ids)
@@ -163,7 +164,7 @@ The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are
 
 `meta.format` 2 or higher means `feature` and the tables after it exist; 4 or higher adds `orth` and `path_gff`. With format 1, gene-level display still works.
 
-Sidecars with `meta.format` 5 (from 2026-12) keep the text of the GFF lines in zstd blocks and only numbers in the per-line table. The viewer reads both 4 and 5.
+Sidecars with `meta.format` 5 (from 2026-12) keep the text of the GFF lines in zstd blocks and only numbers in the per-line table. The viewer reads 4, 5 and 6.
 
 | Table | Content (format 5) |
 |---|---|
@@ -172,8 +173,16 @@ Sidecars with `meta.format` 5 (from 2026-12) keep the text of the GFF lines in z
 | `feat` | Per-line numbers: `pid`, `start`, `end`, `parent`, `gid`, `lineno`, and codes of the text columns (`src`, `ty`, `sc`, `st`, `ph`, `sq`; values in `fdict(col, code, val)`, 0 is empty). Empty `sq` means the seqid is the path contig (`pcontig`). `sup` holds the CAT `rna_support` and `reference_support` (sum of 1 rna True, 2 rna False, 4 reference True, 8 reference False) |
 | `feature` | A VIEW giving `feat` the column names of format 4 (`fid, pid, seqid, source, type, start, end, score, strand, phase, parent, gid, lineno`); no `attrs`, `id` or `acc` |
 | `feat_id` | `id` values that differ from the `ID=` attribute (IDs filled in from GTF, for example). Other lines' `id` is the last `ID=` attribute |
-| `feat_cat` | CAT attributes as numbers: `frameshift`, `valid_start`, `valid_stop`, `proper_orf` (1/0), `paralogy`, `unfiltered_paralogy` (number of listed transcripts), `tsl` (transcript_support_level), `transcript_score`. Only where the line's column 9 has them (with `--gff-attrs compact`, child lines inherit from the parent, so most are on transcript lines) |
 
+
+Format 6 (the default from 2026-12) keeps the same values as format 5 in a smaller form. `gffblk`, `facc`, `fdict`, `pcontig` and `feat_id` are as in format 5, except that `gffblk.fids` is delta-coded (0 for `#` lines; otherwise the zigzag of the difference from the previous non-zero `fid`, plus 1). `feat`, `feature_tok`, the `feature` VIEW and the `feat` indexes are replaced by:
+
+| Table | Content (format 6) |
+|---|---|
+| `fcol` | The rows of `feat` and `feature_tok` sorted by (`gid`, `fid`) and cut into blocks of about 2,048 rows at gene boundaries (`b`, smallest and largest `gid` `g0` and `g1`, row count `n`). `z` is one zstd frame holding the columns of the block (differences for `fid`, `gid`, `pid`, `start`, `lineno` and `s0`; `end` and `e0` as lengths; NULLs in a flag column). Rows without a gene come last, in `fid` order, with `g0` and `g1` empty. The rows of gene `g` are in the blocks from the first block with `g1 >= g` (index `idx_fcol_g1`) while `g0 <= g`, so reading one gene touches one index lookup and one or two blocks |
+| `flno` | Line number of each `fid` (`lineno` of format 5), one zstd frame per 65,536 `fid`s (`b` = `fid` >> 16), used to find a line's `gffblk` block when only its `fid` is known |
+
+`meta.max_fid`, `meta.fcol_rows` and `meta.fcol_blocks` describe the blocks. `amipa prep upgrade --only genes6` converts an existing format 5 sidecar in place (the genes stage is not rerun; `.genex`, `.gsearch` and `.gdens` stay valid). The block layout is described in `prep/amipa_prep/featcols.py`.
 
 Projected genes have `gene_qc(gid, unanch)` (number of CDS ends that could not be aligned to the source; if 1 or more, no loss-of-function call is made).
 
