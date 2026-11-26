@@ -18,7 +18,7 @@ import { openGeneX, genexCount, genexRows, genexChildren } from './genex'
 import { bubbleMsaRanges } from './msa'
 import { readsSourceFor } from './msaReads'
 import { GffStore } from './gffStore'
-import { summarize, SUM_MIN } from './travSummary'
+import { summarize, SUM_MIN, bpOfXAtoms } from './travSummary'
 
 export const TRAV_SUFFIX = '.trav'
 
@@ -1155,7 +1155,60 @@ export function travFindGene(t: Trav, q: string, limit = 60): any {
 // キャッシュし、表示範囲を nbin に分けて「1 株あたりの遺伝子数」と「株で有無・コピー数が違う遺伝子数」（写しがあるときだけ）を返す ----
 type GeneDens = { x: Float64Array; nPerHap: number; varFlag: Uint8Array; onlyHid?: number }
 const GDENS_ALL_MAX = (() => { const v = Number(process.env.AMIPA_GDENS_ALL_MAX); return Number.isFinite(v) && v > 0 ? v : 2_000_000 })()
-export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, minAnchors = 50): any {
+// 11-26（v2-bugs）: 遺伝子の密度の前計算 <db>.gdens（prep gene_density.py）。合意座標の bp の区間ごとの 1 株あたりの遺伝子数のピラミッド。
+//   窓に掛かる区間だけを、要求の区間の数（nbin）の 4 倍以下になる段から読み、画面の座標（x）の等分の区間へ配り直す。
+//   無い・目印（genes_size・trav_size）が合わない・床（minanch）が違うときは理由を返し、呼び手は参照の株だけの経路へ
+type GDens = { db: Database.Database; W0: number; nlev: number; minanch: number; q: Database.Statement }
+const gdensCache = new Map<string, GDens | string>()
+function gdensOf(t: Trav): GDens | string {
+  const gp = genesPathOf(t); const f = t.file.replace(/\.trav$/, '') + '.gdens'
+  let key = f; try { key = f + '|' + fs.statSync(f).mtimeMs + '|' + (gp ? fs.statSync(gp).size : 0) } catch { return '.gdens が無い（amipa prep upgrade --only gdens で作れる）' }
+  const c = gdensCache.get(key); if (c) return c
+  let r: GDens | string
+  try {
+    const db = new Database(f, { readonly: true, fileMustExist: true })
+    const m = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map(x => [x.key, x.value]))
+    if (gp && String(fs.statSync(gp).size) !== m.genes_size) { db.close(); r = '.gdens が .genes と合わない（作り直しが要る。analyze で目印だけずれたなら amipa prep upgrade --only restamp）' }
+    else if (String(fs.statSync(t.file).size) !== m.trav_size) { db.close(); r = '.gdens が .trav と合わない（作り直しが要る）' }
+    else r = { db, W0: Number(m.W0), nlev: Number(m.nlev), minanch: Number(m.minanch), q: db.prepare('SELECT b, na, va, np, vp FROM gd WHERE L = ? AND b BETWEEN ? AND ?').raw() }
+  } catch (e) { r = `.gdens を開けない（${String(e)}）` }
+  gdensCache.set(key, r); return r
+}
+/** bp（原子の bp を足し上げた軸）→ 合意座標 x（bpOfXAtoms の逆） */
+function xOfBpAtoms(t: Trav, bp: number): number {
+  const A = t.atoms; if (!A.length) return bp
+  const C = (t as any).__gdAcum as Float64Array | undefined ?? ((t as any).__gdAcum = (() => { const a = new Float64Array(A.length); let s = 0; A.forEach((x, i) => { a[i] = s; s += x.bp }); return a })())
+  let lo = 0, hi = A.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (C[m] <= bp) lo = m; else hi = m - 1 }
+  const a = A[lo]; const f = a.bp > 0 ? Math.max(0, Math.min(1, (bp - C[lo]) / a.bp)) : 0; return a.x0 + f * (a.x1 - a.x0 + 1)
+}
+function gdensRead(t: Trav, G: GDens, x0: number, x1: number, nbin: number, gset: string): any {
+  const b0 = bpOfXAtoms(t, x0), b1 = bpOfXAtoms(t, x1 + 1); const span = Math.max(1, b1 - b0)
+  let L = 0; while (L < G.nlev - 1 && span / (G.W0 * 2 ** L) > 4 * nbin) L++
+  const W = G.W0 * 2 ** L; const i0 = Math.floor(b0 / W), i1 = Math.floor(Math.max(b0, b1 - 1) / W)
+  const n = new Float64Array(nbin), v = new Float64Array(nbin); const Wx = x1 - x0 + 1; const proj = gset === 'proj'
+  let nread = 0
+  for (const r of G.q.iterate(L, i0, i1) as Iterable<[number, number, number, number, number]>) {
+    if ((++nread & 4095) === 0) checkCancel()
+    const [b, na, va, np_, vp] = r; const val = proj ? np_ : na, vv = proj ? vp : va; if (!val && !vv) continue
+    const ba = Math.max(b * W, b0), bb = Math.min((b + 1) * W, b1); if (bb <= ba) continue
+    const fr = (bb - ba) / W   // 区間のうち窓に入る割合
+    const xa = xOfBpAtoms(t, ba), xb = Math.max(xa + 1e-9, xOfBpAtoms(t, bb))
+    // [xa, xb) を等分の区間へ x の重なりの割合で配る
+    const ka = Math.max(0, Math.floor((xa - x0) * nbin / Wx)), kb = Math.min(nbin - 1, Math.floor((xb - x0) * nbin / Wx))
+    for (let k = ka; k <= kb; k++) { const ca = x0 + k * Wx / nbin, cb = x0 + (k + 1) * Wx / nbin; const ov = (Math.min(cb, xb) - Math.max(ca, xa)) / (xb - xa); if (ov <= 0) continue; n[k] += val * fr * ov; v[k] += vv * fr * ov }
+  }
+  // 1 株あたりの数は区間ごとに小さい（狭い窓では 0.01 未満）ので、0.1 に丸めると和が崩れた（旧の経路は全株の数で 0.1 に丸めていた）。有効数字で丸める
+  const r4 = (z: number) => z === 0 ? 0 : Number(z.toPrecision(4))
+  return { x0, x1, nbin, n: Array.from(n, r4), v: Array.from(v, r4), hasVar: v.some(z => z > 0), src: 'gdens', level: L, nread }
+}
+
+export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, minAnchors = 50, gset = 'annot'): any {
+  const gdb = genesDbOf(t); if (!gdb) return { error: 'この DB には .genes サイドカーが無い' }
+  { const T0 = Date.now(); const G = gdensOf(t); const T1 = Date.now(); const xa = Math.max(0, Math.floor(x0)), xb = Math.min(t.R - 1, Math.floor(x1)); const nb = Math.max(1, Math.min(2000, Math.floor(nbin) || 300))
+    if (typeof G !== 'string' && G.minanch === minAnchors) { const r = gdensRead(t, G, xa, xb, nb, gset); const T2 = Date.now(); if (T2 - T0 > 300) console.log(`[trav/genedensity] .gdens 開く ${T1 - T0} ms・読み ${T2 - T1} ms（段 ${r.level}・${r.nread} 行）`); return r }
+    const r = travGeneDensityOld(t, x0, x1, nbin, minAnchors); if (r && !r.error) r.stale = [typeof G === 'string' ? G : `.gdens の床（${G.minanch}）が要求（${minAnchors}）と違う`]; return r }
+}
+function travGeneDensityOld(t: Trav, x0: number, x1: number, nbin: number, minAnchors = 50): any {
   const gdb = genesDbOf(t); if (!gdb) return { error: 'この DB には .genes サイドカーが無い' }
   let D = (t as any).__gdens as GeneDens | undefined   // 11-25: gene_x の経路は distill・.trav の配列（ヒト v2 で 1.2 GB）を読まないので、ensureCols は前計算が無いときだけ
   // 11-04: 前処理（genes_index.py）が gene_x に密度の位置と印を前計算していればそれを読む（全ゲノムで 74〜81 秒 → 1 秒未満）

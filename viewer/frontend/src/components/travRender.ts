@@ -135,7 +135,7 @@ let cols: Cols | null = null, colsNote = ''   // 錨の列（今の表示範囲�
 // 錨の列を開けるか（11-22）: /api/trav/range が返す走査量の見積もり（サーバが /api/trav/cols を断る判定と同じ式）。colsFail＝取りに行って断られた・失敗した理由
 let colsScan: { ntok: number; max: number; nrows: number } | null = null, colsFail = ''
 let genes: Gene[] = [], genesAll: Gene[] = [], genesNote = ''      // 遺伝子レーン（今の表示範囲、通過ごと）
-let gdens: { x0: number; x1: number; nbin: number; n: number[]; v: number[]; hasVar: boolean; hap?: string | null } | null = null   // 全景の遺伝子の密度（3）
+let gdens: { x0: number; x1: number; nbin: number; n: number[]; v: number[]; hasVar: boolean; hap?: string | null; stale?: string[]; src?: string } | null = null   // 全景の遺伝子の密度（3）
 // ブロック・錨の列の段のリード（10-29）: /api/trav/reads。dep＝サンプルごとの列の深さ、reads＝整列ごとの掛かる列の片 [c0, c1, c0, c1, …]（多すぎると null）
 type TReads = { depAll?: Uint16Array; key: string; x0: number; x1: number; ncol: number; samples: string[]; dep: Uint16Array[]; zf?: Uint8Array[]; src?: string; level?: number; reads: { a: number; s: number; n: string; p: number[] }[] | null; overflow: boolean }
 let treads: TReads | null = null, treadsKey = ''
@@ -587,7 +587,7 @@ async function loadRange() {
       // 密度が来たら遺伝子の帯の高さ（TOP）が変わり行が下へずれるので、帯の場所は先に取っておく（空の密度。11-26: 煙試験 pin で、1 回目と 2 回目の右クリックの間に
       //   密度が届いて行がずれ、別の株を選んだ）
       if (jg.tooMany) gdens = { x0: Math.floor(view[0]), x1: Math.ceil(view[1]), nbin: 0, n: [], v: [], hasVar: false }
-      if (jg.tooMany) void (async () => { try { const rd = await getJson(`/api/trav/genedensity?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&nbin=400&minanch=${numOf('minanch', 50)}&pri=bg`); const jd = await rd.json(); if (my === loading && jd && !jd.error && Array.isArray(jd.n)) { gdens = jd; draw() } } catch { /* 密度は無くてもよい */ } })()
+      if (jg.tooMany) void (async () => { try { const rd = await getJson(`/api/trav/genedensity?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&nbin=400&minanch=${numOf('minanch', 50)}${gsetQ()}&pri=bg`); const jd = await rd.json(); if (my === loading && jd && !jd.error && Array.isArray(jd.n)) { gdens = jd; draw() } } catch { /* 密度は無くてもよい */ } })()
       // 11-12: 遺伝子の返事に機能喪失の目安（前計算）が載っていればそれを使い、/genelof を出さない
       if (genesAll.some(gn => (gn as any).lof)) { lof = new Map(genesAll.filter(gn => (gn as any).lof).map(gn => [gn.gid, (gn as any).lof])) }
       else if (genesAll.length && genesAll.length <= 20000) { const gids = [...new Set(genesAll.filter(gn => geneKind(gn) === 'cds').map(gn => gn.gid))]; if (gids.length) void (async () => { try { const rl = await fetchT('/api/trav/genelof', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, gids, pri: 'bg' }), signal: navAC.signal }); const jl = await rl.json(); if (my !== loading || !jl || !jl.genes) return; lof = new Map(Object.entries(jl.genes).map(([k, v]) => [Number(k), v as any])); renderGpres(); draw() } catch { /* 目安なので失敗は無視 */ } })() }
@@ -1727,11 +1727,11 @@ function drawCore() {
     const y0 = TOP - 12 - ogTH; g.fillStyle = '#f3f6f7'; g.fillRect(LAB, y0, W - LAB, ogTH); g.fillStyle = '#666'; g.font = '10px system-ui'; const lbl = '遺伝子群'; g.fillText(lbl, LAB - g.measureText(lbl).width - 4, y0 + OGH - 2)
     ogHits = []
     if (!ogroups.length && gdens && gdens.n.length) {   // 全景: 遺伝子の密度（棒の高さ＝1 株あたりの遺伝子数、赤＝株で有無・コピー数が違う遺伝子）
-      const D = gdens; const mx = Math.max(1, ...D.n); const Wd = D.x1 - D.x0 + 1
+      const D = gdens; const mx = Math.max(0, ...D.n) || 1;   /* 11-26: 前計算の密度は 1 株あたり（区間ごとに 1 未満がある）ので 1 で頭打ちにしない */ const Wd = D.x1 - D.x0 + 1
       for (let k = 0; k < D.nbin; k++) { if (!D.n[k]) continue; const xa = D.x0 + k * Wd / D.nbin, xb = D.x0 + (k + 1) * Wd / D.nbin; const pa = Math.max(LAB, X(xa)), pb = Math.min(W, X(xb)); if (pb <= pa) continue
         const h = Math.max(1, (OGH - 3) * D.n[k] / mx); g.fillStyle = '#0d7c86'; g.fillRect(pa, y0 + OGH - 1 - h, Math.max(1, pb - pa), h)
         if (D.v[k]) { const hv = Math.max(1, (OGH - 3) * D.v[k] / mx); g.fillStyle = '#d62728'; g.fillRect(pa, y0 + OGH - 1 - hv, Math.max(1, pb - pa), hv) } }
-      g.fillStyle = '#555'; g.font = '9px system-ui'; g.fillText(`遺伝子の密度（${D.hap ? `${D.hap} の注釈、` : ''}最大 ${mx.toFixed(0)}/区間${D.hasVar ? '、赤＝株で有無・コピー数が違う' : ''}。拡大すると個々の遺伝子）`, LAB + 4, y0 + 9)
+      g.fillStyle = '#555'; g.font = '9px system-ui'; g.fillText(`遺伝子の密度（${D.hap ? `${D.hap} の注釈だけ${D.stale?.length ? `。${D.stale[0]}` : ''}、` : ''}最大 ${mx >= 10 ? mx.toFixed(0) : mx.toPrecision(2)}/区間${D.src === 'gdens' ? '・1 株あたり' : ''}${D.hasVar ? '、赤＝株で有無・コピー数が違う' : ''}。拡大すると個々の遺伝子）`, LAB + 4, y0 + 9)
     }
     for (const o of ogroups) { if (o.x1 < v0 || o.x0 > v1) continue; const pa = Math.max(LAB, X(o.x0)), pb = Math.min(W, X(o.x1 + 1)); const w = Math.max(2, pb - pa); const core = o.nhap >= 0.9 * root.H; const nlg = ogTH > OGH ? (ogTH - 1) / OGL : 1; const ly = nlg > 1 ? y0 + 1 + (ogLane.get(o.og) || 0) * OGL : y0, lh = nlg > 1 ? OGL : OGH
       g.fillStyle = o.npseudo * 2 > o.n ? '#9a9a9a' : o.kind === 'rna' ? (core ? '#6c5ce7' : '#b89be0') : (core ? '#0d7c86' : '#8cc3c8'); const right = o.fwd * 2 >= o.n

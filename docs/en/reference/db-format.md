@@ -26,6 +26,7 @@ graph.amipa/
   graph.db.xdepth      optional: read depth per consensus coordinate (with reads and .trav)
   graph.db.genes       optional: per-strain genes; keeps the input GFF complete (below)
   graph.db.genex       optional, built with .genes: gene lane index and loss-of-function indications
+  graph.db.gdens       optional, built with .genes: gene density (the gene band of the Linear overview)
   graph.db.gsearch     optional, built with .genes: gene search index
   graph.db.insann      optional: classification of strain-side insertions (RepeatMasker + Dfam, minimap2, with sources)
   graph.db.ann         optional: annotations in reference coordinates (RepeatMasker repeats, sample variants and benchmark regions)
@@ -136,6 +137,15 @@ Sidecars with `meta.format` 5 (from 2026-12) keep the text of the GFF lines in z
 
 
 Projected genes have `gene_qc(gid, unanch)` (number of CDS ends that could not be aligned to the source; if 1 or more, no loss-of-function call is made).
+
+### Gene density
+
+`graph.db.gdens`. The consensus bp axis (atom bp summed) is cut into bins of width `W0` (`meta.W0`: a power of two near 1/200,000 of the total length, at least 1,024) at level 0, and each level above doubles the width (`meta.nlev` levels). Each row of `gd(L, b, na, va, np, vp)` is bin `b` of level `L` (`[b·W0·2^L, (b+1)·W0·2^L)`).
+
+- `na` and `np` are genes per haplotype: the number of genes positioned in the bin (summed over haplotypes), divided by the number of haplotypes that cover the bin (a traversal with at least `meta.minanch` anchors overlaps the bin, and the haplotype has genes in that set). The division is done at level 0; higher levels are sums of their children
+- `na` is the Annotation set (each haplotype's own annotation, plus projections onto haplotypes without one); `np` is the Projection set (the reference haplotype's annotation and projections; a haplotype's own annotation is not included, even genes without a reference counterpart). Each gene is counted once in each set
+- `va` and `vp` count genes whose presence or copy number differs between haplotypes, on the same scale
+- If `meta.genes_size` or `meta.trav_size` does not match `.genes` or `.trav`, the viewer does not use the file (it counts only the reference haplotype's annotation and says so)
 
 ### Gene lane index and loss-of-function indications
 
