@@ -229,7 +229,9 @@ function refRowPts(t: Trav, R: RefX, id: number): RowPts | null {
     span: R.db.prepare('SELECT x, bp, ti FROM refx WHERE pid = ? AND bp >= ? AND bp <= ?') })
   const a = S.first.get(row.pid, row.i0) as { bp: number } | undefined, b = S.last.get(row.pid, row.i1) as { bp: number } | undefined
   if (!a || !b || b.bp < a.bp) return null
-  const raw = (S.span.raw(true).all(row.pid, a.bp, b.bp) as [number, number, number][]).filter(r => r[2] >= row.i0 && r[2] <= row.i1)
+  // 11-26: 行を流しながら 8,192 行ごとに取り消し・時間の上限を見る（全体表示で 1 行 数百万点、cold で 10 s。以前は .all() の中で止められなかった）
+  const raw: [number, number, number][] = []; let nIt = 0
+  for (const r of S.span.raw(true).iterate(row.pid, a.bp, b.bp) as Iterable<[number, number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); if (r[2] >= row.i0 && r[2] <= row.i1) raw.push(r) }
   raw.sort((u, v) => u[0] - v[0] || u[1] - v[1])
   const P: RowPts = { x: new Int32Array(raw.length), bp: new Float64Array(raw.length) }; raw.forEach((r, i) => { P.x[i] = r[0]; P.bp[i] = r[1] })
   C.set(id, P); let tot = 0; for (const v of C.values()) tot += v.x.length
@@ -240,7 +242,7 @@ export function travRefPts(t: Trav, ids: number[], x0: number, x1: number, n: nu
   const R = refxOf(t); if (!R) return { error: '索引 .refx が無い' }
   const out: { id: number; x: number[]; bp: number[] }[] = []
   for (const id of ids.slice(0, 64)) {
-    const P = refRowPts(t, R, id); if (!P || !P.x.length) continue
+    checkCancel(); const P = refRowPts(t, R, id); if (!P || !P.x.length) continue
     let lo = 0, hi = P.x.length; while (lo < hi) { const m = (lo + hi) >> 1; if (P.x[m] < x0) lo = m + 1; else hi = m }
     let e = lo, h2 = P.x.length; while (e < h2) { const m = (e + h2) >> 1; if (P.x[m] <= x1) e = m + 1; else h2 = m }
     const s = Math.max(0, lo - 1), en = Math.min(P.x.length, e + 1)   // 範囲の外の点も 1 つずつ（端の補間用）
