@@ -1,40 +1,36 @@
 #!/usr/bin/env python3
-"""グラフだけから相同な領域の組を探す（試作。2026-11-26）。
+"""グラフだけから相同な領域の組を探す（試作。2026-11-26、版 3 は 11-27）。
 
-入力はグラフそのものだけ: 葉（元のセグメント）の塩基配列（<db>.distill の s_seq）、辺（l_a・l_b）、
-LOD の木（<db>.ncol の layer_index・node_name・parent_name）。注釈・パス（通過）は使わない。
+入力はグラフそのものだけ: 葉（元のセグメント）の塩基配列（<db>.distill の s_seq）、LOD の木とレイアウトの座標
+（<db>.ncol の layer_index・node_name・parent_name・xCoord・yCoord）。注釈・パス（通過）は使わない。
 したがってパスの無いグラフでも動き、手間は株の数でなく、ノードの塩基の総量で決まる。
 
 方法:
   1. k の自動選択（choose_k）。k ごとに
-       f(k) = 長さ k 以上の葉が持つ塩基の割合（k-mer を取れる塩基の割合）
-       r(k) = 2 U(k) / 4^k（ある k-mer が、グラフの他の U(k) 個の窓のどこかに偶然現れる期待回数。U(k) は窓の総数）
-     を求め、f(k)·exp(-r(k))（＝偶然の一致を持たない k-mer で覆われる塩基の割合）を最大にする k を 11..31 から選ぶ。
-  2. k-mer は 1 つの葉の中だけで取る（葉の境界をまたがない）。正準形（正逆の小さい方）と、葉の中の向き（正 / 逆相補）を持つ。
-  3. 頻度 d = その k-mer を含む異なる葉の数（パスの通過回数ではない）。2 <= d <= dmax の k-mer だけを使い、
-     重み w = 1/(d-1)（d 個の葉の対に配ると、1 つの葉が 1 つの k-mer から受け取る重みの合計がちょうど 1 になる）。
-     d > dmax の k-mer（多コピーの反復）は捨てる。
-  4. 層 L ごとに、葉を層 L の祖先（スーパーノード）に写し、k-mer ごとに異なる祖先の対へ 1 回だけ数える。
-     対 (A, B, 向き) について m = 共有する異なる k-mer の数、W = 重みの和。向きは葉の中の向きが同じなら 0（正）、違えば 1（逆相補）。
-  5. 偶然の期待値: 使った k-mer の d 個の出現が窓の総数 U に一様に散ると仮定すると、A と B の両方に現れる確率は
-     ≈ d(d-1)·(U_A/U)(U_B/U)。よって E[m] = U_A U_B / U^2 · Σ d(d-1)、E[W] = U_A U_B / U^2 · Σ d。
-     有意性は W に対する過分散補正つきのポアソン上側確率（c = Var/Mean = Σ w^2 d(d-1) / Σ w d(d-1) で割る）を -log10 にしたもの（score）。
-  6. 除外: m < min_kmers、層 L で隣接（辺がある）か共通の隣接を持つ（2 ホップ以内）、
-     LOD の木で lca_up <= nest_up 層上で同じ祖先に入る（同じバブル・入れ子）。
-  7. スーパーノードごとに score の上位 topk 本を残す（A 側・B 側のどちらかで上位なら残す）。
+       f(k) = 長さ k 以上の葉が持つ塩基の割合
+       r(k) = 2 U(k) / 4^k（ある k-mer がグラフの他の U(k) 個の窓のどこかに偶然現れる期待回数）
+     を求め、f(k)·exp(-r(k)) を最大にする k を 11..31 から選ぶ。
+  2. k-mer は 1 つの葉の中だけで取る。正準形と葉の中の向き（正 / 逆相補）を持つ。
+  3. 頻度 d = その k-mer を含む異なる葉の数。2 <= d <= dmax の k-mer だけを使い、重み w = 1/(d-1)。
+  4. 層 L ごとに葉を層 L の祖先へ写し、k-mer ごとに異なる祖先の対へ 1 回だけ数える（m = 共有 k-mer の数、W = 重みの和）。
+  5. 偶然の期待値 E[W] = U_A U_B / U^2 · Σd（一様に散ると仮定）。score = W の過分散補正つきポアソン上側確率の -log10。
+  6. 下の層の証拠を集める: best = max(その対の score, 子孫の層の対の best)。best_up は best が何層下の対から来たか。
+     frac も同じく子孫の最大（小さい側の窓に対する共有 k-mer の割合）。
+  7. 経験的な較正: 層ごとに log(U_A U_B) の分位で区間に分け、区間の中の score の分布での上側の割合 → qcal = -log10(割合)。
+     分布の分位は calib 表（kind=size。距離の区間ごとの分布は kind=dist、報告用）。
+  8. 残す対: レイアウトの距離 <= R_L（R_L = rmult × 層の間隔。間隔は最近傍距離の中央値）かつ best >= min_score。
+     topk > 0 ならスーパーノードごとに best の上位 topk 本（既定は制限しない）。
+     グラフ上の隣接や同じ親に入る対は除かない（lca_up に何層上で同じ祖先に入るかを残す）。
 
 出力: SQLite（既定 <db>.homol）
-  links(layer, a, b, a_name, b_name, ori, score, nlp_m, w, m, ew, bp_est, lca_up, frac)
-    a, b は層の中の行の番号（0 始まり、rowid = 層の最初の rowid + a）、a < b。a_name・b_name は ncol と同じ整数の名前。
-    ori 0 = 同じ向き、1 = 逆相補。score = 重みの有意性（-log10 p）、nlp_m = 個数 m の有意性、ew = E[W]。
-    bp_est = m（共有する k-mer の始点の数。長い共有区間では共有塩基数 - (k-1) に等しい。短い区間が多いと過小）。
-    lca_up = 何層上で初めて同じ祖先に入るか（入らなければ -1）。
-    frac = m / min(U_A, U_B)（小さい側の窓のうち相手と共有する k-mer の割合。大きさの違う層どうしで比べやすい）。
-  meta(key, value)、kstats(k, f, r, score)、dstats(d, n)、layers(layer, n_nodes, n_pairs_raw, n_pairs_kept, ...)
+  links(layer, a, b, a_name, b_name, ori, best, best_up, score, qcal, w, m, ew, frac, dist, dn, lca_up)
+    a, b は層の中の行の番号（0 始まり、rowid = 層の最初の rowid + a）、a < b。ori 0 = 同じ向き、1 = 逆相補。
+    dist = レイアウトの距離、dn = dist / 層の間隔。行は層の順（細かい層から）・(a, b) の順。
+  meta、kstats、dstats、calib、layers(layer, n_nodes, pairs_raw, pairs_distinct, pairs_min, spacing, r_max, pairs_near, pairs_kept, deg_*)
 
 使い方:
   python3 homol.py --db graph.db [--distill DIR] [--ncol FILE] [--out graph.db.homol] [--k auto|N]
-                   [--dmax 32] [--topk 8] [--min-kmers 4] [--nest-up 1] [--tmp DIR] [--part-windows 150000000]
+                   [--dmax 32] [--min-kmers 4] [--min-score 10] [--rmult 100] [--topk 0] [--tmp DIR]
 """
 import argparse
 import json
@@ -353,10 +349,10 @@ def main():
     ap.add_argument("--kmin", type=int, default=11)
     ap.add_argument("--kmax", type=int, default=31)
     ap.add_argument("--dmax", type=int, default=32)
-    ap.add_argument("--topk", type=int, default=8)
+    ap.add_argument("--topk", type=int, default=0, help="スーパーノードごとに best の上位この本数だけ残す（0 = 制限しない）")
+    ap.add_argument("--rmult", type=float, default=100.0, help="層の距離の上限 R_L = rmult × 層の間隔（最近傍距離の中央値）。inf で無制限")
+    ap.add_argument("--calib-bins", type=int, default=10, help="大きさ（log U_A·U_B）の較正の区間の数")
     ap.add_argument("--min-kmers", type=int, default=4)
-    ap.add_argument("--nest-up", type=int, default=1, help="この層数以内で同じ祖先に入る対を除く（1 = 同じ親）")
-    ap.add_argument("--hop", type=int, default=2, help="層の中でこのホップ数以内の対を除く（1 = 隣接だけ、2 = 共通の隣接も）")
     ap.add_argument("--tmp", default=os.environ.get("TMPDIR", "/tmp"))
     ap.add_argument("--part-windows", type=float, default=1.5e8, help="1 回の分割で扱う窓の数の目安")
     ap.add_argument("--chunk-windows", type=float, default=1e7, help="対を作る塊の窓の数（メモリの目安）")
@@ -517,41 +513,30 @@ def main():
     con.execute("CREATE TABLE kstats(k INTEGER, f REAL, r REAL, score REAL, windows INTEGER)")
     con.execute("CREATE TABLE dstats(d INTEGER, n INTEGER)")
     con.execute("CREATE TABLE layers(layer INTEGER, n_nodes INTEGER, pairs_raw INTEGER, pairs_distinct INTEGER, "
-                "pairs_min INTEGER, pairs_adj INTEGER, pairs_nest INTEGER, pairs_kept INTEGER)")
+                "pairs_min INTEGER, spacing REAL, r_max REAL, pairs_near INTEGER, pairs_kept INTEGER, "
+                "deg_p50 INTEGER, deg_p99 INTEGER, deg_max INTEGER)")
+    con.execute("CREATE TABLE calib(layer INTEGER, kind TEXT, bin INTEGER, lo REAL, hi REAL, n INTEGER, "
+                "p50 REAL, p90 REAL, p99 REAL, p999 REAL)")
     con.execute("CREATE TABLE links(layer INTEGER, a INTEGER, b INTEGER, a_name INTEGER, b_name INTEGER, ori INTEGER, "
-                "score REAL, nlp_m REAL, w REAL, m INTEGER, ew REAL, bp_est INTEGER, lca_up INTEGER, frac REAL)")
+                "best REAL, best_up INTEGER, score REAL, qcal REAL, w REAL, m INTEGER, ew REAL, frac REAL, "
+                "dist REAL, dn REAL, lca_up INTEGER)")
     con.executemany("INSERT INTO kstats VALUES (?,?,?,?,?)", [(int(r[0]), r[1], r[2], r[3], int(r[4])) for r in ktab])
     nz = np.nonzero(dhist)[0]
     con.executemany("INSERT INTO dstats VALUES (?,?)", [(int(d), int(dhist[d])) for d in nz])
 
-    # 層 L の祖先（全葉）: 葉の層から上へ
-    l_a = np.load(os.path.join(dist, "l_a.npy")).astype(np.int64)
-    l_b = np.load(os.path.join(dist, "l_b.npy")).astype(np.int64)
-    # dense -> 最下層の番号
-    leafidx_of_dense = np.empty(N + 1, np.int32); leafidx_of_dense[s_id] = leafidx_of_file
-    ea = leafidx_of_dense[l_a]; eb = leafidx_of_dense[l_b]
-    del l_a, l_b, leafidx_of_dense
-    # 層ごとの「葉→祖先」は辺の端点についてだけ上へ辿る
-    curA = ea.astype(np.int32); curB = eb.astype(np.int32)
+    X, Y = load_xy(ncp, layers)
     Ucur = Uleaf.astype(np.float64)
     tot_kept = 0
+    prop = None  # 1 つ細かい層の対を親へ写したもの (keys, best, src_layer_t, frac)
     for t in range(nL - 1, -1, -1):
         L = layers[t][0]; nN = int(layers[t][2])
         t1 = time.time()
         if t < nL - 1:
-            pi = parent_idx[t + 1]
-            curA = pi[curA]; curB = pi[curB]
-            Ucur = np.bincount(pi, weights=Ucur, minlength=nN)
-        # 2 ホップ用の CSR（層全体）
-        e_s = np.minimum(curA, curB).astype(np.int64); e_t = np.maximum(curA, curB).astype(np.int64)
-        ne = e_s != e_t
-        ek = np.unique((e_s[ne] << 32) | e_t[ne])
-        del e_s, e_t, ne
-        s_ = np.concatenate([ek >> 32, ek & 0xFFFFFFFF]); d_ = np.concatenate([ek & 0xFFFFFFFF, ek >> 32])
-        o = np.lexsort((d_, s_)); nbr = d_[o]; s_ = s_[o]
-        ptr = np.concatenate([[0], np.cumsum(np.bincount(s_, minlength=nN))]).astype(np.int64)
-        del s_, d_, o
-        n_distinct = n_min = n_adj = n_nest = 0
+            Ucur = np.bincount(parent_idx[t + 1], weights=Ucur, minlength=nN)
+        x = X[t]; y = Y[t]
+        sp = spacing(x, y)
+        rmax = a.rmult * sp
+        n_distinct = n_min = 0
         C = []
         for r in range(R):
             if not os.path.exists(bucket_path(t, r, "k")):
@@ -567,59 +552,102 @@ def main():
             n_min += int(keep.sum())
             K, Wt, Mt = K[keep], Wt[keep], Mt[keep]
             A = (K >> np.uint64(33)).astype(np.int64); B = ((K >> np.uint64(1)) & np.uint64((1 << 32) - 1)).astype(np.int64)
-            O = (K & np.uint64(1)).astype(np.int8)
-            del K
-            # 隣接・2 ホップ
-            adj = np.isin((A << 32) | B, ek)
-            if a.hop >= 2 and A.size:
-                adj |= _share_nb(A, B, ptr, nbr)
-            n_adj += int(adj.sum())
-            A, B, O, Wt, Mt = A[~adj], B[~adj], O[~adj], Wt[~adj], Mt[~adj]
-            # 入れ子（lca_up）
-            lca = np.full(A.size, -1, np.int64)
-            ca = A.astype(np.int32); cb = B.astype(np.int32)
-            for u in range(1, t + 1):
-                pi = parent_idx[t - u + 1]
-                ca = pi[ca]; cb = pi[cb]
-                hit = (lca < 0) & (ca == cb)
-                lca[hit] = u
-            nest = (lca >= 1) & (lca <= a.nest_up)
-            n_nest += int(nest.sum())
-            sel = ~nest
-            A, B, O, Wt, Mt, lca = A[sel], B[sel], O[sel], Wt[sel], Mt[sel], lca[sel]
-            # 期待値と有意性
             fac = Ucur[A] * Ucur[B] / (U * U)
             ew = fac * S1
-            em = fac * S2
             score = -pois_logsf(Wt / cdisp, ew / cdisp) / math.log(10)
-            nlp_m = -pois_logsf(Mt.astype(np.float64), em) / math.log(10)
             frac = Mt / np.maximum(1.0, np.minimum(Ucur[A], Ucur[B]))
-            sel = score >= a.min_score
-            C.append(tuple(x[sel] for x in (A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac)))
-        del ek, ptr, nbr
+            C.append((K, Wt, Mt, ew, score, frac))
         if C:
-            A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac = (np.concatenate([c[i] for c in C]) for i in range(10))
+            K, Wt, Mt, ew, score, frac = (np.concatenate([c[i] for c in C]) for i in range(6))
         else:
-            A = B = Mt = lca = np.empty(0, np.int64); O = np.empty(0, np.int8); Wt = score = nlp_m = ew = frac = np.empty(0)
+            K = np.empty(0, np.uint64); Wt = ew = score = frac = np.empty(0); Mt = np.empty(0, np.int64)
         del C
-        # スーパーノードごとの上位 topk
-        keepk = _topk_mask(A, B, score, a.topk)
-        A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac = (x[keepk] for x in (A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac))
-        o = np.lexsort((B, A))
-        A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac = (x[o] for x in (A, B, O, Wt, Mt, lca, score, nlp_m, ew, frac))
+        # 桶は A の範囲の順、桶の中はキーの順 → 全体でキーの順
+        A = (K >> np.uint64(33)).astype(np.int64); B = ((K >> np.uint64(1)) & np.uint64((1 << 32) - 1)).astype(np.int64)
+        O = (K & np.uint64(1)).astype(np.int8)
+        # 下の層の証拠を集める（細かい層の対の最良の score を親の対へ）
+        best = score.copy(); best_up = np.zeros(K.size, np.int16); fbest = frac.copy()
+        if prop is not None and prop[0].size and K.size:
+            pk, pb, pu, pf = prop
+            j = np.searchsorted(K, pk); j = np.minimum(j, K.size - 1); okj = K[j] == pk
+            j, pb, pu, pf = j[okj], pb[okj], pu[okj], pf[okj]
+            up = pb > best[j]
+            best[j[up]] = pb[up]; best_up[j[up]] = pu[up] + 1
+            fbest[j] = np.maximum(fbest[j], pf)
+        # 次の（粗い）層へ渡す
+        if t > 0 and K.size:
+            pi = parent_idx[t]
+            pa = pi[A].astype(np.int64); pb_ = pi[B].astype(np.int64)
+            ne = pa != pb_
+            lo_ = np.minimum(pa[ne], pb_[ne]); hi_ = np.maximum(pa[ne], pb_[ne])
+            pkey = (lo_.astype(np.uint64) << np.uint64(33)) | (hi_.astype(np.uint64) << np.uint64(1)) | O[ne].astype(np.uint64)
+            o = np.argsort(pkey, kind="stable")
+            prop = _reduce_max(pkey[o], best[ne][o], best_up[ne][o], fbest[ne][o])
+            del pa, pb_, ne, lo_, hi_, pkey, o
+        else:
+            prop = None
+        # 大きさの層ごとの経験的な較正（score の分布）
+        qcal = np.zeros(K.size)
+        lsz = np.log10(np.maximum(1.0, Ucur[A]) * np.maximum(1.0, Ucur[B]))
+        if K.size:
+            edges = np.unique(np.quantile(lsz, np.linspace(0, 1, a.calib_bins + 1)))
+            bi = np.clip(np.searchsorted(edges, lsz, side="right") - 1, 0, max(0, edges.size - 2))
+            for bnum in range(max(1, edges.size - 1)):
+                sel = np.nonzero(bi == bnum)[0]
+                if sel.size == 0:
+                    continue
+                ss = np.sort(score[sel])
+                tail = ss.size - np.searchsorted(ss, score[sel], side="left")
+                qcal[sel] = -np.log10(np.maximum(tail, 1) / ss.size)
+                pc = np.percentile(ss, [50, 90, 99, 99.9])
+                con.execute("INSERT INTO calib VALUES (?,?,?,?,?,?,?,?,?,?)",
+                            (L, "size", bnum, float(edges[bnum]), float(edges[min(bnum + 1, edges.size - 1)]), int(ss.size), *map(float, pc)))
+        # レイアウトの距離
+        dlay = np.hypot(x[A] - x[B], y[A] - y[B]).astype(np.float64)
+        dn = dlay / sp if sp > 0 else dlay
+        if K.size:
+            dedges = np.array([0, 1, 2, 5, 10, 20, 50, 100, 1e300])
+            di = np.searchsorted(dedges, dn, side="right") - 1
+            for bnum in range(dedges.size - 1):
+                sel = di == bnum
+                if sel.any():
+                    pc = np.percentile(score[sel], [50, 90, 99, 99.9])
+                    con.execute("INSERT INTO calib VALUES (?,?,?,?,?,?,?,?,?,?)",
+                                (L, "dist", bnum, float(dedges[bnum]), float(dedges[bnum + 1]), int(sel.sum()), *map(float, pc)))
+        near = dlay <= rmax
+        n_near = int(near.sum())
+        keep = near & (best >= a.min_score)
+        if a.topk > 0 and keep.any():
+            idx = np.nonzero(keep)[0]
+            km = _topk_mask(A[idx], B[idx], best[idx], a.topk)
+            keep[:] = False; keep[idx[km]] = True
+        sel = np.nonzero(keep)[0]
+        # lca_up は残すものだけ
+        lca = np.full(sel.size, -1, np.int64)
+        ca = A[sel].astype(np.int32); cb = B[sel].astype(np.int32)
+        for u in range(1, t + 1):
+            pi = parent_idx[t - u + 1]
+            ca = pi[ca]; cb = pi[cb]
+            hit = (lca < 0) & (ca == cb)
+            lca[hit] = u
+        deg = np.bincount(np.concatenate([A[sel], B[sel]]), minlength=nN) if sel.size else np.zeros(1, np.int64)
+        degn = deg[deg > 0]
+        dstat = (int(np.percentile(degn, 50)), int(np.percentile(degn, 99)), int(degn.max())) if degn.size else (0, 0, 0)
         nm = names[t]
-        rows = zip([L] * A.size, A.tolist(), B.tolist(), nm[A].tolist(), nm[B].tolist(), O.tolist(),
-                   score.tolist(), nlp_m.tolist(), Wt.tolist(), Mt.tolist(), ew.tolist(), Mt.tolist(), lca.tolist(), frac.tolist())
-        con.executemany("INSERT INTO links VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
-        con.execute("INSERT INTO layers VALUES (?,?,?,?,?,?,?,?)",
-                    (L, nN, int(raw_per_layer[t]), n_distinct, n_min, n_adj, n_nest, int(A.size)))
-        tot_kept += A.size
+        rows = zip([L] * sel.size, A[sel].tolist(), B[sel].tolist(), nm[A[sel]].tolist(), nm[B[sel]].tolist(), O[sel].tolist(),
+                   best[sel].tolist(), best_up[sel].tolist(), score[sel].tolist(), qcal[sel].tolist(), Wt[sel].tolist(),
+                   Mt[sel].tolist(), ew[sel].tolist(), fbest[sel].tolist(), dlay[sel].tolist(), dn[sel].tolist(), lca.tolist())
+        con.executemany("INSERT INTO links VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+        con.execute("INSERT INTO layers VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (L, nN, int(raw_per_layer[t]), n_distinct, n_min, float(sp), float(rmax), n_near, int(sel.size), *dstat))
+        tot_kept += sel.size
         log(f"層 {L:2d}: ノード {nN:,} 対 raw {raw_per_layer[t]:,} 異なる {n_distinct:,} m>={a.min_kmers} {n_min:,} "
-            f"隣接 {n_adj:,} 入れ子 {n_nest:,} 残す {A.size:,}  {time.time() - t1:.1f}s rss={rss_gb():.1f}G")
-    meta = dict(k=k, k_auto=kauto, dmax=a.dmax, topk=a.topk, min_kmers=a.min_kmers, min_score=a.min_score, nest_up=a.nest_up, hop=a.hop,
-                leaves=N, bp=G, windows=W_total, kmers_used=int(n_used), S1=S1, S2=S2, cdisp=cdisp,
+            f"間隔 {sp:.4g} R {rmax:.4g} 近い {n_near:,} 残す {sel.size:,} 次数 p50/p99/max {dstat}  {time.time() - t1:.1f}s rss={rss_gb():.1f}G")
+        del K, A, B, O, Wt, Mt, ew, score, frac, best, best_up, fbest, qcal, dlay, dn
+    meta = dict(k=k, k_auto=kauto, dmax=a.dmax, topk=a.topk, min_kmers=a.min_kmers, min_score=a.min_score, rmult=a.rmult,
+                calib_bins=a.calib_bins, leaves=N, bp=G, windows=W_total, kmers_used=int(n_used), S1=S1, S2=S2, cdisp=cdisp,
                 db=os.path.abspath(db), layers=[[int(x) for x in l] for l in layers], seconds=round(time.time() - T0, 1),
-                version="homol-proto-2")
+                version="homol-proto-3")
     con.executemany("INSERT INTO meta VALUES (?,?)", [(kk, json.dumps(v)) for kk, v in meta.items()])
     con.execute("CREATE INDEX links_a ON links(layer, a)")
     con.execute("CREATE INDEX links_b ON links(layer, b)")
@@ -629,21 +657,50 @@ def main():
     log(f"完了: {tot_kept:,} 本 -> {out}（{os.path.getsize(out) / 2**20:.1f} MiB） rss={rss_gb():.1f}G")
 
 
+def load_xy(ncol_path, layers):
+    """レイアウトの座標（ncol の xCoord・yCoord）を層ごとに float32 で"""
+    nc = ncolmod.Ncol(ncol_path)
+    X = []; Y = []
+    for col, dst in (("xCoord", X), ("yCoord", Y)):
+        v = nc.get(col)
+        for (_, r0, n) in layers:
+            dst.append(v[r0 - 1:r0 - 1 + n].astype(np.float32))
+        del v
+    return X, Y
+
+
+def spacing(x, y, nsamp=2_000_000, seed=0):
+    """層のスーパーノードの典型的な間隔: 最近傍の距離の中央値。大きい層は無作為に抜いて測り、密度の比 sqrt(nsamp/n) で戻す"""
+    from scipy.spatial import cKDTree
+    n = x.size
+    ok = np.isfinite(x) & np.isfinite(y)
+    idx = np.nonzero(ok)[0]
+    if idx.size < 2:
+        return 0.0
+    f = 1.0
+    if idx.size > nsamp:
+        idx = np.random.default_rng(seed).choice(idx, nsamp, replace=False)
+        f = math.sqrt(nsamp / ok.sum())
+    P = np.column_stack([x[idx], y[idx]]).astype(np.float64)
+    d, _ = cKDTree(P).query(P, k=2)
+    _ = n
+    return float(np.median(d[:, 1]) * f)
+
+
 @nb.njit(cache=False)
-def _share_nb(A, B, ptr, nbr):
-    out = np.zeros(A.size, np.bool_)
-    for i in range(A.size):
-        a = A[i]; b = B[i]
-        p0 = ptr[a]; p1 = ptr[a + 1]; q0 = ptr[b]; q1 = ptr[b + 1]
-        while p0 < p1 and q0 < q1:
-            x = nbr[p0]; y = nbr[q0]
-            if x == y:
-                out[i] = True; break
-            elif x < y:
-                p0 += 1
-            else:
-                q0 += 1
-    return out
+def _reduce_max(keys, best, up, fr):
+    n = keys.size
+    uk = np.empty(n, np.uint64); ub = np.empty(n, np.float64); uu = np.empty(n, np.int16); uf = np.empty(n, np.float64)
+    q = -1
+    for i in range(n):
+        if q >= 0 and keys[i] == uk[q]:
+            if best[i] > ub[q]:
+                ub[q] = best[i]; uu[q] = up[i]
+            if fr[i] > uf[q]:
+                uf[q] = fr[i]
+        else:
+            q += 1; uk[q] = keys[i]; ub[q] = best[i]; uu[q] = up[i]; uf[q] = fr[i]
+    return uk[:q + 1].copy(), ub[:q + 1].copy(), uu[:q + 1].copy(), uf[:q + 1].copy()
 
 
 def _topk_mask(A, B, score, K):
