@@ -73,7 +73,7 @@ if a.nparts == 1 and not a.no_split and a.gcol and os.path.exists(a.gcol):
             if r.returncode != 0: sys.exit(f"[genevar] 組 {k} が失敗（{r.returncode}）")
             outs.append(pk)
         Z = [dict(np.load(p_, allow_pickle=True)) for p_ in outs]
-        merged = {k: np.concatenate([z[k] for z in Z]) for k in Z[0]}
+        merged = {k: (Z[0][k] if k == "ev_names" else np.concatenate([z[k] for z in Z])) for k in Z[0]}   # ev_names は種類の名前の表（組ごとに同じ）
         np.savez(a.out, **merged)
         for p_ in outs: os.remove(p_)
         log(f"→ {a.out}（{len(merged['gid']):,} 行、{_N} 組をつないだ）")
