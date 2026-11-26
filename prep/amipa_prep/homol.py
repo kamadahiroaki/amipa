@@ -14,9 +14,9 @@
      レイアウトの距離が R_L = rmult × s_L（s_L は層 L の最近傍距離の中央値）を超える対は作らない（その場で捨てる）。
      m = 共有 k-mer の数、W = 重みの和。
   4. 偶然の期待値 E[W] = U_A U_B / U^2 · Σd（一様に散ると仮定）。score = W の過分散補正つきポアソン上側確率の -log10。
-  5. 下の層の証拠を集める: best = max(その対の score, 子孫の層の対の best)。R_L より遠い対は出力しないが、
-     頻度 d <= evidence_dmax（既定 4）の k-mer を共有 k-mer evidence_min_kmers（既定 10）以上で持つ対は数えて、上の層の近い対へ best を運ぶ
-     （メモリを抑えるため、1 周目で count-min に数え、2 周目で概算が足りる対だけを正確に数える）
+  5. 下の層の証拠を集める: best = max(その対の score, 子孫の層の対の best)。辿るのは距離の上限の内側の対だけ
+     （目的は比較的近いルートどうしの相同。--evidence-dmax を 2 以上にすると、上限の外の対も頻度 d <= evidence_dmax の
+     k-mer を evidence_min_kmers 以上共有するものは数えて上の層へ best を運ぶ。1 周目で count-min、2 周目で正確に。既定は使わない）
      （別の染色体の塊どうしなど、細かい層ではレイアウトで離れている相同を、近くなる上の層で拾うため）。
   6. 残す対: m >= min_kmers かつ（score >= min_score または best >= best_factor × min_score）。
 
@@ -497,8 +497,9 @@ def main():
     ap.add_argument("--min-score", type=float, default=10.0)
     ap.add_argument("--best-factor", type=float, default=10.0,
                     help="自分の score が min_score に届かない対は、下の層の best が best_factor × min_score 以上なら残す")
-    ap.add_argument("--evidence-dmax", type=int, default=4,
-                    help="R_L より遠い対も、頻度 d がこれ以下の k-mer からは数えて上の層へ best を運ぶ（出力はしない。0 で運ばない）")
+    ap.add_argument("--evidence-dmax", type=int, default=0,
+                    help="（既定 0 = 使わない）2 以上にすると、R_L より遠い対も頻度 d がこれ以下の k-mer から数えて上の層へ best を運ぶ（出力はしない。"
+                         "別の染色体どうしなど遠い相同を上の層で拾うための試験的な処理。1 周余分に回り、count-min に 4 GB まで使う）")
     ap.add_argument("--evidence-min-kmers", type=int, default=10,
                     help="遠い対（証拠）は共有 k-mer がこれ以上のものだけ数える（count-min の概算で 2 周目に絞る）")
     ap.add_argument("--rmult", type=float, default=300.0, help="層の距離の上限 R_L = rmult × 層の間隔（最近傍距離の中央値）")
