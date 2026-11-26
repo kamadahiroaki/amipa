@@ -1,0 +1,20 @@
+[package]
+name = "trav_core"
+version = "0.1.0"
+edition = "2021"
+# trav 段（trav_build.py）の走査の hot path: p_tok をパスごとに pread して、関係と出現回数・隣接の組・成分の挿入・順序一貫・補間・
+# 挿入片の置き直し・切り出しの採点・連なりの切れ目をスレッドで並べて数える。出力は Python 実装（AMIPA_TRAV_PY=1）と同一
+# （実数の和は Python と同じパスの順・トークンの順に足す）。homol_core と同流儀（PyO3 + maturin、並列は std::thread::scope）。
+
+[lib]
+name = "trav_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.22", features = ["extension-module"] }
+numpy = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

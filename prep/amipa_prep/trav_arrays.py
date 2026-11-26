@@ -30,6 +30,17 @@ class NpyRange:
             if k <= 0: raise IOError(f"短い読み（{got}/{nb}）")
             got += k
         return np.frombuffer(out, self.dtype)
+    def read_into(self, a, b, buf):
+        """[a, b) を buf（この dtype の 1 次元配列。足りなければ大きくした新しい配列）に読み、(読んだ値の配列, buf) を返す。
+        値は [a:b] と同じ。毎回の新しい確保（ゼロ埋めとページの割り当て）をしない（trav-speed, 11-27）"""
+        a, b, _ = slice(a, b).indices(self.n); n = max(0, b - a)
+        if buf is None or buf.size < n: buf = np.empty(max(n, 1 << 16, int(buf.size * 1.5) if buf is not None else 0), self.dtype)
+        mv = memoryview(buf[:n]).cast("B"); nb = n * self.dtype.itemsize; pos = self.off + a * self.dtype.itemsize; got = 0
+        while got < nb:
+            k = os.preadv(self.fd, [mv[got:]], pos + got)
+            if k <= 0: raise IOError(f"短い読み（{got}/{nb}）")
+            got += k
+        return buf[:n], buf
 
 
 def put_array(cur, nm, arr):
