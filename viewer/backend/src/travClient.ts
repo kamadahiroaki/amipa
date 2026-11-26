@@ -25,7 +25,7 @@ function worker(): Worker {
 //   以前は上限が無く、ヒト v2 の遺伝子の密度が 900 秒を超えて返らず、その間は後ろの Traversals の要求が全部待った
 const envMs = (k: string, d: number) => { const v = Number(process.env[k]); return Number.isFinite(v) && v >= 0 ? v : d }
 export const OP_MS = envMs('AMIPA_TRAV_OP_MS', 120_000)        // 通常の要求（0 で上限なし）
-export const BG_MS = envMs('AMIPA_TRAV_BG_MS', 60_000)         // 後回しの要求（pri=bg: 全体表示の範囲・原子の集計・遺伝子の密度など）
+export const BG_MS = envMs('AMIPA_TRAV_BG_MS', 120_000)        // 後回しの要求（pri=bg: 全体表示の範囲・原子の集計・遺伝子の密度など）。60 s では worker を作り直した直後（cold）の全体表示の範囲が収まらなかった
 const GRACE_MS = envMs('AMIPA_TRAV_GRACE_MS', 15_000)          // 上限・取り消しの後、検査点で止まるのを待つ猶予
 let killReason = ''
 function killWorker(reason: string): void {

@@ -785,11 +785,15 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   const idmapG = withNodes ? idOf(t) : null
   const out: any[] = []; let n = 0; const T0 = Date.now()
   // まず件数だけ数え、多すぎる範囲（全景など）はトークンを読まずに断る
-  const qn = gdb.prepare('SELECT count(*) AS n FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ?')
+  // 11-26（v2-bugs）: 数えるのも読むのも行を流して 256 行ごとに検査点（count(*)・.all() の中では止められず、.genex の無いヒト v2 では 1 本の通過に
+  //   75 秒を超えることがあり、上限と取り消しが効かなかった。パスの遺伝子を全部たどり gene_tok を 1 行ずつ引くため）
+  const qn = gdb.prepare('SELECT 1 FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ? LIMIT ?').pluck()
+  const countUpTo = (pid: number, a: number, b: number, cap: number): number => { let n = 0; for (const _ of qn.iterate(pid, a, b, cap) as Iterable<unknown>) { if ((++n & 255) === 0) checkCancel() } return n }
+  const allOf = (pid: number, a: number, b: number): any[] => { const out: any[] = []; for (const g of q.iterate(pid, a, b) as Iterable<any>) { out.push(g); if ((out.length & 255) === 0) checkCancel() } return out }
   const winOf = (r: TravRow): [number, number] => { const Lt = r.i1 - r.i0 + 1; const span = Math.max(1, r.x1 - r.x0); const wx0 = Math.max(x0, r.x0), wx1 = Math.min(x1, r.x1)
     const fa = r.dir >= 0 ? (wx0 - r.x0) / span : (r.x1 - wx1) / span, fb = r.dir >= 0 ? (wx1 - r.x0) / span : (r.x1 - wx0) / span
     const pad = Math.max(2000, 0.2 * (fb - fa) * Lt + 0.02 * Lt); return [Math.max(r.i0, Math.floor(r.i0 + fa * Lt - pad)), Math.min(r.i1 + 1, Math.ceil(r.i0 + fb * Lt + pad))] }
-  let est = 0; for (const r of rows) { checkCancel(); const [ta, tb] = winOf(r); est += (qn.get(r.pid, ta, tb) as { n: number }).n; if (est > GENES_MAX) return { tooMany: true, n: est, max: GENES_MAX, genes: [] } }
+  let est = 0; for (const r of rows) { checkCancel(); const [ta, tb] = winOf(r); est += countUpTo(r.pid, ta, tb, GENES_MAX - est + 1); if (est > GENES_MAX) return { tooMany: true, n: est, max: GENES_MAX, genes: [] } }
   // トークン [a, b) の中の錨: x の最小・最大と錨の dense id（オルソログ群＝ノード共有の材料）
   const anchorsIn = (rd: (a: number, b: number) => ArrayLike<number>, a: number, b: number, acc: number[]): [number, number] => {
     const toks = rd(a, b); let lo = 1e18, hi = -1
@@ -802,7 +806,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
     const pi = (dist.names[r.pid] === t.paths[r.pid].path) ? r.pid : dist.pidx.get(t.paths[r.pid].path); if (pi == null) continue
     // 窓に当たるトークン区間の見積もり（x が錨の番号に比例）。余白を広めに取り、遺伝子ごとの x で絞る
     const Lt = r.i1 - r.i0 + 1; const span = Math.max(1, r.x1 - r.x0); const [ta, tb] = winOf(r)
-    const gs = q.all(r.pid, ta, tb) as any[]
+    const gs = allOf(r.pid, ta, tb)
     // 11-04: この通過の遺伝子が掛かるトークンを 1 回で読み、遺伝子ごとの読み（錨・子の位置・ノード名で 3 回）はその切り出しにする（cold の Lustre ではランダム読みの回数が時間）
     let cLo = Infinity, cHi = -1; for (const g of gs) { if (g.s0 < cLo) cLo = g.s0; if (g.e0 > cHi) cHi = g.e0 }
     const cache = gs.length > 1 && cHi > cLo && cHi - cLo <= 3_000_000 ? { lo: cLo, toks: dist.read(pi, cLo, cHi) } : null
@@ -1100,8 +1104,15 @@ export function travFindGene(t: Trav, q: string, limit = 60): any {
   if (gdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gene_name'").get() && gdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gene_x'").get()) {
     const T0 = Date.now(); const hidOf = new Map(t.paths.map(p => [p.pid, p.hid]))
     const hasProj = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'proj')
-    const canon = gdb.prepare("SELECT gid FROM gene_name WHERE name LIKE ? COLLATE NOCASE OR locus LIKE ? COLLATE NOCASE OR product LIKE ? COLLATE NOCASE ORDER BY (name LIKE ? COLLATE NOCASE) DESC, name, pid LIMIT ?")
-      .raw().all(qq + '%', qq + '%', '%' + qq + '%', qq + '%', limit) as [number][]
+    // 11-26（v2-bugs）: ORDER BY … LIMIT は 1 行目の前に表を全部なめて並べる（.gsearch の無いヒト v2 で 27〜52 秒、取り消しも上限も効かず worker の
+    //   作り直しになった）。並べずに流し、8,192 行ごとに検査点を見ながら、同じ順（名前の前方一致が先・name・pid）の上位 limit 件を JS で保つ（結果は同じ）
+    type CH = [number, string | null, number, number]   // gid, name, pid, 前方一致
+    const cmpC = (a: CH, b: CH) => (b[3] - a[3]) || (a[1] === b[1] ? 0 : a[1] == null ? -1 : b[1] == null ? 1 : a[1] < b[1] ? -1 : 1) || (a[2] - b[2])
+    const top: CH[] = []; let nIt = 0
+    for (const r of gdb.prepare("SELECT gid, name, pid, (name LIKE ? COLLATE NOCASE) AS pre FROM gene_name WHERE name LIKE ? COLLATE NOCASE OR locus LIKE ? COLLATE NOCASE OR product LIKE ? COLLATE NOCASE")
+      .raw().iterate(qq + '%', qq + '%', qq + '%', '%' + qq + '%') as Iterable<CH>) { if ((++nIt & 8191) === 0) checkCancel(); r[3] = r[3] ? 1 : 0; top.push(r); if (top.length > 8 * limit) { top.sort(cmpC); top.length = limit } }
+    top.sort(cmpC); if (top.length > limit) top.length = limit
+    const canon = top.map(r => [r[0]] as [number])
     const one = gdb.prepare('SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.gid = ?')
     const hasOrth = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'orth')
     const copies = hasProj ? gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE ${hasOrth ? 'g.gid IN (SELECT gid FROM gene WHERE proj = ? UNION SELECT gid FROM gene WHERE orth = ?)' : 'g.proj = ?'}${(gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'gset') ? ' AND coalesce(g.gset, 0) != 2' : ''} ORDER BY g.pid`) : null   /* 11-20: 注釈のあるパスへの写し（gset 2）は数えない */
