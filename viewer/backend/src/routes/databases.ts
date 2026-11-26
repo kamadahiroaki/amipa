@@ -122,14 +122,15 @@ function manifestFor(dbFile: string): Manifest | null {
 function listDbFiles(): string[] {
   try { return fs.readdirSync(getDbDir()).filter(f => f.endsWith('.db')).sort() } catch { return [] }
 }
-// GET /api/dbinfo         → [{ db, label, builder, reference, n_haplotypes }]（DB の一覧の表示名。manifest が無ければ label は null）
+// GET /api/dbinfo         → [{ db, label, builder, reference, n_haplotypes, credit_line }]（DB の一覧の表示名と画面の隅の出典の 1 行。manifest が無ければ label は null）
 // GET /api/dbinfo?db=X    → { db, name, label, provenance, emitter_rev, built_at, total_bytes, n_files, manifest_built_at }
 databasesRouter.get('/dbinfo', (req, res) => {
   const db = typeof req.query.db === 'string' ? req.query.db : ''
   const files = listDbFiles()
   if (!db) {
     res.json(files.map(f => { const m = manifestFor(f); const g = m?.provenance?.graph ?? {}
-      return { db: f, label: m?.label || null, builder: g.builder ?? null, reference: g.reference ?? null, n_haplotypes: g.n_haplotypes ?? null } }))
+      return { db: f, label: m?.label || null, builder: g.builder ?? null, reference: g.reference ?? null, n_haplotypes: g.n_haplotypes ?? null,
+               credit_line: typeof m?.provenance?.credit_line === 'string' ? m.provenance.credit_line : null } }))
     return
   }
   if (!files.includes(db)) { res.status(404).json({ error: `DB が無い: ${db}` }); return }

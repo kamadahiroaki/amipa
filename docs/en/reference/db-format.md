@@ -73,6 +73,44 @@ Terms:
 | `annotations` | File names of annotation inputs (`gene`, `band`, `region`, `gff_index`, `rmsk`, `vcf`, `bed`, `insann_lib`) and the tools and versions used to classify insertions (`insann_sources`) | Stage command lines, `sources` table of `.insann` |
 | `reads` | Read samples, number of alignments, file names of the input GAFs | `.reads`, stage command lines |
 | `renamed_from` | Names before renaming (oldest first) | `amipa prep rename` |
+| `credits` | Sources and citations of the data (below) | Derived by prep, then `--credits` |
+| `credit_line` | One line shown at the corner of the graph view (e.g. `Data: HPRC, GENCODE, UCSC`) | `--credits`, or built from the `provider` of entries other than software |
+| `credits_file` | File name and sha256 of the `--credits` file | `--credits` |
+
+### Sources and citation (credits)
+
+The viewer shows `credits` in the DB info under Sources & citation, with links, license or terms, citations (with a copy button) and acknowledgement texts. When `credit_line` is set, a one-line credit appears at the lower right of the graph view; clicking it opens that section. Settings → About the data lists the sources of all DBs on the server together with a short disclaimer.
+
+prep adds the entries it can derive: `graph` (input GFA and `--source-url`), `tool:<builder>` (Minigraph-Cactus, PGGB or Minigraph, with the paper), and for DBs with `.insann` `tool:repeatmasker`, `repeat-library:dfam` and `tool:minimap2`. Everything else (annotation files, variant calls, reads, assemblies, terms of use) is supplied with `--credits`:
+
+```json
+{
+  "credit_line": "Data: HPRC, GENCODE",
+  "credits": [
+    {"key": "graph", "role": "graph", "name": "HPRC Release 1 Minigraph-Cactus graph (v1.0)", "provider": "HPRC",
+     "url": "https://...", "license": "Public domain (HPRC data use statement)", "terms_url": "https://humanpangenome.org/data-use/",
+     "citation": [{"text": "Liao WW, et al. A draft human pangenome reference. Nature 617, 312-324 (2023).", "doi": "10.1038/s41586-023-05896-x"}],
+     "acknowledgement": "We would like to acknowledge the Human Pangenome Reference Consortium ..."},
+    {"role": "annotation", "name": "GENCODE release 46", "provider": "GENCODE", "version": "46", "url": "https://..."},
+    {"key": "tool:minimap2", "omit": true}
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `role` | One of `graph`, `assembly`, `annotation`, `reads`, `variants`, `repeat-library`, `tool`, `other` (required). The viewer groups entries by role |
+| `name` | What the entry is (required) |
+| `key` | Identifier used for merging. An entry whose key matches one derived by prep overrides its fields; `"omit": true` removes it. Default: `<role>:<name>` in lower case |
+| `provider`, `version`, `url`, `accession` | Who distributes it, release, where to get it, accession numbers |
+| `license`, `license_url`, `terms_url` | License or terms of use, and links to them |
+| `citation` | Text, an object `{"text", "doi"}`, or a list of them. A `https://doi.org/` prefix is removed |
+| `acknowledgement` | Acknowledgement text requested by the provider, verbatim |
+| `notes` | Anything else (e.g. how the file was converted) |
+
+Top level: `credit_line` (optional), `credits` (list; a bare list is also accepted), `replace_defaults` (`true` to drop the entries derived by prep). Unknown fields are reported and ignored. `amipa prep relabel --out DIR --credits FILE` updates an existing DB without rebuilding it; `--credits ""` removes the supplied entries. Examples for public pangenomes are in `examples/credits/`.
+
+Check the terms of each source before serving data publicly; the entries record what the providers state, and the viewer only displays them.
 
 The viewer returns these through `GET /api/dbinfo` (display names for the list) and `GET /api/dbinfo?db=<file name>` (provenance). When the serving directory holds links to each DB's files, the `manifest.json` in the directory the links point to is read (only if its `db` field matches). When only the main DB is copied elsewhere for serving, place `<db file name>.manifest.json` (a link to or copy of the DB's `manifest.json`) next to it; it is read first.
 

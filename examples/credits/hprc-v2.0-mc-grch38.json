@@ -1,0 +1,178 @@
+{
+  "credit_line": "Data: HPRC, GENCODE, UCSC, T2T, GIAB, PacBio",
+  "credits": [
+    {
+      "key": "graph",
+      "role": "graph",
+      "name": "HPRC Release 2 Minigraph-Cactus graph, GRCh38-based (v2.0)",
+      "provider": "HPRC",
+      "version": "v2.0 (clip)",
+      "url": "https://s3-us-west-2.amazonaws.com/human-pangenomics/pangenomes/freeze/release2/minigraph-cactus/hprc-v2.0-mc-grch38.gbz",
+      "license": "Public domain (HPRC data use statement)",
+      "terms_url": "https://humanpangenome.org/data-use/",
+      "citation": [
+        {
+          "text": "Lucas JK, et al. HPRC2: A human pangenome reference with near-complete coverage of common genetic variation. bioRxiv (2026), preprint.",
+          "doi": "10.64898/2026.07.21.739710"
+        }
+      ],
+      "acknowledgement": "We would like to acknowledge the Human Pangenome Reference Consortium (BioProject ID: PRJNA730823) and its funder, the National Human Genome Research Institute (NHGRI).",
+      "notes": "GBZ converted to GFA with vg 1.56.0. Release 2 data are provided in pre-publication form; see the HPRC publication policy."
+    },
+    {
+      "role": "annotation",
+      "name": "GENCODE release 46 (comprehensive gene annotation, GFF3)",
+      "provider": "GENCODE",
+      "version": "46",
+      "url": "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_46/gencode.v46.annotation.gff3.gz",
+      "license": "Open access (EMBL-EBI terms of use)",
+      "terms_url": "https://www.gencodegenes.org/pages/data_access.html",
+      "citation": [
+        {
+          "text": "Mudge JM, Carbonell-Sala S, Diekhans M, et al. GENCODE 2025: reference gene annotation for human and mouse. Nucleic Acids Res 53, D966-D975 (2025).",
+          "doi": "10.1093/nar/gkae1078"
+        }
+      ]
+    },
+    {
+      "role": "annotation",
+      "name": "GRCh38 cytogenetic bands (cytoBand)",
+      "version": "hg38",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/cytoBand.txt.gz",
+      "citation": [
+        {
+          "text": "Casper J, Speir ML, et al. The UCSC Genome Browser database: 2026 update. Nucleic Acids Res 54, D1331-D1335 (2026).",
+          "doi": "10.1093/nar/gkaf1250"
+        }
+      ],
+      "provider": "UCSC Genome Browser",
+      "license": "Free for public and commercial use (UCSC data license)",
+      "license_url": "https://genome.ucsc.edu/license/",
+      "terms_url": "https://genome.ucsc.edu/conditions.html"
+    },
+    {
+      "role": "annotation",
+      "name": "T2T-CHM13 v2.0 cytobands (regions)",
+      "provider": "T2T Consortium",
+      "version": "chm13v2.0",
+      "url": "https://s3-us-west-2.amazonaws.com/human-pangenomics/T2T/CHM13/assemblies/annotation/chm13v2.0_cytobands_allchrs.bed",
+      "license": "CC0 1.0",
+      "license_url": "https://github.com/marbl/CHM13#data-reuse-and-license",
+      "citation": [
+        {
+          "text": "Nurk S, Koren S, Rhie A, et al. The complete sequence of a human genome. Science 376, 44-53 (2022).",
+          "doi": "10.1126/science.abj6987"
+        }
+      ],
+      "acknowledgement": "We would appreciate if you would acknowledge and cite the \"Telomere-to-Telomere\" (T2T) Consortium for the creation of this data."
+    },
+    {
+      "role": "annotation",
+      "name": "HPRC Release 2 CAT gene annotations of the assemblies",
+      "provider": "HPRC",
+      "version": "cat_genes_hprc_r2_v1.3",
+      "url": "https://github.com/human-pangenomics/hprc_intermediate_assembly/tree/main/data_tables/annotation/cat",
+      "license": "Public domain (HPRC data use statement)",
+      "terms_url": "https://humanpangenome.org/data-use/",
+      "citation": [
+        {
+          "text": "Fiddes IT, Armstrong J, Diekhans M, et al. Comparative Annotation Toolkit (CAT) - simultaneous clade and personal genome annotation. Genome Res 28, 1029-1038 (2018).",
+          "doi": "10.1101/gr.233460.117"
+        },
+        {
+          "text": "Lucas JK, et al. HPRC2: A human pangenome reference with near-complete coverage of common genetic variation. bioRxiv (2026), preprint.",
+          "doi": "10.64898/2026.07.21.739710"
+        }
+      ],
+      "acknowledgement": "We would like to acknowledge the Human Pangenome Reference Consortium (BioProject ID: PRJNA730823) and its funder, the National Human Genome Research Institute (NHGRI)."
+    },
+    {
+      "role": "annotation",
+      "name": "GRCh38 RepeatMasker annotation (rmsk)",
+      "version": "hg38 (RepeatMasker open-4.0.3, RepBase 20130422)",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/rmsk.txt.gz",
+      "citation": [
+        {
+          "text": "Casper J, Speir ML, et al. The UCSC Genome Browser database: 2026 update. Nucleic Acids Res 54, D1331-D1335 (2026).",
+          "doi": "10.1093/nar/gkaf1250"
+        },
+        {
+          "text": "Smit AFA, Hubley R, Green P. RepeatMasker Open-4.0. 2013-2015. http://www.repeatmasker.org"
+        }
+      ],
+      "provider": "UCSC Genome Browser",
+      "license": "Free for public and commercial use (UCSC data license)",
+      "license_url": "https://genome.ucsc.edu/license/",
+      "terms_url": "https://genome.ucsc.edu/conditions.html"
+    },
+    {
+      "role": "reads",
+      "name": "GIAB Ashkenazi trio PacBio HiFi Revio reads (HG002 48x, HG003 46x, HG004 36x)",
+      "version": "PacBio_HiFi-Revio_20231031",
+      "url": "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/data/AshkenazimTrio/",
+      "citation": [
+        {
+          "text": "Zook JM, Catoe D, McDaniel J, et al. Extensive sequencing of seven human genomes to characterize benchmark reference materials. Sci Data 3, 160025 (2016).",
+          "doi": "10.1038/sdata.2016.25"
+        }
+      ],
+      "notes": "Primary alignments of the GRCh38 BAM files converted to FASTQ and aligned to the graph with vg giraffe.",
+      "provider": "GIAB (NIST)",
+      "license": "NIST data, not subject to copyright in the United States",
+      "license_url": "https://www.nist.gov/open/license",
+      "terms_url": "https://www.nist.gov/programs-projects/genome-bottle"
+    },
+    {
+      "role": "reads",
+      "name": "GIAB HG005 PacBio CCS reads (Sequel II)",
+      "accession": "BioProject PRJNA540706 (SRR9001774-SRR9001779)",
+      "url": "https://www.ncbi.nlm.nih.gov/bioproject/PRJNA540706",
+      "citation": [
+        {
+          "text": "Zook JM, Catoe D, McDaniel J, et al. Extensive sequencing of seven human genomes to characterize benchmark reference materials. Sci Data 3, 160025 (2016).",
+          "doi": "10.1038/sdata.2016.25"
+        }
+      ],
+      "provider": "GIAB (NIST)",
+      "license": "NIST data, not subject to copyright in the United States",
+      "license_url": "https://www.nist.gov/open/license",
+      "terms_url": "https://www.nist.gov/programs-projects/genome-bottle"
+    },
+    {
+      "role": "reads",
+      "name": "GIAB Han Chinese trio PacBio HiFi/CCS reads (HG006, HG007)",
+      "url": "https://giab.s3.amazonaws.com/data/ChineseTrio/",
+      "citation": [
+        {
+          "text": "Zook JM, Catoe D, McDaniel J, et al. Extensive sequencing of seven human genomes to characterize benchmark reference materials. Sci Data 3, 160025 (2016).",
+          "doi": "10.1038/sdata.2016.25"
+        }
+      ],
+      "provider": "GIAB (NIST)",
+      "license": "NIST data, not subject to copyright in the United States",
+      "license_url": "https://www.nist.gov/open/license",
+      "terms_url": "https://www.nist.gov/programs-projects/genome-bottle"
+    },
+    {
+      "role": "reads",
+      "name": "PacBio Revio HiFi reads of HG001 (2024Q4 public dataset)",
+      "provider": "PacBio",
+      "version": "Revio 2024Q4",
+      "url": "https://downloads.pacbcloud.com/public/revio/2024Q4/WGS/HG001/",
+      "license": "No license stated (PacBio public dataset)",
+      "terms_url": "https://www.pacb.com/connect/datasets/",
+      "notes": "Distributed by PacBio as a publicly available dataset; no license or terms of use are published with it."
+    },
+    {
+      "role": "reads",
+      "name": "HPRC PacBio HiFi reads (HG00235, HG01167, HG03369, HG04187)",
+      "provider": "HPRC",
+      "accession": "BioProject PRJNA701308; HG00235: SRR29405849, HG01167: SRR29405840, HG03369: SRR29405802, HG04187: SRR30338073",
+      "url": "https://www.ncbi.nlm.nih.gov/bioproject/PRJNA701308",
+      "license": "Public domain (HPRC data use statement)",
+      "terms_url": "https://humanpangenome.org/data-use/",
+      "acknowledgement": "We would like to acknowledge the Human Pangenome Reference Consortium (BioProject ID: PRJNA730823) and its funder, the National Human Genome Research Institute (NHGRI).",
+      "notes": "Downloaded from the ENA mirror of the SRA runs."
+    }
+  ]
+}

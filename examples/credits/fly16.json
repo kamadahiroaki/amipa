@@ -1,0 +1,72 @@
+{
+  "credit_line": "Data: Minigraph-Cactus pangenomes, UCSC, NCBI",
+  "credits": [
+    {
+      "key": "graph",
+      "role": "graph",
+      "name": "Minigraph-Cactus pangenome of 16 D. melanogaster assemblies (16-fly-pg-2023-08-25)",
+      "provider": "Minigraph-Cactus pangenomes",
+      "version": "2023-08-25",
+      "url": "https://s3-us-west-2.amazonaws.com/human-pangenomics/publications/mc_2022/mc_pangenomes/16-fruitfly-pg-2023-08-25/16-fly-pg-2023-08-25.gfa.gz",
+      "license": "No license stated (provided as is)",
+      "terms_url": "https://github.com/ComparativeGenomicsToolkit/cactus/blob/master/doc/mc-pangenomes/README.md",
+      "citation": [
+        {
+          "text": "Hickey G, Monlong J, Ebler J, et al. Pangenome graph construction from genome alignments with Minigraph-Cactus. Nat Biotechnol 42, 663-673 (2024).",
+          "doi": "10.1038/s41587-023-01793-w"
+        }
+      ],
+      "notes": "Assemblies are public INSDC records (dm6 and the DSPR founder strains)."
+    },
+    {
+      "role": "assembly",
+      "name": "D. melanogaster reference genome (dm6, BDGP Release 6)",
+      "provider": "NCBI",
+      "accession": "GCF_000001215.4",
+      "url": "https://www.ncbi.nlm.nih.gov/datasets/genome/GCF_000001215.4/",
+      "citation": [
+        {
+          "text": "Hoskins RA, Carlson JW, Wan KH, et al. The Release 6 reference sequence of the Drosophila melanogaster genome. Genome Res 25, 445-458 (2015).",
+          "doi": "10.1101/gr.185579.114"
+        }
+      ],
+      "license": "No restrictions from NCBI (NCBI data policy)",
+      "license_url": "https://www.ncbi.nlm.nih.gov/home/about/policies/"
+    },
+    {
+      "role": "annotation",
+      "name": "dm6 NCBI RefSeq gene annotation (GTF)",
+      "version": "ncbiRefSeq 2021-02-10",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/dm6/bigZips/genes/dm6.ncbiRefSeq.gtf.gz",
+      "citation": [
+        {
+          "text": "Casper J, Speir ML, et al. The UCSC Genome Browser database: 2026 update. Nucleic Acids Res 54, D1331-D1335 (2026).",
+          "doi": "10.1093/nar/gkaf1250"
+        }
+      ],
+      "provider": "UCSC Genome Browser",
+      "license": "Free for public and commercial use (UCSC data license)",
+      "license_url": "https://genome.ucsc.edu/license/",
+      "terms_url": "https://genome.ucsc.edu/conditions.html"
+    },
+    {
+      "role": "annotation",
+      "name": "dm6 RepeatMasker annotation (rmsk)",
+      "version": "dm6 (RepeatMasker open-4.0.5, RepBase 20140131)",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/dm6/database/rmsk.txt.gz",
+      "citation": [
+        {
+          "text": "Casper J, Speir ML, et al. The UCSC Genome Browser database: 2026 update. Nucleic Acids Res 54, D1331-D1335 (2026).",
+          "doi": "10.1093/nar/gkaf1250"
+        },
+        {
+          "text": "Smit AFA, Hubley R, Green P. RepeatMasker Open-4.0. 2013-2015. http://www.repeatmasker.org"
+        }
+      ],
+      "provider": "UCSC Genome Browser",
+      "license": "Free for public and commercial use (UCSC data license)",
+      "license_url": "https://genome.ucsc.edu/license/",
+      "terms_url": "https://genome.ucsc.edu/conditions.html"
+    }
+  ]
+}

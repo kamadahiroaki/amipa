@@ -110,6 +110,7 @@
 | `--source-md5 HEX` | `--source-url` のファイルの md5（または sha256）。配布物を変換して GFA にした（例 GBZ を `vg convert` で）ときは配布物の値を入れ、変換の手順は `--source-note` に書く。prep は計算しない |
 | `--variant TEXT` | グラフの種類（例 `full`・`clip`・`d9`） |
 | `--builder TEXT` | グラフを作った方法（例 `Minigraph-Cactus`・`PGGB`・`Minigraph`）。指定しなければファイル名から推定する（GFA のヘッダには書かれていない） |
+| `--credits FILE` | データの出典と引用（JSON）。閲覧側の Sources & citation に出る。prep が分かるもの（入力のグラフ、グラフを作った道具、挿入配列の分類に使った道具とライブラリ）は自動で入り、ファイルの中の同じ `key` の項目で上書きする。新しいファイルを渡すと前のものは丸ごと置き換わる。書式は [出典と引用](db-format.md#出典と引用credits) |
 
 入力の GFA の名前・大きさ・更新時刻は `run` に `--gfa` を渡したときに自動で記録する（中身のハッシュは計算しない）。記録の無い古い DB には `relabel --gfa FILE` で後から入れられる。
 

@@ -20,6 +20,7 @@ import { segName, segSetDb, onSegNames } from './segNames'
 import { API_LEVEL_REQUIRED, fetchBlockBbox, fetchStats, fetchMaxHb, fetchCnv, fetchNodeInfo, NodeInfo, fetchLeafSeq, fetchLeafBases, fetchVersion, searchNodes, fetchExpandNode, saveSession, loadSession, searchReads, fetchNodesByName, fetchPathGroups, fetchRibbon, fetchRoute, RouteResp, fetchRefContigs, fetchGoto, saveEdits, fetchFlood, fetchAnnotDicts, fetchNodeFeatures, fetchGeneFeatures, fetchGeneExons, fetchBlockAncestors, Rect, NodeData, LeafSeq, VersionInfo, ReadAlignment, PathGroup, RibbonLevel, RefContig, BandDictEntry, RegionDictEntry, NodeFeature, GeneFeature, GeneExon, EditGesture, StatsResult, fetchPrewarm, PrewarmInfo } from './api/client'
 import { docsUrl } from './docsLink'
 import { DbInfoDialog } from './components/DbInfoDialog'
+import { AboutDataDialog } from './components/Credits'
 import { fitBar } from './fitBar'
 
 type Cell = NodeData | null
@@ -263,7 +264,9 @@ export default function App() {
   const focus = selState.focus
   const [databases, setDatabases] = useState<string[]>([])
   const [dbLabels, setDbLabels] = useState<Record<string, string>>({})   // 一覧に出す表示名（manifest.json の label。無ければファイル名）
-  const [showDbInfo, setShowDbInfo] = useState(false)
+  const [showDbInfo, setShowDbInfo] = useState<false | true | 'credits'>(false)   // 'credits' = 出典の節まで送って開く（画面の隅の 1 行から）
+  const [dbCredit, setDbCredit] = useState<Record<string, string>>({})   // 画面の隅に出す出典の 1 行（manifest の provenance.credit_line）
+  const [showAboutData, setShowAboutData] = useState(false)
   const [selectedDb, setSelectedDb] = useState<string | null>(null)
   segSetDb(selectedDb ?? '')   // 11-17: 元のセグメント名の表示（DB が変わったときだけ引き直す。何度呼んでもよい）
   const [, setSegTick] = useState(0)
@@ -1227,8 +1230,9 @@ export default function App() {
       .then(async dbs => {
         setDatabases(dbs)
         // 表示名は後から（古い backend には /api/dbinfo が無い → ファイル名のまま）
-        fetch('/api/dbinfo').then(r => r.ok ? r.json() : []).then((xs: { db: string; label: string | null }[]) => {
+        fetch('/api/dbinfo').then(r => r.ok ? r.json() : []).then((xs: { db: string; label: string | null; credit_line?: string | null }[]) => {
           const m: Record<string, string> = {}; for (const x of xs ?? []) if (x && x.label) m[x.db] = x.label; setDbLabels(m)
+          const c: Record<string, string> = {}; for (const x of xs ?? []) if (x && x.credit_line) c[x.db] = x.credit_line; setDbCredit(c)
         }).catch(() => { /* 表示名なし */ })
         // ?st=<base64url> があれば自己完結スナップショットを復元（サーバ session 不要）。
         const stParam = new URLSearchParams(window.location.search).get('st')
@@ -1867,7 +1871,9 @@ export default function App() {
           href={docsUrl('viewer', versionInfo?.viewer)} target="_blank" rel="noreferrer">?</a>
       </header>
 
-      {showDbInfo && selectedDb && <DbInfoDialog db={selectedDb} onClose={() => setShowDbInfo(false)} />}
+      {showDbInfo && selectedDb && <DbInfoDialog db={selectedDb} focus={showDbInfo === 'credits' ? 'credits' : undefined}
+        onClose={() => setShowDbInfo(false)} onShowAll={() => { setShowDbInfo(false); setShowAboutData(true) }} />}
+      {showAboutData && <AboutDataDialog onClose={() => setShowAboutData(false)} />}
       {showSettings && (<>
         <div className="ui-drawer-scrim" onClick={() => setShowSettings(false)} />
         <aside className="ui-drawer" role="dialog" aria-label="設定">
@@ -1945,6 +1951,7 @@ export default function App() {
                 </>)}
               </div>
               {selectedDb && <button className="ui-link" style={{ alignSelf: 'flex-start' }} onClick={() => { setShowSettings(false); setShowDbInfo(true) }}>Database info</button>}
+              <button className="ui-link" style={{ alignSelf: 'flex-start' }} onClick={() => { setShowSettings(false); setShowAboutData(true) }}>About the data (sources, citation, terms)</button>
               <a href={docsUrl('viewer', versionInfo?.viewer)} target="_blank" rel="noreferrer" style={{ color: 'var(--ui-accent)' }}>Help</a>
               {!devMode && <div style={{ fontSize: 11, color: 'var(--ui-faint)' }}>開発用の表示は URL に ?dev=1 を付けると出る</div>}
             </section>
@@ -2522,6 +2529,14 @@ export default function App() {
                     clickThrough={editMode}
                     onNavigate={(cx, cy) => graphRef.current?.navigateTo(cx, cy)}
                   />
+                )}
+                {/* 出典の 1 行（manifest の provenance.credit_line）。押すと DB の情報を出典の節で開く。凡例を隠しても出す */}
+                {selectedDb && dbCredit[selectedDb] && (
+                  <button className="credit-line" onClick={() => setShowDbInfo('credits')} title="Sources, citation and terms of this database"
+                    style={{ position: 'absolute', right: 46, bottom: 10, zIndex: 11, maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+                      border: 'none', borderRadius: 3, padding: '2px 6px', background: 'rgba(255,255,255,.75)', color: '#475569', fontSize: 11, cursor: 'pointer', fontFamily: 'sans-serif' }}>
+                    {dbCredit[selectedDb]} — <span style={{ textDecoration: 'underline' }}>Sources & citation</span>
+                  </button>
                 )}
                 {/* 11-16: ミニマップ・凡例の出し入れ（以前は View の中。データの表し方ではなく画面の部品なので、地図アプリのように画面の隅に） */}
                 <button className={'ui-iconbtn' + (showOverlays ? ' is-on' : '')} aria-pressed={showOverlays} aria-label="ミニマップと凡例"

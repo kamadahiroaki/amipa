@@ -17,6 +17,7 @@
     # 表示名と出所（manifest.json の label・provenance。DB は作り直さない）・名前の付け替え
     amipa prep relabel --out mygraph.amipa --label "HPRC v1.0 · Minigraph-Cactus · GRCh38 · 90 haplotypes" \
         --source-url https://... --source-note "full graph, not clip"
+    amipa prep relabel --out mygraph.amipa --credits credits.json      # 出典と引用（画面の Sources & citation）
     amipa prep rename --out mygraph.amipa --name hprc-v1.0-mc-grch38   # → hprc-v1.0-mc-grch38.amipa/hprc-v1.0-mc-grch38.db*
 
     # 途中から・一段だけやり直す
@@ -1049,6 +1050,9 @@ def execute(b: Bundle, a, want: list[str]) -> None:
             state["source"] = src
     try:
         prov.set_user(state, {k: getattr(a, k, None) for k in prov.USER_KEYS})
+        _c, warns = prov.set_credits(state, getattr(a, "credits", None))
+        for w in warns:
+            log(f"--credits: {w}")
     except ValueError as e:
         die(str(e))
     if not a.dry_run:
@@ -1175,6 +1179,11 @@ def cmd_relabel(a) -> None:
         state["source"] = src
     try:
         changed = prov.set_user(state, {k: getattr(a, k, None) for k in prov.USER_KEYS})
+        c_changed, warns = prov.set_credits(state, getattr(a, "credits", None))
+        for w in warns:
+            log(f"--credits: {w}")
+        if c_changed:
+            changed.append("credits")
     except ValueError as e:
         die(str(e))
     b.save_state(state)
@@ -1761,6 +1770,9 @@ def add_prov_opts(p):
     g.add_argument("--source-md5", default=None, help="--source-url のファイルの md5（または sha256）。配布物を変換して GFA にした（例 GBZ → vg convert）ときは配布物の値で、変換は --source-note に書く。prep は計算しない")
     g.add_argument("--variant", default=None, help="グラフの種類（例 full・clip・d9）")
     g.add_argument("--builder", default=None, help="グラフを作った方法（例 Minigraph-Cactus・PGGB・Minigraph）。既定はファイル名から推定")
+    g.add_argument("--credits", default=None, metavar="JSON",
+                   help="出典と引用の一覧（JSON。画面の Sources & citation に出す）。グラフ・グラフの作り方・insann の道具は既定で入り、"
+                        "同じ key の項目はこのファイルの値で上書きする。前に渡したものは丸ごと置き換わる。\"\" で消す。書式は docs の atlas-format")
 
 
 def main():
