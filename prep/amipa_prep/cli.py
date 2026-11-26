@@ -1186,8 +1186,9 @@ def cmd_relabel(a) -> None:
 def cmd_upgrade(a) -> None:
     """既存の出力一式に、viewer を速くする前計算だけを足す（DB・サイドカーは作り直さない。11-25 linear-fast）:
       atoms   … <db>.travx に原子ごとの株の通過の回数（atom_stats、trav_atoms.py。Linear の /atoms）
-      analyze … <db>.genes の gene の索引の統計（ANALYZE gene。遺伝子の密度の問い合わせの計画）
-    どちらも既にあれば飛ばす（--force でやり直す）。viewer はどちらが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
+      analyze … <db>.genes の gene の索引の統計（ANALYZE gene。遺伝子の密度の問い合わせの計画）。.genex・.gsearch の目印（genes_size）も書き直す
+      restamp … 以前の analyze で目印がずれた .genex・.gsearch を直す（差が統計の頁の分のときだけ。既定には入らない）
+    atoms・analyze は既にあれば飛ばす（--force でやり直す）。viewer はどちらが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
     import sqlite3
     sys.path.insert(0, str(PKG)); import trav_atoms
     b = Bundle(a.out); want = set((a.only or "atoms,analyze").split(","))
@@ -1198,14 +1199,35 @@ def cmd_upgrade(a) -> None:
             has = has and c.execute("SELECT 1 FROM atom_stats WHERE minanch=?", (trav_atoms.ATOMS_MINANCH,)).fetchone() is not None; c.close()
             if has and not a.force: log("atoms: 既にある")
             else: t0 = time.time(); n = trav_atoms.write(str(b.travx), str(b.trav)); log(f"atoms: {b.travx.name} に atom_stats（{n:,} 文字）{time.time() - t0:.1f} s")
+    def stamp_sidecars(old_size: int | None) -> None:
+        # .genex・.gsearch は作ったときの .genes の大きさを meta.genes_size に持ち、viewer は合わなければ使わない（作り直しが要る、と出して遅い経路へ）。
+        # ANALYZE は .genes に頁を足すので大きさが変わる。中身（遺伝子・トークン）は変わらないので、ANALYZE の前の大きさで作られていた物だけ書き直す。
+        # 11-26（v2-bugs）: ヒト v2 で upgrade の analyze の後、.genex・.gsearch が両方とも使われなくなり、遺伝子のレーンが 11〜18 秒・検索が遅い経路になった
+        st = b.genes.stat()
+        for side in (b.genex, b.gsearch):
+            if not side.exists(): continue
+            c2 = sqlite3.connect(str(side)); row = c2.execute("SELECT value FROM meta WHERE key='genes_size'").fetchone()
+            cur = int(row[0]) if row and str(row[0]).isdigit() else None
+            if cur == st.st_size: c2.close(); continue
+            # old_size が無い（restamp）ときは、差が ANALYZE の統計の頁の分（数 MiB 以下）に収まる場合だけ
+            ok = (old_size is not None and cur == old_size) or (old_size is None and cur is not None and 0 <= st.st_size - cur <= 16 << 20)
+            if ok:
+                c2.execute("INSERT OR REPLACE INTO meta VALUES ('genes_size', ?)", (str(st.st_size),))
+                if c2.execute("SELECT 1 FROM meta WHERE key='genes_mtime'").fetchone(): c2.execute("UPDATE meta SET value=? WHERE key='genes_mtime'", (str(int(st.st_mtime)),))
+                c2.commit(); log(f"{side.name}: .genes の大きさの目印を {cur} → {st.st_size} に書き直した（中身は同じ）")
+            else: log(f"{side.name}: .genes と合わない（目印 {cur}、今 {st.st_size}）。ANALYZE の差ではないので書き直さない（作り直しが要る）")
+            c2.close()
     if "analyze" in want:
         if not b.genes.exists(): log("analyze: .genes が無いので飛ばす")
         else:
             c = sqlite3.connect(str(b.genes))
             has = c.execute("SELECT 1 FROM sqlite_master WHERE name='sqlite_stat1'").fetchone() is not None and c.execute("SELECT 1 FROM sqlite_stat1 WHERE tbl='gene'").fetchone() is not None
-            if has and not a.force: log("analyze: 既にある")
-            else: t0 = time.time(); c.execute("ANALYZE gene"); c.commit(); log(f"analyze: {b.genes.name} の gene {time.time() - t0:.1f} s")
-            c.close()
+            if has and not a.force: log("analyze: 既にある"); c.close()
+            else:
+                old = b.genes.stat().st_size; t0 = time.time(); c.execute("ANALYZE gene"); c.commit(); c.close(); log(f"analyze: {b.genes.name} の gene {time.time() - t0:.1f} s")
+                stamp_sidecars(old)
+    if "restamp" in want and b.genes.exists():   # 既に analyze で目印がずれた出力一式（11-26 以前の upgrade）を直す。既定には入れない
+        stamp_sidecars(None)
 
 
 def cmd_rename(a) -> None:
@@ -1761,7 +1783,7 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze のどれか（既定は両方）")
+    p_up.add_argument("--only", default=None, help="atoms,analyze,restamp のどれか（既定は atoms,analyze。restamp＝analyze でずれた .genex・.gsearch の目印を直す）")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
 
     p_rn = sub.add_parser("rename", help="出力一式の名前を付け替える（<name>.db* とディレクトリ、名前やパスの記録をすべて）")
