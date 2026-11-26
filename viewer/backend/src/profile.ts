@@ -1,6 +1,6 @@
 // demo-workers（11-26）: 配信の規模の一式（AMIPA_PROFILE）。server.ts の最初の import で読み、ほかのモジュールが env を読む前に既定値を入れる。
 //   明示した env（AMIPA_DB_WORKERS=3 など）は上書きしない。worker は起動時の process.env を写すので、worker の側にも効く。
-//   値の根拠は amipa/docs/deploy.md の「複数の人が使う配信」と amipa-lab/notes/demo-server-workers-2026-11.md
+//   値と根拠は docs/{ja,en}/setup/05-serve.md の「複数の人が同時に使う」
 //
 //   demo-8c32g  … 8 コア・32 GB。全ゲノム 2 本（ヒト v1・v2）を含む 6 DB を想定
 //   demo-16c64g … 16 コア・64 GB

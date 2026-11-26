@@ -84,7 +84,10 @@ function maybePreempt(nj: TJob): void {
 //   塩基の段・後回し）は N − RESERVE 本までしか同時に走らせない。負荷試験（8 コア・20 人）で、遺伝子のレーン（全ゲノムで 1 本 90 s）と塩基の段が
 //   2 本の worker を両方ふさぎ、全体表示の範囲も地点の移動も列（最大 46 本）の後ろで 100 s 以上待った
 const RESERVE = (() => { const v = Number(process.env.AMIPA_TRAV_LIGHT_RESERVE); return Number.isFinite(v) && v >= 0 ? Math.min(Math.floor(v), N_WORKERS - 1) : (N_WORKERS > 1 ? 1 : 0) })()
-const heavy = (j: TJob) => j.pr >= 3
+// 重い＝優先度 3（遺伝子のレーン・列・リード・塩基の段など）。後回し（pri=bg: 全体表示の範囲・原子の集計・遺伝子の密度）は数えない。
+//   後回しは 1 本ごとの計算は短い（8 コア・20 人で平均 0.0〜1.2 s）のに、重いと数えると空けておいた worker が使われず、列の後ろで 40 s 待った。
+//   後回しが空きの worker を使っている間に軽い要求が来たら、先取り（maybePreempt）で止めて列に戻す
+const heavy = (j: TJob) => j.pr >= 3 && j.pr < BG
 /** 次に渡す要求: 優先度の最も高いもの。同じ優先度の中では、最後に渡してから長く経った利用者のもの（その人の中では古い順）。
  *  重い要求の枠が埋まっていれば重い要求は選ばない（-1 なら渡せる要求が無い） */
 function pickNext(): number {
