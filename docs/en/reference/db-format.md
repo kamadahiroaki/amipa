@@ -18,6 +18,7 @@ graph.amipa/
   graph.db.reads       optional: read alignment index (append-only chunks; samples can be added later)
   graph.db.trav        optional: Linear index (anchors, consensus coordinates, traversals, boundaries); built by default when there are paths
   graph.db.travx       optional, built with .trav: range index over consensus coordinates (plus the array file .travx.arr) and per-atom counts (atom_stats)
+  graph.db.linlod      optional, built with .travx: level-of-detail pyramid for wide Linear windows (per-haplotype summaries over consensus-coordinate bins, each level twice as coarse)
   graph.db.xtiles      optional, built with .trav: traversals grouped by consensus-coordinate tile
   graph.db.anc         optional, built with .trav: original node → ancestors on each layer
   graph.db.refx        optional, built with .trav: anchor points between path coordinates and consensus coordinates (coordinate jumps, BED export)
@@ -173,6 +174,22 @@ A projection is compared with the same transcript of the source gene. Transcript
 | `arrays` | Node → consensus coordinate (`x_of_dense`; `x_fill` for non-anchors), consensus coordinate → node (`dense_of_x`), cumulative bp per coordinate (`xbp`), ... |
 
 The orientation and order of the consensus coordinate follow the reference path ([How the reference is chosen](../setup/03-your-data.md#how-the-reference-is-chosen)); multiple chromosomes are ordered as in the reference.
+
+### Level-of-detail pyramid for wide windows
+
+`graph.db.linlod`. When a Linear window is so wide that most traversals are narrower than a screen pixel, the viewer draws a per-haplotype summary per screen column instead of every traversal. This file holds that summary precomputed at several resolutions, so a wide window reads data in proportion to (haplotypes × screen columns) rather than to the number of traversals in the window. It is built at the end of `.travx` (and again whenever `.trav` is rebuilt); for existing DBs, `amipa prep upgrade --only linlod` adds it.
+
+The horizontal axis is the consensus coordinate in bp (the screen axis). Level 0 cuts it into bins of `W0` bp (a power of two giving about 200,000 bins, at least 1,024 bp); each next level doubles the bin width, up to a single bin. The viewer reads the level with 4–8 bins per screen column (`--sub 2`) and only the bins inside the window. Pieces narrower than 3 screen pixels are folded into the column summary exactly as in the on-the-fly summary, so the same pieces are drawn individually.
+
+| Table | Content |
+|---|---|
+| `lod` | Per level and bin: cumulative counts of traversals and copies before the bin (window counts are the difference of two values) and, for haplotypes with narrow traversals in the bin, the fill opacity, marks (inversion, unplaced, translocation, common misplacement, copy, repeat), the layer drawn before wider pieces, and the position and width of sub-pixel pieces |
+| `det` / `detc` / `detr` | Traversals, copies and repeats that are drawn individually at a level (at least `det` bins wide, and repeat runs), keyed by the coarsest such level. Translocation and common-misplacement judgements are computed once over all traversals |
+| `root` | A copy of the small `.trav` tables the viewer reads when opening Linear (haplotypes, paths, atoms, boundaries), stored as one compressed block so a cold open reads it in one go. Used only while the size and build stamp of `.trav` match |
+| `bst` | Per-haplotype orientation state between the 2^k most persistent boundaries, for ordering haplotypes by block |
+| `meta` | `W0`, number of levels, anchor floor (50, the viewer default), and the size of `.trav` and build time of `.travx` it was built from. The viewer ignores the file if these do not match |
+
+With a different Min anchors setting, the hidden-copies overlay, or a window narrower than level 0, the viewer computes the summary on the fly as before.
 
 ## Insertion classification
 

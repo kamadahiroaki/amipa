@@ -102,7 +102,7 @@ Builds the data for the Linear panel at the bottom of the page, which compares o
 - Consensus coordinate: the shared horizontal axis obtained by ordering anchors as most haplotypes pass them. The horizontal axis of Linear is this coordinate.
 - Traversal: a stretch where one contig moves monotonically along the consensus coordinate. A contig passing the same stretch twice has two traversals (a duplication).
 
-The reference path's order determines the orientation of the consensus coordinate and the order of chromosomes. Along with `<db>.trav`, range indexes (`.travx`, `.xtiles`, `.anc`, `.refx`) are built ([DB format](db-format.md)).
+The reference path's order determines the orientation of the consensus coordinate and the order of chromosomes. Along with `<db>.trav`, range indexes (`.travx`, `.xtiles`, `.anc`, `.refx`) and a level-of-detail pyramid (`.linlod`, so that wide Linear windows are drawn from reads proportional to the number of screen columns) are built ([DB format](db-format.md)).
 
 ## Mapping per-strain genes
 

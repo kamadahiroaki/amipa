@@ -296,6 +296,7 @@ class Bundle:
         self.tiledx = Path(str(self.db) + ".tiledx")   # タイルと同じ鍵のノードの合意座標（tiled_x.py、11-12）
         self.trav = Path(str(self.db) + ".trav")       # Traversals の錨・座標・通過（trav_build.py ほか）
         self.travx = Path(str(self.db) + ".travx")     # 範囲の索引と配列ファイル .travx.arr（trav_xindex.py、11-12）
+        self.linlod = Path(str(self.db) + ".linlod")   # Linear の広い窓の詳細度の段（trav_linlod.py、11-26）
         self.xtiles = Path(str(self.db) + ".xtiles")   # 通過のトークンのタイル（trav_xtiles.py、11-12）
         self.refx = Path(str(self.db) + ".refx")       # パスの座標 → 合意座標の索引（trav_refx.py、11-16。Linear の地点の一覧の go）
         self.excl = Path(str(self.db) + ".excl")       # 除外コンティグの通過（trav_excl.py、11-22。Linear のコンティグの道筋で重なりを出す）
@@ -652,6 +653,7 @@ def build_stages(b: Bundle, a) -> dict:
              # 11-12: 葉 → 各層の祖先の配列（/route が本体の親をたどらない）。trav_super.py が work/ に残した本体の nodes の表を使う
              [py, str(PKG / "anc_build.py"), str(b.db), str(b.anc) + ".tmp"],
              # 11-12: 範囲の問い合わせの索引（階層ビン・前計算した反復の判定とコンティグの情報・染色体の帯）と位置で読む配列（xbp・葉の累積数・dense_of_x）
+             # 11-26: trav_xindex.py は最後に Linear の詳細度の段 <db>.linlod も作る（trav_linlod.py。段の鍵を変えないため中で呼ぶ。既存の出力一式は upgrade --only linlod）
              [py, str(PKG / "trav_xindex.py"), str(tmp_trav), str(b.distill), str(b.travx) + ".tmp", "--db", str(b.db)],
              # 11-12: 通過のトークンを合意座標のタイルにまとめる（cols・nodeset・genes が全ゲノムの配列を引かずに読む）
              [py, str(PKG / "trav_xtiles.py"), str(tmp_trav), str(b.distill), str(b.xtiles) + ".tmp", "--threads", str(threads)],
@@ -1187,10 +1189,11 @@ def cmd_upgrade(a) -> None:
     """既存の出力一式に、viewer を速くする前計算だけを足す（DB・サイドカーは作り直さない。11-25 linear-fast）:
       atoms   … <db>.travx に原子ごとの株の通過の回数（atom_stats、trav_atoms.py。Linear の /atoms）
       analyze … <db>.genes の gene の索引の統計（ANALYZE gene。遺伝子の密度の問い合わせの計画）
-    どちらも既にあれば飛ばす（--force でやり直す）。viewer はどちらが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
+      linlod  … <db>.linlod（Linear の広い窓の詳細度の段、trav_linlod.py、11-26）。.trav・.travx と合わない（作り直した後）ものも作り直す
+    どれも既にあれば飛ばす（--force でやり直す）。viewer はどれが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
     import sqlite3
     sys.path.insert(0, str(PKG)); import trav_atoms
-    b = Bundle(a.out); want = set((a.only or "atoms,analyze").split(","))
+    b = Bundle(a.out); want = set((a.only or "atoms,analyze,linlod").split(","))
     if "atoms" in want:
         if not (b.travx.exists() and b.trav.exists()): log("atoms: .travx か .trav が無いので飛ばす")
         else:
@@ -1198,6 +1201,21 @@ def cmd_upgrade(a) -> None:
             has = has and c.execute("SELECT 1 FROM atom_stats WHERE minanch=?", (trav_atoms.ATOMS_MINANCH,)).fetchone() is not None; c.close()
             if has and not a.force: log("atoms: 既にある")
             else: t0 = time.time(); n = trav_atoms.write(str(b.travx), str(b.trav)); log(f"atoms: {b.travx.name} に atom_stats（{n:,} 文字）{time.time() - t0:.1f} s")
+    if "linlod" in want:
+        if not (b.travx.exists() and b.trav.exists()): log("linlod: .travx か .trav が無いので飛ばす")
+        else:
+            cur = False
+            if b.linlod.exists():
+                try:
+                    c = sqlite3.connect(f"file:{b.linlod}?mode=ro", uri=True); m = dict(c.execute("SELECT key, value FROM meta").fetchall()); c.close()
+                    c = sqlite3.connect(f"file:{b.travx}?mode=ro", uri=True); xb = (c.execute("SELECT value FROM meta WHERE key='built'").fetchone() or [""])[0]; c.close()
+                    cur = m.get("format") == "5" and m.get("sub") == "2" and m.get("trav_size") == str(b.trav.stat().st_size) and m.get("travx_built") == xb
+                except Exception: cur = False
+            if cur and not a.force: log("linlod: 既にある（.trav・.travx と合う）")
+            else:
+                t0 = time.time(); env = {**os.environ, **thread_env(1), "NUMBA_NUM_THREADS": "1"}
+                subprocess.run([sys.executable, str(PKG / "trav_linlod.py"), str(b.trav), str(b.travx), str(b.linlod)], check=True, env=env)
+                log(f"linlod: {b.linlod.name}（{b.linlod.stat().st_size / 1e6:.1f} MB）{time.time() - t0:.1f} s")
     if "analyze" in want:
         if not b.genes.exists(): log("analyze: .genes が無いので飛ばす")
         else:
@@ -1759,9 +1777,9 @@ def main():
     p_rl.add_argument("--show", action="store_true", help="書き換えずに今の label と provenance を表示する")
     add_prov_opts(p_rl)
 
-    p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計。作り直さない）")
+    p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze のどれか（既定は両方）")
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod のどれか（カンマ区切り、既定は全部）")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
 
     p_rn = sub.add_parser("rename", help="出力一式の名前を付け替える（<name>.db* とディレクトリ、名前やパスの記録をすべて）")

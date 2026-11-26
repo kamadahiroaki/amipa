@@ -21,7 +21,8 @@ type Cols = { x0: number; x1: number; ncol: number; ntok: number; nleaf?: number
 const CLS_COL = ['#c9ced2', '#e67e22', '#2980b9', '#27ae60', '#8e44ad', '#c0392b', '#16a085', '#d35400', '#7f8c8d']   // アレル番号 → 色（0 多数派は灰）
 // 色相 → 24 bit の整数（グラフのノード色）
 function hslToInt(h: number, sPct: number, lPct: number): number { const sat = sPct / 100, l = lPct / 100; const c = (1 - Math.abs(2 * l - 1)) * sat; const hp = (h % 360) / 60; const x = c * (1 - Math.abs(hp % 2 - 1)); let r = 0, g2 = 0, b = 0; if (hp < 1) { r = c; g2 = x } else if (hp < 2) { r = x; g2 = c } else if (hp < 3) { g2 = c; b = x } else if (hp < 4) { g2 = x; b = c } else if (hp < 5) { r = x; b = c } else { r = c; b = x } const m = l - c / 2; const R = Math.round((r + m) * 255), G = Math.round((g2 + m) * 255), B = Math.round((b + m) * 255); return (R << 16) | (G << 8) | B }
-const u8 = (b: string) => Uint8Array.from(atob(b), ch => ch.charCodeAt(0)); const u16 = (b: string) => { const a = u8(b); return new Uint16Array(a.buffer, a.byteOffset, a.byteLength >> 1) }; const u32 = (b: string) => { const a = u8(b); return new Uint32Array(a.buffer, a.byteOffset, a.byteLength >> 2) }
+// 11-26: u8 は Uint8Array.from(…, 関数) をやめた（1 バイトごとに呼び出しがあり、v2 の要約で 0.3 秒）
+const u8 = (b: string) => { const t = atob(b); const n = t.length; const a = new Uint8Array(n); for (let i = 0; i < n; i++) a[i] = t.charCodeAt(i); return a }; const u16 = (b: string) => { const a = u8(b); return new Uint16Array(a.buffer, a.byteOffset, a.byteLength >> 1) }; const u32 = (b: string) => { const a = u8(b); return new Uint32Array(a.buffer, a.byteOffset, a.byteLength >> 2) }
 
 import { contigOf, sampleOf } from '../pathNames'
 import { segName, segSetDb, onSegNames, segIds } from '../segNames'
@@ -103,6 +104,7 @@ type Summ = { ncopies: number; pxw: number; N: number; byHid: Map<number, { a: U
 let summ: Summ | null = null
 const SF = { COV: 1, INV: 2, SPARSE: 4, DISP: 8, COMMON: 16, COPY: 32, REP: 64 }
 const NO_SUMM = PARAMS.get('summ') === '0'   // 比較・撮影用: 要約を使わず全行を取る
+const NO_LOD = PARAMS.get('lod') === '0'   // 11-26 比較用: 詳細度の段（.linlod）を使わず、その場の要約を取る
 let hapOrder: number[] = [], baseOrder: number[] = [], atomStats: AtomStat[] = [], refTrav: Trav[] = []
 let treeRoot: Clade | null = null   // 表示範囲の木（描画用）
 let atomCum: number[] = []        // 原子 i の開始 bp（root.atoms の順）
@@ -521,18 +523,23 @@ async function loadRange() {
     // 合意座標の並びでは本体の幅（画素）とブロックの境界を渡し、広い窓なら要約で受ける（各行の並びは片の並べ替えに全行が要るので渡さない）
     const coordMode = ($('mode') as HTMLSelectElement).value === 'coord'; const bk0 = coordMode ? makeBlocks() : []
     const bgq = root && view[0] <= 0 && view[1] >= root.R - 2 ? '&pri=bg' : ''   // 11-25: 全体表示は後回し（From graph・狭い範囲を先に）
-    const sq = coordMode && !NO_SUMM && bk0.length ? `&pxw=${bodyPx()}&bx=${[...bk0.map(b => b.x0), bk0[bk0.length - 1].x1 + 1].join(',')}` : ''
+    const sq = coordMode && !NO_SUMM && bk0.length ? `&pxw=${bodyPx()}&bx=${[...bk0.map(b => b.x0), bk0[bk0.length - 1].x1 + 1].join(',')}${NO_LOD ? '&lod=0' : ''}` : ''
+    let tp = performance.now()   // 11-26: 段ごとの時間（performance.measure の lin:*。計測の道具が読む）
     const r = await getJson(`/api/trav/range?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}${($('showdup') as HTMLInputElement).checked ? '&dups=1' : ''}${sq}${bgq}`)
+    tp = pmark('lin:range-wait', tp)
     if (my !== loading) return
     const j = await r.json()
+    tp = pmark('lin:range-body+json', tp)
     if (!j || j.error || !Array.isArray(j.trav)) { $('info').textContent = `範囲を読めない: ${j?.error ?? '応答が空'}`; $('info').style.color = '#c0392b'; $('busy').style.display = 'none'; return }   // 11-17: エラーの応答で落ちていた（地点の一覧の範囲外の地点など）
     rows = j.trav; copies = j.copies; reps = j.reps || []; dups = j.dups || []; perHap = j.perHap; sel = null
     summ = null; if (j.sum) { const S = j.sum; const byHid = new Map<number, { a: Uint8Array; f: Uint8Array; au: Uint8Array; fu: Uint8Array; ca: Uint8Array; ra: Uint8Array }>(); for (const h of S.H) byHid.set(h.hid, { a: u8(h.a), f: u8(h.f), au: u8(h.au), fu: u8(h.fu), ca: u8(h.ca), ra: u8(h.ra) }); summ = { pxw: S.pxw, N: S.N, byHid, ntrav: j.ntrav ?? rows.length, ncopies: j.ncopies ?? copies.length, bx: S.bx, bstate: j.bstate ? u8(j.bstate) : null } }
    ; colsScan = j.colsScan || null; colsFail = ''; $('info').style.color = ''; void loadTReads()
     // 反復でない重なり（backend の trim）: 錨を持たない側の通過からその区間を除く。残る側が 2 つに割れたら広い方（ε で吸われた端の数錨は捨てる）
     for (const t of rows as Trav[]) { if (!t.trim) continue; const [a, b] = t.trim; t.ox0 = t.x0; t.ox1 = t.x1; const lo = a - t.x0, hi = t.x1 - b; if (lo >= hi) t.x1 = Math.max(t.x0, a - 1); else t.x0 = Math.min(t.x1, b + 1) }
+    tp = pmark('lin:range-post', tp)
     blocks = makeBlocks()
     hapOrder = ($('order') as HTMLSelectElement).value === 'tree' ? treeOrder() : nameOrder()
+    tp = pmark('lin:order', tp)
     const nh2 = Object.values(perHap).filter(n => (n as number) >= 2).length
     $('info').textContent = `${db}: 座標 ${fmt(Math.floor(view[0]))}–${fmt(Math.ceil(view[1]))} / ${fmt(root.R)}（${fmtbp(j.bp0)}–${fmtbp(j.bp1)}） ブロック ${blocks.length}（原子 ${root.atoms.length}） 通過 ${fmt(summ ? summ.ntrav : rows.length)} コピー ${fmt(summ ? summ.ncopies : copies.length)} 2 回以上通る株 ${nh2} | 錨 強 ${fmt(root.meta.strong)} 補間 ${fmt(root.meta.interp)}`
     cols = null; colsNote = ''
@@ -1592,7 +1599,9 @@ function updateKey() {
   if (html && insItems.length && showIns() && !base) html += `<span class="kt">Insertions</span>` + INS_LEGEND.map(([l, c]) => k(sw(c), l)).join('') + k(sw('#fff', 'border:1px dashed #111'), '参照だけ')
   if (html !== lastKey) { el.innerHTML = html; lastKey = html }
 }
-function draw() { try { grpSync(); paintAll(); paintPins(); hfindCount() } catch (e) { showErr('draw', e) } try { updateNav(); updateKey(); updateSelInfo(); uiSync() } catch { /* */ } try { ovw.setHidden(walkMode); ovw.draw() } catch   /* 11-17: ブロックの段で強制的に広げるのはやめた（ボタンで選んだ状態が効かず、重ねた帯がブロックを隠した） */ { /* */ } }
+function pmark(name: string, t0: number): number { const t1 = performance.now(); try { performance.measure(name, { start: t0, end: t1 }) } catch { /* 古いブラウザ */ } return t1 }
+function draw() { const t0 = performance.now(); drawInner(); pmark('lin:draw', t0) }
+function drawInner() { try { grpSync(); paintAll(); paintPins(); hfindCount() } catch (e) { showErr('draw', e) } try { updateNav(); updateKey(); updateSelInfo(); uiSync() } catch { /* */ } try { ovw.setHidden(walkMode); ovw.draw() } catch   /* 11-17: ブロックの段で強制的に広げるのはやめた（ボタンで選んだ状態が効かず、重ねた帯がブロックを隠した） */ { /* */ } }
 // リードの区画の配置: サンプルごとに 見出し＋深さ（12 px）＋詰めたリード（1 段 3 px、同じ段のリードの間は 6 px 以上空ける）。段は 64 まで（超えた分は出さず見出しに書く）。
 // 片が無い（リードが多すぎる・範囲が広すぎる）ときは深さだけ（10-30: 以前は 64 段を超えると深さだけにしていて、深さ 100 前後の ecoli では錨の列の段でリードが出なかった）
 const TR_DEP = 12, TR_LANE = 3, TR_MAXLANE = 64
@@ -2087,7 +2096,13 @@ const SPARSE_DENS = 0.01, SPARSE_SPAN = 20_000
 const densOf = (q: Trav) => q.nanch / Math.max(1, q.x1 - q.x0 + 1)
 /** 合意座標での位置が定まらない通過: 錨の密度が SPARSE_DENS 未満で、幅が SPARSE_SPAN 列以上 */
 const isSparse = (q: Trav) => q.x1 - q.x0 + 1 >= SPARSE_SPAN && densOf(q) < SPARSE_DENS
+// 11-26: 描くたびに全行で作り直していた（v2 全体で 1 回 60〜90 ms × 描画の回数）。行の配列が同じなら前の結果を使う（行は範囲を読むときに作り直す）
+let mpMemo: { ts: Trav[]; n: number; out: Trav[] } | null = null
 function mergePasses(ts: Trav[]): Trav[] {
+  if (mpMemo && mpMemo.ts === ts && mpMemo.n === ts.length) return mpMemo.out
+  const out = mergePassesRaw(ts); mpMemo = { ts, n: ts.length, out }; return out
+}
+function mergePassesRaw(ts: Trav[]): Trav[] {
   const byPid = new Map<number, Trav[]>(); for (const r of ts) { if (!byPid.has(r.pid)) byPid.set(r.pid, []); byPid.get(r.pid)!.push(r) }
   const out: Trav[] = []
   for (const trs of byPid.values()) {
@@ -2890,6 +2905,7 @@ $('wllater').addEventListener('click', () => wlMark('later')); $('wlskip').addEv
 $('wlend2').addEventListener('click', () => { if (wl && wl.pos >= 0) void wlGo(wl.pos, 1) })
 $('wlnote').addEventListener('change', () => { if (!wl || wl.pos < 0) return; wl.recs[wl.pos].note = ($('wlnote') as HTMLInputElement).value; wlSave(); wlUi() })
 ;(window as any).amipaLinear = {
+  layout: () => ({ rowHids, rowTop, rowHgt, curOff, LAB, BLK, W: wPx(), pxw: summ ? summ.pxw : null, view: [view[0], view[1]] }),   // 11-26: 計測用（行の並び・位置。読むだけ）
   walks: (n: string) => openWalks(n),   // 11-17: パスの無いグラフの歩みの段（コンソール・試験用）
   route: (pn: string | null, axis?: string) => pn ? openRoute(pn, axis) : closeRoute(), hapRoute: (hap: string, axis?: string) => openHapRoute(hap, axis),   // 11-22: コンティグの道筋のパネル（コンソール・試験用。リボンは変えない）
   go: goTarget, resolve: (t: Target | string) => { const q = typeof t === 'string' ? parseTarget(t) : t; return q ? resolveTarget(q) : Promise.resolve({ ok: false, reason: '読めない地点' }) }, parse: parseTarget,

@@ -141,6 +141,22 @@ if [ "${TRN:-0}" -gt 0 ]; then
   hit "/trav/root"               "trav/root?db=$DB"
   hit "/trav/atoms"              "trav/atoms?db=$DB&minanch=50"
   hit "/trav/range (広い窓)"     "trav/range?db=$DB&x0=$WX0&x1=$WX1&minanch=50"
+  hit "/trav/range (全体・画素の幅)" "trav/range?db=$DB&x0=0&x1=$((TRN - 1))&minanch=50&pxw=1000&bx=0,$TRN"
+  # 11-26: 詳細度の段（.linlod）とその場の要約（lod=0）が同じ窓で同じ株の行と同じ数を返すか（要約にならない小さな DB は両方とも全行）
+  LLV=$("$PY" - "$API" "$DB" "$TRN" <<'PYEOF'
+import json, sys, urllib.request
+api, db, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+q = f"{api}/trav/range?db={db}&x0=0&x1={n - 1}&minanch=50&pxw=1000&bx=0,{n}"
+a = json.load(urllib.request.urlopen(q + "&lod=0", timeout=300)); b = json.load(urllib.request.urlopen(q, timeout=300))
+if "error" in a or "error" in b: print("NG error"); sys.exit()
+na, nb = a.get("ntrav", len(a["trav"])), b.get("ntrav", len(b["trav"]))
+ha = sorted(h["hid"] for h in (a.get("sum") or {}).get("H", [])); hb = sorted(h["hid"] for h in (b.get("sum") or {}).get("H", []))
+if not b.get("lod"): print(f"OK 段なし（その場の経路）ntrav {na}"); sys.exit()
+ok = abs(na - nb) <= max(2, 0.01 * na) and set(ha) <= set(hb) | set(r["hid"] for r in b["trav"])
+print(("OK" if ok else "NG") + f" 段 L={b['lod']['L']} ntrav {nb}（その場 {na}）・株の列 {len(hb)}（その場 {len(ha)}）・詳細の行 {len(b['trav'])}")
+PYEOF
+)
+  if [[ "$LLV" == OK* ]]; then PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "/trav/range 段とその場の一致" "${LLV#OK }"; else FAIL=$((FAIL+1)); FAILED+=("/trav/range 段とその場の一致"); printf "  NG   %-30s %s\n" "/trav/range 段とその場の一致" "${LLV#NG }"; fi
   hit "/trav/cols (広い窓)"      "trav/cols?db=$DB&x0=$WX0&x1=$WX1&ncol=1000&minanch=50"
   hit "/trav/cols (狭い窓)"      "trav/cols?db=$DB&x0=$TX0&x1=$TX1&ncol=400&minanch=50"
   hit "/trav/nleaf"              "trav/nleaf?db=$DB&x0=$TX0&x1=$TX1"
