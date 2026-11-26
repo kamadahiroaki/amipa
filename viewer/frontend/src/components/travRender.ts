@@ -582,6 +582,9 @@ async function loadRange() {
       if (jg.tooMany) genesNote = `遺伝子: 多すぎる（${fmt(jg.n)} > ${fmt(jg.max)}。範囲を狭める）`; else if (jg.error || !Array.isArray(jg.genes)) genesNote = `遺伝子: ${jg.error ?? '応答が空'}`; else { genesAll = jg.genes as Gene[]; applyGeneSrc(); ogroups = (jg.groups || []) as OGroup[]; srcPres = jg.srcPres || null } renderGpres()
       // 11-26（v2-bugs）: 密度は待たない（後回しの要求。返ったら描く）。以前はここで待ち、ヒト v2 で密度が 900 秒を超えて返らず、行の後の要求（ノード・グラフ連動）と
       //   「Loading…」の表示が止まったままになった
+      // 密度が来たら遺伝子の帯の高さ（TOP）が変わり行が下へずれるので、帯の場所は先に取っておく（空の密度。11-26: 煙試験 pin で、1 回目と 2 回目の右クリックの間に
+      //   密度が届いて行がずれ、別の株を選んだ）
+      if (jg.tooMany) gdens = { x0: Math.floor(view[0]), x1: Math.ceil(view[1]), nbin: 0, n: [], v: [], hasVar: false }
       if (jg.tooMany) void (async () => { try { const rd = await getJson(`/api/trav/genedensity?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&nbin=400&minanch=${numOf('minanch', 50)}&pri=bg`); const jd = await rd.json(); if (my === loading && jd && !jd.error && Array.isArray(jd.n)) { gdens = jd; draw() } } catch { /* 密度は無くてもよい */ } })()
       // 11-12: 遺伝子の返事に機能喪失の目安（前計算）が載っていればそれを使い、/genelof を出さない
       if (genesAll.some(gn => (gn as any).lof)) { lof = new Map(genesAll.filter(gn => (gn as any).lof).map(gn => [gn.gid, (gn as any).lof])) }

@@ -10,7 +10,8 @@ globalThis.devicePixelRatio = 1; W.devicePixelRatio = 1
 Object.defineProperty(W.HTMLElement.prototype, 'clientWidth', { get(){ return 1200 }, configurable: true })
 const mkCtx = () => new Proxy({ _p: {} }, { get(t, k){ if (k === 'measureText') return s => ({ width: String(s).length * 6 }); if (k in t._p) return t._p[k]; return () => {} }, set(t, k, v){ t._p[k] = v; return true } })
 W.HTMLCanvasElement.prototype.getContext = function(){ if (!this._ctx) this._ctx = mkCtx(); return this._ctx }
-const realFetch = globalThis.fetch; globalThis.fetch = (u, o) => realFetch(typeof u === 'string' && u.startsWith('/') ? BASE + u : (typeof u === 'string' && u.startsWith('http://localhost/') ? BASE + u.slice('http://localhost'.length) : u), o)   /* jsdom の絶対 URL（modulepreload の polyfill が引く）も配信先へ */
+let inflight = 0, lastNet = Date.now()   // 11-26: 画面の要求が止むのを待つ（idle）ため
+const realFetch = globalThis.fetch; globalThis.fetch = (u, o) => { inflight++; lastNet = Date.now(); const p = realFetch(typeof u === 'string' && u.startsWith('/') ? BASE + u : (typeof u === 'string' && u.startsWith('http://localhost/') ? BASE + u.slice('http://localhost'.length) : u), o); p.finally(() => { inflight--; lastNet = Date.now() }).catch(() => {}); return p }   /* jsdom の絶対 URL（modulepreload の polyfill が引く）も配信先へ */
 process.on('uncaughtException', e => errors.push('uncaught: ' + (e && e.stack || e))); process.on('unhandledRejection', e => errors.push('unhandledRejection: ' + (e && e.stack || e)))
 // 入口 trav-*.js と、それが import する分割チャンク（travRender-*.js など）を .mjs に複製し、import 先も .mjs に書き換える（Node は .js を CommonJS と見なす）
 const assetsDir = path.join(DIST, 'assets'); const entry = fs.readdirSync(assetsDir).find(f => /^trav-.*\.js$/.test(f)); const copies = []
@@ -26,6 +27,8 @@ let FIN = false; process.on('exit', c => { if (!FIN && c === 0) { console.log('N
 let t = Date.now(); while (Date.now() - t < WAIT_MS && !($('info') && /通過 \d/.test($('info').textContent))) await sleep(300)   // パネルは DB 一覧の後に mount されるので要素が出るまで待つ
 if ($('info') && !/通過 \d/.test($('info').textContent)) { console.log(`NG: ${WAIT_MS / 1000} 秒のうちに範囲が出ない（${$('info').textContent.slice(0, 160)}）`); process.exit(1) }
 if (!$('info')) { console.log('NG: パネルが mount されない（#tv_info が無い）'); for (const e of errors.slice(0, 3)) console.log('  ' + String(e).split('\n').slice(0, 6).join('\n    ')); process.exit(1) }
+// 11-26: 行を押す前に、画面の要求が止み Loading… が消えて 2 秒たつまで待つ（ヒト v2 では範囲の後に遺伝子・密度・原子などが続き、その間に行の位置が変わりうる）
+{ const t1 = Date.now(); while (Date.now() - t1 < WAIT_MS && !(inflight === 0 && Date.now() - lastNet > 2000 && $('busy').style.display === 'none')) await sleep(200) }
 console.log('[root]', $('info').textContent.slice(0, 160))
 // 見えている所だけの canvas（11-16）: 窓の高さ・上下の空き・スクロールで窓が動く・窓が先頭から外れても固定域が出る・右クリックの y が全体の座標
 const cv = $('cv'); const pin = $('pin'); const wrap = $('wrap'); const sp0 = $('sp0'), sp1 = $('sp1')
