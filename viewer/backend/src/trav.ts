@@ -1439,10 +1439,16 @@ export function travGeneLof(t: Trav, gids: number[]): any {
   let pc = projCopies.get(gdb)
   const list = gids.slice(0, 5000); const res: Record<number, any> = {}
   for (const gid of list) {
+    checkCancel()   // 11-26: 遺伝子ごとに取り消し・時間の上限を見る
     const r = raw(gid); if (!gi(gid)) continue
     if (r.sig && r.src != null) {
       // refdiff: 同じ元の遺伝子の写し全部（判定できるもの）のうち 9 割以上が同じ違いなら、参照の側が外れ値
-      if (!pc) { pc = new Map(); if (hasProj) for (const x of gdb.prepare(`SELECT gid, ${hasOrth ? 'coalesce(proj, orth)' : 'proj'} AS proj FROM gene WHERE ${hasOrth ? 'coalesce(proj, orth)' : 'proj'} IS NOT NULL`).iterate() as Iterable<any>) { const a = pc.get(x.proj); if (a) a.push(x.gid); else pc.set(x.proj, [x.gid]) } projCopies.set(gdb, pc) }
+      // 11-26（v2-bugs）: coalesce(proj, orth) IS NOT NULL は索引を使えず gene を全部なめた（ヒト v2 は 3,654 万行・どちらも全行 NULL で結果は空なのに、
+      //   cold で上限を超え、取り消しても止まらず worker の作り直しになった）。proj・orth それぞれの索引で引く 2 つに分ける（結果は同じ）。8,192 行ごとに検査点
+      if (!pc) { pc = new Map(); let nIt = 0
+        const hasIx = (n: string) => !!gdb.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?").get(n)
+        const sql = 'SELECT gid, proj FROM gene WHERE proj IS NOT NULL' + (hasOrth ? ` UNION ALL SELECT gid, orth AS proj FROM gene${hasIx('idx_gene_orth') ? ' INDEXED BY idx_gene_orth' : ''} WHERE orth IS NOT NULL AND +proj IS NULL` : '')
+        if (hasProj) for (const x of gdb.prepare(sql).iterate() as Iterable<any>) { if ((++nIt & 8191) === 0) checkCancel(); const a = pc.get(x.proj); if (a) a.push(x.gid); else pc.set(x.proj, [x.gid]) } projCopies.set(gdb, pc) }
       const cs = pc.get(r.src) ?? []; let nj = 0, same = 0
       if (cs.length <= 2000) for (const c of cs) { const q = c === gid ? r : raw(c); if (q.st === 'ok' || q.st === 'fs' || q.st === 'trunc' || q.st === 'nostart') { nj++; if (q.sig === r.sig) same++ } }
       if (nj >= 5 && same >= 0.9 * nj) r.st = 'refdiff'
