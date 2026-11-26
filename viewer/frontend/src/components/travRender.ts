@@ -589,6 +589,7 @@ async function loadRange() {
       // 11-12: 遺伝子の返事に機能喪失の目安（前計算）が載っていればそれを使い、/genelof を出さない
       if (genesAll.some(gn => (gn as any).lof)) { lof = new Map(genesAll.filter(gn => (gn as any).lof).map(gn => [gn.gid, (gn as any).lof])) }
       else if (genesAll.length && genesAll.length <= 20000) { const gids = [...new Set(genesAll.filter(gn => geneKind(gn) === 'cds').map(gn => gn.gid))]; if (gids.length) void (async () => { try { const rl = await fetchT('/api/trav/genelof', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, gids, pri: 'bg' }), signal: navAC.signal }); const jl = await rl.json(); if (my !== loading || !jl || !jl.genes) return; lof = new Map(Object.entries(jl.genes).map(([k, v]) => [Number(k), v as any])); renderGpres(); draw() } catch { /* 目安なので失敗は無視 */ } })() }
+      if (Array.isArray(jg.stale) && jg.stale.length) { genesNote = (genesNote ? genesNote + '・' : '') + `索引が使えず遅い経路: ${jg.stale.join('・')}`; $('info').style.color = '#b9770e' }   // 11-26: 黙って遅くならないように
       if (genesNote) $('info').textContent += ' | ' + genesNote; else $('info').textContent += ` | 遺伝子 ${fmt(genes.length)}${genes.length < genesAll.length ? `（写し ${fmt(genesAll.length - genes.length)} を除く）` : ''}`
     }
     await loadIns(my); if (my !== loading) return; if (insNote) $('info').textContent += ' | ' + insNote

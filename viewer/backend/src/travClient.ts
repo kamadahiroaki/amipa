@@ -37,20 +37,23 @@ function killWorker(reason: string): void {
 // 11-11: 要求をメイン側の列に溜め、worker へは 1 本ずつ渡す。以前は届いた順に worker へ投げていたので、全体図の山（locate・小さく速い）が
 //   行・遺伝子・リードなどの重い要求の後ろで数十秒待った。軽い要求を先に回し、接続が切れた要求（画面が範囲を変えて取り消した fetch）は計算せずに捨てる
 // 11-12: locate（グラフ連動）は範囲の行（range）より後に。初回のスーパーノードの引きが重く、範囲の表示が後ろで待った
-const PRIO: Record<string, number> = { root: 0, chroms: 0, atoms: 0, nodes: 1, nleaf: 1, readname: 0, refx: 1, findgene: 1, locate: 1, range: 2, path: 2 }   // 無いものは 3
+const PRIO: Record<string, number> = { root: 0, chroms: 0, atoms: 0, nodes: 1, nleaf: 1, readname: 0, refx: 1, findgene: 1, locate: 1, nodeori: 1, range: 2, path: 2 }   // 無いものは 3
 // 11-25（linear-fast）: 画面が全体図・後回しの要求に pri=bg を付ける（全体表示の範囲・原子の集計・参照の株の通過・遺伝子の密度）。それらは最後に回し、
 //   From graph の locate（以前は 3＝範囲の後ろ）や狭い範囲を先にする。走り出した要求は取り消しの検査点（checkCancel）で止まる
 const BG = 5
 const prOf = (op: string, q: Record<string, any>) => (q && q.pri === 'bg' ? BG : (PRIO[op] ?? 3))
 // 11-25（inspector）: 返し先を関数に（Express の応答に書く sendTrav と、Promise で受ける callTrav の両方から使う）
-type TJob = { id: number; op: string; q: Record<string, any>; gone: boolean; t0: number; pr: number; alive: () => boolean; done: (status: number, body: string) => void; fail: (e: unknown) => void; watch?: ReturnType<typeof setTimeout> | null; gwatch?: ReturnType<typeof setTimeout> | null; preempted?: boolean; npre?: number; tick?: ReturnType<typeof setInterval> }
+type TJob = { id: number; op: string; q: Record<string, any>; gone: boolean; t0: number; pr: number; alive: () => boolean; done: (status: number, body: string) => void; fail: (e: unknown) => void; watch?: ReturnType<typeof setTimeout> | null; gwatch?: ReturnType<typeof setTimeout> | null; preempted?: boolean; npre?: number; tick?: ReturnType<typeof setInterval>; t1?: number }
 const tqueue: TJob[] = []; let tbusy = false; let runningJob: TJob | null = null
 // 11-26（v2-bugs）: 後回しの要求（pri=bg）が走っている間に、画面の操作の要求（地点の go の refx・locate・狭い範囲など）が来たら、後回しの要求を検査点で止めて
 //   列に戻す（後でやり直す）。以前は走り出した後回しの要求（ヒト v2 の遺伝子の密度は 900 秒超）が終わるまで、操作の要求も待った（煙試験 wl の go が
 //   fetch failed＝Node の fetch の 300 秒の時間切れ）。同じ要求を戻すのは PREEMPT_MAX 回まで（それを超えたら最後まで走らせる＝必ず進む）
 const PREEMPT_MAX = 3
 function maybePreempt(nj: TJob): void {
-  const r = runningJob; if (!r || r.pr !== BG || nj.pr >= BG || (r.npre ?? 0) >= PREEMPT_MAX || r.preempted) return
+  // 11-26: 後回しだけでなく、重い要求（pr 3 以上: 遺伝子・genelof・列など）も、操作の要求（pr 1 以下: 地点の refx・locate・nodes・nodeori・findgene など）が
+  //   来て 2 秒以上走っていれば止めて戻す。inspector の node_paths（nodeori）が genelof の後ろで 893 s 待った（demo-2612b、.genex が古い）
+  const r = runningJob; if (!r || r.preempted || (r.npre ?? 0) >= PREEMPT_MAX) return
+  const ok = (r.pr === BG && nj.pr < BG) || (r.pr >= 3 && nj.pr <= 1 && Date.now() - (r.t1 ?? Date.now()) > 2000); if (!ok) return
   r.preempted = true; r.npre = (r.npre ?? 0) + 1; Atomics.store(cancelFlag, 0, r.id)
 }
 function tpump(): void {
@@ -60,10 +63,10 @@ function tpump(): void {
     if (j.gone || !j.alive()) continue
     tbusy = true; const tw = Date.now() - j.t0; running = j.id; runningJob = j; j.preempted = false; Atomics.store(cancelFlag, 0, 0)   /* 旗は走っている要求の分だけ（戻した要求の番号が残っていると、やり直しがすぐ止まる） */
     const budget = j.pr === BG ? BG_MS : OP_MS
-    const t1 = Date.now(); j.tick = setInterval(() => console.log(`[travworker] ${j.op} を計算中 ${Math.round((Date.now() - t1) / 1000)} s（${j.gone ? '取り消し済み' : j.preempted ? '止めて戻す途中' : '待たれている'}、列に ${tqueue.length} 本）`), 30_000)
+    const t1 = Date.now(); j.t1 = t1; j.tick = setInterval(() => console.log(`[travworker] ${j.op} を計算中 ${Math.round((Date.now() - t1) / 1000)} s（${j.gone ? '取り消し済み' : j.preempted ? '止めて戻す途中' : '待たれている'}、列に ${tqueue.length} 本）`), 30_000)
     j.watch = budget > 0 ? setTimeout(() => { if (running === j.id) killWorker(`${j.op} が上限 ${budget} ms＋猶予 ${GRACE_MS} ms を過ぎても止まらない`) }, budget + GRACE_MS) : null
     new Promise<any>((resolve, reject) => { pending.set(j.id, { resolve, reject }); worker().postMessage({ id: j.id, op: j.op, q: j.q, budget }) })
-      .then(m => { if (m.status === 499 && j.preempted && !j.gone) { console.log(`[travworker] ${j.op}（後回し）を止めて列に戻した（${j.npre} 回目、計算 ${m.ms} ms）`); tqueue.push(j); return }
+      .then(m => { if (m.status === 499 && j.preempted && !j.gone) { console.log(`[travworker] ${j.op}（${j.pr === BG ? '後回し' : '重い要求'}）を止めて列に戻した（${j.npre} 回目、計算 ${m.ms} ms）`); tqueue.push(j); return }
         j.done(m.status, m.body); if (m.status === 499) console.log(`[travworker] ${j.op} 取り消し（待ち ${tw} ms 計算 ${m.ms} ms で止めた）`); else if (m.status === 503) console.log(`[travworker] ${j.op} 上限 ${budget} ms で止めた（待ち ${tw} ms 計算 ${m.ms} ms）`); else if (tw + (m.ms || 0) > 2000) console.log(`[travworker] ${j.op} 待ち ${tw} ms 計算 ${m.ms} ms`) })
       .catch(e => j.fail(e))
       .finally(() => { if (j.watch) clearTimeout(j.watch); if (j.gwatch) clearTimeout(j.gwatch); if (j.tick) clearInterval(j.tick); tbusy = false; running = 0; runningJob = null; tpump() })

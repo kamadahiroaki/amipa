@@ -10,6 +10,8 @@ import { edgePasses, edgeCoords } from './edgeinfo'
 import { dataAvail } from './availability'
 import { insannPathOf } from './insann'
 import { travContigPair } from './contigPair'
+import Database from 'better-sqlite3'
+import { genesPathOf } from './trav'
 import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav, travNodeOri } from './trav'
 
 export interface OpResult { status: number; json: any }
@@ -25,6 +27,23 @@ function withT(q: Q, f: (t: Trav) => any): OpResult {
 }
 function range(q: Q): [number, number] | null { const x0 = Number(q.x0), x1 = Number(q.x1); return Number.isFinite(x0) && Number.isFinite(x1) && x1 >= x0 ? [x0, x1] : null }
 const minanch = (q: Q) => (q.minanch != null ? Number(q.minanch) : 50)
+
+
+// 11-26（v2-bugs）: 遺伝子の索引（.genex・.gsearch）が .genes と合わない（作り直しが要る）とき、viewer は黙って遅い経路で引いていた
+//   （ヒト v2 の demo-2612b: upgrade の ANALYZE で .genes の大きさが変わり、genelof が 1,004 s、その後ろで他の要求が 893 s 待った）。
+//   遅い経路は上限と検査点で有界にしたうえで、応答に stale（使えなかった索引と理由）を付け、画面が状態の行に出す
+const staleCache = new Map<string, { key: string; v: string[] }>()
+export function staleIdx(t: { dbFile: string } & Record<string, any>): string[] {
+  const gp = genesPathOf(t as any); if (!gp) return []
+  let sz = 0; try { sz = fs.statSync(gp).size } catch { return [] }
+  const c = staleCache.get(gp); if (c && c.key === String(sz)) return c.v
+  const out: string[] = []
+  for (const ext of ['.genex', '.gsearch']) { const f = gp.replace(/\.genes$/, ext); if (!fs.existsSync(f)) continue
+    try { const d = new Database(f, { readonly: true, fileMustExist: true }); const r = d.prepare("SELECT value FROM meta WHERE key='genes_size'").get() as { value: string } | undefined; d.close()
+      if (!r || r.value !== String(sz)) out.push(`${ext} が .genes と合わない（作り直しが要る。analyze で目印だけずれたなら amipa prep upgrade --only restamp）`) } catch (e) { out.push(`${ext} を開けない（${String(e)}）`) } }
+  staleCache.set(gp, { key: String(sz), v: out }); return out
+}
+const withStale = (r: OpResult, q: Q): OpResult => { if (r.status === 200 && r.json && typeof r.json === 'object' && !r.json.__raw) { try { const t = loadTrav(String(q.db)); const st = t ? staleIdx(t as any) : []; if (st.length) r.json.stale = st } catch { /* */ } } return r }
 
 export const OPS: Record<string, (q: Q) => OpResult> = {
   root: q => { const T0 = Date.now(); return withT(q, t => {
@@ -46,7 +65,7 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   cols: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => { const o: any = travCols(t, r[0], r[1], Number(q.ncol) || 1000, minanch(q)); if (o.nleaf == null) o.nleaf = travNLeaf(t, r[0], r[1]); return o }) },
   nleaf: q => withT(q, t => ({ nleaf: travNLeaf(t, Number(q.x0), Number(q.x1)) })),
   reads: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travReads(t, Math.floor(r[0]), Math.floor(r[1]), Number(q.ncol) || 600, Number(q.max) || 4000, q.samples ? String(q.samples).split(',').filter(Boolean) : null)) },
-  genes: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travGenes(t, r[0], r[1], minanch(q), q.nodes === '1', q.gset || 'annot')) },
+  genes: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withStale(withT(q, t => travGenes(t, r[0], r[1], minanch(q), q.nodes === '1', q.gset || 'annot')), q) },
   nodeset: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travNodeSet(t, r[0], r[1], minanch(q), Math.max(100, Math.min(120000, Number(q.max) || 20000)))) },
   locate: q => withT(q, t => travLocate(t, Array.isArray(q.names) ? (q.names as unknown[]).filter(x => typeof x === 'string') as string[] : String(q.names || '').split(',').filter(x => x))),
   nodeori: q => withT(q, t => travNodeOri(t, String(q.name || ''))),
@@ -59,7 +78,7 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   pathpos: q => withT(q, t => pathPos(t, q)),
   edgecoords: q => withT(q, t => edgeCoords(t, q)),
   seqpath: q => { if (!q.db) return bad('Missing db'); const t = loadTrav(String(q.db)); if (!t) return { status: 404, json: { error: 'no .trav sidecar' } }; return pathSeq(t, q) },
-  findgene: q => withT(q, t => travFindGene(t, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60)))),
+  findgene: q => withStale(withT(q, t => travFindGene(t, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60)))), q),
   msa: q => withT(q, t => { const t0 = Date.now(); const o: any = travMsa(t, q.req || {}, { label: q.label, flank: q.flank != null ? Number(q.flank) : 0, cap: q.cap != null ? Number(q.cap) : null, maxLeaves: q.maxLeaves != null ? Number(q.maxLeaves) : null, maxTokens: q.maxTokens ? Number(q.maxTokens) : undefined }); if (o && !o.error) o.ms = Date.now() - t0; return o }),
   readname: q => withT(q, t => travReadName(t, Number(q.a))),
   // 11-23: 2 本の直接の対応（共有ノードの対角線。contigPair.ts）。tgt=path:<コンティグ>|hap:<株>、par=ref|hap:<株>|path:<コンティグ>、x0/x1＝窓、win=1＝コンティグも窓の中だけ
