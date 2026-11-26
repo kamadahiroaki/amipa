@@ -20,7 +20,7 @@ interface LinLod {
   q: { cnt: Database.Statement; lod: Database.Statement; det: Database.Statement; detc: Database.Statement; detr: Database.Statement; bst: Database.Statement; bstFirst: Database.Statement }
 }
 const cache = new Map<string, LinLod | null>()
-const RS = 36   // trav_linlod.py の REC
+const RS = 42   // trav_linlod.py の REC
 const SUB = Number(process.env.AMIPA_LINLOD_SUB ?? 1)
 
 export function openLinLod(t: Trav): LinLod | null {
@@ -34,7 +34,7 @@ export function openLinLod(t: Trav): LinLod | null {
       const m = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map(x => [x.key, x.value]))
       const xb = (t.tx.db.prepare("SELECT value FROM meta WHERE key = 'built'").get() as { value: string } | undefined)?.value ?? ''
       const sz = String(fs.statSync(t.file).size)
-      if (m.format !== '2') { console.log(`[linlod] ${f} は古い形式（format ${m.format}）。その場の要約を使う`); db.close() }
+      if (m.format !== '2' || Number(m.rs ?? 0) !== RS) { console.log(`[linlod] ${f} は古い形式（format ${m.format}）。その場の要約を使う`); db.close() }
       else if (m.trav_size !== sz || m.travx_built !== xb) { console.log(`[linlod] ${f} は .trav/.travx と合わない（作り直しが要る: amipa prep upgrade --only linlod）。その場の要約を使う`); db.close() }
       else {
         const tc = JSON.parse(m.tcols) as string[], cc = JSON.parse(m.ccols) as string[], rc = JSON.parse(m.rcols) as string[]
@@ -113,19 +113,19 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
   // ---- ビンの株ごとの値（窓のビン k0..k1 の密な配列） ----
   const K = k1 - k0 + 1
   // a・ra＝幅 2 ビン以上の細い行・反復の塗り、m・mp・mw（mr・rp・rw）＝幅 2 ビン未満のものの数・始まり（ビンの割合）・幅（ビンの数）
-  type HB = { a: Float32Array; au: Float32Array; ca: Float32Array; ra: Float32Array; f: Uint8Array; fu: Uint8Array; ds: Uint8Array; rf: Uint32Array; rfu: Uint32Array; m: Uint16Array; mp: Float32Array; mw: Float32Array; mr: Uint16Array; rp: Float32Array; rw: Float32Array; lr: Uint32Array; lp: Float32Array; lw: Float32Array; lf: Uint8Array }
+  type HB = { a: Float32Array; au: Float32Array; ca: Float32Array; ra: Float32Array; f: Uint8Array; fu: Uint8Array; ds: Uint8Array; rf: Uint32Array; rfu: Uint32Array; m: Uint16Array; mp: Float32Array; mw: Float32Array; mr: Uint16Array; rp: Float32Array; rw: Float32Array; lr: Uint32Array; lp: Float32Array; lw: Float32Array; lf: Uint8Array; ir: Uint32Array; ip: Float32Array; iw: Float32Array }
   const hb = new Map<number, HB>(); const perHap: Record<number, number> = {}
   let nNarrow = 0
   for (let k = k0; k <= k1; k++) {
     const z = zs.get(k); if (!z) continue
     for (let o = 0; o + RS <= z.length; o += RS) {
       const h = z.readUInt16LE(o); let e = hb.get(h)
-      if (!e) { e = { a: new Float32Array(K), au: new Float32Array(K), ca: new Float32Array(K), ra: new Float32Array(K), f: new Uint8Array(K), fu: new Uint8Array(K), ds: new Uint8Array(K), rf: new Uint32Array(K), rfu: new Uint32Array(K), m: new Uint16Array(K), mp: new Float32Array(K), mw: new Float32Array(K), mr: new Uint16Array(K), rp: new Float32Array(K), rw: new Float32Array(K), lr: new Uint32Array(K), lp: new Float32Array(K), lw: new Float32Array(K), lf: new Uint8Array(K) }; hb.set(h, e) }
+      if (!e) { e = { a: new Float32Array(K), au: new Float32Array(K), ca: new Float32Array(K), ra: new Float32Array(K), f: new Uint8Array(K), fu: new Uint8Array(K), ds: new Uint8Array(K), rf: new Uint32Array(K), rfu: new Uint32Array(K), m: new Uint16Array(K), mp: new Float32Array(K), mw: new Float32Array(K), mr: new Uint16Array(K), rp: new Float32Array(K), rw: new Float32Array(K), lr: new Uint32Array(K), lp: new Float32Array(K), lw: new Float32Array(K), lf: new Uint8Array(K), ir: new Uint32Array(K), ip: new Float32Array(K), iw: new Float32Array(K) }; hb.set(h, e) }
       const j = k - k0
       e.a[j] = z[o + 2] / 255; e.au[j] = z[o + 3] / 255; e.ca[j] = z[o + 4] / 255; e.ra[j] = z[o + 5] / 255; e.f[j] = z[o + 6]; e.fu[j] = z[o + 7]; e.ds[j] = z[o + 8]
       const ns = z.readUInt16LE(o + 10), nx = z.readUInt16LE(o + 12); e.rf[j] = z.readUInt32LE(o + 14); e.rfu[j] = z.readUInt32LE(o + 18)
       e.m[j] = z.readUInt16LE(o + 22); e.mp[j] = z[o + 24] / 255; e.mw[j] = z[o + 25] * LL.small / 255; e.mr[j] = z.readUInt16LE(o + 26); e.rp[j] = z[o + 28] / 255; e.rw[j] = z[o + 29] * LL.small / 255
-      e.lf[j] = z[o + 9]; e.lr[j] = z.readUInt32LE(o + 30); e.lp[j] = z[o + 34] / 255; e.lw[j] = z[o + 35] * LL.small / 255
+      e.lf[j] = z[o + 9]; e.lr[j] = z.readUInt32LE(o + 30); e.lp[j] = z[o + 34] / 255; e.lw[j] = z[o + 35] * LL.small / 255; e.ir[j] = z.readUInt32LE(o + 36); e.ip[j] = z[o + 40] / 255; e.iw[j] = z[o + 41] * LL.small / 255
       const add = ns + (k === k0 ? nx : 0); if (add) { perHap[h] = (perHap[h] || 0) + add; nNarrow += add }
     }
   }
@@ -163,6 +163,9 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
           if (of > 0 && (of >= 0.5 || fRank < 0) && r0 >= fRank) { fBest = lf & (SF.COV | SF.SPARSE); fRank = r0 }
           if ((lf & SF.INV) && ovOf(Math.max(1, wpx - 2) + 2) >= 0.5 && r0 + 0.5 >= fRank) { fBest = SF.INV; fRank = r0 + 0.5 }
           else if ((lf & (SF.DISP | SF.COMMON)) && ovOf(1) >= 0.5 && r0 + 0.5 >= fRank) { fBest = (fBest & ~SF.INV) | (lf & (SF.DISP | SF.COMMON)); fRank = r0 + 0.5 } }
+        // 同じビンの後の片に隠れた細かい逆位の片の枠（画面では 3 画素あるので隣の列に残る）
+        if (e.ir[j] && e.ir[j] !== e.lr[j]) { const p = (k + e.ip[j]) * W; const wpx = Math.max(1, e.iw[j] * W / s); const r0 = e.ir[j] - 1
+          if ((Math.min(ce_, p + (Math.max(1, wpx - 2) + 2) * s) - Math.max(cs_, p)) / s >= 0.5 && r0 + 0.5 >= fRank) { fBest = SF.INV; fRank = r0 + 0.5 } }
         if (e.mr[j]) { const p = (k + e.rp[j]) * W; const ov = (Math.min(ce_, p + Math.max(s, e.rw[j] * W)) - Math.max(cs_, p)) / s; if (ov > 0) pra *= Math.pow(1 - 0.9 * Math.min(1, ov), e.mr[j]) } }
       A[c] = q8(1 - pa); AU[c] = q8(1 - pau); CA[c] = q8(1 - pca); RA[c] = q8(1 - pra); F[c] = fBest | orb; FU[c] = fuBest
     }

@@ -472,7 +472,7 @@ def build(trav, travx, out, w0=0, small=8, det=6):
     log(f"詳細の行 {len(dsel):,}・コピー {int((clmax >= 0).sum()):,}・反復 {int((rlmax >= 0).sum()):,}・セル計 {ncell:,}")
     st = os.stat(A.trav)
     o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
-    o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "2"), ("W0", str(int(W0))), ("nlev", str(nlev)), ("small", str(A.small)), ("det", str(A.det)), ("floor", str(FLOOR)), ("B", repr(B)), ("H", str(H)),
+    o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "2"), ("rs", str(RS)), ("W0", str(int(W0))), ("nlev", str(nlev)), ("small", str(A.small)), ("det", str(A.det)), ("floor", str(FLOOR)), ("B", repr(B)), ("H", str(H)),
                    ("trav_size", str(st.st_size)), ("travx_built", xmeta.get("built", "")), ("maxw", json.dumps(maxw)), ("maxwc", json.dumps(maxwc)), ("maxwr", json.dumps(maxwr)),
                    ("tcols", json.dumps(xcols)), ("nbk", str(nk)), ("ccols", json.dumps(ccols)), ("rcols", json.dumps(rcols)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
     o.commit(); o.close()
