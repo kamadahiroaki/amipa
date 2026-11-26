@@ -32,6 +32,7 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
 | `rlabel` | Label reads | `--read-labels` |
 | `xdepth` | Count read depth | when reads and the Linear index exist |
 | `tiled` | Build the tile index for drawing | always (without it, via `--no-tiled`, the DB cannot be viewed) |
+| `homol` | Find homologous pairs near each other in the layout | `--homol` (or `prep upgrade --only homol` on an existing DB) |
 | `bundle` | Write the inventory | always (rebuilt last) |
 
 ## Reading the GFA
@@ -151,6 +152,21 @@ For each consensus coordinate, counts the alignments spanning it per sample, and
 Stage: `tiled`
 
 Writes a separate file (`<db>.tiled`) in which nodes and edges of each layer are reordered by tile (Z-order). Fetching the visible range, estimating counts, haplotype filtering and edge widths (haplotype and read counts) all come from here. A rectangle on screen becomes a contiguous range of the file, so fetching the visible range stays fast even for large DBs on network filesystems. It is the viewer's only spatial index; without it the DB cannot be opened. It is rebuilt when reads are added.
+
+## Finding homologous pairs
+
+Stage: `homol`
+
+Only with `--homol`. Finds pairs of nodes that share sequence and lie near each other in the layout, layer by layer, and writes them to `<db>.homol` for the viewer's Homology lines. It uses only the graph: node sequences from `.distill`, the resolution hierarchy and the layout coordinates (`<db>.ncol`), and the tile grid of `<db>.tiled`. Annotations and paths are not used, so it also works on graphs without paths, and its cost depends on the amount of node sequence, not on the number of strains.
+
+1. k is chosen from the graph (11 to 31): the k that maximises the fraction of node sequence covered by k-mers that are not expected to occur elsewhere by chance. k-mers are taken within single nodes only.
+2. For each k-mer, d is the number of distinct nodes containing it. k-mers with d from 2 to 32 are used, each with weight 1/(d−1); more frequent k-mers (high-copy repeats) are ignored.
+3. In each layer, nodes are mapped to the layer's node, and each k-mer counts once for each pair of distinct nodes containing it. Pairs farther apart in the layout than R = 300 × the typical node spacing of that layer (median nearest-neighbour distance) are not formed at all (`--homol-rmult`).
+4. The summed weight of a pair is compared with the value expected by chance from the sizes of the two nodes (Poisson upper tail, as −log10 p). A pair is kept if it shares at least 4 k-mers and its score is at least 10, or if a pair of nodes below it in a finer layer has a score of at least 100 (evidence is carried up the hierarchy, column `best`) (`--homol-min-score`). Pairs beyond the distance limit are not kept, but those sharing at least 10 k-mers of frequency 4 or less are still counted as evidence for the layers above, where the two copies may come within the limit (for example, copies on different chromosomes, which are laid out apart).
+
+The stage is not run by default. Built-in Rust code does the counting in parallel (`--threads`); without it, an equivalent Python implementation gives the same output, more slowly. The prep container always uses the Rust code.
+
+Measured on HPRC v1.0 Minigraph-Cactus (GRCh38): chr20–22 (4.8 million nodes) took 61 s and 9.5 GB of memory with 16 threads; the whole genome (81 million nodes) took 7.5 minutes and 22 GB. Compared with the known segmental duplications of GRCh38 (used for evaluation only), 80% of the duplicated pairs of the whole genome were linked in some layer with the default settings (95% of pairs less than 1 Mb apart on the same chromosome, 72% of pairs on different chromosomes).
 
 ## Writing the inventory
 

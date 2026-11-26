@@ -195,7 +195,7 @@ export interface VersionInfo {
          avail?: import('../avail').AvailMap }
 }
 // この画面が要求する backend の API 段階。3 = 木の根（meta.tree/genes）・接合（junction/junctions/junction_base）・genes_cols
-export const API_LEVEL_REQUIRED = 7   // 7（11-26）: 比較（/api/compare・/api/trav/pathpos）。6（11-26）: 辺（/api/edge_info・/api/trav/edgepasses・edgecoords）。4（11-25）: inspector の通る株・リード。5（11-25）: 株の区間と配列（/api/trav/interval・/api/seq/path）
+export const API_LEVEL_REQUIRED = 8   // 8（11-27）: 相同な組（/api/homol）。7（11-26）: 比較（/api/compare・/api/trav/pathpos）。6（11-26）: 辺（/api/edge_info・/api/trav/edgepasses・edgecoords）。4（11-25）: inspector の通る株・リード。5（11-25）: 株の区間と配列（/api/trav/interval・/api/seq/path）
 export async function fetchVersion(dbFile?: string): Promise<VersionInfo> {
   const p = new URLSearchParams()
   if (dbFile) p.set('db', dbFile)
@@ -826,4 +826,30 @@ export async function fetchBlockSubgraph(dbFile: string, layer: number, sel: Blo
   if ('names' in sel) { try { const res = await fetch('/api/graph/subgraph', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db: dbFile, layer, names: sel.names, ...(budget && bbox ? { budget, bbox } : {}) }), signal }); const j = await res.json(); if (!res.ok) return { error: j.error || ('request failed ' + res.status) }; return j } catch (e) { return { error: String(e) } } }
   const p = new URLSearchParams({ db: dbFile, layer: String(layer), ...blockSelParams(sel), ...(budget && bbox ? { budget: String(budget), bx1: String(bbox.x1), by1: String(bbox.y1), bx2: String(bbox.x2), by2: String(bbox.y2) } : {}) })
   try { const res = await fetch(`/api/blocks/subgraph?${p}`, { signal }); const j = await res.json(); if (!res.ok) return { error: j.error || ('request failed ' + res.status) }; return j } catch (e) { return { error: String(e) } }
+}
+
+// 11-27 相同な組（Homology）: いま描いている層の、矩形に端点がある組を強い順に cap 本。backend の homol.ts
+export interface HomolLink {
+  lid: number
+  a: number; b: number; an: string; bn: string
+  ax: number; ay: number; bx: number; by: number
+  ori: number          // 0 同じ向き、1 逆相補
+  best: number; up: number; score: number; m: number; frac: number
+}
+export interface HomolResp {
+  available: boolean; reason?: string
+  layer?: number; cap?: number; min_score?: number
+  links?: HomolLink[]
+  seen?: number        // 矩形の中で見つけた本数（重複を除く）
+  thinned?: boolean    // cap を超えたので強い順に間引いた、または読む行の上限に当たった
+  partial?: boolean    // 読む行の上限に当たった
+  ms?: number
+}
+export async function fetchHomol(dbFile: string, layer: number, bbox: Rect, cap: number, signal?: AbortSignal): Promise<HomolResp | null> {
+  const p = new URLSearchParams({ db: dbFile, layer: String(layer), x1: String(bbox.x1), x2: String(bbox.x2), y1: String(bbox.y1), y2: String(bbox.y2), cap: String(cap) })
+  const res = await fetch(`/api/homol?${p}`, { signal })
+  if (!res.ok) return null
+  // 中断（X-AMIPA-Truncated: cancel / time）は途中までの行なので採用しない
+  const t = res.headers.get('X-AMIPA-Truncated'); if (t === 'cancel' || t === 'time') return null
+  return res.json()
 }

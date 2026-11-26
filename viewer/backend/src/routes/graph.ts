@@ -7,6 +7,7 @@ import { segNamesFor } from '../segNames'
 import { AMIPA_PYTHON, amipaScript } from '../pyenv'
 import { poolAvailable, runOnWorker, AbandonedError, progressFor, type WorkerReply } from '../workerPool'
 import { runQueryJob, plainCtx, type QueryJob } from '../dbJobs'
+import { homolInfo, HOMOL_CAP_DEFAULT } from '../homol'
 import { tableCols, parseNodes } from '../nodeQuery'
 import { spatialSource, spatialCount } from '../spatial'
 import { buildSelection, type Selection } from '../hapidx'
@@ -1179,6 +1180,41 @@ graphRouter.get('/node_sequence', (req, res) => {
   } catch {
     res.status(404).json({ error: 'no sequence table' })
   }
+})
+
+// 11-27（api_level 8）: 相同な組（Homology）。GET /api/homol?db&layer&x1&x2&y1&y2[&cap]
+//   いま描いている層の、矩形に端点がある組を強い順に cap 本（既定 2,000）。<db>.homol が無い・形式が違う・.tiled と合わないときは
+//   200 で { available: false, reason } を返す（画面はボタンを押せない形にする）。読みは .tiled と同じ Z-order 範囲の順読みと行の上限で抑える（homol.ts）
+graphRouter.get('/homol', (req, res) => {
+  const q = req.query as Record<string, string>
+  if (!q.db) { res.status(400).json({ error: 'db is required' }); return }
+  const info = (() => { try { return homolInfo(getDb(q.db)) } catch (e) { return { ok: false, reason: String(e) } as any } })()
+  if (!q.layer || q.x1 == null || q.x2 == null || q.y1 == null || q.y2 == null || !info.ok) {
+    res.json(info.ok ? { available: true, k: info.k, min_score: info.minScore, links: info.links, layers: info.layers }
+                     : { available: false, reason: info.reason, why: info.why }); return
+  }
+  const job: QueryJob = {
+    kind: 'homol', db: q.db, layer: Number(q.layer),
+    x1: Number(q.x1), x2: Number(q.x2), y1: Number(q.y1), y2: Number(q.y2),
+    cap: Number(q.cap) || HOMOL_CAP_DEFAULT,
+  }
+  if (![job.layer, job.x1, job.x2, job.y1, job.y2].every(Number.isFinite)) { res.status(400).json({ error: 'bad layer/rect' }); return }
+  const inline = () => {
+    try {
+      const r = runQueryJob(getDb(q.db), job, plainCtx)
+      res.setHeader('X-AMIPA-Rows', String(r.rows ?? 0))
+      if (r.truncated) res.setHeader('X-AMIPA-Truncated', r.truncated)
+      res.json(r.payload)
+    } catch (e) { res.status(500).json({ error: String(e) }) }
+  }
+  if (poolAvailable()) {
+    runOnWorker(job, res, q.pid).then(r => sendWorkerReply(res, r)).catch(e => {
+      if (e instanceof AbandonedError || res.closed) return
+      console.error('homol worker failed; falling back:', e); inline()
+    })
+    return
+  }
+  inline()
 })
 
 graphRouter.get('/edges', (req, res) => {

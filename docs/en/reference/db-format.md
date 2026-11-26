@@ -31,6 +31,7 @@ graph.amipa/
   graph.db.gsearch     optional, built with .genes: gene search index
   graph.db.insann      optional: classification of strain-side insertions (RepeatMasker + Dfam, minimap2, with sources)
   graph.db.ann         optional: annotations in reference coordinates (RepeatMasker repeats, sample variants and benchmark regions)
+  graph.db.homol       optional: homologous node pairs near each other in the layout, per layer (with --homol; the viewer's Homology lines)
   graph.db.segnames    optional: internal node names ↔ original segment names (only for non-integer ids)
   graph.db.rlabel      optional: read labels (e.g. paternal / maternal)
   graph.db.collapse    optional: differences of collapsed bubbles and mapping to original nodes (with --collapse)
@@ -251,6 +252,17 @@ With a different Min anchors setting, the hidden-copies overlay, or a window nar
 | `seq` | Allele sequence (zlib), used by the viewer's FASTA export |
 | `refseq` | Sequence of the replaced reference interval (up to 10 kb, reference orientation), sent by the viewer to VEP as REF/ALT |
 | `sources` | Tools, library and reference used: name, version, details (options, library md5 and lineage), date, licence, URL, citation |
+
+## Homologous pairs
+
+`graph.db.homol`. SQLite, built by the prep `homol` stage (`homol.py`; [Preprocessing stages](pipeline.md#finding-homologous-pairs)). `format` in `meta` is `homol-v4` (values in `meta` are JSON). `meta.tiled_size` is the size of `graph.db.tiled` when it was built; the viewer ignores the file if it does not match.
+
+| Table | Contents |
+|---|---|
+| `links_t` | One pair = two rows, one under the tile of each end (`side` 0 and 1), clustered by `(layer, mkey, lid, side)`. `mkey` is the Morton key of that end on the layer's grid of `.tiled`. `id`/`oid`: main-DB rowid of this end and of the other end; `x`, `y`, `ox`, `oy`: their layout coordinates; `name`, `oname`: node names; `ori`: 0 same orientation, 1 reverse complement; `score`: −log10 p of the pair in this layer; `best`: the largest score of this pair or of pairs below it in finer layers, `best_up`: how many layers below it came from; `m`: shared k-mers; `frac`: `m` divided by the smaller node's k-mer count; `dist`: layout distance |
+| `links` | View with one row per pair (the `side` 0 rows) |
+| `layers` | Per layer: node spacing, distance limit, pair counts and degree statistics |
+| `kstats` / `dstats` | The k-selection table and the distribution of node counts per k-mer |
 
 ## Segment names
 

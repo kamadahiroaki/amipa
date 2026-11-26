@@ -32,7 +32,7 @@ Without containers, call `python3 prep/amipa_prep/cli.py` instead of `amipa prep
 | `add-tiled` | Rebuild the tile index for drawing (the main DB is not rebuilt) | tiled, bundle |
 | `relabel --out DIR` | Change only the display name and provenance (`label` and `provenance` in `manifest.json`). The DB and sidecars are not touched. `--show` prints the current values | — |
 | `rename --out DIR --name NEW` | Rename a DB (see below) | — |
-| `upgrade --out DIR` | Add only the precomputations that make the viewer faster to an existing DB: the per-atom counts in `.travx` (used when Linear opens), index statistics for `.genes` (`ANALYZE`), the level-of-detail pyramid `.linlod` for wide Linear windows, and the gene density pyramid `.gdens`. `--only atoms,analyze,linlod,gdens` runs the listed ones, `--force` redoes them. `.linlod` is rebuilt if it no longer matches `.trav` and `.travx`. `--only restamp` fixes bundles where an earlier `analyze` changed the size of `.genes` so that `.genex` and `.gsearch` were no longer used. The viewer works without any of them (it computes them on the fly) | — |
+| `upgrade --out DIR` | Add only the precomputations that make the viewer faster to an existing DB: the per-atom counts in `.travx` (used when Linear opens), index statistics for `.genes` (`ANALYZE`), the level-of-detail pyramid `.linlod` for wide Linear windows, and the gene density pyramid `.gdens`. `--only atoms,analyze,linlod,gdens` runs the listed ones, `--force` redoes them. `.linlod` is rebuilt if it no longer matches `.trav` and `.travx`. `--only restamp` fixes bundles where an earlier `analyze` changed the size of `.genes` so that `.genex` and `.gsearch` were no longer used. The viewer works without any of them (it computes them on the fly). `--only homol` builds `<db>.homol` (the `homol` stage; not part of the default set) with `--threads`, `--homol-rmult` and `--homol-min-score`, records it in `state.json` and rewrites `manifest.json` | homol (with `--only homol`) |
 
 All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the same set of options; options unrelated to the stages a subcommand runs have no effect. The stages are described in [Preprocessing stages](pipeline.md).
 
@@ -95,8 +95,11 @@ All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the sa
 | `--dry-run` | Print the commands only |
 | `--no-trav` | Do not build the Linear index (`<db>.trav` and related files); the gene stage is skipped too |
 | `--no-tiled` | Do not build the tile index. The viewer cannot open the DB without it; use only for testing |
+| `--homol` | Build `<db>.homol`, the pairs of homologous nodes near each other in the layout (the viewer's Homology lines). Off by default |
+| `--homol-rmult X` | Distance limit for `homol`, as a multiple of each layer's typical node spacing (default 300) |
+| `--homol-min-score X` | Minimum score (−log10 p) for `homol` (default 10) |
 
-Valid `STAGE` names: `distill`, `collapse`, `decompose`, `lod`, `layout`, `emit`, `trav`, `genes`, `ann`, `annot`, `reads`, `rlabel`, `xdepth`, `tiled`, `bundle` ([Preprocessing stages](pipeline.md)).
+Valid `STAGE` names: `distill`, `collapse`, `decompose`, `lod`, `layout`, `emit`, `trav`, `genes`, `ann`, `annot`, `reads`, `rlabel`, `xdepth`, `tiled`, `homol`, `bundle` ([Preprocessing stages](pipeline.md)).
 
 ### Display name and provenance
 

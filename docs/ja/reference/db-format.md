@@ -31,6 +31,7 @@ graph.amipa/
   graph.db.gsearch     任意: .genes と一緒に作る。遺伝子の検索の索引
   graph.db.insann      任意: 株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、出典つき）
   graph.db.ann         任意: 参照の座標の注釈（RepeatMasker の反復、サンプルの変異とベンチマーク領域）
+  graph.db.homol       任意: レイアウトで近い相同なノードの組（層ごと。--homol のとき。閲覧の Homology の線）
   graph.db.segnames    任意: 内部のノード名と元のセグメント名の対応（整数でない id のグラフだけ）
   graph.db.rlabel      任意: リードのラベル（例: 父由来・母由来）
   graph.db.collapse    任意: 畳んだバブルの差分と元のノードとの対応（--collapse のとき）
@@ -251,6 +252,17 @@ Min anchors を既定から変えたとき、Hidden copies を出すとき、段
 | `seq` | アレルの配列（zlib）。閲覧側の FASTA の書き出しに使う |
 | `refseq` | 置き換えられた参照の区間（1 万 bp まで）の配列（参照の向き）。閲覧側が VEP に REF/ALT で渡す |
 | `sources` | 使った道具・ライブラリ・参照: 名前・版・詳細（選択肢、ライブラリの md5 と系統）・日付・ライセンス・URL・引用の文 |
+
+## 相同な組
+
+`graph.db.homol`。SQLite。prep の `homol` 段（`homol.py`。[前処理の各段](pipeline.md#相同な組を探す)）が作る。`meta` の `format` は `homol-v4`（`meta` の値は JSON）。`meta.tiled_size` は作ったときの `graph.db.tiled` の大きさで、閲覧側は合わなければこのファイルを使わない。
+
+| 表 | 中身 |
+|---|---|
+| `links_t` | 1 組を両端のタイルに 1 行ずつ（`side` 0 と 1）、`(layer, mkey, lid, side)` の順に持つ。`mkey` はその端の、`.tiled` と同じその層の格子の Morton キー。`id`・`oid` はこの端と相手の端の本体の rowid、`x`・`y`・`ox`・`oy` はそのレイアウトの座標、`name`・`oname` はノードの名前、`ori` は 0 が同じ向き・1 が逆相補、`score` はこの層での組の −log10 p、`best` はこの組と細かい層でその下にある組の値の最大、`best_up` はそれが何層下から来たか、`m` は共有する k-mer の数、`frac` は `m` を小さい方のノードの k-mer の数で割ったもの、`dist` はレイアウトの距離 |
+| `links` | 1 組 1 行のビュー（`side` 0 の行） |
+| `layers` | 層ごとのノードの間隔、距離の上限、組の数、次数の統計 |
+| `kstats`・`dstats` | k の選択の表と、k-mer あたりのノードの数の分布 |
 
 ## セグメント名
 

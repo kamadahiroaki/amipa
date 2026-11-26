@@ -21,6 +21,7 @@ const KINDS: { key: string; suffix: string; stage: string; table?: string }[] = 
   { key: 'ann', suffix: '.ann', stage: 'ann' },
   { key: 'annot', suffix: '.annot', stage: 'annot', table: 'node_annot' },
   { key: 'xdepth', suffix: '.xdepth', stage: 'xdepth' },
+  { key: 'homol', suffix: '.homol', stage: 'homol', table: 'links_t' },
 ]
 
 const cache = new Map<string, { at: number; v: Record<string, Avail> }>()

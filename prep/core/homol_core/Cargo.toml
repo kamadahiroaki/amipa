@@ -1,0 +1,20 @@
+[package]
+name = "homol_core"
+version = "0.1.0"
+edition = "2021"
+# homol 段（homol.py）の hot path: 葉の中の k-mer の列挙 → 頻度で絞る → 層ごとの祖先の対（距離の上限の内側だけ）→ 集約。
+# 出力は Python 実装（homol.py --py。numba）と同一（実数の和も同じ順で足す）。emit_core・tiled_core と同流儀（PyO3 + maturin）。
+# 並列は std::thread::scope（外部の crate を足さない）。
+
+[lib]
+name = "homol_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.22", features = ["extension-module"] }
+numpy = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
