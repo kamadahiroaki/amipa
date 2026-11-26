@@ -372,7 +372,7 @@ export default function App() {
   const [multAvail, setMultAvail] = useState(false)        // A-2 node_hap_mult あり（CNV モード可）
   const [versionInfo, setVersionInfo] = useState<VersionInfo | null>(null)  // 上部バー版表示(viewer/db)
   // 描画の高速経路（R-Tree だけを読む）の状態。外れると全ゲノムの深層で桁が変わるので上部バーに出す。
-  const [fastPath, setFastPath] = useState<{ on: boolean; cause: 'nodebp' | 'proximity' | null }>(
+  const [fastPath, setFastPath] = useState<{ on: boolean; cause: 'nodebp' | 'readdepth' | 'proximity' | null }>(
     { on: true, cause: null })
   // 配信側で DB 書き換えを塞いである配信（AMIPA_READONLY=1）。編集操作そのものは許すが
   // Save だけ無効にする＝「動かして繋がりを確かめる」用途はデモでもそのまま使える。
@@ -1615,9 +1615,10 @@ export default function App() {
         {!fastPath.on && (
           <span className="ui-chip ui-chip-warn"
             title="この設定はノード 1 個ずつの詳細を読むので、大きいグラフの深い拡大では表示に時間がかかる。解除すると描画用の索引だけを読む速い経路に戻る">
-            Slow view: {fastPath.cause === 'nodebp' ? 'node bp' : 'proximity'}
+            Slow view: {fastPath.cause === 'nodebp' ? 'node bp' : fastPath.cause === 'readdepth' ? 'read depth' : 'proximity'}
             <button className="ui-link" onClick={() => {
               if (fastPath.cause === 'nodebp') setShowNodeBp(false)
+              else if (fastPath.cause === 'readdepth') setCoverageTextMode(false)
               else { setFloodMode(false); setFloodResult(null); setFloodSeedComp(null) } }}>Off</button>
           </span>
         )}
