@@ -73,13 +73,59 @@ curl -s localhost:3001/api/version    # 版の刻印と、読み取り専用か�
 
 メモリに載りきらない大きな DB をローカルディスクに置くときは温めない方がよい。順読みの間ディスクの帯域を食い、利用者の操作が遅くなる。代わりに、よく見る領域を何回か開いておく。
 
-### 同時アクセス
+### 複数の人が同時に使う
 
-重い表示要求が 1 本入ると、他の応答が待たされる構造になっている。
+1 台の配信を何人かが同時に使うときは、`AMIPA_PROFILE` で worker の数・キャッシュ・入口の制御の一式をまとめて入れる。自分で付けた環境変数は一式より優先する（各変数の意味は [閲覧サーバの設定](../reference/viewer-config.md#複数の人が同時に使う配信)）。
 
-- `AMIPA_DB_WORKERS`（DB を読む並列数）を増やすと並列に読めるが、ワーカーごとにページキャッシュを持つのでメモリを使う。
-- `AMIPA_MAX_ROWS`・`AMIPA_FETCH_MS` で 1 要求の上限を決める。上限に当たった表示は一部が欠けて返る。
-- 公開規模が読めない間は、CDN やリバースプロキシのレート制限を前段に置く。
+```bash
+docker run --rm -p 3001:3001 -e AMIPA_PROFILE=demo-8c32g -e AMIPA_READONLY=1 \
+  -v /path/to/bundles:/data:ro ghcr.io/kamadahiroaki/amipa-viewer serve
+```
+
+| 設定 | `demo-8c32g`（8 コア・32 GB） | `demo-16c64g`（16 コア・64 GB） |
+|---|---|---|
+| グラフのタイルを読む worker（`AMIPA_DB_WORKERS`） | 3 | 6 |
+| Linear の計算の worker（`AMIPA_TRAV_WORKERS`）、うち軽い要求のために空けておく数（`AMIPA_TRAV_LIGHT_RESERVE`） | 3、1 | 6、2 |
+| そのほかの DB を読む API の worker（`AMIPA_ROUTE_WORKERS`） | 2 | 3 |
+| 塩基の段の Python（`AMIPA_PY_RUNNERS`）、リードを引く Python の同時数（`AMIPA_PY_EXEC_MAX`） | 2、3 | 3、4 |
+| minimap2 の比較の同時数（`AMIPA_CMP_MAX_RUNNING`） | 2 | 3 |
+| SQLite のページキャッシュ（接続 1 本あたり、`AMIPA_CACHE_MB`） | 64 MB | 128 MB |
+| worker の間で共有する配列の上限（`AMIPA_SHARED_MB`） | 10 GB | 16 GB |
+| worker 1 本のヒープの上限（`AMIPA_WORKER_HEAP_MB`） | 3 GB | 4 GB |
+| サイドカーと distill をメモリへ写す（`AMIPA_SIDECAR_MEM_MAX`・`AMIPA_DISTILL_MEM_MAX`） | 写さない（0） | 写さない（0） |
+| 入口の制御（`AMIPA_ADMIT`）、保存の禁止（`AMIPA_READONLY`） | 有効 | 有効 |
+
+一式は次のように働く。
+
+- 仕事を種類ごとの worker に分ける。グラフのタイル、Linear の計算、そのほかの DB を読む API（inspector、遺伝子の一覧、ノードの検索など）、リボンと道筋。メインスレッドは要求の受け渡しだけをする。SQLite の読み出しは同期なので、メインスレッドで読むと、その間は全員のすべての要求が止まる。
+- Linear の worker は、DB ごとの大きな配列を 1 つだけ持って共有する（ヒトの全ゲノム HPRC v2 で 5.6 GB、v1 で 2.7 GB）。worker を増やしても配列の写しは増えない。上限（`AMIPA_SHARED_MB`）を超えたら、いちばん長く使われていない DB の配列を捨てる。
+- Linear の worker のうち何本かは、軽い要求（範囲の行、地点への移動、グラフ連動）のために空けておく。遺伝子のレーンや塩基の段のような重い計算が全部の worker をふさがないようにするため。
+- 待っている要求は、人ごとに順番に worker へ渡す。画面が範囲を変えて取り消した要求は計算しない。
+- 1 人が同時に投げる要求の数と、worker の待ち行列の長さに上限を置く。超えた要求には 503（`X-Amipa-Busy: 1` と `Retry-After`）を返し、画面は少し待って自分でやり直す。
+
+メモリの目安（デモの 6 DB: chrY、ecoli50、fly16、chr20–22、HPRC v1 と v2 の全ゲノム）:
+
+| 中身 | 大きさ |
+|---|---|
+| 共有の配列（6 DB を開いた後） | 約 8.8 GB（うち HPRC v2 が 5.6 GB） |
+| SQLite のページキャッシュ（isolate の数 × 開いた DB の数 × `AMIPA_CACHE_MB` が上限） | 8 コアの一式で最大 約 3.5 GB |
+| JavaScript のヒープ（全 worker の合計） | 1 GB 未満 |
+| 残り | OS のページキャッシュ。DB を読む速さはここで決まる |
+
+DB をネットワークのファイルシステム（NFS、Lustre など）に置いて配信するときは、`AMIPA_SIDECAR_MEM_MAX` と `AMIPA_DISTILL_MEM_MAX` を既定のまま（メモリへ写す）にする。写さないと Linear の読み出しがネットワーク越しのランダム読みになり、開発に使った共有のファイルシステムでは chrY の Linear が 10 倍以上遅くなった。
+
+利用者を模した要求（グラフの拡大・パン、Linear の各段の拡大、遺伝子の検索、inspector、比較、リード）を、デモの 6 DB に対して 2〜20 人ぶん同時に流して確かめた。小さい DB 4 つはローカルの NVMe、全ゲノム 2 つは開発に使った共有のファイルシステムに置き、一式なし（以前の既定）と一式ありを同じ計算機・同じ時刻に別々のコアで並べた。計算機は他の仕事と共有だったので、絶対値は目安。95 パーセンタイルの応答時間（秒、一式なし → 一式あり）:
+
+| 機械と人数 | グラフのタイル | Linear の窓 | inspector | リード |
+|---|---|---|---|---|
+| 8 コア・10 人 | 1.4 → 0.8 | 11.0 → 2.9 | 3.0 → 0.6 | 10.7 → 1.8 |
+| 8 コア・20 人 | 8.5 → 0.9 | 128.9 → 14.6 | 71.3 → 22.5 | 61.3 → 27.6 |
+| 16 コア・10 人 | 1.8 → 0.6 | 72.1 → 2.2 | 26.6 → 0.6 | 71.9 → 1.3 |
+| 16 コア・20 人 | 5.8 → 0.3 | 56.7 → 1.8 | 7.7 → 0.9 | 27.4 → 0.9 |
+
+プロセスのメモリの最大は 8 コアの一式で 12 GB、16 コアの一式で 17 GB だった。8 コア・32 GB では、Linear を同時に動かす人が 10 人を超えると Linear の待ちが長くなる（20 人で p95 15 秒）。それより多く見込むなら 16 コア・64 GB にする。
+
+`AMIPA_MAX_ROWS`・`AMIPA_FETCH_MS` は 1 要求の上限で、上限に当たった表示は一部が欠けて返る。公開規模が読めない間は、CDN や逆プロキシのレート制限も前段に置く。
 
 ## Azure に置く
 
@@ -142,6 +188,7 @@ DB を差し替えるときは、同じ名前で上書きしない（開いて�
 - `check` が `RESULT: OK`
 - 予算アラートを設定した
 - `/api/version` が正しいタグを返す（図に載る版の刻印になる）
+- `AMIPA_PROFILE` が VM の大きさに合っている（`docker compose exec viewer env | grep AMIPA_PROFILE`）。`AMIPA_ADMIN` を付けていない（`curl https://<host>/api/admin/stats` が 404）
 - 数人が同時に触ったときの応答を確かめた
 
 死活の監視には `GET /healthz` を使う。止めるときは `az vm deallocate`（VM の課金は止まり、ディスクの課金は続く）、全部消すときは `az group delete`（DB も消える）。

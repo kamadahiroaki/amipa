@@ -27,6 +27,31 @@ The viewer server (`amipa serve`) is configured with environment variables: `-e 
 | `AMIPA_MMAP_BYTES` | 0 (off) | SQLite mmap size (bytes) |
 | `AMIPA_GZIP_LEVEL` | 1 | gzip level for responses (0 disables compression) |
 
+## Several users at once
+
+These decide how work is spread over threads when several people use one server. `AMIPA_PROFILE` sets all of them at once; a variable you set yourself always wins over the profile. The measurements behind the values are summarized in [Serving publicly](../setup/05-serve.md#several-users-at-once).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AMIPA_PROFILE` | unset | `demo-8c32g` (8 cores, 32 GB) or `demo-16c64g` (16 cores, 64 GB) fills in the variables of this section with the values in the table of [Serving publicly](../setup/05-serve.md#several-users-at-once). `local` (or unset) keeps the single-user defaults |
+| `AMIPA_TRAV_WORKERS` | 1 | Number of Linear compute workers. The large per-DB arrays are shared between them, so more workers add little memory |
+| `AMIPA_ROUTE_WORKERS` | 0 | Number of workers for the API requests that otherwise read the DB on the main thread (inspector, gene lists, node search and similar). 0 runs them on the main thread as before |
+| `AMIPA_SHARED_MB` | 0 (no limit) | Upper bound (MB) for the per-DB arrays that the workers share. When it is exceeded, the arrays of the DB used least recently are dropped and read again when that DB is next opened |
+| `AMIPA_WORKER_HEAP_MB` | unset | V8 heap limit per worker (MB). A worker that exceeds it stops and is recreated; the server keeps running, and the requests that were waiting on that worker get 503 |
+| `AMIPA_SIDECAR_MEM_MAX` | 1,000,000,000 | Sidecars (`.trav`, `.genes`, `.refx`) up to this size (bytes) are copied into memory, once per worker. 0 reads them from disk through the shared OS page cache. Use 0 on a local SSD with several workers |
+| `AMIPA_DISTILL_MEM_MAX` | 2,000,000,000 | Same for the path token arrays of the distill directory (bytes). 0 reads them from disk |
+| `AMIPA_XTILES_CACHE_MB` | 64 | Decoded Linear tiles kept per DB and per worker (MB) |
+| `AMIPA_PY_EXEC_MAX` | 4 | Number of read-lookup Python processes (`reads_query.py`) that may run at once; further requests wait their turn |
+| `AMIPA_CMP_MAX_RUNNING` | 2 | Number of minimap2 comparisons that may run at once; further requests are answered "busy" |
+| `AMIPA_ADMIT` | `1` | Admission control. Each person may have only a limited number of requests of each kind in progress, and new requests are refused while a worker queue is long. Refused requests get 503 with `X-Amipa-Busy: 1` and `Retry-After`, and the page retries them by itself. `0` only counts |
+| `AMIPA_CLIENT_TILE_MAX`, `_TRAV_MAX`, `_BG_MAX`, `_CMP_MAX`, `_PY_MAX`, `_MAIN_MAX` | 24, 16, 6, 1, 3, 24 | Requests per person in progress at once, by kind (graph tiles, Linear, ribbons and routes, comparison, Python, everything else). 0 means no limit |
+| `AMIPA_QUEUE_PER_WORKER` | 24 | Waiting requests per worker above which new requests of that kind are refused |
+| `AMIPA_RETRY_AFTER_S` | 2 | Value of `Retry-After` on a refused request (seconds) |
+| `AMIPA_TRUST_PROXY` | off | `1` identifies people by the first address in `X-Forwarded-For` when the page does not send its own tab identifier. Set it only behind your own reverse proxy |
+| `AMIPA_ADMIN` | off | `1` opens `GET /api/admin/stats` and `GET /api/admin/mem` (see below). Do not open them on a public server, or block `/api/admin` at the reverse proxy |
+
+The page sends a random identifier per browser tab in `X-Amipa-Client`. The server uses it only to take turns between people and to count their requests; it is not stored.
+
 ## Per-request limits
 
 These keep one heavy request from blocking everything. A response that hits a limit is returned partially (Linear requests return 503 with the reason, which the panel shows in its status line).
@@ -66,3 +91,5 @@ The alignment in the base row of Linear is computed by resident Python processes
 | `GET /healthz` | Returns `ok`. Does not touch the DB, so it answers even while heavy requests are running |
 | `GET /api/version` | Version stamp, read-only flag (`readonly`), available features per DB |
 | `GET /api/prewarm?db=<name>` | Prewarm progress |
+| `GET /api/admin/stats` | Only with `AMIPA_ADMIN=1`. Worker queues, requests in progress per kind, refused requests, main-thread time per route, event-loop delay. `?reset=1` resets the event-loop counters |
+| `GET /api/admin/mem` | Only with `AMIPA_ADMIN=1`. Memory per thread and per DB (shared arrays, caches), and child processes. `?gc=1` collects garbage first (only when node runs with `--expose-gc`) |
