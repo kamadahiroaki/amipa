@@ -8,6 +8,17 @@ export interface Cand { path: string; pid: number; hap: string; start: number; e
 const MAXC = 20
 
 const pStartOf = (t: Trav, pid: number): number => { if (!ensureCols(t)) return 0; const ps = t.dist!.pStart(); return ps ? ps[pid] ?? 0 : 0 }
+/** パスの名前 → pid（11-26）。同じ名前の断片が並ぶ DB（fly16 の W 行: A2#0#3R が 26 本、座標は p_start ＋ 断片の中）では、[start, end) と最も重なる断片を選ぶ。
+ *  URL から開いた区間（pid を持たない）で、名前の最初の断片を取って「その範囲はこのパスに無い」になっていた */
+export function pidByName(t: Trav, path: string, start?: number, end?: number): number {
+  let best = -1, bestOv = -1
+  for (let i = 0; i < t.paths.length; i++) { if (t.paths[i].path !== path) continue
+    if (best < 0) best = i
+    if (start == null || !Number.isFinite(start)) return i
+    const a = pStartOf(t, i), b = a + (t.paths[i].bp || 0); const e = end != null && Number.isFinite(end) ? end : start + 1
+    const ov = Math.min(b, e) - Math.max(a, start); if (ov > bestOv) { bestOv = ov; best = i } }
+  return best
+}
 export function hidOfHap(t: Trav, hap: string): number {
   const k = (h: string) => h.replace(/#0$/, '')
   let i = t.haps.findIndex(h => h === hap); if (i < 0) i = t.haps.findIndex(h => k(h) === k(hap)); if (i < 0) i = t.haps.findIndex(h => k(h).replace(/#\d+$/, '') === k(hap)); return i
@@ -205,7 +216,7 @@ export function pathSeq(t: Trav, q: Record<string, any>): { status: number; json
   if (!ensureCols(t)) return { status: 404, json: { error: 'distill が無い' } }
   const dist = t.dist!, BP = t.bpOfDense!
   let pid = q.pid != null && q.pid !== '' ? Number(q.pid) : -1
-  if (pid < 0 && q.path) pid = t.paths.findIndex(p => p.path === String(q.path))
+  if (pid < 0 && q.path) pid = pidByName(t, String(q.path), Number(q.start), Number(q.end))
   if (!(pid >= 0 && pid < t.paths.length)) return { status: 400, json: { error: 'pid か path が要る' } }
   const pi = dist.names[pid] === t.paths[pid].path ? pid : dist.pidx.get(t.paths[pid].path); if (pi == null) return { status: 404, json: { error: 'distill にそのパスが無い' } }
   const pst = pStartOf(t, pid), ntok = dist.ntok(pi)
@@ -243,4 +254,45 @@ export function pathSeq(t: Trav, q: Record<string, any>): { status: number; json
   s = s.slice(cut0, cut0 + (end - start))
   const pn = t.paths[pid].path
   return { status: 200, json: { name: `${pn}:${start + 1}-${end}`, path: pn, pid, start, end, len: s.length, seq: s, t0: first, t1: first + toks.length - 1, exact: missing === 0 && s.length === end - start, src, ...(missing ? { note: `${missing} 個の葉の配列が無い（N で埋めた）` } : {}) } }
+}
+
+// ---- 11-26（段階 4）: 区間のトークンと位置（比較の注記・違いの位置からノードへ）----
+/** パス pid のコンティグの座標 [start, end) に掛かるトークン（dense）と、各トークンの区間の中の始まり（bp、start からの差）。.refx の点から歩く。30 万トークンまで */
+function tokensIn(t: Trav, pid: number, start: number, end: number): { toks: number[]; off: number[]; ti0: number } | null {
+  if (!ensureCols(t)) return null; const dist = t.dist!, BP = t.bpOfDense!
+  const pi = dist.names[pid] === t.paths[pid].path ? pid : dist.pidx.get(t.paths[pid].path); if (pi == null) return null
+  let ti = 0, pos = pStartOf(t, pid); const R = refxOf(t)
+  if (R) { const p = R.db.prepare('SELECT bp, ti FROM refx WHERE pid = ? AND bp <= ? ORDER BY bp DESC LIMIT 1').get(pid, start) as { bp: number; ti: number | null } | undefined; if (p && p.ti != null) { ti = p.ti; pos = p.bp } }
+  const toks: number[] = [], off: number[] = []; let ti0 = -1; const ntok = dist.ntok(pi); let walked = 0
+  while (ti < ntok && pos < end && walked < 600_000) {
+    const tk = dist.read(pi, ti, Math.min(ntok, ti + 4096))
+    for (let k = 0; k < tk.length; k++) { const L = BP[tk[k]] || 0; if (pos + L > start && pos < end) { if (ti0 < 0) ti0 = ti + k; toks.push(tk[k]); off.push(pos - start) } pos += L; walked++; if (pos >= end || toks.length > 300_000) break }
+    ti += tk.length; if (toks.length > 300_000) return null
+  }
+  return { toks, off, ti0 }
+}
+/** 比較の注記: A・B の区間が共有するノードの区間（同じ dense のトークンが続く所を 1 本に）。rcB なら B の位置を逆にする */
+export function sharedNodes(t: Trav, q: Record<string, any>): any {
+  const a = q.a, b = q.b; const pidOf = (s: any) => s.pid != null ? Number(s.pid) : pidByName(t, s.path, Number(s.start), Number(s.end))
+  const A = tokensIn(t, pidOf(a), a.start, a.end), B = tokensIn(t, pidOf(b), b.start, b.end)
+  if (!A || !B) return { error: '区間のトークンが多すぎる（30 万）か、パスが無い' }
+  const BP = t.bpOfDense!; const lenB = b.end - b.start
+  const at = new Map<number, number>(); B.toks.forEach((d, i) => { if (!at.has(d)) at.set(d, i) })
+  const segs: { a0: number; a1: number; b0: number; b1: number; strand: number; n: number }[] = []; let cur: any = null
+  A.toks.forEach((d, i) => { const j = at.get(d); if (j == null) { cur = null; return }
+    const L = BP[d] || 0; const a0 = Math.max(0, A.off[i]), a1 = A.off[i] + L; let b0 = Math.max(0, B.off[j]), b1 = B.off[j] + L
+    if (q.rcB) { const x = lenB - b1, y = lenB - b0; b0 = x; b1 = y }
+    if (cur && (j === cur.j + 1 || j === cur.j - 1) && (cur.dir === 0 || cur.dir === j - cur.j)) { cur.s.a1 = a1; if (j > cur.j === !q.rcB) cur.s.b1 = b1; else cur.s.b0 = b0; cur.dir = j - cur.j; cur.j = j; cur.s.n++; cur.s.strand = (cur.dir > 0) === !q.rcB ? 1 : -1 }
+    else { const s = { a0, a1, b0, b1, strand: 1, n: 1 }; segs.push(s); cur = { s, j, dir: 0 } } })
+  const big = segs.filter(s => s.a1 - s.a0 >= 20 || s.n >= 3)
+  return { segs: big.slice(0, 5000), nTokA: A.toks.length, nTokB: B.toks.length, sharedBp: big.reduce((s, x) => s + x.a1 - x.a0, 0) }
+}
+/** 区間の位置 → その位置のノード（葉の名前）と合意座標（違いのクリックでグラフ・Linear を寄せる）。.refx の点から 65,536 トークンまで歩く */
+export function pathPos(t: Trav, q: Record<string, any>): any {
+  const pid = q.pid != null && q.pid !== '' ? Number(q.pid) : pidByName(t, String(q.path), Number(q.pos), Number(q.pos) + 1); const pos = Number(q.pos)
+  if (!(pid >= 0) || !Number.isFinite(pos)) return { error: 'pid（か path）と pos が要る' }
+  const T = tokensIn(t, pid, pos, pos + 1); if (!T || !T.toks.length) return { error: 'その位置のトークンが無い' }
+  const d = T.toks[0]; const name = 'n' + idOf(t)(d)
+  const r: any = travRefX(t, { path: t.paths[pid].path, start: pos, end: pos + 1 })
+  return { node: name, ti: T.ti0, x: r.ok ? r.x0 : null }
 }

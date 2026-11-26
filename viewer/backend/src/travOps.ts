@@ -5,7 +5,7 @@ import path from 'path'
 import fs from 'fs'
 import { getDbDir } from './db'
 import { TravCancelled } from './travCancel'
-import { travInterval, pathSeq } from './interval'
+import { travInterval, pathSeq, sharedNodes, pathPos } from './interval'
 import { edgePasses, edgeCoords } from './edgeinfo'
 import { dataAvail } from './availability'
 import { insannPathOf } from './insann'
@@ -53,6 +53,9 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   interval: q => withT(q, t => travInterval(t, q)),
   // 11-26（段階 3）: 葉の辺の株ごとの通過（回数・向き）と、通過ごとの座標（押したときだけ、200 件・3 秒）
   edgepasses: q => withT(q, t => edgePasses(t, q)),
+  // 11-26（段階 4）: 比較の注記（共有するノードの区間）と、区間の位置 → ノード・合意座標
+  sharednodes: q => withT(q, t => sharedNodes(t, q)),
+  pathpos: q => withT(q, t => pathPos(t, q)),
   edgecoords: q => withT(q, t => edgeCoords(t, q)),
   seqpath: q => { if (!q.db) return bad('Missing db'); const t = loadTrav(String(q.db)); if (!t) return { status: 404, json: { error: 'no .trav sidecar' } }; return pathSeq(t, q) },
   findgene: q => withT(q, t => travFindGene(t, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60)))),

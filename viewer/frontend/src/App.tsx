@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useCallback, useId, useMemo, Fragment, useSyncExternalStore } from 'react'
-import { sel, focusFromParam, focusToParam, intervalLabel, strainKey, type Focus } from './selection'
+import { sel, focusFromParam, focusToParam, intervalLabel, strainKey, slotToParam, type Focus, type Slot } from './selection'
+import { CompareSection, CompareWindow, type CmpJump } from './components/ComparePanel'
 import Inspector, { Section, KV, NodeStrains, NodeReads, CopyBtn } from './components/Inspector'
 import { EdgeSections, useEdgeInfo } from './components/EdgePanel'
 import ChipsBar from './components/ChipsBar'
@@ -513,6 +514,8 @@ export default function App() {
   // 11-25（段階 2）: グラフで P を調べている間に Q を Shift＋クリック → 株の区間を作る手順（pairPick）。区間を入力する欄（showIvForm）。参照の株（refHapDb）
   const [pairPick, setPairPick] = useState<{ a: { name: string; id: number }; b: { name: string; id: number } } | null>(null)
   const pairPickRef = useRef(pairPick); pairPickRef.current = pairPick
+  const [cmpWin, setCmpWin] = useState<{ run: number; a: Exclude<Slot, null>; b: Exclude<Slot, null>; orient: string; shared: boolean } | null>(null)
+  const cmpWinRef = useRef(cmpWin); cmpWinRef.current = cmpWin
   const [showIvForm, setShowIvForm] = useState(false)
   useEffect(() => { setPairPick(null); setShowIvForm(false) }, [focus])
   const selectedReadRef = useRef(selectedReadAln); selectedReadRef.current = selectedReadAln
@@ -534,8 +537,18 @@ export default function App() {
   const selUrlInit = useRef(false)
   if (!selUrlInit.current) {
     selUrlInit.current = true
-    try { const p = new URLSearchParams(window.location.search); const h = p.get('haps'); if (h) sel.replace(h.split(',').map(x => x.trim()).filter(Boolean)); const f = focusFromParam(p.get('focus')); if (f) sel.setFocus(f) } catch { /* 壊れた引数は無視 */ }
+    try { const p = new URLSearchParams(window.location.search); const h = p.get('haps'); if (h) sel.replace(h.split(',').map(x => x.trim()).filter(Boolean)); const f = focusFromParam(p.get('focus')); if (f) sel.setFocus(f)
+      // 比較の枠（段階 4）: cmpA・cmpB（貼り付けた配列は載せない）・cmpo（向き）
+      const ca = focusFromParam(p.get('cmpA')), cb = focusFromParam(p.get('cmpB')), co = p.get('cmpo')
+      if (ca && (ca.kind === 'node' || ca.kind === 'interval')) sel.setCmp('a', ca); if (cb && (cb.kind === 'node' || cb.kind === 'interval')) sel.setCmp('b', cb)
+      if (co === 'fwd' || co === 'rcB') sel.setCmpOpt({ orient: co })
+    } catch { /* 壊れた引数は無視 */ }
   }
+  useEffect(() => {
+    const c = selState.cmp; const p = new URLSearchParams(window.location.search); const want: Record<string, string | null> = { cmpA: slotToParam(c.a), cmpB: slotToParam(c.b), cmpo: c.orient === 'auto' ? null : c.orient }
+    let ch = false; for (const [k, v] of Object.entries(want)) { if ((p.get(k) ?? null) !== v) { ch = true; if (v) p.set(k, v); else p.delete(k) } }
+    if (ch) window.history.replaceState(null, '', '?' + p.toString())
+  }, [selState.cmp])
   useEffect(() => {
     const p = new URLSearchParams(window.location.search); const f = focusToParam(focus); const h = sel.names().join(',')
     if ((p.get('focus') ?? null) === f && (p.get('haps') ?? '') === h) return
@@ -554,6 +567,7 @@ export default function App() {
       if (showViewMenuRef.current || showLabelsMenuRef.current || showExportMenuRef.current || openPop) { setShowViewMenu(false); setShowLabelsMenu(false); setShowExportMenu(false); setShowChipList(false); document.querySelectorAll<HTMLElement>('.tv-pop').forEach(p => { p.style.display = 'none' }); return }
       if (showChipListRef.current) { setShowChipList(false); return }
       if (pairPickRef.current) { setPairPick(null); return }   // 区間を作る手順をやめて P に戻る
+      if (cmpWinRef.current) { setCmpWin(null); return }   // 比較の結果の窓
       sel.clearFocus()
     }
     window.addEventListener('keydown', onKey); return () => window.removeEventListener('keydown', onKey)
@@ -1158,12 +1172,12 @@ export default function App() {
   }, [selectedDb, mapLayer])
   // 11-25: DB の切り替え。前の DB の位置・選択の URL の引数（グラフの cx・cy・vw、Linear の範囲・段・地点・道筋、focus・haps、保存した状態 s・st）を消して、
   //   新しい DB は全体表示で開く。DB に依らない表示の好み（trav・dev・sync・fadepx など）は残す。URL に cx・cy・vw を書いて開いたときは今までどおりその位置（切り替えのときだけ消す）
-  const DB_SCOPED = ['cx', 'cy', 'vw', 'go', 'list', 'view', 'mode', 'base', 'bz', 'route', 'rhap', 'rax', 'rwin', 'rgap', 'gpres', 'focus', 'haps', 's', 'st', 'shot']
+  const DB_SCOPED = ['cx', 'cy', 'vw', 'go', 'list', 'view', 'mode', 'base', 'bz', 'route', 'rhap', 'rax', 'rwin', 'rgap', 'gpres', 'focus', 'haps', 's', 'st', 'shot', 'cmpA', 'cmpB', 'cmpo']
   const switchDb = (d: string) => {
     if (!d || d === selectedDb) return
     const p = new URLSearchParams(window.location.search); for (const k of DB_SCOPED) p.delete(k); p.set('db', d)
     window.history.replaceState(null, '', '?' + p.toString())
-    sel.clearFocus(); sel.clearStrains(); setSelectedDb(d)
+    sel.clearFocus(); sel.clearStrains(); sel.setCmp('a', null); sel.setCmp('b', null); setCmpWin(null); setSelectedDb(d)
   }
   // inspector から Linear へ（11-25）: 閉じていれば開き、準備ができてから渡す。onlySel＝Selected only を入れる
   const waitTrav = async () => { for (let i = 0; i < 80 && !travApiRef.current; i++) await new Promise(ok => setTimeout(ok, 250)); return travApiRef.current }
@@ -1172,6 +1186,21 @@ export default function App() {
     if (naTrav) return; if (trvH === 0) setTrvH(360)
     void waitTrav().then(h => { if (!h) return
       h.locateNodes(names); if (emph) setTimeout(() => h.emphasize(emph.haps, emph.label), 50) })
+  }
+  // 比較の結果の窓（段階 4）: 「比べる」（cmp.run が増える）で、その時の枠と向きで開く。違いのクリックでグラフと Linear をそこへ
+  useEffect(() => { const c = selState.cmp; if (c.run > 0 && c.a && c.b) setCmpWin({ run: c.run, a: c.a, b: c.b, orient: c.orient, shared: c.shared }) }, [selState.cmp.run])   // eslint-disable-line react-hooks/exhaustive-deps
+  const cmpJump = async (j: CmpJump) => {
+    if (!selectedDb) return
+    let node: string | null = null
+    if (j.slot.kind === 'node') node = j.slot.name
+    else if (j.slot.kind === 'interval') {
+      const p = new URLSearchParams({ db: selectedDb, pos: String(j.slot.start + j.pos) }); if (j.slot.pid != null) p.set('pid', String(j.slot.pid)); else p.set('path', j.slot.path)
+      const r = await fetch('/api/trav/pathpos?' + p).then(x => x.json()).catch(() => null); node = r?.node ?? null
+      const at = j.slot.start + j.pos, pad = Math.max(30, Math.min(2000, j.len * 2))
+      goLinear({ kind: 'path', path: j.slot.path, start: Math.max(j.slot.start, at - pad), end: Math.min(j.slot.end, at + j.len + pad) })
+    }
+    if (node) { const ns = await fetchNodesByName(selectedDb, [node]).catch(() => []); const n = ns[0]; if (n) graphRef.current?.navigateTo(n.xCoord, n.yCoord, n.id, n.layer)
+      if (j.slot.kind === 'node') goLinear({ kind: 'node', names: [node] }) }
   }
   const goLinear = (t: Target) => {
     if (naTrav) return; if (trvH === 0) setTrvH(360)
@@ -2719,6 +2748,7 @@ export default function App() {
                           getSeq: async () => { if (!selectedDb) return ''; const r = leafSeq.truncated && !leafSeqFull ? await fetchLeafSeq(selectedDb, selectedNode.node_name, true) : leafSeq; return r?.seq ?? '' } }} />
                     </Section>
                   )}
+                  {selectedDb && <CompareSection db={selectedDb} cur={focus} />}
                 </>) : <div style={{ padding: 14, color: 'var(--ui-muted)' }}>読み込み中…</div>}
               </Inspector>
             ) : focus?.kind === 'edge' && selectedDb ? (
@@ -2735,6 +2765,7 @@ export default function App() {
                     getExt={async () => { const h = travApiRef.current; return h ? h.extFor(focus.path, focus.start, focus.end) : null }}
                     onGoLinear={naTrav ? undefined : () => goLinear({ kind: 'path', path: focus.path, start: focus.start, end: focus.end })}
                     onRoute={naTrav ? undefined : () => { if (trvH === 0) setTrvH(360); setTimeout(() => travApiRef.current?.openRoute(focus.path), trvH === 0 ? 1500 : 0) }} />}
+                  {selectedDb && <CompareSection db={selectedDb} cur={focus} />}
                 </Inspector>) })() : (
               <div style={{ padding: 20, color: 'var(--ui-muted)', fontSize: 'var(--ui-fs-sm)', textAlign: 'center', marginTop: 12, lineHeight: 1.7 }} data-testid="inspector-empty">
                 グラフのノード、Linear の片をクリックするか、Linear の株の行を Shift＋ドラッグすると、ここに詳細が出ます。グラフでノードを調べている間に別のノードを Shift＋クリックすると、その 2 つの間の株の区間を作れる。
@@ -2745,6 +2776,7 @@ export default function App() {
         </div>
       </div>
 
+      {cmpWin && selectedDb && <CompareWindow key={cmpWin.run} db={selectedDb} {...cmpWin} onJump={j => void cmpJump(j)} onClose={() => setCmpWin(null)} />}
       {/* ── Bottom panel ──────────────────────────────────────────── */}
       {/* Alignment のハンドルは、閉じているときは「下に Traversals が無い」場合だけ出す。
           Traversals が開いていると、その直上にこのハンドルが来て、Traversals を広げようとした

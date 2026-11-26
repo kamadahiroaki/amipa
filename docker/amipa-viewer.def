@@ -18,7 +18,7 @@ From: node:20-bookworm
     set -eux
     APTOPT="-o APT::Sandbox::User=root"          # fakeroot ビルドでは APT が降格できない
     apt-get $APTOPT update
-    apt-get $APTOPT install -y --no-install-recommends python3 python3-numpy python3-biopython python3-zstandard ca-certificates
+    apt-get $APTOPT install -y --no-install-recommends python3 python3-numpy python3-biopython python3-zstandard ca-certificates minimap2   # minimap2: 2 つの配列の比較（/api/compare、11-26）
     rm -rf /var/lib/apt/lists/*
     rm -rf /src/viewer/backend/node_modules /src/viewer/backend/dist \
            /src/viewer/frontend/node_modules /src/viewer/frontend/dist

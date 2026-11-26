@@ -10,7 +10,7 @@ export const databasesRouter = Router()
 
 // 画面が要求する backend の API 段階（frontend/src/api/client.ts の API_LEVEL_REQUIRED と合わせて上げる）。
 // 古い配信ジョブに新しい画面で繋いだときに、画面側が「backend が古い」と出せるようにする（木の根・接合・genes_cols を使う画面は 3）
-export const API_LEVEL = 6   // 6（11-26）: /api/edge_info・/api/trav/edgepasses・/api/trav/edgecoords（辺）。 4（11-25）: /api/node_paths の ori=1・reads=1（inspector の通る株・リード）。5（11-25）: /api/trav/interval・/api/seq/path（株の区間と配列）
+export const API_LEVEL = 7   // 7（11-26）: /api/compare（minimap2）・/api/trav/pathpos。 6（11-26）: /api/edge_info・/api/trav/edgepasses・/api/trav/edgecoords（辺）。 4（11-25）: /api/node_paths の ori=1・reads=1（inspector の通る株・リード）。5（11-25）: /api/trav/interval・/api/seq/path（株の区間と配列）
 
 // viewer の版。起動時 1 回だけ解決してキャッシュ。
 // ★コンテナには .git も git も無いので、イメージのビルド時に埋めた値を先に見る。

@@ -27,9 +27,9 @@ RUN chmod 0755 /usr/local/bin/build-viewer.sh \
 FROM node:20-bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 # 閲覧側が使う python（bubble MSA パネルとリード照会のヘルパ）。
-# zstandard = リード実体の容器、biopython = 旧 DB の BGZF 読み出し。
+# zstandard = リード実体の容器、biopython = 旧 DB の BGZF 読み出し。minimap2 = 2 つの配列の比較（/api/compare、11-26）。
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      python3 python3-numpy python3-biopython python3-zstandard ca-certificates \
+      python3 python3-numpy python3-biopython python3-zstandard ca-certificates minimap2 \
  && rm -rf /var/lib/apt/lists/*
 # better-sqlite3 のネイティブモジュールはビルド段で作った物をそのまま使う。
 # 同じ node 20 / bookworm なので ABI も glibc も一致する（下の自己テストで実際に require する）。

@@ -131,10 +131,34 @@ The table below the plot lists segments in horizontal order.
 - Chips: 逆位 (inversion; the same contig also has same-direction segments), 向き逆（コンティグ全体）(whole contig reversed; cannot tell from here whether it is an inversion), 入れ子の逆位 (nested inversion), 重複の写し（順・逆）(duplicate copy, same or opposite direction).
 - 写し n ▸ opens the duplicate copies overlapping this segment.
 - 移動 (go) moves Linear and the graph to the segment.
-- 差分 (diff) lists SNPs, insertions and deletions against the partner's sequence (segments up to 50 kb).
+- 比べる (compare) aligns the target and partner sequences of the segment with minimap2 and opens the comparison window (each side up to 1 Mb; see [Compare two sequences](#compare-two-sequences)). For a reversed segment the partner is reverse-complemented first.
 - 縦だけにある範囲 below the table lists ranges of 10 kb or more present only on the Y side.
 
 URL parameters `route=<contig>`, `rhap=<haplotype>`, `rax=ref|cons|hap:<haplotype>`, `rwin=0` (whole contigs) and `rgap=<bp>` let you share a view with this panel open.
+
+## Compare two sequences
+
+The 比較 (comparison) section of the Inspector aligns two sequences. Each side can be a node (leaf), a haplotype interval or a pasted sequence.
+
+![The comparison window: 100 kb of reference chr22 against the same range in HG00438#1](../../images/guide/compare.png)
+
+1. Show the first item (a node or a haplotype interval) in the Inspector and press A に置く (put in A).
+2. Show the other item and press B に置く (put in B). To compare with your own sequence, press 配列を貼る (paste sequence), paste FASTA or plain bases, choose the slot and press 置く (put).
+3. Choose the orientation. 自動 (auto): align B as it is and say so if the main hit is reversed. 順 (forward): as it is. B を逆相補 (reverse-complement B): reverse-complement B before aligning.
+4. Press 比べる（minimap2）(compare).
+
+The server runs minimap2 (`-x asm20 -c --cs`, plus `-k 13 -w 5` when both sequences are under 10 kb), with A as the query and B as the target. Each sequence may be up to 1 Mb, and up to 2 Mb in total when a pasted sequence is involved. A run is stopped after 60 seconds. The server runs at most 2 comparisons at a time and answers "busy" beyond that.
+
+The result window:
+
+- 一致 (identity): the fraction of aligned columns with the same base (PAF column 10 divided by column 11, so insertion and deletion columns count in the denominator), with the aligned bp and the lengths of A and B.
+- Counts of differences: SNP (single-base substitution), 挿入 (insertion: in A, not in B), 欠失 (deletion: in B, not in A), 逆向き (reversed: a block aligned opposite to the main hit, a candidate inversion), A だけ and B だけ (A only, B only: ranges of 50 bp or more that align nowhere).
+- Dot plot: A horizontally, B vertically. Blue is the same direction, red the opposite, drawn the same way as the route panel's plot. With 共有するノードを重ねる (overlay shared nodes) checked, and both sides haplotype intervals of the same DB, the ranges where the two pass through the same nodes are drawn as faint orange bands. This is an annotation of the graph's correspondence, not part of the alignment.
+- List of differences: kind, position in A, position in B, length and bases. Positions are 1-based; for a haplotype interval they are contig coordinates, otherwise positions within the sequence. Positions in B are counted in B's original direction even when B was reverse-complemented. Clicking a row moves the graph to the node at that position and Linear to the surrounding range. The list can be filtered by kind. TSV を保存 (save TSV) writes all rows, headed by A, B and the minimap2 version and arguments.
+
+- BLAST で 2 配列（新しいタブ）(BLAST two sequences, new tab) opens the NCBI BLAST two-sequence form (blastn) with A and B filled in (each up to 100 kb). Press run in that tab. The results do not come back to this page.
+- The slots are kept in the URL as `cmpA=` and `cmpB=` (same syntax as `focus=`), and the orientation as `cmpo=fwd|rcB`. Pasted sequences are not put in the URL.
+- 比べる (compare) in the route panel's table puts the segment's target and partner in A and B and opens the same window.
 
 ## Insertion classes
 

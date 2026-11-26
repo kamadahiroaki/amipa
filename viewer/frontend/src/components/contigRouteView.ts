@@ -3,6 +3,8 @@
 //   対応は共有するノードで直接つないだもの。両軸のコンティグは合意座標の向きに揃える。主な対応と重複の写しを分け、逆位の印は主な対応だけに付ける
 export interface CRAxis { kind: 'ref' | 'hap' | 'cons'; hid: number; label: string }
 export interface CREvent { kind: 'SNP' | '挿入' | '欠失'; at: number; len: number; ref: string; alt: string }
+export interface CRSide { path: string; pid: number; hap: string; start: number; end: number }   // コンティグの座標（0 始まり・終端を含まない）
+export const CMP_MAX_BP = 1_000_000   // 比較の 1 本の上限（backend compare.ts と同じ）
 export interface CRCtx {
   goX(x0: number, x1: number): void                                   // Linear（とグラフ）をその合意座標の範囲へ
   diff(x0: number, x1: number, pids: number[], axis: CRAxis): Promise<{ error?: string; tooMany?: boolean; events?: CREvent[]; nsnp?: number; nins?: number; ndel?: number; insBp?: number; delBp?: number; cols?: number; note?: string }>
@@ -10,6 +12,7 @@ export interface CRCtx {
   haps: string[]; axis: string                                        // 選べる株（窓の行に出ている株）と今の Y（ref・cons・hap:<株>）
   setAxis(a: string): void; setUnit(hap: string | null): void          // Y を変える・X の株を変える
   refLabel(x: number): string
+  compare?(a: CRSide, b: CRSide, orient: 'fwd' | 'rcB'): void        // 11-26（段階 4）: 表の「比べる」→ inspector の比較（minimap2）の結果の窓
   diffSpan(x0: number, x1: number): number                            // 差分の範囲の広さ（合意座標の bp）。差分の可否はこれと DIFF_MAX_BP で決める（ボタンもサーバ側の判定も同じ値）
 }
 
@@ -21,7 +24,8 @@ export const contigShort = (p: string) => { const a = p.split('#'); const z = a[
   if (a.length >= 4 && /^\d+(\[\d+-\d+\])?$/.test(z)) { const m = z.match(/\[\d+-\d+\]$/); return a[a.length - 2] + (m ? m[0] : '') }
   return z }
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
-const FWD = '#1f6feb', REV = '#d1242f', JUMP = '#d97706', DUP = '#bf8700', HL = 'rgba(255,212,0,.18)'
+import { DOT_FWD, DOT_REV, dotSeg } from './dotplot'
+const FWD = DOT_FWD, REV = DOT_REV, JUMP = '#d97706', DUP = '#bf8700', HL = 'rgba(255,212,0,.18)'
 export const DIFF_MAX_BP = 50_000   // 差分を出す範囲の上限（塩基段と同じく 1 要求の量を抑える）。測るのは合意座標の bp（ほかの株の挿入も含む）で、対象のコンティグの長さではない
 
 /** 差分: 2 行（このコンティグと参照）の塩基 MSA の列を比べて SNP・挿入・欠失を拾う。pos[i]＝列 i の参照の位置（1 始まり。参照の塩基が無い列は直前の位置） */
@@ -124,7 +128,8 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
   for (const g of d.gaps) mk('rect', { x: X(g.x0), y: T + H - 4, width: Math.max(1, X(g.x1) - X(g.x0)), height: 4, fill: '#8c959f' })
   const lines = new Map<number, Element>()
   // 写しを先に（薄く細く）、主な区間を上に描く
-  for (const r of [...cps, ...prims]) { const ln = mk('line', { x1: X(r.x0), x2: X(r.x1), y1: Y(r.y0), y2: Y(r.y1), stroke: r.s > 0 ? FWD : REV, 'stroke-width': r.primary ? 2 : 1.2, 'stroke-linecap': 'round', ...(r.primary ? {} : { 'stroke-opacity': 0.4, class: 'cr-cpl' }) })
+  const frame = { X: d.X, Y: d.Y, L, T, W, H }   // 11-26: 対角線は比較の結果の窓と同じ描き方（dotplot.ts）
+  for (const r of [...cps, ...prims]) { const ln = dotSeg(svg, frame, { x0: r.x0, x1: r.x1, y0: r.y0, y1: r.y1, s: r.s, width: r.primary ? 2 : 1.2, ...(r.primary ? {} : { opacity: 0.4, cls: 'cr-cpl' }) })
     mk('title', {}, `#${r.k} ${r.primary ? '' : '重複の写し・'}${r.s > 0 ? '同じ向き' : r.flags.includes('向き逆') ? '逆向き（コンティグ全体・逆位かは決まらない）' : '逆向き'}  対象 ${fmt(r.tc0)}–${fmt(r.tc1)}  相手 ${ys[r.ps].short}:${fmt(r.pc0)}→${fmt(r.pc1)}${r.flags.length ? '  ' + r.flags.join('・') : ''}${r.parent ? `（#${r.parent} の写し）` : ''}`, ln); lines.set(r.k, ln) }
   el.querySelector('.cr-showcp')?.addEventListener('change', e => { const on = (e.target as HTMLInputElement).checked; svg.querySelectorAll('.cr-cpl').forEach(x => (x as SVGElement).style.display = on ? '' : 'none') })
   mk('text', { x: L + W / 2, y: T + H + 26, 'text-anchor': 'middle', 'font-size': 10, fill: '#24292f' }, `${d.target.label}（${kb(d.X)}）`)
@@ -149,20 +154,27 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
   function addRun(r: PRun, tr: HTMLTableRowElement, sub: boolean) {
     const len = r.x1 - r.x0
     // rel-fixes: 可否は差分の処理（routeDiff）と同じ「合意座標の bp」で測る。以前は対象のコンティグの長さで測り、32.1 kb の区間で押せて「範囲 70.9 kb は広すぎます」と断られた
-    const span = r.xa != null && r.xb != null ? ctx.diffSpan(r.xa, r.xb) : Infinity
-    const canDiff = span <= DIFF_MAX_BP && d.partner.kind !== 'cons'
-    const noDiff = d.partner.kind === 'cons' ? '合意座標が相手のときは差分を出さない' : r.xa == null ? 'この区間は合意座標の範囲が決まらない' : `合意座標で ${kb(span)}（ほかの株の挿入を含む）。差分は ${kb(DIFF_MAX_BP)} 以下の範囲だけ`
+    // 11-26（段階 4）: 「比べる」は inspector の比較（2 本の配列を minimap2 で整列）に渡す。範囲は両方のコンティグの座標で、それぞれ 1 Mb まで
+    const tsg = xs[r.ts], psg = ys[r.ps]
+    const sideT: CRSide | null = tsg && tsg.pid >= 0 ? { path: tsg.name, pid: tsg.pid, hap: tsg.hap, start: Math.min(r.tc0, r.tc1), end: Math.max(r.tc0, r.tc1) } : null
+    const sideP: CRSide | null = psg && psg.pid >= 0 && !psg.cons ? { path: psg.name, pid: psg.pid, hap: psg.hap, start: Math.min(r.pc0, r.pc1), end: Math.max(r.pc0, r.pc1) } : null
+    const useCmp = !!ctx.compare
+    const span = useCmp ? Math.max(sideT ? sideT.end - sideT.start : Infinity, sideP ? sideP.end - sideP.start : Infinity) : r.xa != null && r.xb != null ? ctx.diffSpan(r.xa, r.xb) : Infinity
+    const lim = useCmp ? CMP_MAX_BP : DIFF_MAX_BP
+    const canDiff = span <= lim && d.partner.kind !== 'cons' && (!useCmp || (!!sideT && !!sideP))
+    const noDiff = d.partner.kind === 'cons' ? '合意座標が相手のときは比べない（配列が無い）' : useCmp ? (!sideT || !sideP ? '片方が合意座標の列で、配列が無い' : `${kb(span)} は比べる上限 ${kb(lim)} を超える`) : r.xa == null ? 'この区間は合意座標の範囲が決まらない' : `合意座標で ${kb(span)}（ほかの株の挿入を含む）。差分は ${kb(DIFF_MAX_BP)} 以下の範囲だけ`
     const cpBtn = r.copies.length ? `<button class="cr-go" data-act="cp" title="この区間と重なる重複の写しを下に開く">写し ${r.copies.length} ▸</button>` : ''
     if (sub) { tr.style.display = 'none'; tr.style.opacity = '0.75' }
     if (hlT.has(r.ts)) { tr.style.background = '#fff8c5'; if (!firstHl && !sub) firstHl = tr }
     tr.innerHTML = `<td>${sub ? '└' : ''}#${r.k}</td><td style="color:${r.s > 0 ? FWD : REV};font-weight:700;${r.primary ? '' : 'opacity:.5'}" title="${r.s > 0 ? '同じ向き' : '逆向き'}">${r.s > 0 ? '→' : '←'}</td><td class="num">${tName(r.ts)}${fmt(r.tc0)}–${fmt(r.tc1)}</td><td class="num">${multiY ? esc(ys[r.ps].short) + ':' : ''}${fmt(r.pc0)}→${fmt(r.pc1)}</td><td class="num">${kb(len)}</td>` +
-      `<td>${r.flags.map(chip).join('')}${cpBtn}${r.xa != null ? '<button class="cr-go" data-act="go" title="Linear でこの範囲へ">移動</button>' : ''}<button class="cr-go" data-act="diff" ${canDiff ? '' : `disabled title="${esc(noDiff)}"`}>差分</button></td>`
+      `<td>${r.flags.map(chip).join('')}${cpBtn}${r.xa != null ? '<button class="cr-go" data-act="go" title="Linear でこの範囲へ">移動</button>' : ''}<button class="cr-go" data-act="diff" ${canDiff ? (useCmp ? 'title="この区間の 2 本の配列を minimap2 で整列して、結果の窓に出す（inspector の比較）"' : '') : `disabled title="${esc(noDiff)}"`}>${useCmp ? '比べる' : '差分'}</button></td>`
     tb.appendChild(tr)
     const tr2 = document.createElement('tr'); tr2.className = 'cr-sub2'; const td = document.createElement('td'); td.colSpan = 6; td.innerHTML = '<div class="cr-diffbox"></div>'; tr2.appendChild(td); tb.appendChild(tr2)
     const subRows: HTMLTableRowElement[] = []
     if (!sub) for (const c of r.copies) { const cr = byK.get(c); if (!cr) continue; const t2 = document.createElement('tr'); addRun(cr, t2, true); subRows.push(t2) }
     tr.addEventListener('mouseenter', () => lines.get(r.k)?.setAttribute('stroke-width', '5')); tr.addEventListener('mouseleave', () => lines.get(r.k)?.setAttribute('stroke-width', r.primary ? '2' : '1.2'))
     tr.addEventListener('click', e => { const tg = e.target as HTMLElement; const act = tg.dataset?.act; if (act === 'go' && r.xa != null && r.xb != null) ctx.goX(r.xa, r.xb)
+      else if (act === 'diff' && useCmp && sideT && sideP) ctx.compare!(sideT, sideP, r.s < 0 ? 'rcB' : 'fwd')
       else if (act === 'diff' && r.xa != null && r.xb != null) diffPair(td.querySelector('.cr-diffbox') as HTMLElement, ctx, d, r, tg)
       else if (act === 'cp') { const open = subRows[0]?.style.display === 'none'; for (const x of subRows) x.style.display = open ? '' : 'none'; tg.textContent = `写し ${r.copies.length} ${open ? '▾' : '▸'}` } })
   }

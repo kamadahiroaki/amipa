@@ -151,6 +151,11 @@ if [ "${TRN:-0}" -gt 0 ]; then
     hit "/trav/interval (mode=x)"  "trav/interval?db=$DB&hap=$HAPN&mode=x&x0=$TX0&x1=$TX1"
     IVQ=$(get "trav/interval?db=$DB&hap=$HAPN&mode=x&x0=$TX0&x1=$TX1" | "$PY" -c 'import sys,json; c=json.load(sys.stdin)["cands"][0]; print("pid=%d&start=%d&end=%d" % (c["pid"], c["start"], min(c["end"], c["start"] + 50000)))' 2>/dev/null)
     [ -n "$IVQ" ] && hit "/seq/path (区間の配列)"  "seq/path?db=$DB&$IVQ"
+    # 11-26（api 7）: 比較（同じ区間どうしを minimap2 で。区間の 1 塩基目の位置 → ノード）
+    CMPB=$(get "trav/interval?db=$DB&hap=$HAPN&mode=x&x0=$TX0&x1=$TX1" | "$PY" -c 'import sys,json; c=json.load(sys.stdin)["cands"][0]; s={"kind":"interval","pid":c["pid"],"path":c["path"],"start":c["start"],"end":min(c["end"],c["start"]+20000)}; print(json.dumps({"db":sys.argv[1],"a":s,"b":s,"orient":"auto","shared":1}))' "$DB" 2>/dev/null)
+    [ -n "$CMPB" ] && hit "/compare (minimap2、同じ区間)" "compare" "" "$CMPB"
+    PPQ=$(echo "$IVQ" | sed -E 's/&end=[0-9]+//; s/start=/pos=/')
+    [ -n "$IVQ" ] && hit "/trav/pathpos"  "trav/pathpos?db=$DB&$PPQ"
   fi
   hit "/trav/nodeset"            "trav/nodeset?db=$DB&x0=$TX0&x1=$TX1&minanch=50"
   hit "/trav/nodes (寄せる先)"   "trav/nodes?db=$DB&x0=$WX0&x1=$WX1&max=500"

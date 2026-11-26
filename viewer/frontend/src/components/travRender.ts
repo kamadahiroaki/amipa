@@ -26,7 +26,7 @@ const u8 = (b: string) => Uint8Array.from(atob(b), ch => ch.charCodeAt(0)); cons
 import { contigOf, sampleOf } from '../pathNames'
 import { segName, segSetDb, onSegNames, segIds } from '../segNames'
 import { fetchBubbleMsaRanges, BubbleMsaResp, MsaCol, MsaRow } from '../api/client'
-import { renderPair, diffEvents, DIFF_MAX_BP, type PResp } from './contigRouteView'
+import { renderPair, diffEvents, DIFF_MAX_BP, type PResp, type CRSide } from './contigRouteView'
 import { docsLang } from '../docsLink'
 import { matchHapToKey } from './hapKey'
 import { SvgContext } from './svgCtx'
@@ -764,6 +764,11 @@ function routeCtx() {
     goX: (x0: number, x1: number) => { if (!root) return; const pad = Math.max(2, Math.round((x1 - x0) * 0.05)); pushHist(); view = [Math.max(0, x0 - pad), Math.min(root.R - 1, x1 + pad)]; userMoved = true; draw(); loadRange() },
     diff: (x0: number, x1: number, pids: number[], axis: any) => routeDiff(x0, x1, pids, axis),
     diffSpan: diffSpanBp,
+    // 11-26（段階 4）: 表の「比べる」→ 比較の枠 A・B に両側の区間を置き、向きを決めて結果の窓を開く（App が cmp.run を見て開く）
+    compare: (a: CRSide, b: CRSide, orient: 'fwd' | 'rcB') => {
+      const iv = (x: CRSide) => ({ kind: 'interval' as const, hap: x.hap || x.path.split('#').slice(0, 2).join('#'), path: x.path, pid: x.pid, start: x.start, end: x.end, origin: 'route' as const })
+      selStore.setCmpOpt({ orient }); selStore.runCompare(iv(a), iv(b))
+    },
   }
 }
 // 道筋の参照の窓（11-23）: go で参照の座標へ移ったまま範囲を動かしていなければ、その参照の区間（chr8:6,000,000-12,500,000）を渡す。
