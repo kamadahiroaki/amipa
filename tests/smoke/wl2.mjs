@@ -32,7 +32,7 @@ process.on("exit", c => { if (c === 0 && errors.length) console.log("NG（途中
 const A = W.amipaLinear; const info = () => $('info').textContent
 const crumb = () => [...W.document.querySelectorAll('#tv_crumb span[data-r]')].find(e => /dbeafe/.test(e.getAttribute('style') || ''))?.dataset.r
 A.list.load('{"label":"APOL1 の 1 kb（塩基段）","targets":["chr22:36,254,001-36,255,000"],"stage":"base"}\n{"label":"APOL（候補が多い）","targets":["APOL"]}\n{"label":"COMT","targets":["COMT"]}', 'w.jsonl')
-let t0 = Date.now(); while (Date.now() - t0 < WAIT_MS && crumb() !== 'base') await sleep(500); console.log('[stage base]', crumb(), (Date.now() - t0) + ' ms |', info().slice(0, 120))
+let t0 = Date.now(); while (Date.now() - t0 < Math.min(WAIT_MS, 120000) && crumb() !== 'base') await sleep(500);   /* 地点が無い DB（chr22 の無い fly16 など）では開かないので長く待たない */ console.log('[stage base]', crumb(), (Date.now() - t0) + ' ms |', info().slice(0, 120))
 W.document.dispatchEvent(new W.KeyboardEvent('keydown', { key: 'n', bubbles: true })); await sleep(3000)
 const alt = $('wlalt'); console.log('[key n → 候補]', $('wlcur').textContent.slice(0, 80), '| alt shown', alt.style.display !== 'none', alt.options.length, [...alt.options].slice(0, 4).map(o => o.textContent.slice(0, 40)).join(' / '))
 if (alt.options.length > 1) { alt.value = alt.options[1].value; alt.dispatchEvent(new W.Event('change')); await sleep(3000); console.log('[候補を選ぶ]', info().slice(0, 100)) }
