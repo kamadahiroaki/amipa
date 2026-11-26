@@ -34,7 +34,7 @@ export function openLinLod(t: Trav): LinLod | null {
       const m = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as { key: string; value: string }[]).map(x => [x.key, x.value]))
       const xb = (t.tx.db.prepare("SELECT value FROM meta WHERE key = 'built'").get() as { value: string } | undefined)?.value ?? ''
       const sz = String(fs.statSync(t.file).size)
-      if (m.format !== '2' || Number(m.rs ?? 0) !== RS) { console.log(`[linlod] ${f} は古い形式（format ${m.format}）。その場の要約を使う`); db.close() }
+      if (m.format !== '3' || Number(m.rs ?? 0) !== RS) { console.log(`[linlod] ${f} は古い形式（format ${m.format}）。その場の要約を使う`); db.close() }
       else if (m.trav_size !== sz || m.travx_built !== xb) { console.log(`[linlod] ${f} は .trav/.travx と合わない（作り直しが要る: amipa prep upgrade --only linlod）。その場の要約を使う`); db.close() }
       else {
         const tc = JSON.parse(m.tcols) as string[], cc = JSON.parse(m.ccols) as string[], rc = JSON.parse(m.rcols) as string[]
@@ -42,7 +42,7 @@ export function openLinLod(t: Trav): LinLod | null {
           q: {
             cnt: db.prepare('SELECT cs, ce, ct, ccs, cce FROM lod WHERE id = ?').raw(true),   // id ＝ lv·2^32 + bin
             lod: db.prepare('SELECT id, z FROM lod WHERE id BETWEEN ? AND ?').raw(true),
-            det: db.prepare(`SELECT ${tc.join(', ')}, dx, dxa, dxb FROM det WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
+            det: db.prepare(`SELECT ${tc.join(', ')}, dx, dxa, dxb, rk FROM det WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
             detc: db.prepare(`SELECT ${cc.join(', ')} FROM detc WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
             detr: db.prepare(`SELECT ${rc.join(', ')} FROM detr WHERE lv = ? AND x0 BETWEEN ? AND ? AND x1 >= ?`).raw(true),
             bst: db.prepare('SELECT x0, z FROM bst WHERE k = ? AND x0 BETWEEN ? AND ? ORDER BY x0').raw(true),
@@ -89,7 +89,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
   const I = { id: ix('id'), pid: ix('pid'), hid: ix('hid'), i0: ix('i0'), i1: ix('i1'), x0: ix('x0'), x1: ix('x1'), dir: ix('dir'), copy: ix('copy'), nanch: ix('nanch'), bp: ix('bp'), bp0: ix('bp0'), fill: ix('fill'),
     rep: ix('rep'), trim0: ix('trim0'), trim1: ix('trim1'), cs: ix('cs'), ce: ix('ce'), fs: ix('fs'), fe: ix('fe'), cs0: ix('cs0'), ceL: ix('ceL') }
   const nc = C.length
-  const rows: TravRow[] = []
+  const rows: TravRow[] = []; const rkOf = new Map<any, number>()
   for (let lv = L; lv <= LL.nlev; lv++) {
     const mw = LL.maxw[String(lv)] ?? 0
     for (const r of LL.q.det.all(lv, x0 - mw, x1, x0) as any[][]) {
@@ -98,7 +98,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
         rep: rep < 0 ? undefined : rep === 1, pn: p ? p.path : '', cs: r[I.cs], ce: r[I.ce], fs: !!r[I.fs], fe: !!r[I.fe], cs0: !!r[I.cs0], ce1: false, ceL: !!r[I.ceL] }
       if (r[I.trim0] >= 0) o.trim = [r[I.trim0], r[I.trim1]]
       if (r[nc]) { o.dx = r[nc]; if (r[nc + 1] != null) o.dxi = [r[nc + 1], r[nc + 2]] }
-      rows.push(o as TravRow)
+      rows.push(o as TravRow); rkOf.set(o, r[nc + 3])
     }
   }
   rows.sort((a, b) => a.hid - b.hid || a.pid - b.pid || a.i0 - b.i0)
@@ -135,7 +135,16 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
   const N = Math.max(1, Math.ceil(pxw))
   const H: { hid: number; a: string; f: string; au: string; fu: string; ca: string; ra: string }[] = []
   const q8 = (v: number) => Math.round(255 * v)
+  // 詳細の片が掛かる列ごとの、最後に描く詳細の片の塗り順の番号（その前に描いた細い片は片の下＝au・fu。画面の summarize と同じ規則を列で）
+  const lastDet = new Map<number, Float64Array>()
+  for (const r of rows as any[]) {
+    let a = r.x0, b = r.x1; if (r.trim) { const [p, q] = r.trim; const lo = p - a, hi = b - q; if (lo >= hi) b = Math.max(a, p - 1); else a = Math.min(b, q + 1) }
+    const pa = (bpOfXAtoms(t, a) - b0) / s, pb = (bpOfXAtoms(t, b + 1) - b0) / s; const c0 = Math.max(0, Math.floor(pa)), c1 = Math.min(N - 1, Math.ceil(pb) - 1); if (c1 < c0) continue
+    let L2 = lastDet.get(r.hid); if (!L2) { L2 = new Float64Array(N).fill(-1); lastDet.set(r.hid, L2) }
+    const rk = rkOf.get(r) ?? -1; for (let c = c0; c <= c1; c++) if (Math.min(pb, c + 1) - Math.max(pa, c) > 0 && rk > L2[c]) L2[c] = rk
+  }
   for (const [h, e] of [...hb].sort((p, q) => p[0] - q[0])) {
+    const LD = lastDet.get(h)
     const A = new Uint8Array(N), AU = new Uint8Array(N), CA = new Uint8Array(N), RA = new Uint8Array(N), F = new Uint8Array(N), FU = new Uint8Array(N)
     for (let c = 0; c < N; c++) {
       const cs_ = b0 + c * s, ce_ = cs_ + s
@@ -144,17 +153,24 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
       for (let k = ja; k <= jb; k++) {
         const j = k - k0; const ov = Math.min(ce_, (k + 1) * W) - Math.max(cs_, k * W); if (ov <= 0) continue
         const r = Math.min(1, ov / s); const own = (k + 0.5) * W >= cs_ && (k + 0.5) * W < ce_   // 印はビンの中央を含む列にだけ（隣の列に滲ませない）
-        sa += e.a[j] * r; sau += e.au[j] * r; sca += e.ca[j] * r; sra += e.ra[j] * r   // ビンは列の中で横に並ぶ片なので覆う割合を足す（重ねる合成は 1 本の行が 2 ビンに跨ると薄くなる）
         const fv = e.f[j]; orb |= fv & (SF.COPY | SF.REP); const fm = fv & ~(SF.COPY | SF.REP)
+        const under = !!LD && LD[c] >= 0 && Math.max(fm ? e.rf[j] : -1, e.lr[j] - 1) < LD[c]   // このビンの細い片はこの列の最後の詳細の片より前 → 片の下
+        // ビンは列の中で横に並ぶ片なので覆う割合を足す（重ねる合成は 1 本の行が 2 ビンに跨ると薄くなる）
+        if (under) sau += e.a[j] * r; else sa += e.a[j] * r
+        sau += e.au[j] * r; sca += e.ca[j] * r; sra += e.ra[j] * r
         // 印＝最後に描いた細い片（塗り順の番号 rf が大きい方）
-        if (own && fm && e.rf[j] >= fRank) { fBest = fm; fRank = e.rf[j] }   // 幅 small ビン以上の細い行の印（細かい片の印は下で画素の幅から）
+        if (own && fm && !under && e.rf[j] >= fRank) { fBest = fm; fRank = e.rf[j] }   // 幅 small ビン以上の細い行の印（細かい片の印は下で画素の幅から）
+        if (own && fm && under && e.rf[j] >= fuRank) { fuBest = fm; fuRank = e.rf[j] }
         if (own && e.fu[j] && e.rfu[j] >= fuRank) { fuBest = e.fu[j]; fuRank = e.rfu[j] }
       }
       let pa = 1 - Math.min(1, sa), pau = 1 - Math.min(1, sau), pca = 1 - Math.min(1, sca), pra = 1 - Math.min(1, sra)
       // 細かい片（幅 2 ビン未満）: 画面と同じく 1 画素以上の幅にして、始まりの位置から列に重ねる
       const jm = Math.max(k0, Math.floor((cs_ - Math.max(s, LL.small * W) - 3 * s) / W))
       for (let k = jm; k <= jb; k++) { const j = k - k0
-        if (e.m[j]) { const p = (k + e.mp[j]) * W; const ov = (Math.min(ce_, p + Math.max(s, e.mw[j] * W)) - Math.max(cs_, p)) / s; if (ov > 0) pa *= Math.pow(1 - Math.min(1, ov), e.m[j]) }
+        const under = !!LD && LD[c] >= 0 && e.lr[j] > 0 && e.lr[j] - 1 < LD[c]
+        if (e.m[j]) { const p = (k + e.mp[j]) * W; const ov = (Math.min(ce_, p + Math.max(s, e.mw[j] * W)) - Math.max(cs_, p)) / s; if (ov > 0) { const f = Math.pow(1 - Math.min(1, ov), e.m[j]); if (under) pau *= f; else pa *= f } }
+        if (under) { if (e.lr[j] && e.lr[j] - 1 >= fuRank) { const p = (k + e.lp[j]) * W; const wpx = Math.max(1, e.lw[j] * W / s); if ((Math.min(ce_, p + wpx * s) - Math.max(cs_, p)) / s >= 0.5) { fuBest = e.lf[j] & (SF.COV | SF.SPARSE | SF.INV); fuRank = e.lr[j] - 1 } } }
+        else {
         // 細かい片の印（そのビンで始まる最後のもの）: 画面と同じく画素で、塗り [p, p+max(1,w)) が列の半分以上（列に印が無ければ少しでも）→ 塗りの印、
         //   逆位は紫の枠 [p, p + max(1, w − 2) + 2) が半分以上、転座・置き違いは左端の 1 画素が半分以上。同じ片の中では枠・破線が塗りの後
         if (e.lr[j]) { const p = (k + e.lp[j]) * W; const wpx = Math.max(1, e.lw[j] * W / s); const r0 = e.lr[j] - 1; const lf = e.lf[j]
@@ -166,6 +182,7 @@ export function lodRange(t: Trav, x0: number, x1: number, opts: { minAnchors: nu
         // 同じビンの後の片に隠れた細かい逆位の片の枠（画面では 3 画素あるので隣の列に残る）
         if (e.ir[j] && e.ir[j] !== e.lr[j]) { const p = (k + e.ip[j]) * W; const wpx = Math.max(1, e.iw[j] * W / s); const r0 = e.ir[j] - 1
           if ((Math.min(ce_, p + (Math.max(1, wpx - 2) + 2) * s) - Math.max(cs_, p)) / s >= 0.5 && r0 + 0.5 >= fRank) { fBest = SF.INV; fRank = r0 + 0.5 } }
+        }
         if (e.mr[j]) { const p = (k + e.rp[j]) * W; const ov = (Math.min(ce_, p + Math.max(s, e.rw[j] * W)) - Math.max(cs_, p)) / s; if (ov > 0) pra *= Math.pow(1 - 0.9 * Math.min(1, ov), e.mr[j]) } }
       A[c] = q8(1 - pa); AU[c] = q8(1 - pau); CA[c] = q8(1 - pca); RA[c] = q8(1 - pra); F[c] = fBest | orb; FU[c] = fuBest
     }

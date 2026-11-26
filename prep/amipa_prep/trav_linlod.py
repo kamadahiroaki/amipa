@@ -208,13 +208,13 @@ def _level(W, nbins, hs, he, u0, u1, cu0, cu1, lmax, L, fl, ds, rank,
 def main():
     ap = argparse.ArgumentParser(); ap.add_argument("trav"); ap.add_argument("travx"); ap.add_argument("out")
     ap.add_argument("--w0", type=int, default=0, help="段 0 のビンの幅（bp）。0＝全長から（段 0 が約 20 万ビン、1,024 bp 以上の 2 の冪）")
-    ap.add_argument("--small", type=int, default=8, help="位置と幅で持つ細かい片の幅の上限（ビン）。viewer は列 1 画素に 2〜4 ビンの段を読むので、詳細の閾値以上に")
+    ap.add_argument("--small", type=int, default=2, help="位置で持つ細かい片の幅の上限（ビン）。viewer は列 1 画素に 2〜4 ビンの段を読むので、2 ビン未満の片は必ず 1 画素未満（画面は 1 画素で描く）。それより広い片は幅どおりにビンへ塗る（平均の幅でまとめると隙間ができた）")
     ap.add_argument("--det", type=int, default=6, help="詳細の行の幅の下限（ビン）。列 1 画素に 2〜4 ビンなので 6＝画面で 1.5〜3 画素（今の要約は 3 画素）")
     a = ap.parse_args()
     build(a.trav, a.travx, a.out, a.w0, a.small, a.det)
 
 
-def build(trav, travx, out, w0=0, small=8, det=6):
+def build(trav, travx, out, w0=0, small=2, det=6):
     """<trav>・<travx> から <out>（.linlod）を作る。<out>.tmp に書いて置き換える"""
     A = argparse.Namespace(trav=trav, travx=travx, out=out, w0=w0, small=small, det=det)
     tr = sqlite3.connect(f"file:{A.trav}?mode=ro", uri=True)
@@ -455,12 +455,12 @@ def build(trav, travx, out, w0=0, small=8, det=6):
     log(f"ブロックの状態: 境界 {len(bnd):,}・段 {nk}")
     # ---- 詳細の行 ----
     xcols = [c for c in tcols]
-    o.execute(f"CREATE TABLE det(lv INT, {', '.join(c + ' INT' for c in xcols)}, dx INT, dxa INT, dxb INT, PRIMARY KEY(lv, x0, id)) WITHOUT ROWID")
+    o.execute(f"CREATE TABLE det(lv INT, {', '.join(c + ' INT' for c in xcols)}, dx INT, dxa INT, dxb INT, rk INT, PRIMARY KEY(lv, x0, id)) WITHOUT ROWID")   # rk＝塗り順の番号（株・pid・i0 の順の通し番号。ビンの細い片が詳細の片の前か後か）
     dsel = np.nonzero(lmax >= 0)[0]
     def drow(i):
         r = rows[i]; dx = (2 if i in common else 1) if i in dispAll else 0; inf = commonInfo.get(i)
-        return (int(lmax[i]),) + tuple(r) + (dx, inf[0] if inf else None, inf[1] if inf else None)
-    o.executemany(f"INSERT INTO det VALUES ({', '.join('?' * (len(xcols) + 4))})", (drow(int(i)) for i in dsel))
+        return (int(lmax[i]),) + tuple(r) + (dx, inf[0] if inf else None, inf[1] if inf else None, int(i))
+    o.executemany(f"INSERT INTO det VALUES ({', '.join('?' * (len(xcols) + 5))})", (drow(int(i)) for i in dsel))
     for L in range(nlev + 1):
         s = (lmax == L); maxw[L] = int((x1[s] - x0[s]).max()) if s.any() else 0
     o.execute(f"CREATE TABLE detc(lv INT, {', '.join(c + ' INT' for c in ccols)}, PRIMARY KEY(lv, x0, id)) WITHOUT ROWID")
@@ -472,7 +472,7 @@ def build(trav, travx, out, w0=0, small=8, det=6):
     log(f"詳細の行 {len(dsel):,}・コピー {int((clmax >= 0).sum()):,}・反復 {int((rlmax >= 0).sum()):,}・セル計 {ncell:,}")
     st = os.stat(A.trav)
     o.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
-    o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "2"), ("rs", str(RS)), ("W0", str(int(W0))), ("nlev", str(nlev)), ("small", str(A.small)), ("det", str(A.det)), ("floor", str(FLOOR)), ("B", repr(B)), ("H", str(H)),
+    o.executemany("INSERT INTO meta VALUES (?,?)", [("format", "3"), ("rs", str(RS)), ("W0", str(int(W0))), ("nlev", str(nlev)), ("small", str(A.small)), ("det", str(A.det)), ("floor", str(FLOOR)), ("B", repr(B)), ("H", str(H)),
                    ("trav_size", str(st.st_size)), ("travx_built", xmeta.get("built", "")), ("maxw", json.dumps(maxw)), ("maxwc", json.dumps(maxwc)), ("maxwr", json.dumps(maxwr)),
                    ("tcols", json.dumps(xcols)), ("nbk", str(nk)), ("ccols", json.dumps(ccols)), ("rcols", json.dumps(rcols)), ("built", time.strftime("%Y-%m-%d %H:%M"))])
     o.commit(); o.close()

@@ -1209,7 +1209,7 @@ def cmd_upgrade(a) -> None:
                 try:
                     c = sqlite3.connect(f"file:{b.linlod}?mode=ro", uri=True); m = dict(c.execute("SELECT key, value FROM meta").fetchall()); c.close()
                     c = sqlite3.connect(f"file:{b.travx}?mode=ro", uri=True); xb = (c.execute("SELECT value FROM meta WHERE key='built'").fetchone() or [""])[0]; c.close()
-                    cur = m.get("format") == "2" and m.get("trav_size") == str(b.trav.stat().st_size) and m.get("travx_built") == xb
+                    cur = m.get("format") == "3" and m.get("trav_size") == str(b.trav.stat().st_size) and m.get("travx_built") == xb
                 except Exception: cur = False
             if cur and not a.force: log("linlod: 既にある（.trav・.travx と合う）")
             else:
