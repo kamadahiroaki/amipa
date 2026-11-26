@@ -22,7 +22,7 @@ ap.add_argument("--support-strong", type=float, default=0.5); ap.add_argument("-
 ap.add_argument("--eps", type=int, default=10); ap.add_argument("--J", type=int, default=2000); ap.add_argument("--min-anchors", type=int, default=10); ap.add_argument("--floor-bp", type=int, default=500)
 ap.add_argument("--contained", type=float, default=0.9, help="他コンティグとこの割合以上を共有するコンティグは冗長として一意性の計算から除く")
 ap.add_argument("--consist", type=float, default=0.1, help="順序一貫の選別: 後ろ向き・跳びがこの割合を超える株で起きる錨を外す"); ap.add_argument("--rounds", type=int, default=3); ap.add_argument("--reloc-rounds", type=int, default=10, help="挿入片の置き直しの最大回数（0 で無効）"); ap.add_argument("--seg-multi", type=int, default=1, help="通過の切り出しに、そのハプロタイプが 2 回以上通る錨も使う（11-02。0 で旧来の 1 回だけ。座標を作る段は常に 1 回だけ）。2 回通るハプロタイプの区間が通過として残らず、行が出なかった")
-ap.add_argument("--score-gate", type=int, default=1, help="3c・3d の並べ直しは、全株の強い錨の並びの跳び（|Δx| > J）の延べ数が減るときだけ採る（11-26）"); ap.add_argument("--fix-runs", type=int, default=1, help="3e: 参照パス（参照の株のコンティグ）の中の連なりを、種の前後へ移すと株の跳びが減るときだけ移す。最大の回数（0 で無効。11-26）"); ap.add_argument("--fix-runs-max", type=int, default=200); ap.add_argument("--fix-runs-check", type=int, default=30, help="3e で通過の切り出しまで回して採点する案の数の上限（全ゲノムで 1 回 約 2 分）")
+ap.add_argument("--score-gate", type=int, default=1, help="3c・3d の並べ直しは、全株の強い錨の並びの跳び（|Δx| > J）の延べ数が減るときだけ採る（11-26）"); ap.add_argument("--fix-runs", type=int, default=1, help="3e: 参照パス（参照の株のコンティグ）の中の連なりを、種の前後へ移すと株の跳びが減るときだけ移す。最大の回数（0 で無効。11-26）"); ap.add_argument("--fix-runs-max", type=int, default=200); ap.add_argument("--seed-tie", type=int, default=1, help="3f: 片＋跳びが増えない範囲で、1 本の参照パスの中の連なりを種の順に（11-26）"); ap.add_argument("--seed-tie-check", type=int, default=20, help="3f で通過の切り出しまで回して採点する案の数の上限"); ap.add_argument("--fix-runs-check", type=int, default=30, help="3e で通過の切り出しまで回して採点する案の数の上限（全ゲノムで 1 回 約 2 分）")
 ap.add_argument("--interp-gap", type=int, default=2000, help="補間で錨を置くのは、両隣の強い錨の順位の差がこれ以下のときだけ（0 で制限なし。11-25）")
 ap.add_argument("--workers", type=int, default=0, help="トークンの走査を並べる子プロセスの数（0 = 環境変数 AMIPA_TRAV_WORKERS、無ければ 1）。出力は数に依らず同じ（v2-speed）")
 ap.add_argument("--seg-anchors", default="strong", help="通過の切り出しに使う錨: strong（強い錨だけ）| all（補間で置いた錨も）"); ap.add_argument("--rep-gap", type=int, default=20); ap.add_argument("--rep-gap-bp", type=int, default=500); ap.add_argument("--rep-min-bp", type=int, default=500)
@@ -582,22 +582,27 @@ def _seg_score(X_):
     def f2(pi):   # 錨の並びは 1 パス目と同じものを作り直す（全パスを持っておくと全ゲノムで 30 GB 超）
         t = tok(pi); h = phap[pi]; use = (strong[t] if a.seg_anchors == 'strong' else hasx[t]) & (True if a.seg_multi else once(t, h)) & (not excl[pi]); xs = np.where(use, X_[t], -1); vi = np.flatnonzero(xs >= 0)
         if vi.size < a.min_anchors: return None
-        xv = xs[vi]; cuts, kinds = segment(xv, a.eps, a.J, fold); bnd = np.concatenate(([0], cuts, [xv.size]))
-        return int((np.diff(bnd) >= a.min_anchors).sum()), int((kinds == 2).sum())
-    nseg = 0; njump = 0
+        xv = xs[vi]; cuts, kinds = segment(xv, a.eps, a.J, fold); bnd = np.concatenate(([0], cuts, [xv.size])); keep = np.flatnonzero(np.diff(bnd) >= a.min_anchors)
+        rj = 0; pe = None   # 行の跳び: 残る片を順に見て、前の片の出口と次の片の入口が J を超えて離れる所（Linear の行の切れ目と同じ数え方）
+        for k in keep.tolist():
+            seg = xv[bnd[k]:bnd[k + 1]]; d = 1 if seg[-1] >= seg[0] else -1; ent, ext = (int(seg.min()), int(seg.max())) if d > 0 else (int(seg.max()), int(seg.min()))
+            if pe is not None and abs(ent - pe) > a.J: rj += 1
+            pe = ext
+        return int(keep.size), int((kinds == 2).sum()), rj
+    nseg = 0; njump = 0; nrj = 0
     for r_ in pmap(f2, range(NP), ptok_w, "切り出しの採点 2"):
-        if r_ is not None: nseg += r_[0]; njump += r_[1]
-    return nseg, njump
+        if r_ is not None: nseg += r_[0]; njump += r_[1]; nrj += r_[2]
+    return nseg, njump, nrj
 _SCORE = [None]   # いまの並びの採点（並びを変えたら入れ替える）
 def _cur_score():
     if _SCORE[0] is None: _SCORE[0] = _seg_score(X)
     return _SCORE[0]
-def _gate(order_new, cuts, what):
+def _gate(order_new, cuts, what, each=False):
     """order_new を採るか。通過の切り出しの片の数＋跳びの数が増えないときだけ採る（参照の株を使わないより悪くしない）。採らないときは None"""
     if not a.score_gate: _SCORE[0] = None; return order_new
     s0 = _cur_score(); Xn = X.copy(); Xn[order_new] = np.arange(order_new.size); s1 = _seg_score(Xn); del Xn
-    ok = s1[0] + s1[1] <= s0[0] + s0[1]   # 片の数＋跳びの数（どちらも株の行の切れ目）が増えないとき。両方を別々に求めると、片 −1,500・跳び +256 のような入れ替わりで全ゲノムの 3c が採られなかった
-    log(f"{what}: 片 {s0[0]:,} → {s1[0]:,}・跳び {s0[1]:,} → {s1[1]:,}（和 {s0[0] + s0[1]:,} → {s1[0] + s1[1]:,}）→ {'採る' if ok else '採らない'}")
+    ok = (s1[0] <= s0[0] and s1[1] <= s0[1] and s1[2] <= s0[2]) if each else s1[0] + s1[1] <= s0[0] + s0[1]   # each: 3f（決め手）は片も跳びもそれぞれ増えないときだけ。 片の数＋跳びの数（どちらも株の行の切れ目）が増えないとき。両方を別々に求めると、片 −1,500・跳び +256 のような入れ替わりで全ゲノムの 3c が採られなかった
+    log(f"{what}: 片 {s0[0]:,} → {s1[0]:,}・跳び {s0[1]:,} → {s1[1]:,}（和 {s0[0] + s0[1]:,} → {s1[0] + s1[1]:,}・行の跳び {s0[2]:,} → {s1[2]:,}）→ {'採る' if ok else '採らない'}")
     if ok: _SCORE[0] = s1
     return order_new if ok else None
 # ---- 3c. 大きな塊を種の順に並べ直す（11-02）: トポロジカル順は成分とつながりだけで決まるので、腕の共有配列で別の染色体とつながると
@@ -815,6 +820,58 @@ if a.fix_runs and a.fix_runs_max > 0 and seed_bounds is not None:
             order = on_; X[order] = np.arange(order.size); xu = X[U_]; xv = X[V_]; nmv += 1; jtot += d
             log(f"  連なりを移した {nmv}: {nm_} の x {lo:,}–{hi:,}（錨 {hi - lo + 1:,}、種 {c_[5]:,.0f}–{c_[6]:,.0f}）を x {b:,} へ、株の切れ目 {d:+,}（延べ {jtot:,}）・参照パスの替わり目 {dr:+d}")
         log(f"参照パスの中の連なり: 移した {nmv}")
+# ---- 3f. 株が決めない並びは参照パスの中の種の順に（11-26）----
+#   通過の切り出しの片＋跳びが同じになる並びどうし（株の通過が何も言わない。動原体の両側の腕など）は、1 本の参照パスの中の種の順に合う方を採る。
+#   参照パスどうしの順（ファイルの順。細切れの参照では任意）は使わない。片＋跳びが増える並びは採らない。
+#   全ゲノム v1 の GRCh38.chr1 は [0–16.5 Mb][q 腕][21.4–125][16.75–21.4] のまま残った（q 腕を動かしても株の跳びは変わらないので 3e の案に入らない）。
+#   単位: 同じ参照パスの区画が続く塊の中を、種の跳びで切った連なり（裏返さない）。まず塊の中を種の順に並べ替える案、採られなければ連なりを 1 つずつ動かす案
+if a.seed_tie and seed_bounds is not None:
+    sv = dcol[order]; lab = np.searchsorted(seed_bounds, sv, side="right") - 1; BIN = 500; JUMP = max(1000, int(0.002 * (N + 1))); MINSEG = 1000
+    nbn = (order.size + BIN - 1) // BIN; bmed = np.array([np.median(sv[k * BIN:(k + 1) * BIN]) for k in range(nbn)])
+    blb = np.array([int(np.bincount(lab[k * BIN:(k + 1) * BIN] + 1).argmax()) - 1 for k in range(nbn)])
+    bst = np.concatenate(([0], np.flatnonzero(np.diff(blb) != 0) + 1)); ben = np.concatenate((bst[1:], [nbn]))
+    nchk = 0; nacc = 0
+    for b0, b1 in zip(bst.tolist(), ben.tolist()):
+        L_ = int(blb[b0])
+        if L_ < 0 or b1 - b0 < 2: continue
+        cutb = [k for k in range(b0 + 1, b1) if abs(bmed[k] - bmed[k - 1]) > JUMP]
+        runs = []
+        for r0, r1 in zip([b0] + cutb, cutb + [b1]):
+            s0_, e0_ = r0 * BIN, min(order.size, r1 * BIN)
+            if runs and (e0_ - s0_ < MINSEG or runs[-1][1] - runs[-1][0] < MINSEG): runs[-1][1] = e0_
+            else: runs.append([s0_, e0_])
+        if len(runs) < 2: continue
+        med = [float(np.median(sv[r_[0]:r_[1]])) for r_ in runs]; perm = sorted(range(len(runs)), key=lambda i: med[i])
+        if perm == list(range(len(runs))): continue
+        nm_ = names[seed_paths[L_]] if seed_paths and L_ < len(seed_paths) else f"参照の番号 {L_}"
+        S0, E0 = runs[0][0], runs[-1][1]; pieces_ = [order[runs[i][0]:runs[i][1]] for i in range(len(runs))]
+        def _try(seq, what):
+            global order
+            on_ = np.concatenate((order[:S0], *[pieces_[i] for i in seq], order[E0:])); assert on_.size == R
+            on_ = _gate(on_, [], what, each=True)
+            if on_ is None: return False
+            order = on_; X[order] = np.arange(order.size); return True
+        if nchk >= a.seed_tie_check: break
+        nchk += 1
+        if _try(perm, f"  種の順（{nm_}、x {S0:,}–{E0 - 1:,}、連なり {len(runs)}: " + " ".join(f"{med[i]:,.0f}" for i in range(len(runs))) + "）"): nacc += 1; continue
+        # 1 つずつ: 種の順で前の連なりの直後へ（いまの並びで、種がそれより小さい連なりの中で最大のものの直後。無ければ塊の頭）
+        cur = list(range(len(runs)))
+        for _ in range(len(runs)):
+            if nchk >= a.seed_tie_check: break
+            bad = [k for k in range(1, len(cur)) if med[cur[k]] < med[cur[k - 1]]]
+            if not bad: break
+            done_ = False
+            for k in bad:
+                i = cur[k]; rest = [j for j in cur if j != i]; lower = [q for q, j in enumerate(rest) if med[j] < med[i]]
+                pos = (max(lower, key=lambda q: med[rest[q]]) + 1) if lower else 0; seq = rest[:pos] + [i] + rest[pos:]
+                if seq == cur: continue
+                nchk += 1
+                if _try(seq, f"  種の順へ 1 つ（{nm_}、種 {med[i]:,.0f} の連なりを動かす）"):
+                    nacc += 1; cur = seq; pieces_ = [order[S0 + sum(runs[j][1] - runs[j][0] for j in seq[:q]):S0 + sum(runs[j][1] - runs[j][0] for j in seq[:q + 1])] for q in range(len(seq))]
+                    pieces_ = [pieces_[seq.index(i)] for i in range(len(runs))]; done_ = True; break
+                if nchk >= a.seed_tie_check: break
+            if not done_: break
+    log(f"種の順の決め手: 採点 {nchk}、採った {nacc}")
 xbp = np.zeros(R + 1, np.int64); xbp[1:] = np.cumsum(bp[order])
 # 1 パス目: 単調性の違反の着地点を数え、その座標を通る株の半分以上が同じ所で跳ぶなら座標軸の「折り目」とする（2 パス目では切らない）
 fold_cnt = np.zeros(R // FOLDBIN + 2, np.int32); cov1 = np.zeros(R + 2, np.int32); seen_fold = {}
