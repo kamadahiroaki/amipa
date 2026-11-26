@@ -71,12 +71,14 @@ export function homolInfo(d: Database.Database): HomolInfo {
   return info
 }
 
-// 1 要求の上限。cap = 返す本数（強い順）。scan = 読む生の行の上限（1 本は両端で最大 2 行）。
+// 1 要求の上限。cap = 返す本数（強い順）。scan = 1 回目に読む行（＝組）の上限。
+// 11-27: 全ゲノムの粗い層は 1 層 10 万本近く（L0 99,592 本・次数の中央値 208）になったので、全景が全部読める 200,000 に。
+//   以前は 60,000 で、1 本 2 行を数えていたため全景の L0〜L4 が毎回上限に当たり、Z-order で先に来る場所の組だけから選んでいた
 export const HOMOL_CAP_DEFAULT = 2000
 export const HOMOL_CAP_MAX = 20000
 export const HOMOL_SCAN_MAX = (() => {
   const v = Number(process.env.AMIPA_HOMOL_SCAN)
-  return Number.isFinite(v) && v > 0 ? v : 60000
+  return Number.isFinite(v) && v > 0 ? v : 200000
 })()
 
 export interface HomolJob {
@@ -98,14 +100,28 @@ export interface HomolLink {
   score: number; m: number; frac: number
 }
 
-const SEL = 'h.lid AS lid, h.side AS side, h.id AS id, h.oid AS oid, h.x AS x, h.y AS y, h.ox AS ox, h.oy AS oy, ' +
-  'h.name AS name, h.oname AS oname, h.ori AS ori, h.best AS best, h.best_up AS up, h.score AS score, h.m AS m, h.frac AS frac'
+// 1 本は両端のタイルに 1 行ずつある。矩形に入る行のうち、side 0 の行と「相手の端が矩形の外にある」side 1 の行だけを返すと、
+// 矩形に端がある組がちょうど 1 行ずつになる（JS で重複を除かなくてよく、読む行の上限も組の数で効く）
+const ONE_ROW = 'AND (h.side=0 OR NOT (h.ox>=? AND h.ox<=? AND h.oy>=? AND h.oy<=?))'
+// 1 回目: best と鍵だけ（強い順の閾値を決める）。2 回目: best が閾値以上の行だけ全部の欄を（SQLite の中で絞るので JS に来るのは cap 本前後）
+const SEL_FULL = 'h.lid, h.side, h.id, h.oid, h.x, h.y, h.ox, h.oy, h.name, h.oname, h.ori, h.best, h.best_up, h.score, h.m, h.frac'
 
-export function buildHomolSql(nRanges: number): string {
+export function buildHomolSql(nRanges: number, sel: string, extra = ''): string {
   return `${rangesCte(nRanges)}
-  SELECT ${SEL}
+  SELECT ${sel}
   FROM rg CROSS JOIN hm.links_t h ON h.layer=? AND h.mkey BETWEEN rg.a AND rg.b
-  WHERE h.x>=? AND h.x<=? AND h.y>=? AND h.y<=?`
+  WHERE h.x>=? AND h.x<=? AND h.y>=? AND h.y<=? ${ONE_ROW}${extra}`
+}
+
+/** 配列の k 番目に大きい値（k は 1 から）。並べ替えずに選ぶ（quickselect） */
+function kthLargest(a: Float64Array, k: number): number {
+  let lo = 0, hi = a.length - 1; const t = k - 1
+  while (lo < hi) {
+    const piv = a[(lo + hi) >> 1]; let i = lo, j = hi
+    while (i <= j) { while (a[i] > piv) i++; while (a[j] < piv) j--; if (i <= j) { const x = a[i]; a[i] = a[j]; a[j] = x; i++; j-- } }
+    if (t <= j) hi = j; else if (t >= i) lo = i; else return a[t]
+  }
+  return a[t]
 }
 
 export function homolViewport(d: Database.Database, job: HomolJob, ctx: JobCtx): JobResult {
@@ -118,31 +134,43 @@ export function homolViewport(d: Database.Database, job: HomolJob, ctx: JobCtx):
   const base = { available: true, layer: L, cap, min_score: info.minScore }
   if (!lay || lay.links === 0) return { payload: { ...base, links: [], seen: 0, thinned: false, partial: false }, rows: 0, layer: L }
   const rg = zranges(job.x1, job.x2, job.y1, job.y2, lay.g, 0)
-  const stmt = d.prepare(buildHomolSql(rg.length))
-  const params = [...rangesParams(rg), L, job.x1, job.x2, job.y1, job.y2]
-  // 行を流して lid で重複を除く（SQL で ORDER BY / GROUP BY すると 1 行目の前に全部終わり、中断が効かない）
-  const byLid = new Map<number, HomolLink>()
-  ctx.setPhase?.(1)
-  const g = ctx.fold(stmt, params, (r: any) => {
-    if (byLid.has(r.lid)) return
-    const s0 = r.side === 0
-    byLid.set(r.lid, {
-      lid: r.lid,
-      a: s0 ? r.id : r.oid, b: s0 ? r.oid : r.id,
-      an: s0 ? r.name : r.oname, bn: s0 ? r.oname : r.name,
-      ax: s0 ? r.x : r.ox, ay: s0 ? r.y : r.oy, bx: s0 ? r.ox : r.x, by: s0 ? r.oy : r.y,
-      ori: r.ori, best: r.best, up: r.up, score: r.score, m: r.m, frac: r.frac,
-    })
-  }, { rawCap: HOMOL_SCAN_MAX, exemptTime: false })
-  let links = [...byLid.values()]
-  const seen = links.length
-  const thinned = seen > cap
-  if (thinned) { links.sort((p, q) => q.best - p.best); links = links.slice(0, cap) }
-  const partial = g.truncated && g.reason === 'rows'   // 読む行の上限に当たった（強い順は読めた範囲の中で）
-  const ms = Number(process.hrtime.bigint() - t0) / 1e6
-  return {
-    payload: { ...base, links, seen, thinned: thinned || partial, partial, ranges: rg.length, rows: g.rows, ms: +ms.toFixed(1) },
-    rows: g.rows, ms, layer: L,
-    truncated: g.truncated && g.reason !== 'rows' ? g.reason : null,   // cancel / time は不完全（画面は採用しない）
+  const rect = [job.x1, job.x2, job.y1, job.y2]
+  const params = [...rangesParams(rg), L, ...rect, ...rect]
+  const done = (links: HomolLink[], seen: number, thinned: boolean, partial: boolean, rows: number, truncated: string | null) => {
+    const ms = Number(process.hrtime.bigint() - t0) / 1e6
+    return { payload: { ...base, links, seen, thinned: thinned || partial, partial, ranges: rg.length, rows, ms: +ms.toFixed(1) }, rows, ms, layer: L, truncated }
   }
+  // 1 回目: 矩形の組の best と鍵だけを流す（SQL で ORDER BY すると 1 行目の前に全部終わり、中断が効かない）
+  ctx.setPhase?.(1)
+  const s1 = d.prepare(buildHomolSql(rg.length, 'h.best, h.mkey')).raw(true).safeIntegers(true)
+  let bests = new Float64Array(1024); let n = 0; let lastKey = 0n
+  const g1 = ctx.fold(s1, params, (r: [number, bigint]) => {
+    if (n === bests.length) { const x = new Float64Array(n * 2); x.set(bests); bests = x }
+    bests[n++] = Number(r[0]); lastKey = r[1]
+  }, { rawCap: HOMOL_SCAN_MAX })
+  if (g1.truncated && g1.reason !== 'rows') return done([], n, false, true, g1.rows, g1.reason)   // cancel / time は不完全（画面は採用しない）
+  const partial = g1.truncated   // 読む行の上限に当たった（強い順は読めた範囲の中で）
+  const seen = n
+  const thinned = seen > cap
+  const thr = thinned ? kthLargest(bests.subarray(0, n), cap) : -Infinity
+  // 2 回目: 閾値以上の行だけ全部の欄を。範囲は昇順に流れるので、partial のときは 1 回目が読んだ所（mkey <= 最後の鍵）までに止める
+  //   （止めないと、閾値で絞って返る行が少ないまま矩形の残りを全部読みに行く＝読みの上限が効かない）
+  ctx.setPhase?.(2)
+  const extra = (thinned ? ' AND h.best>=?' : '') + (partial ? ' AND h.mkey<=?' : '')
+  const p2: any[] = [...params]; if (thinned) p2.push(thr); if (partial) p2.push(lastKey)
+  const s2 = d.prepare(buildHomolSql(rg.length, SEL_FULL, extra)).raw(true)
+  let links: HomolLink[] = []
+  const g2 = ctx.fold(s2, p2, (r: any[]) => {
+    const s0 = r[1] === 0
+    links.push({
+      lid: r[0],
+      a: s0 ? r[2] : r[3], b: s0 ? r[3] : r[2],
+      an: s0 ? r[8] : r[9], bn: s0 ? r[9] : r[8],
+      ax: s0 ? r[4] : r[6], ay: s0 ? r[5] : r[7], bx: s0 ? r[6] : r[4], by: s0 ? r[7] : r[5],
+      ori: r[10], best: r[11], up: r[12], score: r[13], m: r[14], frac: r[15],
+    })
+  }, { rawCap: Math.max(cap * 4, 1000) })   // 閾値と同じ値が多いときの歯止め（足りない分は強い順の外側の同値）
+  if (g2.truncated && g2.reason !== 'rows') return done([], seen, thinned, true, g1.rows + g2.rows, g2.reason)
+  if (links.length > cap) { links.sort((p, q) => q.best - p.best); links = links.slice(0, cap) }   // 閾値と同じ値の組・partial のとき
+  return done(links, seen, thinned, partial, g1.rows + g2.rows, null)
 }
