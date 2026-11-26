@@ -23,6 +23,7 @@ import path from 'path'
 import type { Response } from 'express'
 import type { QueryJob } from './dbJobs'
 import { askMem, takeMemReply } from './workerMem'
+import { attachWorker, takeEvict } from './sharedState'
 
 // worker 数。DB 接続がワーカーごとに増える（cache_size も worker ごと）ので控えめが既定。
 // 読み取りは並列化しても Lustre の I/O 律速なので、数を増やすより「メインを空ける」ことが本質。
@@ -91,10 +92,15 @@ function spawn(idx: number, cancelBuf: SharedArrayBuffer): Slot | null {
     // ts-node-dev 実行時は .ts のまま動くので、worker にも transpile-only の loader を積む。
     const isTs = __filename.endsWith('.ts')
     const file = path.join(__dirname, isTs ? 'dbWorker.ts' : 'dbWorker.js')
+    // demo-workers: distill の配列（被覆の計算で読む p_tok など）を Linear の worker・メインと共有する（sharedState.ts）
+    const sh = attachWorker()
+    const HEAP_MB = Number(process.env.AMIPA_WORKER_HEAP_MB) || 0
     const w = new Worker(file, {
-      workerData: { cancelBuf, slot: idx },
+      workerData: { cancelBuf, slot: idx, shared: sh.data }, transferList: [sh.port],
       execArgv: isTs ? ['-r', 'ts-node/register/transpile-only'] : [],
+      ...(HEAP_MB > 0 ? { resourceLimits: { maxOldGenerationSizeMb: HEAP_MB } } : {}),
     })
+    sh.bind(w); w.once('exit', () => sh.detach())
     const slot: Slot = { w, idx, busy: null, killTimer: null, killing: false }
     w.on('message', (m: any) => { if (!takeMemReply(m)) onReply(slot, m) })
     w.on('error', e => { console.error(`[dbworker ${idx}] error:`, e); failSlot(slot, e) })
@@ -274,7 +280,7 @@ export function progressFor(pid: string): FetchProgress {
 }
 
 /** demo-workers: 各 DB worker の isolate のメモリ（/api/admin/mem） */
-export function poolMem(): Promise<any[]> { return Promise.all(slots.map(s => askMem(s.w, 'db' + s.idx))) }
+export function poolMem(gc = false): Promise<any[]> { return Promise.all(slots.map(s => askMem(s.w, 'db' + s.idx, 3000, gc))) }
 
 export function poolStats() {
   return { workers: slots.length, busy: slots.filter(s => s.busy).length, queued: queue.length, disabled }

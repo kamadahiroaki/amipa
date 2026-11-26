@@ -8,12 +8,12 @@ export function takeMemReply(m: any): boolean {
   const f = waiters.get(m.__mem); if (f) { waiters.delete(m.__mem); f(m.mem) }
   return true
 }
-export function askMem(w: Worker | null | undefined, label: string, timeoutMs = 3000): Promise<any> {
+export function askMem(w: Worker | null | undefined, label: string, timeoutMs = 3000, gc = false): Promise<any> {
   if (!w) return Promise.resolve({ label, absent: true })
   const id = seq++
   return new Promise(resolve => {
     const t = setTimeout(() => { waiters.delete(id); resolve({ label, busy: true }) }, timeoutMs)
     waiters.set(id, v => { clearTimeout(t); resolve({ label, ...v }) })
-    try { w.postMessage({ __mem: id }) } catch (e) { clearTimeout(t); waiters.delete(id); resolve({ label, error: String(e) }) }
+    try { w.postMessage({ __mem: id, gc }) } catch (e) { clearTimeout(t); waiters.delete(id); resolve({ label, error: String(e) }) }
   })
 }

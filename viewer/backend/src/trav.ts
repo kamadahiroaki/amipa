@@ -20,6 +20,7 @@ import { readsSourceFor } from './msaReads'
 import { GffStore } from './gffStore'
 import { summarize, SUM_MIN, bpOfXAtoms } from './travSummary'
 import { lodRange, linlodRoot } from './travLod'
+import { sharedArray, onEvict } from './sharedState'
 
 export const TRAV_SUFFIX = '.trav'
 
@@ -50,6 +51,8 @@ export interface Trav {
 }
 
 const cache = new Map<string, Trav>()
+// demo-workers: 台帳（sharedState.ts）がこの DB を捨てたら、この isolate の Trav（SQLite の接続・配列への参照・付属の写し）も捨てる
+onEvict(group => { for (const [f, t] of [...cache]) if (path.basename(t.dbFile) === group) { cache.delete(f); try { t.db.close() } catch { /* */ } try { t.genesDb?.close() } catch { /* */ } } })
 
 // arrays 表の 1 配列（11-03）: 大きな配列は name, name#1, name#2, … の行に分けてある（prep の trav_arrays.py）。better-sqlite3 は 1 値を約 537 MB までしか
 //   読めない（Node の文字列の上限に合わせて SQLITE_LIMIT_LENGTH を下げている）ため、全ゲノムの id_map（651 MB）で "string or blob too big" になった
@@ -575,26 +578,34 @@ function b64(buf: ArrayBufferView): string { return Buffer.from(buf.buffer, buf.
 export function ensureCols(t: Trav): boolean {
   if (t.xOfDense && t.kindOfDense && t.bpOfDense && t.dist) return true
   if (t.dist === null) return false
-  const xd = arrRow(t.db, 'x_of_dense')
-  const kd = arrRow(t.db, 'kind')
   const dir = distillFor(path.join(getDbDir(), path.basename(t.dbFile)))
-  if (!xd || !kd || !dir) { t.dist = null; return false }
-  t.xOfDense = new Int32Array(xd.blob.buffer.slice(xd.blob.byteOffset, xd.blob.byteOffset + xd.blob.byteLength))
-  t.kindOfDense = new Uint8Array(kd.blob.buffer.slice(kd.blob.byteOffset, kd.blob.byteOffset + kd.blob.byteLength))
+  if (!dir) { t.dist = null; return false }
+  // demo-workers（11-26）: 3 つの配列は SharedArrayBuffer に置き、Linear の worker の間で 1 つだけ持つ（sharedState.ts）。
+  //   ヒト v2 で x_of_dense 544 MB＋kind 136 MB＋bp 544 MB。以前は worker ごと（＝1 本しか置けなかった）
+  const group = path.basename(t.dbFile); const pre = group + ':' + t.mtime + ':'
+  const blobInto = (name: string) => sharedArray(pre + name, group, alloc => { const r = arrRow(t.db, name); if (!r) return null
+    const sab = alloc(r.blob.byteLength); Buffer.from(sab).set(r.blob); return { sab, meta: { n: r.blob.byteLength } } })
+  const xd = blobInto('x_of_dense'); const kd = blobInto('kind')
+  if (!xd || !kd) { t.dist = null; return false }
+  t.xOfDense = new Int32Array(xd.sab)
+  t.kindOfDense = new Uint8Array(kd.sab)
   t.dist = openDistill(dir)
-  // ノードの bp: distill の s_bp は S 行のファイル順なので s_id で並べ直す（dense id で引けるように）
-  const N = t.xOfDense.length; const bp = new Int32Array(N)
-  const rd = (f: string) => { const fd = fs.openSync(path.join(dir, f), 'r'); const head = Buffer.alloc(128); fs.readSync(fd, head, 0, 128, 0); const major = head[6]; const hlen = major === 1 ? head.readUInt16LE(8) : head.readUInt32LE(8); const off = (major === 1 ? 10 : 12) + hlen
-    const hb = Buffer.alloc(hlen); fs.readSync(fd, hb, 0, hlen, major === 1 ? 10 : 12); const m = /'descr':\s*'[<|=]?([iu])(\d)'/.exec(hb.toString('latin1')); const w = m ? Number(m[2]) : 4
-    const sz = fs.fstatSync(fd).size - off; const buf = Buffer.alloc(sz); fs.readSync(fd, buf, 0, sz, off); fs.closeSync(fd)
-    const n = sz / w; const out = new Float64Array(n)
-    if (w === 8) { const v = new BigInt64Array(buf.buffer, buf.byteOffset, n); for (let i = 0; i < n; i++) out[i] = Number(v[i]) } else { const v = new Int32Array(buf.buffer, buf.byteOffset, n); out.set(v) }
-    return out }
-  // 11-04: 前処理（trav_build）が .trav に bp（dense → bp、int32）を入れていればそれを使う。無ければ distill の s_id/s_bp（全ゲノムで各 650 MB の Float64 に展開）から作る
-  const bpa = arrRow(t.db, 'bp')
-  if (bpa && bpa.blob.byteLength === N * 4) { t.bpOfDense = new Int32Array(bpa.blob.buffer.slice(bpa.blob.byteOffset, bpa.blob.byteOffset + bpa.blob.byteLength)); return true }
-  try { const sid = rd('s_id.npy'), sbp = rd('s_bp.npy'); for (let i = 0; i < sid.length; i++) { const d = sid[i]; if (d >= 0 && d < N) bp[d] = sbp[i] } } catch (e) { console.log('[trav] s_bp read failed: ' + String(e)) }
-  t.bpOfDense = bp
+  const N = t.xOfDense.length
+  // ノードの bp: 前処理（trav_build）が .trav に bp（dense → bp、int32）を入れていればそれを使う。無ければ distill の s_bp を s_id で並べ直す
+  //   （s_bp は S 行のファイル順。全ゲノムで各 650 MB の Float64 に展開）
+  const bpe = sharedArray(pre + 'bp', group, alloc => {
+    const bpa = arrRow(t.db, 'bp')
+    if (bpa && bpa.blob.byteLength === N * 4) { const sab = alloc(N * 4); Buffer.from(sab).set(bpa.blob); return { sab, meta: { src: 'trav' } } }
+    const sab = alloc(N * 4); const bp = new Int32Array(sab)
+    const rd = (f: string) => { const fd = fs.openSync(path.join(dir, f), 'r'); const head = Buffer.alloc(128); fs.readSync(fd, head, 0, 128, 0); const major = head[6]; const hlen = major === 1 ? head.readUInt16LE(8) : head.readUInt32LE(8); const off = (major === 1 ? 10 : 12) + hlen
+      const hb = Buffer.alloc(hlen); fs.readSync(fd, hb, 0, hlen, major === 1 ? 10 : 12); const m = /'descr':\s*'[<|=]?([iu])(\d)'/.exec(hb.toString('latin1')); const w = m ? Number(m[2]) : 4
+      const sz = fs.fstatSync(fd).size - off; const buf = Buffer.alloc(sz); fs.readSync(fd, buf, 0, sz, off); fs.closeSync(fd)
+      const n = sz / w; const out = new Float64Array(n)
+      if (w === 8) { const v = new BigInt64Array(buf.buffer, buf.byteOffset, n); for (let i = 0; i < n; i++) out[i] = Number(v[i]) } else { const v = new Int32Array(buf.buffer, buf.byteOffset, n); out.set(v) }
+      return out }
+    try { const sid = rd('s_id.npy'), sbp = rd('s_bp.npy'); for (let i = 0; i < sid.length; i++) { const d = sid[i]; if (d >= 0 && d < N) bp[d] = sbp[i] } } catch (e) { console.log('[trav] s_bp read failed: ' + String(e)) }
+    return { sab, meta: { src: 'distill' } } })
+  t.bpOfDense = bpe ? new Int32Array(bpe.sab) : new Int32Array(N)
   return true
 }
 // 通過 r の、窓 [x0, x1] に当たるトークン区間を distill から読む。はみ出す通過は（x が錨の番号に比例するとして）区間を見積もり、読んだ端の錨が窓の中なら広げて読み直す

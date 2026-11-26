@@ -16,7 +16,7 @@ const PRESETS: Record<string, Preset> = {
     AMIPA_XTILES_CACHE_MB: '32',
     AMIPA_SIDECAR_MEM_MAX: '0',       // サイドカーを isolate ごとにメモリへ写さない（OS のページキャッシュを全 worker で共有する。ローカル SSD 前提）
     AMIPA_DISTILL_MEM_MAX: '0',
-    AMIPA_TRAV_STATE_MB: '6000',      // Linear の DB ごとの常駐（共有の配列）の上限。超えたら使っていない DB から捨てる
+    AMIPA_SHARED_MB: '6000',      // Linear の DB ごとの常駐（共有の配列）の上限。超えたら使っていない DB から捨てる
     AMIPA_WORKER_HEAP_MB: '3072',     // worker 1 本の V8 ヒープの上限（超えたらその worker だけ落ちて作り直す）
     AMIPA_ADMIT: '1',
     AMIPA_READONLY: '1',
@@ -30,7 +30,7 @@ const PRESETS: Record<string, Preset> = {
     AMIPA_XTILES_CACHE_MB: '64',
     AMIPA_SIDECAR_MEM_MAX: '0',
     AMIPA_DISTILL_MEM_MAX: '0',
-    AMIPA_TRAV_STATE_MB: '12000',
+    AMIPA_SHARED_MB: '12000',
     AMIPA_WORKER_HEAP_MB: '4096',
     AMIPA_ADMIT: '1',
     AMIPA_READONLY: '1',

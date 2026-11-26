@@ -10,6 +10,7 @@ import { bgMem, bgStats } from '../bgClient'
 import { pyRunnerStatus } from '../pyRunner'
 import { travMemReport } from '../trav'
 import { admissionStats } from '../admission'
+import { sharedStats } from '../sharedState'
 
 export const adminRouter = Router()
 const OPEN = process.env.AMIPA_ADMIN === '1'
@@ -34,12 +35,14 @@ function descendants(pid: number): number[] { const out: number[] = []; const st
 
 adminRouter.use('/admin', (req, res, next) => { if (!OPEN) { res.status(404).json({ error: 'admin is closed (AMIPA_ADMIN=1)' }); return } next() })
 adminRouter.get('/admin/stats', (_req, res) => {
-  res.json({ t: Date.now(), proc: procStatus('self'), pools: { db: poolStats(), trav: travStats(), bg: bgStats(), py: pyRunnerStatus() }, admission: admissionStats(),
+  res.json({ t: Date.now(), proc: procStatus('self'), pools: { db: poolStats(), trav: travStats(), bg: bgStats(), py: pyRunnerStatus() }, admission: admissionStats(), shared: sharedStats(),
     eventLoop: { p50: eld.percentile(50) / 1e6, p99: eld.percentile(99) / 1e6, max: eld.max / 1e6 } })
   if (_req.query.reset === '1') eld.reset()
 })
-adminRouter.get('/admin/mem', async (_req, res) => {
+adminRouter.get('/admin/mem', async (req, res) => {
+  const gc = req.query.gc === '1'
   const kids: Record<string, any>[] = descendants(process.pid).map(p => ({ pid: p, ...procStatus(p) }))
-  const isolates = [isolateMem({ kind: 'main', trav: travMemReport() }), ...(await poolMem()), ...(await travMem()), ...(await bgMem())]
-  res.json({ t: Date.now(), proc: procStatus('self'), children: kids, childRss: kids.reduce((a, k) => a + (Number(k.VmRSS) || 0), 0), childVm: kids.reduce((a, k) => a + (Number(k.VmSize) || 0), 0), isolates })
+  const isolates = [isolateMem({ gc, kind: 'main', trav: travMemReport() }), ...(await poolMem(gc)), ...(await travMem(gc)), ...(await bgMem(gc))]
+  if (gc) await new Promise(r => setTimeout(r, 500))
+  res.json({ t: Date.now(), gc, shared: sharedStats(), proc: procStatus('self'), children: kids, childRss: kids.reduce((a, k) => a + (Number(k.VmRSS) || 0), 0), childVm: kids.reduce((a, k) => a + (Number(k.VmSize) || 0), 0), isolates })
 })
