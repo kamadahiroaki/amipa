@@ -85,7 +85,7 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   pair: q => withT(q, t => { if (!q.tgt) return { error: 'tgt が要る' }; const n = (v: any) => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined
     return travContigPair(t, { tgt: String(q.tgt), par: q.par ? String(q.par) : undefined, wx0: n(q.x0), wx1: n(q.x1), win: q.win === '1', gap: n(q.gap), minrun: n(q.minrun), rchrom: q.rchrom ? String(q.rchrom) : undefined, rs: n(q.rs), re: n(q.re) }) }),
   genelof: q => withT(q, t => travGeneLof(t, (Array.isArray(q.gids) ? q.gids : []).filter((x: unknown) => Number.isInteger(x)))),
-  genedensity: q => withT(q, t => travGeneDensity(t, Number(q.x0) || 0, Number(q.x1) || 1e12, Number(q.nbin) || 300, minanch(q))),
+  genedensity: q => withT(q, t => travGeneDensity(t, Number(q.x0) || 0, Number(q.x1) || 1e12, Number(q.nbin) || 300, minanch(q), q.gset ? String(q.gset) : 'annot')),
 }
 
 export function runTravOp(op: string, q: Q): OpResult {

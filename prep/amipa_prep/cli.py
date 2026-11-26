@@ -307,6 +307,7 @@ class Bundle:
         self.genes = Path(str(self.db) + ".genes")     # 株ごとの遺伝子（genes_build.py --project）
         self.gsearch = Path(str(self.db) + ".gsearch") # 遺伝子検索の索引（gsearch_build.py、11-12）
         self.genex = Path(str(self.db) + ".genex")     # 遺伝子レーンの索引（genex_build.py、11-12）
+        self.gdens = Path(str(self.db) + ".gdens")     # 遺伝子の密度のピラミッド（gene_density.py、11-26）
         self.insann = Path(str(self.db) + ".insann")   # 株の側の挿入配列の分類（insann_build.py、11-24）
         self.ann = Path(str(self.db) + ".ann")         # 参照座標の反復・変異の注釈（ann_build.py）。.annot（band/gene/region）とは別
         self.reads_dir = self.root / "reads"
@@ -712,13 +713,16 @@ def build_stages(b: Bundle, a) -> dict:
              [py, str(PKG / "genelof_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genelof.npz"), "--gcol", str(b.work / "genes.gcol"), "--threads", str(a.threads)],
              [py, str(PKG / "genevar_build.py"), str(b.genes) + ".tmp", str(b.distill), str(b.work / "genevar.npz"), "--gcol", str(b.work / "genes.gcol"), "--threads", str(a.threads)],
              [py, str(PKG / "genex_build.py"), str(b.genes) + ".tmp", str(b.trav), str(b.genex) + ".tmp", "--lof", str(b.work / "genelof.npz"), "--vfx", str(b.work / "genevar.npz"), "--gcol", str(b.work / "genes.gcol"), "--tmp", str(tmp), "--threads", str(a.threads)],
+             # 11-26: 遺伝子の密度のピラミッド（合意座標の bp の区間ごとの 1 株あたりの数）。viewer は閲覧のたびに gene_x を全部読んでいた（ヒト v2 で 900 s 超）
+             [py, str(PKG / "gene_density.py"), str(b.genes) + ".tmp", str(b.trav), str(b.gdens) + ".tmp"],
              ["mv", "-f", str(b.genes) + ".tmp", str(b.genes)],
+             ["mv", "-f", str(b.gdens) + ".tmp", str(b.gdens)],
              ["mv", "-f", str(b.gsearch) + ".tmp", str(b.gsearch)],
              ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)]]
             # 11-24: gcol（遺伝子の列ファイル）はこの段の中でしか読まない（全ゲノム v1 で 18 GB）。--genes-keep-gcol なら残す（調べもの用）
             + ([] if getattr(a, "genes_keep_gcol", False) else [["rm", "-f", str(b.work / "genes.gcol")]]),
-            inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex], env=thread_env(1),
-            cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz", b.work / "genes.gcol"],
+            inputs=[b.distill] + gins + ([b.trav] if "trav" in st else []), outputs=[b.genes, b.gsearch, b.genex, b.gdens], env=thread_env(1),
+            cleanup=[raw, str(b.genes) + ".tmp", str(b.gsearch) + ".tmp", str(b.genex) + ".tmp", str(b.gdens) + ".tmp", b.work / "genelof.npz", b.work / "genevar.npz", b.work / "genes.gcol"],
             key_exclude=["--tmp", "--threads", "--readers"],   # 一時領域の場所と読むプロセスの数は出力を変えない
             note="株ごとの遺伝子（GFF → パスのトークン範囲、参照の注釈を写す）",
         )
@@ -1190,11 +1194,12 @@ def cmd_upgrade(a) -> None:
       atoms   … <db>.travx に原子ごとの株の通過の回数（atom_stats、trav_atoms.py。Linear の /atoms）
       analyze … <db>.genes の gene の索引の統計（ANALYZE gene。遺伝子の密度の問い合わせの計画）。.genex・.gsearch の目印（genes_size）も書き直す
       linlod  … <db>.linlod（Linear の広い窓の詳細度の段、trav_linlod.py、11-26）。.trav・.travx と合わない（作り直した後）ものも作り直す
-      restamp … 以前の analyze で目印がずれた .genex・.gsearch を直す（差が統計の頁の分のときだけ。既定には入らない）
-    atoms・analyze・linlod は既にあれば飛ばす（--force でやり直す）。viewer はどれが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
+      gdens   … 遺伝子の密度のピラミッド <db>.gdens（gene_density.py。Linear の全景の遺伝子の帯）
+      restamp … 以前の analyze で目印がずれた .genex・.gsearch・.gdens を直す（差が統計の頁の分のときだけ。既定には入らない）
+    atoms・analyze・linlod・gdens は既にあれば飛ばす（--force でやり直す）。viewer はどれが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
     import sqlite3
     sys.path.insert(0, str(PKG)); import trav_atoms
-    b = Bundle(a.out); want = set((a.only or "atoms,analyze,linlod").split(","))
+    b = Bundle(a.out); want = set((a.only or "atoms,analyze,linlod,gdens").split(","))
     if "atoms" in want:
         if not (b.travx.exists() and b.trav.exists()): log("atoms: .travx か .trav が無いので飛ばす")
         else:
@@ -1207,7 +1212,7 @@ def cmd_upgrade(a) -> None:
         # ANALYZE は .genes に頁を足すので大きさが変わる。中身（遺伝子・トークン）は変わらないので、ANALYZE の前の大きさで作られていた物だけ書き直す。
         # 11-26（v2-bugs）: ヒト v2 で upgrade の analyze の後、.genex・.gsearch が両方とも使われなくなり、遺伝子のレーンが 11〜18 秒・検索が遅い経路になった
         st = b.genes.stat()
-        for side in (b.genex, b.gsearch):
+        for side in (b.genex, b.gsearch, b.gdens):
             if not side.exists(): continue
             c2 = sqlite3.connect(str(side)); row = c2.execute("SELECT value FROM meta WHERE key='genes_size'").fetchone()
             cur = int(row[0]) if row and str(row[0]).isdigit() else None
@@ -1229,6 +1234,19 @@ def cmd_upgrade(a) -> None:
             else:
                 old = b.genes.stat().st_size; t0 = time.time(); c.execute("ANALYZE gene"); c.commit(); c.close(); log(f"analyze: {b.genes.name} の gene {time.time() - t0:.1f} s")
                 stamp_sidecars(old)
+    if "gdens" in want:   # 11-26: 遺伝子の密度のピラミッド（gene_density.py）。既にあって目印が合えば飛ばす（--force でやり直す）
+        if not (b.genes.exists() and b.trav.exists()): log("gdens: .genes か .trav が無いので飛ばす")
+        else:
+            ok = False
+            if b.gdens.exists() and not a.force:
+                try:
+                    c3 = sqlite3.connect(str(b.gdens)); m = dict(c3.execute("SELECT key, value FROM meta").fetchall()); c3.close()
+                    ok = m.get("genes_size") == str(b.genes.stat().st_size) and m.get("trav_size") == str(b.trav.stat().st_size)
+                except Exception: ok = False
+            if ok: log("gdens: 既にある")
+            else:
+                sys.path.insert(0, str(PKG)); import gene_density
+                t0 = time.time(); gene_density.build(str(b.genes), str(b.trav), str(b.gdens), log=log); log(f"gdens: {b.gdens.name} {time.time() - t0:.1f} s")
     if "restamp" in want and b.genes.exists():   # 既に analyze で目印がずれた出力一式（11-26 以前の upgrade）を直す。既定には入れない
         stamp_sidecars(None)
     if "linlod" in want:
@@ -1801,7 +1819,7 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,restamp のどれか（カンマ区切り、既定は atoms,analyze,linlod。restamp＝analyze でずれた .genex・.gsearch の目印を直す）")
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,restamp のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens。gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す）")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
 
     p_rn = sub.add_parser("rename", help="出力一式の名前を付け替える（<name>.db* とディレクトリ、名前やパスの記録をすべて）")

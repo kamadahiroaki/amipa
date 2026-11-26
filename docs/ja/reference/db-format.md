@@ -27,6 +27,7 @@ graph.amipa/
   graph.db.xdepth      任意: 合意座標ごとのリードの深さ（リードと .trav があるとき）
   graph.db.genes       任意: 株ごとの遺伝子。入力の GFF を欠けなく持つ（下記）
   graph.db.genex       任意: .genes と一緒に作る。遺伝子の帯の索引と機能喪失の目安
+  graph.db.gdens       任意: .genes と一緒に作る。遺伝子の密度（Linear の全景の帯）
   graph.db.gsearch     任意: .genes と一緒に作る。遺伝子の検索の索引
   graph.db.insann      任意: 株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、出典つき）
   graph.db.ann         任意: 参照の座標の注釈（RepeatMasker の反復、サンプルの変異とベンチマーク領域）
@@ -137,6 +138,15 @@ graph.amipa/
 
 
 写しには `gene_qc(gid, unanch)` が付く（CDS の端を元に揃えられなかった数。1 以上なら機能喪失の目安は判定しない）。
+
+### 遺伝子の密度
+
+`graph.db.gdens`。合意座標の bp（原子の bp を足し上げた軸）を幅 `W0`（`meta.W0`。全長の 20 万分の 1 に近い 2 の冪、下限 1,024）の区間に切った段 0 と、幅を 2 倍ずつにした上の段（`meta.nlev` 段）。表 `gd(L, b, na, va, np, vp)` の 1 行が段 `L` の区間 `b`（`[b·W0·2^L, (b+1)·W0·2^L)`）。
+
+- `na`・`np` は 1 株あたりの遺伝子の数。区間に位置のある遺伝子の数（全株の和）を、区間を覆う株（錨 `meta.minanch` 以上の通過が区間に掛かり、その組の遺伝子を持つ株）の数で割る。段 0 で割り、上の段は子の和
+- `na` は Annotation の組（株自身の注釈と、注釈の無い株への写し）、`np` は Projection の組（参照の株の注釈と写し。株自身の注釈は、参照の遺伝子に対応づかないものでも入れない）。どちらの組も 1 つの遺伝子を 1 回だけ数える
+- `va`・`vp` は株で有無・コピー数が違う遺伝子の数を同じ尺度で
+- `meta.genes_size`・`meta.trav_size` が `.genes`・`.trav` の大きさと合わないと、閲覧側は使わない（参照の株の注釈だけで数え、その旨を出す）
 
 ### 遺伝子の帯の索引と機能喪失の目安
 
