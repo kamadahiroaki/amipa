@@ -239,7 +239,9 @@ function refRowPts(t: Trav, R: RefX, id: number): RowPts | null {
     span: R.db.prepare('SELECT x, bp, ti FROM refx WHERE pid = ? AND bp >= ? AND bp <= ?') })
   const a = S.first.get(row.pid, row.i0) as { bp: number } | undefined, b = S.last.get(row.pid, row.i1) as { bp: number } | undefined
   if (!a || !b || b.bp < a.bp) return null
-  const raw = (S.span.raw(true).all(row.pid, a.bp, b.bp) as [number, number, number][]).filter(r => r[2] >= row.i0 && r[2] <= row.i1)
+  // 11-26: 行を流しながら 8,192 行ごとに取り消し・時間の上限を見る（全体表示で 1 行 数百万点、cold で 10 s。以前は .all() の中で止められなかった）
+  const raw: [number, number, number][] = []; let nIt = 0
+  for (const r of S.span.raw(true).iterate(row.pid, a.bp, b.bp) as Iterable<[number, number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); if (r[2] >= row.i0 && r[2] <= row.i1) raw.push(r) }
   raw.sort((u, v) => u[0] - v[0] || u[1] - v[1])
   const P: RowPts = { x: new Int32Array(raw.length), bp: new Float64Array(raw.length) }; raw.forEach((r, i) => { P.x[i] = r[0]; P.bp[i] = r[1] })
   C.set(id, P); let tot = 0; for (const v of C.values()) tot += v.x.length
@@ -250,7 +252,7 @@ export function travRefPts(t: Trav, ids: number[], x0: number, x1: number, n: nu
   const R = refxOf(t); if (!R) return { error: '索引 .refx が無い' }
   const out: { id: number; x: number[]; bp: number[] }[] = []
   for (const id of ids.slice(0, 64)) {
-    const P = refRowPts(t, R, id); if (!P || !P.x.length) continue
+    checkCancel(); const P = refRowPts(t, R, id); if (!P || !P.x.length) continue
     let lo = 0, hi = P.x.length; while (lo < hi) { const m = (lo + hi) >> 1; if (P.x[m] < x0) lo = m + 1; else hi = m }
     let e = lo, h2 = P.x.length; while (e < h2) { const m = (e + h2) >> 1; if (P.x[m] <= x1) e = m + 1; else h2 = m }
     const s = Math.max(0, lo - 1), en = Math.min(P.x.length, e + 1)   // 範囲の外の点も 1 つずつ（端の補間用）
@@ -542,15 +544,16 @@ export function nodeNamesForRange(t: Trav, x0: number, x1: number, max = 5000): 
   if (t.tx && t.tx.arr?.hdr.dense_of_x) {   // 11-12: 配列ファイルから。広い範囲は 64 か所の連続した塊を読む（位置ごとの点読みにしない）
     const idf = idOf(t); const a = Math.max(0, x0), b = Math.min(t.R - 1, x1); const n = b - a + 1; if (n <= 0) return []
     const out: string[] = []
-    if (n <= max) { const d = denseSlice(t.tx, a, b)!; for (let k = 0; k < d.length; k++) if (d[k] >= 1) out.push('n' + idf(d[k])); return out }
+    // 11-26: idf は id_map.npy を 64 KB ずつ読む（cold の Lustre で 1 回 10 ms 前後）。広く散った 1,500 個で 20 秒を超え、取り消しが止まらなかったので 64 個ごとに検査点
+    if (n <= max) { const d = denseSlice(t.tx, a, b)!; for (let k = 0; k < d.length; k++) { if ((k & 63) === 63) checkCancel(); if (d[k] >= 1) out.push('n' + idf(d[k])) } return out }
     const NB = 64, per = Math.ceil(max / NB)
-    for (let k = 0; k < NB; k++) { const s0 = a + Math.floor(k * n / NB); const d = denseSlice(t.tx, s0, Math.min(b, s0 + per - 1))!; for (let i = 0; i < d.length; i++) if (d[i] >= 1) out.push('n' + idf(d[i])) }
+    for (let k = 0; k < NB; k++) { checkCancel(); const s0 = a + Math.floor(k * n / NB); const d = denseSlice(t.tx, s0, Math.min(b, s0 + per - 1))!; for (let i = 0; i < d.length; i++) { if ((i & 63) === 63) checkCancel(); if (d[i] >= 1) out.push('n' + idf(d[i])) } }
     return out
   }
   const dense = denseOfX(t); if (!dense.length) return []; const idf = idOf(t)
   const a = Math.max(0, x0), b = Math.min(dense.length - 1, x1); const n = b - a + 1; if (n <= 0) return []
   const step = n > max ? n / max : 1; const out: string[] = []
-  for (let k = 0; k < Math.min(n, max); k++) { const x = a + Math.floor(k * step); const d = dense[x]; if (d >= 1) out.push('n' + idf(d)) }
+  for (let k = 0; k < Math.min(n, max); k++) { if ((k & 63) === 63) checkCancel(); const x = a + Math.floor(k * step); const d = dense[x]; if (d >= 1) out.push('n' + idf(d)) }
   return out
 }
 
@@ -792,17 +795,34 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   const rows = t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ? AND nanch >= ? ORDER BY hid, pid, i0').all(x1, x0, effFloor(minAnchors, x0, x1)) as TravRow[]
   const gcols = new Set((gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).map(c => c.name)); const hasProj = gcols.has('proj')   // 参照の注釈を写した遺伝子（genes_project.py）: proj＝元の gid、frac＝一致率
   // 11-18: orth ＝ ハプロタイプ別の注釈（HPRC の CAT など）の遺伝子が対応する参照の遺伝子の gid（genes_build.py）。写しでなく株自身の注釈だが、株の間で束ねるときは proj と同じに使う
-  const q = gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0${hasProj ? ', g.proj, g.frac' : ''}${gcols.has('orth') ? ', g.orth' : ''}${gcols.has('gset') ? ', g.gset' : ''} FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ?`)
+  const SELG = `SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, k.s0, k.e0${hasProj ? ', g.proj, g.frac' : ''}${gcols.has('orth') ? ', g.orth' : ''}${gcols.has('gset') ? ', g.gset' : ''} FROM gene g JOIN gene_tok k ON k.gid = g.gid`
   // 11-20: 遺伝子の組（genex の無い経路）。gset 2 ＝ 注釈のある株への写し（Projection の組だけ）。それ以外は gsOf の既定（写し 3・注釈 orth あり 1・他 3）
   const GS = gsetMask(gset); const gsRow = (g: any) => g.gset === 2 ? 2 : gsOf({ proj: g.proj, orth: g.orth })
   const idmapG = withNodes ? idOf(t) : null
   const out: any[] = []; let n = 0; const T0 = Date.now()
   // まず件数だけ数え、多すぎる範囲（全景など）はトークンを読まずに断る
-  const qn = gdb.prepare('SELECT count(*) AS n FROM gene g JOIN gene_tok k ON k.gid = g.gid WHERE g.pid = ? AND k.e0 > ? AND k.s0 < ?')
+  // 11-26（v2-bugs）: 数えるのも読むのも行を流して 256 行ごとに検査点（count(*)・.all() の中では止められず、.genex の無いヒト v2 では 1 本の通過に
+  //   75 秒を超えることがあり、上限と取り消しが効かなかった。パスの遺伝子を全部たどり gene_tok を 1 行ずつ引くため）
+  //   トークンの区間で引く索引が無いので、どちらも「パスの遺伝子を全部たどる」。当たりが少ないと 1 行返るまでの 1 歩でパスを全部なめてしまうため、
+  //   パスの遺伝子を (start, gid) の順に 512 行ずつ区切って読み（idx_gene_pid の順。並べ替え無し）、区間の判定は JS で
+  const PAGE = 512
+  const qB = gdb.prepare(`${SELG} WHERE g.pid = ? AND g.start > ? ORDER BY g.start, g.gid LIMIT ${PAGE}`), qA = gdb.prepare(`${SELG} WHERE g.pid = ? AND g.start = ? AND g.gid > ? ORDER BY g.gid LIMIT ${PAGE}`)
+  const eachGene = (pid: number, fn: (g: any) => boolean | void): void => {   // fn が true を返したら止める
+    let ls = -Number.MAX_SAFE_INTEGER, lg = -1
+    for (;;) { checkCancel()
+      const tie = lg >= 0 ? qA.all(pid, ls, lg) as any[] : []
+      const page = tie.length >= PAGE ? tie : tie.concat(qB.all(pid, ls) as any[])
+      if (!page.length) return
+      for (const g of page) { if (fn(g)) return }
+      const z = page[page.length - 1]; ls = z.start; lg = z.gid
+      if (tie.length < PAGE && page.length - tie.length < PAGE) return   // 最後の頁
+    } }
+  const countUpTo = (pid: number, a: number, b: number, cap: number): number => { let n = 0; eachGene(pid, g => { if (g.e0 > a && g.s0 < b) n++; return n >= cap }); return n }
+  const allOf = (pid: number, a: number, b: number): any[] => { const out: any[] = []; eachGene(pid, g => { if (g.e0 > a && g.s0 < b) out.push(g) }); return out }
   const winOf = (r: TravRow): [number, number] => { const Lt = r.i1 - r.i0 + 1; const span = Math.max(1, r.x1 - r.x0); const wx0 = Math.max(x0, r.x0), wx1 = Math.min(x1, r.x1)
     const fa = r.dir >= 0 ? (wx0 - r.x0) / span : (r.x1 - wx1) / span, fb = r.dir >= 0 ? (wx1 - r.x0) / span : (r.x1 - wx0) / span
     const pad = Math.max(2000, 0.2 * (fb - fa) * Lt + 0.02 * Lt); return [Math.max(r.i0, Math.floor(r.i0 + fa * Lt - pad)), Math.min(r.i1 + 1, Math.ceil(r.i0 + fb * Lt + pad))] }
-  let est = 0; for (const r of rows) { const [ta, tb] = winOf(r); est += (qn.get(r.pid, ta, tb) as { n: number }).n; if (est > GENES_MAX) return { tooMany: true, n: est, max: GENES_MAX, genes: [] } }
+  let est = 0; for (const r of rows) { checkCancel(); const [ta, tb] = winOf(r); est += countUpTo(r.pid, ta, tb, GENES_MAX - est + 1); if (est > GENES_MAX) return { tooMany: true, n: est, max: GENES_MAX, genes: [] } }
   // トークン [a, b) の中の錨: x の最小・最大と錨の dense id（オルソログ群＝ノード共有の材料）
   const anchorsIn = (rd: (a: number, b: number) => ArrayLike<number>, a: number, b: number, acc: number[]): [number, number] => {
     const toks = rd(a, b); let lo = 1e18, hi = -1
@@ -811,10 +831,11 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
   }
   const geneAnch: number[][] = []   // 遺伝子ごとの錨（両端 1,500 トークンまで）
   for (const r of rows) {
+    checkCancel()   // 11-26: 通過ごとに取り消し・時間の上限を見る（.genex の無い経路。ヒト v2 で 1 本 0.2 秒、取り消しても 15 秒以上止まらなかった）
     const pi = (dist.names[r.pid] === t.paths[r.pid].path) ? r.pid : dist.pidx.get(t.paths[r.pid].path); if (pi == null) continue
     // 窓に当たるトークン区間の見積もり（x が錨の番号に比例）。余白を広めに取り、遺伝子ごとの x で絞る
     const Lt = r.i1 - r.i0 + 1; const span = Math.max(1, r.x1 - r.x0); const [ta, tb] = winOf(r)
-    const gs = q.all(r.pid, ta, tb) as any[]
+    const gs = allOf(r.pid, ta, tb)
     // 11-04: この通過の遺伝子が掛かるトークンを 1 回で読み、遺伝子ごとの読み（錨・子の位置・ノード名で 3 回）はその切り出しにする（cold の Lustre ではランダム読みの回数が時間）
     let cLo = Infinity, cHi = -1; for (const g of gs) { if (g.s0 < cLo) cLo = g.s0; if (g.e0 > cHi) cHi = g.e0 }
     const cache = gs.length > 1 && cHi > cLo && cHi - cLo <= 3_000_000 ? { lo: cLo, toks: dist.read(pi, cLo, cHi) } : null
@@ -1112,8 +1133,18 @@ export function travFindGene(t: Trav, q: string, limit = 60): any {
   if (gdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gene_name'").get() && gdb.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gene_x'").get()) {
     const T0 = Date.now(); const hidOf = new Map(t.paths.map(p => [p.pid, p.hid]))
     const hasProj = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'proj')
-    const canon = gdb.prepare("SELECT gid FROM gene_name WHERE name LIKE ? COLLATE NOCASE OR locus LIKE ? COLLATE NOCASE OR product LIKE ? COLLATE NOCASE ORDER BY (name LIKE ? COLLATE NOCASE) DESC, name, pid LIMIT ?")
-      .raw().all(qq + '%', qq + '%', '%' + qq + '%', qq + '%', limit) as [number][]
+    // 11-26（v2-bugs）: ORDER BY … LIMIT は 1 行目の前に表を全部なめて並べる（.gsearch の無いヒト v2 で 27〜52 秒、取り消しも上限も効かず worker の
+    //   作り直しになった）。並べずに流し、8,192 行ごとに検査点を見ながら、同じ順（名前の前方一致が先・name・pid）の上位 limit 件を JS で保つ（結果は同じ）
+    type CH = [number, string | null, number, number]   // gid, name, pid, 前方一致
+    const cmpC = (a: CH, b: CH) => (b[3] - a[3]) || (a[1] === b[1] ? 0 : a[1] == null ? -1 : b[1] == null ? 1 : a[1] < b[1] ? -1 : 1) || (a[2] - b[2])
+    //   当たりが少ないと 1 行返るまでの 1 歩で表をなめてしまい検査点に来ないので、rowid の区間（262,144 行）ごとに区切って問い合わせる
+    const top: CH[] = []; let nIt = 0
+    const stF = gdb.prepare("SELECT gid, name, pid, (name LIKE ? COLLATE NOCASE) AS pre FROM gene_name WHERE rowid >= ? AND rowid < ? AND (name LIKE ? COLLATE NOCASE OR locus LIKE ? COLLATE NOCASE OR product LIKE ? COLLATE NOCASE)").raw()
+    const maxRow = Number((gdb.prepare('SELECT max(rowid) AS m FROM gene_name').get() as { m: number | null })?.m ?? 0); const CH_ROWS = 262_144
+    for (let lo = 0; lo <= maxRow; lo += CH_ROWS) { checkCancel()
+      for (const r of stF.iterate(qq + '%', lo, lo + CH_ROWS, qq + '%', qq + '%', '%' + qq + '%') as Iterable<CH>) { if ((++nIt & 8191) === 0) checkCancel(); r[3] = r[3] ? 1 : 0; top.push(r); if (top.length > 8 * limit) { top.sort(cmpC); top.length = limit } } }
+    top.sort(cmpC); if (top.length > limit) top.length = limit
+    const canon = top.map(r => [r[0]] as [number])
     const one = gdb.prepare('SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.gid = ?')
     const hasOrth = (gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'orth')
     const copies = hasProj ? gdb.prepare(`SELECT g.gid, g.pid, g.start, g.end, g.strand, g.type, g.name, g.locus, g.product, g.pseudo, x.x0, x.x1 FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE ${hasOrth ? 'g.gid IN (SELECT gid FROM gene WHERE proj = ? UNION SELECT gid FROM gene WHERE orth = ?)' : 'g.proj = ?'}${(gdb.prepare('PRAGMA table_info(gene)').all() as { name: string }[]).some(c => c.name === 'gset') ? ' AND coalesce(g.gset, 0) != 2' : ''} ORDER BY g.pid`) : null   /* 11-20: 注釈のあるパスへの写し（gset 2）は数えない */
@@ -1137,7 +1168,8 @@ export function travFindGene(t: Trav, q: string, limit = 60): any {
 
 // ---- 遺伝子の密度（3）: 全景など遺伝子を個別に出せない範囲向け。元の注釈（写しでない遺伝子）ごとに座標（遺伝子の先頭 300 トークンの最初の錨）を一度だけ求めて
 // キャッシュし、表示範囲を nbin に分けて「1 株あたりの遺伝子数」と「株で有無・コピー数が違う遺伝子数」（写しがあるときだけ）を返す ----
-type GeneDens = { x: Float64Array; nPerHap: number; varFlag: Uint8Array }
+type GeneDens = { x: Float64Array; nPerHap: number; varFlag: Uint8Array; onlyHid?: number }
+const GDENS_ALL_MAX = (() => { const v = Number(process.env.AMIPA_GDENS_ALL_MAX); return Number.isFinite(v) && v > 0 ? v : 2_000_000 })()
 export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, minAnchors = 50): any {
   const gdb = genesDbOf(t); if (!gdb) return { error: 'この DB には .genes サイドカーが無い' }
   let D = (t as any).__gdens as GeneDens | undefined   // 11-25: gene_x の経路は distill・.trav の配列（ヒト v2 で 1.2 GB）を読まないので、ensureCols は前計算が無いときだけ
@@ -1150,11 +1182,24 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
       //   2,833 万行の索引と gene の表を引いて cold 168 秒・60 万回の読みになった（proj の索引なら 1,612 回・0.04 秒）。v1 は逆（proj が全行 NULL、orth が 86,707 行）
       const used = (c: string) => gc.has(c) && !!gdb.prepare(`SELECT 1 FROM gene WHERE ${c} IS NOT NULL LIMIT 1`).get()
       const conds = hasProj ? ['proj', 'orth'].filter(used).map(c => `g.${c} IS NULL`) : []
-      const rs: [number, number][] = []; let nIt = 0   // 11-25: 8,192 行ごとに取り消しを見る
-      for (const v of gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${conds.length ? ' WHERE ' + conds.join(' AND ') : ''}`).raw().iterate() as Iterable<[number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); rs.push(v) }
-      const xs = new Float64Array(rs.length), vf = new Uint8Array(rs.length); rs.forEach((r, i) => { xs[i] = r[0]; vf[i] = r[1] })
-      D = { x: xs, nPerHap: hasProj ? 1 : Math.max(1, Number(meta.gene_x_nperhap) || 1), varFlag: vf }; (t as any).__gdens = D
-      console.log(`[trav/genedensity] gene_x から ${rs.length} 遺伝子 ${Date.now() - T0} ms`)
+      // 11-26（v2-bugs）: 株ごとの注釈（HPRC v2 の CAT 462 本）を持つ DB は、写しでない遺伝子が全株ぶんある（v2 で 3,654 万行、全部 proj IS NULL）。
+      //   全部を読むと Lustre の cold で 900 秒を超え、画面が止まった（読めても密度は株の数倍に膨らむ）。gene_x が GDENS_ALL_MAX 行を超えたら、
+      //   参照の株（無ければ最初の遺伝子の株）の遺伝子だけを索引（idx_gene_pid）で読む。棒の高さ＝1 株あたりの遺伝子数、赤＝株で違う遺伝子（var は前計算）
+      const maxGid = Number((gdb.prepare('SELECT max(gid) AS m FROM gene_x').get() as { m: number | null })?.m ?? 0)
+      const xs0: number[] = [], vf0: number[] = []; let nIt = 0   // 11-25: 8,192 行ごとに取り消しを見る
+      let onlyHid = -1
+      if (maxGid > GDENS_ALL_MAX) {
+        onlyHid = refHidOf(t); if (onlyHid < 0) { const r0 = gdb.prepare('SELECT pid FROM gene ORDER BY gid LIMIT 1').get() as { pid: number } | undefined; onlyHid = r0 ? t.paths[r0.pid]?.hid ?? -1 : -1 }
+        // 条件の列は単項の + で索引を使わせない（統計があっても orth の索引が「orth = NULL は少ない」と見積もられ、v1 で 520 万行をなめて 120 s を超えた）
+        const st = gdb.prepare(`SELECT x.xd, x.var FROM gene g JOIN gene_x x ON x.gid = g.gid WHERE g.pid = ?${conds.length ? ' AND ' + conds.map(c => '+' + c).join(' AND ') : ''}`).raw()
+        for (const p of t.paths) { if (p.hid !== onlyHid) continue; checkCancel()
+          for (const v of st.iterate(p.pid) as Iterable<[number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); xs0.push(v[0]); vf0.push(v[1]) } }
+      } else {
+        for (const v of gdb.prepare(`SELECT x.xd, x.var FROM gene_x x JOIN gene g ON g.gid = x.gid${conds.length ? ' WHERE ' + conds.join(' AND ') : ''}`).raw().iterate() as Iterable<[number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); xs0.push(v[0]); vf0.push(v[1]) }
+      }
+      const xs = Float64Array.from(xs0), vf = Uint8Array.from(vf0)
+      D = { x: xs, nPerHap: hasProj || onlyHid >= 0 ? 1 : Math.max(1, Number(meta.gene_x_nperhap) || 1), varFlag: vf, onlyHid }; (t as any).__gdens = D
+      console.log(`[trav/genedensity] gene_x から ${xs.length} 遺伝子${onlyHid >= 0 ? `（株 ${t.haps[onlyHid] ?? onlyHid} だけ。gene_x ${maxGid} 行）` : ''} ${Date.now() - T0} ms`)
     }
   }
   if (!D) {
@@ -1191,7 +1236,7 @@ export function travGeneDensity(t: Trav, x0: number, x1: number, nbin: number, m
   x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1)); nbin = Math.max(1, Math.min(2000, Math.floor(nbin) || 300)); const W = x1 - x0 + 1
   const n = new Float64Array(nbin), v = new Float64Array(nbin)
   for (let i = 0; i < D.x.length; i++) { const x = D.x[i]; if (x < x0 || x > x1) continue; const b = Math.min(nbin - 1, Math.floor((x - x0) * nbin / W)); n[b] += 1 / D.nPerHap; if (D.varFlag[i]) v[b] += 1 / D.nPerHap }
-  return { x0, x1, nbin, n: Array.from(n, z => Math.round(z * 10) / 10), v: Array.from(v, z => Math.round(z * 10) / 10), hasVar: D.varFlag.some(f => f) }
+  return { x0, x1, nbin, n: Array.from(n, z => Math.round(z * 10) / 10), v: Array.from(v, z => Math.round(z * 10) / 10), hasVar: D.varFlag.some(f => f), ...(D.onlyHid != null && D.onlyHid >= 0 ? { hap: t.haps[D.onlyHid] ?? null } : {}) }
 }
 
 // ---- ブロック・錨の列の段のリード（10-29） ----
@@ -1437,10 +1482,16 @@ export function travGeneLof(t: Trav, gids: number[]): any {
   let pc = projCopies.get(gdb)
   const list = gids.slice(0, 5000); const res: Record<number, any> = {}
   for (const gid of list) {
+    checkCancel()   // 11-26: 遺伝子ごとに取り消し・時間の上限を見る
     const r = raw(gid); if (!gi(gid)) continue
     if (r.sig && r.src != null) {
       // refdiff: 同じ元の遺伝子の写し全部（判定できるもの）のうち 9 割以上が同じ違いなら、参照の側が外れ値
-      if (!pc) { pc = new Map(); if (hasProj) for (const x of gdb.prepare(`SELECT gid, ${hasOrth ? 'coalesce(proj, orth)' : 'proj'} AS proj FROM gene WHERE ${hasOrth ? 'coalesce(proj, orth)' : 'proj'} IS NOT NULL`).iterate() as Iterable<any>) { const a = pc.get(x.proj); if (a) a.push(x.gid); else pc.set(x.proj, [x.gid]) } projCopies.set(gdb, pc) }
+      // 11-26（v2-bugs）: coalesce(proj, orth) IS NOT NULL は索引を使えず gene を全部なめた（ヒト v2 は 3,654 万行・どちらも全行 NULL で結果は空なのに、
+      //   cold で上限を超え、取り消しても止まらず worker の作り直しになった）。proj・orth それぞれの索引で引く 2 つに分ける（結果は同じ）。8,192 行ごとに検査点
+      if (!pc) { pc = new Map(); let nIt = 0
+        const hasIx = (n: string) => !!gdb.prepare("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?").get(n)
+        const sql = 'SELECT gid, proj FROM gene WHERE proj IS NOT NULL' + (hasOrth ? ` UNION ALL SELECT gid, orth AS proj FROM gene${hasIx('idx_gene_orth') ? ' INDEXED BY idx_gene_orth' : ''} WHERE orth IS NOT NULL AND +proj IS NULL` : '')
+        if (hasProj) for (const x of gdb.prepare(sql).iterate() as Iterable<any>) { if ((++nIt & 8191) === 0) checkCancel(); const a = pc.get(x.proj); if (a) a.push(x.gid); else pc.set(x.proj, [x.gid]) } projCopies.set(gdb, pc) }
       const cs = pc.get(r.src) ?? []; let nj = 0, same = 0
       if (cs.length <= 2000) for (const c of cs) { const q = c === gid ? r : raw(c); if (q.st === 'ok' || q.st === 'fs' || q.st === 'trunc' || q.st === 'nostart') { nj++; if (q.sig === r.sig) same++ } }
       if (nj >= 5 && same >= 0.9 * nj) r.st = 'refdiff'

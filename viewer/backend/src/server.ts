@@ -175,10 +175,15 @@ app.get('*', (_req, res) => {
 // DB 読み取り worker プールを先に立ち上げる（失敗してもメイン実行へフォールバックするので致命的でない）。
 initWorkerPool()
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`Backend: http://localhost:${PORT}`)
   // 起動時プリウォーム（AMIPA_PREWARM に DB 名をカンマ区切り）。この時点では利用者がいないので
   // 絞らずフル速度で読む。DB 切り替え時の自動プリウォームは /stats 側で開始し進捗を返す。
   prewarmAtStartup()
   warmRunners(); warmTrav(); warmBg()   // 11-04: Traversals の worker も先に立てる
 })
+// 11-26（v2-bugs）: 使っていない keep-alive の接続を閉じるまでの時間（Node の既定は 5 秒）。クライアントは応答の Keep-Alive: timeout=5 を見て
+//   4 秒で捨てるが、クライアントが重い計算でイベントループを数秒止めると捨てるのが遅れ、サーバが閉じた接続に次の要求を載せて
+//   「fetch failed（other side closed）」になった（煙試験 grp の範囲、ヒト v2）。長くして競合の窓を狭める。headersTimeout はそれより長く
+server.keepAliveTimeout = Number(process.env.AMIPA_KEEPALIVE_MS) || 65_000
+server.headersTimeout = server.keepAliveTimeout + 5_000

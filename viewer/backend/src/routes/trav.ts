@@ -153,5 +153,5 @@ travRouter.get('/trav/gffline', (req, res) => {
 travRouter.post('/trav/genelof', (req, res) => {
   const b = (req.body ?? {}) as Record<string, unknown>; const db = typeof b.db === 'string' ? b.db : ''; const gids = Array.isArray(b.gids) ? (b.gids as unknown[]).filter(x => Number.isInteger(x)).slice(0, 5000) : []
   if (!db || !gids.length) { res.status(400).json({ error: 'db と gids が要る' }); return }
-  sendTrav(res, 'genelof', { db, gids })
+  sendTrav(res, 'genelof', { db, gids, ...(b.pri === 'bg' ? { pri: 'bg' } : {}) })   // 11-26: 画面は後回し（pri=bg）で投げる
 })

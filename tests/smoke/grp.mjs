@@ -19,7 +19,12 @@ const toMjs = f => { const src = path.join(assetsDir, f); const dst = src.replac
 const tmp = toMjs(entry)
 try { await import(tmp) } catch (e) { errors.push('import: ' + (e && e.stack || e)) } finally { for (const f of copies) { try { fs.unlinkSync(path.join(assetsDir, f.replace(/\.js$/, '.smoke.mjs'))) } catch { /* */ } } }
 const sleep = ms => new Promise(r => setTimeout(r, ms)); const $ = id => W.document.getElementById(id === 'db' ? id : 'tv_' + id)   // パネルの要素は tv_ 接頭辞
-let t = Date.now(); while (Date.now() - t < 60000 && !($('info') && /通過 \d/.test($('info').textContent))) await sleep(300)   // パネルは DB 一覧の後に mount されるので要素が出るまで待つ
+// 11-26: 待つのは AMIPA_SMOKE_WAIT 秒（既定 300）。以前は 60 秒で黙って先へ進み、ヒト v2（cold）では範囲が出る前に操作して、trav は空のまま OK・pin は「右クリックで株が選ばれない」で落ちた
+const WAIT_MS = Number(process.env.AMIPA_SMOKE_WAIT || 300) * 1000
+// 11-26: 最後の行まで来ずにプロセスが終わったら NG（待っている Promise が解決しないまま処理が尽きると、Node は終了コード 0 で黙って終わることがあった。ヒト v2 の grp）
+let FIN = false; process.on('exit', c => { if (!FIN && c === 0) { console.log('NG: 試験が最後まで進まずに終わった'); process.exitCode = 1 } })
+let t = Date.now(); while (Date.now() - t < WAIT_MS && !($('info') && /通過 \d/.test($('info').textContent))) await sleep(300)   // パネルは DB 一覧の後に mount されるので要素が出るまで待つ
+if ($('info') && !/通過 \d/.test($('info').textContent)) { console.log(`NG: ${WAIT_MS / 1000} 秒のうちに範囲が出ない（${$('info').textContent.slice(0, 160)}）busy=${$('busy')?.style.display} ${$('busy')?.textContent}`); for (const e of errors.slice(0, 3)) console.log('  ' + String(e).split('\n').slice(0, 6).join('\n    ')); process.exit(1) }   // 11-26: 原因を追えるように例外も出す
 if (!$('info')) { console.log('NG: パネルが mount されない（#tv_info が無い）'); for (const e of errors.slice(0, 3)) console.log('  ' + String(e).split('\n').slice(0, 6).join('\n    ')); process.exit(1) }
 console.log('[root]', $('info').textContent.slice(0, 160))
 const cv = $('cv'); const fire = (type, x, y) => cv.dispatchEvent(new W.MouseEvent(type, { bubbles: true, clientX: x, clientY: y }))
@@ -30,7 +35,7 @@ const sel = $('grpby'); const ord = $('order'); const set = async (el, v) => { e
 const haps = []; { const t = W.__amipaAttrs ? null : null }
 // 属性表: 株名の先頭 2 文字で群を作る
 const names = [...new Set([...W.document.querySelectorAll('*')].length ? [] : [])]
-const rootJ = await (await fetch('/api/trav/root?db=ecoli50.db')).json(); const hs = rootJ.haps.map(h => h.hap.split('#')[0])
+const rootJ = await (await fetch('/api/trav/root?db=' + encodeURIComponent(process.env.AMIPA_DB || 'ecoli50.db'))).json()   /* 11-26: 以前は ecoli50 の株で表を作っていた（ほかの DB では株 0 に対応） */; const hs = rootJ.haps.map(h => h.hap.split('#')[0])
 const tsv = 'sample\tgrp\tnum\n' + hs.map((h, i) => `${h}\t${i % 3 ? 'B' : 'A'}\t${i % 4 === 0 ? '' : i % 5}`).join('\n')
 const r = W.__amipaAttrs(tsv, 't.tsv'); console.log('[attrs]', JSON.stringify(r), $('attrinfo').textContent)
 console.log('[options]', [...sel.options].map(o => o.value + '=' + o.textContent).join(' | '))
@@ -51,4 +56,4 @@ $('cut').value = '60'; $('cut').dispatchEvent(new W.Event('input')); await sleep
   cb.checked = false; cb.dispatchEvent(new W.Event('change')); await sleep(300); console.log('[off]', W.document.getElementById('tv_cuttxt').textContent)
   W.__amipaAttrs('sample\tg\nNOPE1\tx\nNOPE2\ty', 'wrong.tsv'); console.log('[wrong]', $('attrinfo').textContent, 'disabled=', $('onlyattr').disabled) }
 console.log(errors.length ? 'NG\n' + errors.slice(0, 5).map(e => String(e).split('\n').slice(0, 6).join('\n  ')).join('\n') : 'OK 例外なし')
-process.exit(errors.length ? 1 : 0)
+FIN = true; process.exit(errors.length ? 1 : 0)
