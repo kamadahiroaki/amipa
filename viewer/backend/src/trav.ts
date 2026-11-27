@@ -471,6 +471,41 @@ function redundSpans(t: Trav): Dup[] {
   }
   out.sort((p, q) => p.x0 - q.x0); (t as any).__redund = out; return out
 }
+export { redundSpans }
+
+// 11-27（linear-redmark）: 行頭の印「この株の冗長コンティグが今の範囲に掛かる」の材料。prep の trav 段が作る <db>.excl（trav_excl.py。
+//   除外コンティグごとの合意座標の区間とコンティグ上の位置）を丸ごと覚えて範囲で切る。全ゲノム v2 でも 1 万行・0.4 MB。
+//   以前の行頭の「+n冗長」はゲノム全体の数で、範囲に関係なく全行に出ていた。.excl が無い・.trav と合わない DB は、紫の印（dups=1）で
+//   redundSpans を一度でも求めた後だけ、その結果から出す（redundSpans の初回は除外パスのトークンを全部読むので、ここでは呼ばない）
+type ExclRow = { pid: number; hid: number; x0: number; x1: number; c0: number; c1: number; dir: number; n: number }
+function exclRows(t: Trav): ExclRow[] | null {
+  const c = (t as any).__excl as ExclRow[] | null | undefined; if (c !== undefined) return c
+  let out: ExclRow[] | null = null
+  try {
+    const base = path.join(getDbDir(), path.basename(t.dbFile)); const cands = [base + '.excl']; try { cands.push(fs.realpathSync(base) + '.excl') } catch { /* */ }
+    const f = cands.find(p => { try { return fs.existsSync(p) } catch { return false } })
+    if (f) { const d = new Database(f, { readonly: true, fileMustExist: true })
+      try { const m = d.prepare("SELECT value FROM meta WHERE key = 'trav_size'").get() as { value: string } | undefined; const tsz = fs.statSync(t.file).size
+        if (m && Number(m.value) === tsz) out = (d.prepare('SELECT pid, hid, x0, x1, c0, c1, dir, nanch AS n FROM excl').all() as ExclRow[]).sort((a, b) => a.x0 - b.x0)
+        else console.log(`[trav/redund] ${path.basename(f)} が .trav と合わない（trav_size ${m?.value} ≠ ${tsz}）。使わない`)
+      } finally { d.close() } }
+  } catch (e) { console.warn('[trav/redund] .excl', e); out = null }
+  ;(t as any).__excl = out; return out
+}
+export type RedundItem = { pid: number; path: string; x0: number; x1: number; c0?: number; c1?: number; dir?: number; bp: number }
+// 範囲 [x0, x1] に掛かる冗長コンティグを株ごとに。items は合意座標で長い順に最大 per 本（ツールチップ用）、n はコンティグの数
+export function redundInRange(t: Trav, x0: number, x1: number, per = 4): { hid: number; n: number; items: RedundItem[] }[] {
+  const ex = exclRows(t)
+  const by = new Map<number, Map<number, RedundItem>>()
+  const add = (hid: number, it: RedundItem) => { let m = by.get(hid); if (!m) by.set(hid, m = new Map())
+    const o = m.get(it.pid); if (!o || it.x1 - it.x0 > o.x1 - o.x0) m.set(it.pid, it) }   // 同じコンティグの区間が複数掛かるときは長い方
+  if (ex) { for (const r of ex) { if (r.x0 > x1) break; if (r.x1 < x0) continue; const p = t.paths[r.pid]; if (!p) continue
+      add(r.hid, { pid: r.pid, path: p.path, x0: r.x0, x1: r.x1, c0: r.c0, c1: r.c1, dir: r.dir, bp: p.bp }) } }
+  else { const rs = (t as any).__redund as Dup[] | undefined; if (rs) for (const d of rs) { if (d.x0 > x1) break; if (d.x1 < x0) continue; add(d.hid, { pid: d.pid, path: d.path, x0: d.x0, x1: d.x1, bp: d.bp }) } }
+  const out: { hid: number; n: number; items: RedundItem[] }[] = []
+  for (const [hid, m] of by) { const its = [...m.values()].sort((a, b) => (b.x1 - b.x0) - (a.x1 - a.x0)); out.push({ hid, n: its.length, items: its.slice(0, per) }) }
+  return out.sort((a, b) => a.hid - b.hid)
+}
 function pieceOverlaps(rows: TravRow[]): Dup[] {
   const byHap = new Map<number, TravRow[]>(); for (const r of rows) { if (!byHap.has(r.hid)) byHap.set(r.hid, []); byHap.get(r.hid)!.push(r) }
   const out: Dup[] = []

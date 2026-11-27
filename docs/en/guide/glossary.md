@@ -48,9 +48,9 @@ A stretch where one contig moves continuously along the consensus coordinate. A 
 
 At the Blocks stage of Linear, a segment of the current range. The same color means the same place across haplotypes. The number of blocks is set under settings (gear) › Linear › ブロックの数.
 
-## Redundant contig (+n冗長)
+## Redundant contig (冗長)
 
-A contig at least 90% contained in another contig of the same haplotype. It is not shown as a row; the row name says `+n冗長` with the count. The route panel adds it in purple where it overlaps.
+A contig at least 90% contained in another contig of the same haplotype. It is not shown as a row. When one overlaps the current range, a small purple mark follows the row name (hover over it for details). Turn on Hidden copies under Tracks to draw its spans as purple dashed lines under the row. The route panel adds it in purple where it overlaps.
 
 ## Consensus misplacement (置き違い（全株共通）)
 
