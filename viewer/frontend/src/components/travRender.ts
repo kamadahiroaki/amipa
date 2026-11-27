@@ -34,7 +34,7 @@ import { SvgContext } from './svgCtx'
 import { parseTarget, parseWorklist, targetText, toJsonl, type Target, type WorkRecord, type Status } from './worklist'
 import { naReason, naTag, AvailMap } from '../avail'
 import { mountOverview, computePeaks, OvBand, OvPoint, OvPeak, OverviewHandle } from './travOverview'
-import { buildTree, compareTrees, medoid, Clade } from './travTree'
+import { buildTree, compareTrees, medoid, Clade, codeDist } from './travTree'
 import { fitBar } from '../fitBar'
 import { placeNearSoon, fitDown } from '../floatPos'
 import { sel as selStore, strainKey } from '../selection'
@@ -1418,11 +1418,12 @@ function baseRowTree(B: BaseState): { root: Clade; order: number[] } | null {
   if (!mis.length) return null
   const seqs = mis.map(mi => B.norm[mi] || B.rows[mi].seq), invs = mis.map(mi => B.inv[mi])
   // 対象の列: 行で文字（欠けを含む）が揃っていない列。多ければ等間隔に 4,000 列まで
-  let vc: number[] = []; for (let c = 0; c < B.cols.length; c++) { const c0 = seqs[0][c]; const b0 = isBaseCh(c0); let v = false
-    for (let i = 0; i < seqs.length && !v; i++) { const x = seqs[i][c]; if (isBaseCh(x) !== b0 || (b0 && x !== c0) || invs[i].has(c) !== invs[0].has(c)) v = true } if (v) vc.push(c) }
+  // 11-27（linear-speed）: 向きの違いは「逆向きの行の数が 0 でも全部でもない列」と同じ（以前は列ごとに全行の Set を引いた）。選ぶ列・距離の値は以前と同じ
+  const nInv = new Int32Array(B.cols.length); for (const st of invs) for (const c of st) if (c >= 0 && c < nInv.length) nInv[c]++
+  let vc: number[] = []; for (let c = 0; c < B.cols.length; c++) { if (nInv[c] > 0 && nInv[c] < seqs.length) { vc.push(c); continue } const c0 = seqs[0][c]; const b0 = isBaseCh(c0); let v = false
+    for (let i = 0; i < seqs.length && !v; i++) { const x = seqs[i][c]; if (isBaseCh(x) !== b0 || (b0 && x !== c0)) v = true } if (v) vc.push(c) }
   if (vc.length > 4000) { const st = vc.length / 4000; vc = Array.from({ length: 4000 }, (_, k) => vc[Math.floor(k * st)]) }
-  const dist = (i: number, j: number) => { const a = seqs[i], b = seqs[j]; let diff = 0, any = 0
-    for (const c of vc) { const x = a[c], y = b[c]; const bx = isBaseCh(x), by = isBaseCh(y); if (!bx && !by) continue; any++; if (bx !== by || x !== y || invs[i].has(c) !== invs[j].has(c)) diff++ } return any ? diff / any : 0 }
+  const VC = vc.length; const dist = codeDist(seqs.map((a, i) => { const u = new Int32Array(VC); const iv = invs[i]; for (let k = 0; k < VC; k++) { const c = vc[k]; const x = a[c]; if (isBaseCh(x)) u[k] = (x.charCodeAt(0) + 1) | (iv.has(c) ? 1 << 20 : 0) } return u }), VC, 'any')
   const fill = mis.map(mi => rowFill(B, mi))
   const orient = (c: Clade): number => { if (!c.kids.length) return fill[c.leaves[0]]; const fs = c.kids.map(orient); const ord = c.kids.map((k, i) => ({ k, f: fs[i] })).sort((p, q) => q.f - p.f); c.kids = ord.map(e => e.k); c.leaves = c.kids.flatMap(k => k.leaves); void fs; return c.leaves.reduce((t, l) => t + fill[l], 0) / c.leaves.length }
   // 群（属性・選択など）: hapOrder の群の順に、群ごとの木
@@ -1449,9 +1450,10 @@ function treeOrder(): number[] {
     const vcols: number[] = []; for (let c = 0; c < B.cols.length; c++) if (B.cols[c].variant || anyInv[c]) vcols.push(c)
     const miOf = (hid: number): number => { const ms = B.rowsOf.get(hid); if (!ms || !ms.length) return -1; let best = ms[0], bf = -1; for (const m of ms) { const f = rowFill(B, m); if (f > bf) { bf = f; best = m } } return best }   // 株の代表は範囲を最も埋める通過（11-17）
     const mis = ids.map(miOf)
-    dist = (i, j) => { const mi = mis[i], mj = mis[j]; if (mi < 0 || mj < 0) return 1
-      const a = B.norm[mi] || B.rows[mi].seq, b = B.norm[mj] || B.rows[mj].seq, ia = B.inv[mi], ib = B.inv[mj]; let diff = 0, both = 0
-      for (const c of vcols) { const x = a[c], y = b[c]; if (!x || !y || x === '-' || y === '-' || x === '.' || y === '.' || x === '~' || y === '~') continue; both++; if (x !== y || ia.has(c) !== ib.has(c)) diff++ } return both ? diff / both : 1 }
+    // 11-27（linear-speed）: 値は以前の式（両方が塩基・欠けでない列のうち、文字か向きが違う列の割合）と同じ。行を数の列にして codeDist で（ヒト v2 の 464 株で 10 万対）
+    const V = vcols.length; const codes = mis.map(mi => { if (mi < 0) return null; const a = B.norm[mi] || B.rows[mi].seq, ia = B.inv[mi]; const u = new Int32Array(V)
+      for (let k = 0; k < V; k++) { const c = vcols[k]; const x = a[c]; if (!x || x === '-' || x === '.' || x === '~') continue; u[k] = (x.charCodeAt(0) + 1) | (ia.has(c) ? 1 << 20 : 0) } return u })
+    dist = codeDist(codes, V, 'both')
   } else if (cols && wantCols()) {   // 錨の列の段: ハプロタイプごとの列のアレル番号（複数の通過は先のもの）。距離＝両方が持つ列のうちアレルが違う列の割合
     // 向き（10-27）: 列の状態＝アレル番号 ＋ 向き（その通過がコンティグの主な向きと逆なら +1000）。同じ株の複数の通過は、その列の錨が多い方を採る
     // （以前は先の通過。逆位の片と両側の通過が同じ列に掛かると、錨の無い両側の方を拾って逆位が消えた）

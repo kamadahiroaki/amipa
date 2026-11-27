@@ -109,3 +109,28 @@ export function compareTrees(n: number, dist: (i: number, j: number) => number) 
     copheneticExact: +pearson(d, ca).toFixed(4), copheneticTwo: +pearson(d, cb).toFixed(4), copheneticBetween: +pearson(ca, cb).toFixed(4),
     rfShared: +(shared / Math.max(1, sA.size)).toFixed(3), rootH: [+A.h.toFixed(4), +B.h.toFixed(4)], cuts }
 }
+
+// 11-27（linear-speed）: 文字の列で比べる距離を、行ごとに数へ直して速く（値は以前の式と同じ）。
+//   codes[i][k]＝行 i の列 k の値（0＝数えない文字）。mode 'both'＝両方が数える列のうち値が違う割合（両方 0 でない列が無ければ 1）、
+//   'any'＝少なくとも片方が数える列のうち値が違う割合（無ければ 0）。codes[i] が null の行との距離は 1。
+//   列ごとの多数の値（Boyer–Moore の多数決）と違う列だけを行ごとに持ち、数えない列は連なりで持つので、1 対あたり 違う列の数＋連なりの数 で済む
+//   （以前は対ごとに全列を文字列と Set で比べていた。ヒト v2 の 464 株では 10 万対 × 数万列）
+export function codeDist(codes: (Int32Array | null)[], V: number, mode: 'both' | 'any'): (i: number, j: number) => number {
+  const n = codes.length; const maj = new Int32Array(V)
+  { const cnt = new Int32Array(V); for (const u of codes) { if (!u) continue; for (let k = 0; k < V; k++) { const c = u[k]; if (!c) continue; if (cnt[k] === 0) { maj[k] = c; cnt[k] = 1 } else if (maj[k] === c) cnt[k]++; else cnt[k]-- } } }
+  const nz: Int32Array[] = new Array(n), zr: Int32Array[] = new Array(n), zc = new Int32Array(n)
+  for (let i = 0; i < n; i++) { const u = codes[i]; if (!u) { nz[i] = new Int32Array(0); zr[i] = new Int32Array(0); continue }
+    const a: number[] = [], r: number[] = []; let z = 0
+    for (let k = 0; k < V; k++) { const c = u[k]; if (!c) { z++; if (r.length && r[r.length - 1] === k) r[r.length - 1] = k + 1; else r.push(k, k + 1) } else if (c !== maj[k]) a.push(k) }
+    nz[i] = Int32Array.from(a); zr[i] = Int32Array.from(r); zc[i] = z }
+  return (i: number, j: number) => {
+    const ui = codes[i], uj = codes[j]; if (!ui || !uj) return 1
+    const ri = zr[i], rj = zr[j]; let zz = 0, p = 0, q = 0
+    while (p < ri.length && q < rj.length) { const lo = Math.max(ri[p], rj[q]), hi = Math.min(ri[p + 1], rj[q + 1]); if (hi > lo) zz += hi - lo; if (ri[p + 1] < rj[q + 1]) p += 2; else q += 2 }
+    let d = 0; const ni = nz[i], nj = nz[j]
+    for (let t = 0; t < ni.length; t++) { const k = ni[t]; const cj = uj[k]; if (cj !== 0 && cj !== ui[k]) d++ }
+    for (let t = 0; t < nj.length; t++) { const k = nj[t]; const ci = ui[k]; if (ci !== 0 && ci === maj[k]) d++ }
+    if (mode === 'both') { const both = V - zc[i] - zc[j] + zz; return both ? d / both : 1 }
+    const any = V - zz; return any ? (zc[i] + zc[j] - 2 * zz + d) / any : 0
+  }
+}
