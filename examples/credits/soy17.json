@@ -1,5 +1,5 @@
 {
-  "credit_line": "Data: Minigraph-Cactus pangenomes, NCBI",
+  "credit_line": "Data: Minigraph-Cactus pangenomes, NCBI, Dfam",
   "credits": [
     {
       "key": "graph",
@@ -37,6 +37,21 @@
       "notes": "Citations cover the WHFS assemblies and ASM2049715v1 (Hwangkeum); the other assemblies are cited by their accessions.",
       "license": "No restrictions from NCBI (NCBI data policy)",
       "license_url": "https://www.ncbi.nlm.nih.gov/home/about/policies/"
+    },
+    {
+      "role": "annotation",
+      "name": "Dfam transposable element families of Glycine (curated and uncurated)",
+      "provider": "Dfam",
+      "version": "Dfam 3.8 (FamDB partition 0) + Dfam 3.8-1 (FamDB partition 5, Viridiplantae)",
+      "url": "https://www.dfam.org/releases/Dfam_3.8/families/FamDB/",
+      "license": "CC0 1.0",
+      "citation": [
+        {
+          "text": "Storer J, Hubley R, Rosen J, Wheeler TJ, Smit AF. The Dfam community resource of transposable element families, sequence models, and genome annotations. Mob DNA 12, 2 (2021).",
+          "doi": "10.1186/s13100-020-00230-y"
+        }
+      ],
+      "notes": "1,697 families of the Glycine lineage (ancestors and descendants, all uncurated); used with RepeatMasker to classify inserted sequences."
     }
   ]
 }

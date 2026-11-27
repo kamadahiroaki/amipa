@@ -1,5 +1,5 @@
 {
-  "credit_line": "Data: T2T Consortium (Primates)",
+  "credit_line": "Data: T2T Consortium (Primates), UCSC, NCBI, GENCODE, Dfam",
   "credits": [
     {
       "key": "graph",
@@ -36,6 +36,73 @@
         }
       ],
       "acknowledgement": "We would appreciate if you would acknowledge and cite the \"Telomere-to-Telomere\" (T2T) Consortium for the creation of this data."
+    },
+    {
+      "role": "annotation",
+      "name": "hs1 NCBI RefSeq gene annotation (GTF)",
+      "version": "ncbiRefSeq 2023-05-29",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hs1/bigZips/genes/hs1.ncbiRefSeq.gtf.gz",
+      "citation": [
+        {
+          "text": "Casper J, Speir ML, et al. The UCSC Genome Browser database: 2026 update. Nucleic Acids Res 54, D1331-D1335 (2026).",
+          "doi": "10.1093/nar/gkaf1250"
+        }
+      ],
+      "provider": "UCSC Genome Browser",
+      "license": "Free for public and commercial use (UCSC data license)",
+      "license_url": "https://genome.ucsc.edu/license/",
+      "terms_url": "https://genome.ucsc.edu/conditions.html",
+      "notes": "Genes on the hs1 (T2T-CHM13 v2.0) haplotype; NCBI places no restrictions on RefSeq annotation (https://www.ncbi.nlm.nih.gov/home/about/policies/)."
+    },
+    {
+      "role": "annotation",
+      "name": "GENCODE release 46 (comprehensive gene annotation, GFF3), on the hg38 haplotype",
+      "provider": "GENCODE",
+      "version": "46",
+      "url": "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_46/gencode.v46.annotation.gff3.gz",
+      "license": "Open access (EMBL-EBI terms of use)",
+      "terms_url": "https://www.gencodegenes.org/pages/data_access.html",
+      "citation": [
+        {
+          "text": "Mudge JM, Carbonell-Sala S, Diekhans M, et al. GENCODE 2025: reference gene annotation for human and mouse. Nucleic Acids Res 53, D966-D975 (2025).",
+          "doi": "10.1093/nar/gkae1078"
+        }
+      ]
+    },
+    {
+      "role": "annotation",
+      "name": "hs1 RepeatMasker annotation",
+      "version": "hs1 (RepeatMasker development 1.332, RepeatMasker library dc20181026-rb20181026)",
+      "url": "https://hgdownload.soe.ucsc.edu/goldenPath/hs1/bigZips/hs1.repeatMasker.out.gz",
+      "citation": [
+        {
+          "text": "Casper J, Speir ML, et al. The UCSC Genome Browser database: 2026 update. Nucleic Acids Res 54, D1331-D1335 (2026).",
+          "doi": "10.1093/nar/gkaf1250"
+        },
+        {
+          "text": "Smit AFA, Hubley R, Green P. RepeatMasker Open-4.0. 2013-2015. http://www.repeatmasker.org"
+        }
+      ],
+      "provider": "UCSC Genome Browser",
+      "license": "Free for public and commercial use (UCSC data license)",
+      "license_url": "https://genome.ucsc.edu/license/",
+      "terms_url": "https://genome.ucsc.edu/conditions.html",
+      "notes": "RepeatMasker .out converted to the UCSC rmsk table layout."
+    },
+    {
+      "role": "annotation",
+      "name": "Dfam curated transposable element families (Homo, Pan and Gorilla lineages)",
+      "provider": "Dfam",
+      "version": "Dfam 3.8",
+      "url": "https://www.dfam.org/releases/Dfam_3.8/families/Dfam_curatedonly.embl.gz",
+      "license": "CC0 1.0",
+      "citation": [
+        {
+          "text": "Storer J, Hubley R, Rosen J, Wheeler TJ, Smit AF. The Dfam community resource of transposable element families, sequence models, and genome annotations. Mob DNA 12, 2 (2021).",
+          "doi": "10.1186/s13100-020-00230-y"
+        }
+      ],
+      "notes": "1,394 families; used with RepeatMasker to classify inserted sequences."
     }
   ]
 }
