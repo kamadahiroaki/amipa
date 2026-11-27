@@ -19,6 +19,7 @@ The bar at the Bases stage offers more:
 - Reads: show or hide reads.
 - Layout: Auto, Expand (one read per line, with names), Pack (non-overlapping reads share a line), Summary (only depth and the fraction of bases differing from the baseline). Auto packs if that saves 30% of lines, and summarizes when even the packed layout exceeds 120 lines. In Auto, the chosen layout shows in the selector (for example Auto: Summary), and hovering it gives the read and line counts and the reason. Choose Expand or Pack to see reads one by one. The same guidance appears when you hover a summary row.
 - Number box: reads per sample (default 40).
+- Row names: in Pack, the first line of each sample (or sample and label) shows the name and the number of reads in the range, for example HG002 · 40 reads. Following lines carry no name; a shaded background in the label column marks the group. Summary rows show the name followed by depth; hover for the read count.
 
 ## Choose samples
 
