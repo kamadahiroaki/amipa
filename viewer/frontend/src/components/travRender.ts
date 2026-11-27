@@ -254,6 +254,7 @@ function updateSelInfo() { onlySelBadge(); const n = root ? root.haps.filter(h =
 let rangeMode: 'none' | 'set' | 'locate' = 'none'   // グラフ連動の方式: set＝非表示（範囲のノード集合）、locate＝塗り分け（見えているノードを座標に引く）
 let userMoved = false                      // ユーザが範囲を動かした（寄せるのはこのときだけ。開いた直後や設定変更では寄せない）
 let explicitFit = false                    // 場所を選んだ移動（全体図の帯・遺伝子の検索）。「グラフを寄せる」が切れていても寄せる（11-05）
+let graphView: number[] | null = null     // 11-27: グラフから決めた範囲（From graph・山・▼）。Follow でグラフを寄せ直さない（合意座標で幅の無い所では範囲の錨がグラフの画面の外にあり、グラフが跳んだ）
 let graphMovedTimer: ReturnType<typeof setTimeout> | null = null
 let lastHoverNodes = ''                    // 塩基の段でグラフに送ったホバーのノード（同じなら送らない）
 // 主画面のパス群の鍵（サンプル／ハプロタイプ／コンティグの粒度）とハプロタイプ名の照合は Blocks と同じ規則（接頭辞）
@@ -619,7 +620,7 @@ async function loadRange() {
       if (genesNote) $('info').textContent += ' | ' + genesNote; else $('info').textContent += ` | 遺伝子 ${fmt(genes.length)}${genes.length < genesAll.length ? `（写し ${fmt(genesAll.length - genes.length)} を除く）` : ''}`
     }
     await loadIns(my); if (my !== loading) return; if (insNote) $('info').textContent += ' | ' + insNote
-    const syncOn = ($('sync') as HTMLInputElement).checked, hideOn = ($('gfilter') as HTMLInputElement).checked && !!root && (view[1] - view[0] < 0.98 * (root.R - 1)); const fitNow = userMoved && (explicitFit || ($('gfit') as HTMLInputElement).checked); userMoved = false; explicitFit = false   /* 全体を見ているときは絞らない。寄せるのは「グラフを寄せる」か、場所を選んだとき（11-05） */
+    const syncOn = ($('sync') as HTMLInputElement).checked, hideOn = ($('gfilter') as HTMLInputElement).checked && !!root && (view[1] - view[0] < 0.98 * (root.R - 1)); const fromGraph = !!graphView && graphView[0] === view[0] && graphView[1] === view[1]; const fitNow = userMoved && (explicitFit || (!fromGraph && ($('gfit') as HTMLInputElement).checked)); userMoved = false; explicitFit = false; graphView = null   /* 全体を見ているときは絞らない。寄せるのは「グラフを寄せる」か、場所を選んだとき（11-05） */
     if (cb.onRange && !syncOn && !hideOn && fitNow) {   // 塗らず絞らずに寄せるだけ
       const rn = await getJson(`/api/trav/nodes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&max=1500`); if (my !== loading) return
       const jn = await rn.json(); if (my !== loading) return; rangeMode = 'none'; cb.onRange({ names: [], colors: null, fit: false, hide: false, direct: true, fitNames: (jn.names || []) as string[] })
@@ -761,7 +762,7 @@ function goPeakQ(q: OvPeak) {   // 余白は山の染色体の中に留める（
 function goRange(x0: number, x1: number, fit: boolean) {
   if (!root) return; if (base) { base = null; $('basegrp').style.display = 'none'; $('bscroll').style.display = 'none' }
   if (x1 - x0 < 50) { const x = (x0 + x1) / 2; const a = root.atoms[atomAt(x)]; x0 = Math.max(a.x0, x - 3000); x1 = Math.min(a.x1, x + 3000); located = [Math.round(x)] } else located = []
-  pushHist(); view = [Math.max(0, Math.floor(x0)), Math.min(root.R - 1, Math.ceil(x1))]; userMoved = true; explicitFit = fit; loadRange()
+  pushHist(); view = [Math.max(0, Math.floor(x0)), Math.min(root.R - 1, Math.ceil(x1))]; userMoved = true; explicitFit = fit; graphView = fit ? null : [view[0], view[1]]; loadRange()
 }
 async function rangeByLocate(my: number, fitNames?: string[], signal?: AbortSignal) {
   if (!cb.onRange || !root) return
