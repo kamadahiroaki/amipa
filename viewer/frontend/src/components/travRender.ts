@@ -374,9 +374,17 @@ function X(x: number) { const b0 = bpOfX(view[0]), b1 = bpOfX(view[1] + 1); retu
 function xOfPx(px: number) { const b0 = bpOfX(view[0]), b1 = bpOfX(view[1] + 1); return xOfBp(b0 + (px - LAB) / wPx() * (b1 - b0)) }
 // コンティグの主な向き（/api/trav/root の cdir。同じ株・同じ名前の断片を合わせ、全通過で決めたもの）。無い古い backend なら undefined（表示範囲で決める）
 const cdirOf = (pid: number): number | undefined => { const c = (root as any)?.cdir as number[] | undefined; return c ? c[pid] : undefined }
-function refBpAt(x: number): number | null {
+function refBpAt(x: number): number | null { const r = refAt(x); return r ? r.bp : null }
+// 11-27（refpos-fix）: 参照の位置とその名前は同じ参照の行から取る。以前は bp を参照の行から、名前を染色体の帯（bandAt）から取っていて、
+//   帯の境目や、参照の行と帯の端が数座標ずれる所で「GRCh38 chrX 25.4 kb」（実際は chrUn_GL000224v1 の 25.4 kb）のように食い違った。
+//   名前は表示用のラベルで、行のパス名のコンティグ部分（帯の名前と同じ規則: 頭のサンプル名「GRCh38.」を外す）。行に名前が無ければ帯の名前
+function refAt(x: number): { bp: number; name: string } | null {
   const t = refTrav.find(t => t.x0 <= x && t.x1 >= x); if (!t || t.bp0 == null) return null
-  return refBpOfRow(t, x)
+  const bp = refBpOfRow(t, x); if (bp == null) return null
+  return { bp, name: refRowName(t) || (bandAt(x)?.name ?? '') }
+}
+function refRowName(t: Trav): string {
+  if (!t.pn) return ''; const c = contigOf(t.pn), s = sampleOf(t.pn); return c.startsWith(s + '.') ? c.slice(s.length + 1) : c
 }
 function refBpOfRow(t: Trav, x: number): number | null {   // 参照の行 t の上の、合意座標 x の参照位置（.refx の点があれば点の間を補う）
   if (t.bp0 == null) return null
@@ -404,29 +412,37 @@ async function loadRefPts() {
   } catch { /* 無ければ直線の補いのまま */ }
 }
 function refPos(x: number): string {   // 参照（種）の株・染色体・位置（11-05: 染色体名を足し、参照を決め打ちしない）
-  const bp = refBpAt(x); if (bp == null || !root) return ''
-  const rh = (root as any).refHap as string | null; const b = bandAt(x)
-  return `${rh ? rh.split('#')[0] + ' ' : ''}${b && b.name ? b.name + ' ' : ''}${fmtbp(bp)}`
+  const r = refAt(x); if (r == null || !root) return ''
+  const rh = (root as any).refHap as string | null
+  return `${rh ? rh.split('#')[0] + ' ' : ''}${r.name ? r.name + ' ' : ''}${fmtbp(r.bp)}`
 }
 // ---- 染色体の区切り（/api/trav/chroms）と全体図 ----
 let bands: OvBand[] = []
-function bandAt(x: number): OvBand | null { let lo = 0, hi = bands.length - 1; if (hi < 0) return null; while (lo < hi) { const m = (lo + hi) >> 1; if (bands[m].x1 < x) lo = m + 1; else hi = m } const b = bands[lo]; return b && b.x0 <= x && b.x1 >= x ? b : null }
+// 帯は原子と同じ半開区間 [x0, x1)（前の帯の x1 ＝ 次の帯の x0）。11-27（refpos-fix）: 以前は x1 を含めていたので、境目の x が左の帯になった
+//   （全体の最後の帯の x1 と、次の帯が続かない x1 だけは含める）
+function bandAt(x: number): OvBand | null {
+  let lo = 0, hi = bands.length - 1; if (hi < 0 || x < bands[0].x0) return null
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (bands[m].x0 <= x) lo = m; else hi = m - 1 }
+  const b = bands[lo]; const nx = bands[lo + 1]
+  return x < b.x1 || (x === b.x1 && (!nx || nx.x0 > x)) ? b : null
+}
 // 全体図の山の札（11-06）: 染色体と参照の位置で「chr3R:13.7M」。桁は参照の全長の 0.2% 程度の刻み（ハエ 100 kb・ヒト 1 Mb・大腸菌 10 kb）、
 //   extra で 1 桁ずつ細かく（同じ札が 2 つできたとき）。参照に無い区間は合意の bp に「~」を付ける。どの解像度でも同じ場所は同じ名前
 //   山が染色体の 8 割以上を覆うときは染色体の名前だけ（全体表示で「chr2L」）。山は染色体の境目で切るので、これも 1 つに決まる
 function peakTag(x: number, extra: number, x0 = x, x1 = x): string {
   const b = bandAt(x); const nm = b ? (b.name || `区間${bands.indexOf(b) + 1}`) : ''
   if (b && extra === 0 && x1 - x0 >= 0.8 * (b.x1 - b.x0)) return nm
-  const rb = refBpAt(x); const v = rb != null ? rb : bpOfX(x)
+  const ra = refAt(x); const rb = ra ? ra.bp : null; const v = rb != null ? rb : bpOfX(x)
+  const nm2 = ra && ra.name ? ra.name : nm
   const tot = root && root.atoms.length ? atomCum[atomCum.length - 1] + root.atoms[root.atoms.length - 1].bp : 1
   const step = Math.pow(10, Math.floor(Math.log10(Math.max(1000, tot * 0.002))) - extra)
   const unit = v >= 1e6 ? 1e6 : v >= 1e3 ? 1e3 : 1; const dec = Math.max(0, Math.ceil(Math.log10(unit / step) - 1e-9))
   const val = (Math.round(v / step) * step / unit).toFixed(dec) + (unit === 1e6 ? 'M' : unit === 1e3 ? 'k' : '')
-  return `${nm}${nm ? ':' : ''}${rb != null ? '' : '~'}${val}`
+  return `${nm2}${nm2 ? ':' : ''}${rb != null ? '' : '~'}${val}`
 }
 function chromLabel(x: number): string {
   const b = bandAt(x); const nm = b ? (b.name || `区間 ${bands.indexOf(b) + 1}`) : `x ${fmt(Math.round(x))}`
-  const bp = refBpAt(x); return bp != null ? `${nm} ${fmtbp(bp)}` : `${nm}（参照に無い区間、x ${fmt(Math.round(x))}）`
+  const r = refAt(x); return r != null ? `${r.name || nm} ${fmtbp(r.bp)}` : `${nm}（参照に無い区間、x ${fmt(Math.round(x))}）`
 }
 
 // ---- ブロック: 表示範囲の境界を持続度の高い順に K−1 本残す ----
@@ -929,7 +945,7 @@ function viewRangeText(): { text: string; title: string; short: string } {
   for (const t of refTrav) {
     if (t.x1 < v0 || t.x0 > v1 || t.bp0 == null || (t as any).fill) continue
     const a = Math.max(v0, t.x0), b = Math.min(v1, t.x1); const pa = refBpOfRow(t, a), pb = refBpOfRow(t, b); if (pa == null || pb == null) continue
-    const band = bandAt((a + b) / 2); const nm = band?.name || (t.pn ? String(t.pn).split(/[#.]/).pop() || String(t.pn) : '?')
+    const nm = refRowName(t) || bandAt((a + b) / 2)?.name || '?'   // 11-27: 行の名前を先に（帯の名前は境目で隣の染色体になりうる）
     const lo = Math.min(pa, pb), hi = Math.max(pa, pb); const e = by.get(nm)
     if (e) { e.lo = Math.min(e.lo, lo); e.hi = Math.max(e.hi, hi); e.cov += hi - lo } else by.set(nm, { lo, hi, cov: hi - lo })
   }
@@ -2306,7 +2322,7 @@ function redundTip(hid: number): string {
     const nm = contigOf(it.path) || it.path; const cs = it.c0 != null && it.c1 != null ? `コンティグ上 ${fmtbp(it.c0)}–${fmtbp(it.c1)}` : ''
     const a = cl(it.x0), b = cl(it.x1); const ra = refPos(a), rb = refPos(b); const part = a !== it.x0 || b !== it.x1
     out.push(`  ${nm}（${fmtbp(it.bp)}）${cs ? ': ' + cs : ''}${it.dir === -1 ? '（逆向き）' : ''}`)
-    out.push(`    合意座標 ${fmtbp(bpOfX(it.x0))}–${fmtbp(bpOfX(it.x1 + 1))}${ra ? `・参照 ${ra}${rb && rb !== ra ? ` 〜 ${bandAt(a) === bandAt(b) ? fmtbp(refBpAt(b) ?? 0) : rb}` : ''}${part ? '（範囲内の部分）' : ''}` : ''}`)
+    out.push(`    合意座標 ${fmtbp(bpOfX(it.x0))}–${fmtbp(bpOfX(it.x1 + 1))}${ra ? `・参照 ${ra}${rb && rb !== ra ? ` 〜 ${refAt(a)?.name === refAt(b)?.name ? fmtbp(refBpAt(b) ?? 0) : rb}` : ''}${part ? '（範囲内の部分）' : ''}` : ''}`)
   }
   if (r.n > r.items.length) out.push(`  ほか ${r.n - r.items.length} 本`)
   out.push(($('showdup') as HTMLInputElement).checked ? 'Tracks › Hidden copies がオン: Consensus の並びで、行の下の紫の破線がその区間' : 'Tracks › Hidden copies をオンにすると、Consensus の並びで行の下に紫の破線で出る')
