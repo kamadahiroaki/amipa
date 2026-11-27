@@ -6,10 +6,11 @@ Linear lays all haplotypes on one shared horizontal axis (the [consensus coordin
 
 ![The whole of chrY at the Blocks stage](../../images/guide/linear-blocks.png)
 
-- Left: tree and row names. `(n)` after a name is the number of [traversals](glossary.md#traversal) in range. A small purple mark after a name means that the current range overlaps a contig of that haplotype that is not shown as a row, because it follows nearly the same path as another contig of the same haplotype. Hover over the mark to see the contig names and positions. Turn on Hidden copies under Tracks to draw those spans as purple dashed lines under the row.
+- Left: tree and row names. `(n)` after a name is the number of [traversals](glossary.md#traversal) in range. A small purple mark after a name means that the current range overlaps a contig of that haplotype that is not shown as a row, because it follows nearly the same path as another contig of the same haplotype. Hover over the mark to see the contig names and positions. Turn on Hidden copies under Tracks to draw those spans as purple dashed lines under the row. Drag the border between the name column and the body to change the column width; double-click it to fit the names in view. The width is saved in the browser.
 - Top: the consensus scale and the strip of blocks (the overview). The strip's height is the fraction of haplotypes passing; red marks show where some haplotype passes twice or more.
 - Tracks at the right edge chooses the bands drawn under each row (genes, reads, insertion classes and so on).
 - ? at the right end of the bar shows or hides the full legend.
+- The line below the bar is the color key. ▾ at its left end hides it; Legend ▸ brings it back.
 
 ## Move the range
 
