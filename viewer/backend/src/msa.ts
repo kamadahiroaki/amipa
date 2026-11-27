@@ -7,6 +7,7 @@ import type Database from 'better-sqlite3'
 import { getDb } from './db'
 import type { Distill } from './distill'
 import { parseGafLine, type ReadsSource } from './msaReads'
+import { msaNative, type RawObj } from './msaNative'
 
 const HEAD = 7, TAIL = 3, MAX_ROWS = 600, MAX_COLS = 320
 const COMP: Record<string, string> = { A: 'T', C: 'G', G: 'C', T: 'A', N: 'N', a: 't', c: 'g', g: 'c', t: 'a', n: 'n' }
@@ -49,7 +50,7 @@ export interface MsaCtx {
 }
 function bisectRight(a: number[], x: number, lo: number, hi: number): number { while (lo < hi) { const m = (lo + hi) >> 1; if (x < a[m]) hi = m; else lo = m + 1 } return lo }
 
-export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number }): any {
+export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number; raw?: boolean }): any {
   const PROF = process.env.AMIPA_MSA_PROF === '1'; let tP = Date.now(); const prof = (m: string) => { if (PROF) { const n = Date.now(); console.error(`[msa] ${m} ${n - tP} ms`); tP = n } }
   const dist = C.dist; const p_names = dist.names; const flank = opt.flank ?? 4
   const CAP = opt.cap != null ? (opt.cap > 0 ? opt.cap : 1e9) : 12
@@ -206,6 +207,9 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     for (const [nm, rb, rcid] of con.prepare(`SELECT node_name, MIN(ref_bp), ref_contig_id FROM nodes WHERE node_name IN (${ph}) AND ref_bp IS NOT NULL GROUP BY node_name`).raw().all(...ch) as any[][]) { refbp.set(nm, Number(rb)); if (rcid != null) refcid.set(nm, Number(rcid)) } }
   const L = (n: string) => (seqleaf.get(n) ?? '').length
   prof('塩基と参照位置')
+  // 11-27（msa-rust）: ここから先（cs を歩く〜応答の JSON）は Rust 版（msaNative.ts）で計算できる。出力は同じバイト列。
+  //   opt.raw（OPS.msa）のときだけ。応答は JSON のバイト列のまま返す（msaNative.ts の RawObj）。Rust 版が null を返したら下の JS 版で続ける
+  if (opt.raw) { const nat = msaNative(); if (nat) { const o = nativeTail(nat, C, con, runs, seqleaf, refbp, refcid, leaves, RDIR, { label, nContigs: pis.length, ntokAll, cap: CAP, maxCols: opt.cap === 0 ? 0 : MAX_COLS, prof: PROF }); prof('Rust 版'); if (o != null) return o } }
   // リードの行のノードごとの文字列（格納向き）。パス座標で cs を歩き、ノード [off, off+seg) に一致・置換・欠失・挿入を落とす
   for (const r of runs) {
     const rm = r.rd; if (!rm) continue
@@ -500,4 +504,37 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     cols: cols.map(pick),
     rows: rows2.map(r => ({ pi: r.pi ?? null, samp: r.samp, label: r.label, path: r.path, strand: r.strand, seq: r.seq, isref: r.isref, allele: r.allele, inv: invmaj(r), invc: r.cflip ? ctgInvCols(r) : invcols(r), cinv: !!r.cflip, hseq: r.hseq ?? '', read: r.rdinfo,
       rins: r.rdinfo ? (((r.rins || []).concat(r.rext || [])).length ? (r.rins || []).concat(r.rext || []) : null) : null, seqt: r.seqt !== r.seq ? r.seqt : null, ends: r.ends ?? [false, false], brk: r.brk ?? [] })) }
+}
+
+// Rust 版に渡す材料を作り、結果の JSON を組み立てる。材料が想定外（型が違う等）なら null（JS 版で続ける）
+function nativeTail(nat: NonNullable<ReturnType<typeof msaNative>>, C: MsaCtx, con: Database.Database, runs: any[], seqleaf: Map<string, string>, refbp: Map<string, number>, refcid: Map<string, number>, leaves: string[], RDIR: Map<number, number>,
+  o: { label: string; nContigs: number; ntokAll: number; cap: number; maxCols: number; prof: boolean }): RawObj | null {
+  const t0 = Date.now(); const isInt = (x: unknown) => typeof x === 'number' && Number.isSafeInteger(x)
+  let n = 0; for (const r of runs) n += r.ids.length
+  const gid = new Float64Array(n), ordv = new Float64Array(n), ors = new Uint8Array(n)
+  // 合意の並び（JS 版の dcache と同じ値。-1 ＝無い）
+  let ordOf: ((d: number) => number) | null = null
+  if (C.orderOf) { const ds: number[] = []; for (const r of runs) for (const t of r.ids as number[]) ds.push(t); const m = C.orderOf(ds); ordOf = d => (d >= 0 ? Number(m.get(d) ?? -1) : -1) }
+  else if (C.order) { const A = C.order; ordOf = d => (d >= 0 && d < A.length ? Number(A[d]) : -1) }
+  let p = 0; const mr: any[] = []
+  for (const r of runs) {
+    if (typeof r.label !== 'string' || typeof r.samp !== 'string' || typeof r.path !== 'string' || typeof r.isref !== 'boolean' || !(r.pi == null || typeof r.pi === 'number')) return null
+    const ids = r.ids as number[], oo = r.ors as ArrayLike<number>
+    for (let i = 0; i < ids.length; i++) { gid[p] = C.idOf(ids[i]); ordv[p] = ordOf ? ordOf(ids[i]) : -1; ors[p] = oo[i] ? 1 : 0; p++ }
+    let rd: any = null
+    if (r.rd) { const m = r.rd, d = m.d
+      if (!isInt(m.aln) || typeof m.sample !== 'string' || !(m.group === undefined || typeof m.group === 'string') || typeof m.name !== 'string' || !(m.mapq === null || typeof m.mapq === 'number') || !isInt(d.path_start) || typeof d.cs !== 'string') return null
+      const tg: number[] = [], to: number[] = []; for (const [g, b] of m.toks as [number, boolean][]) { if (!isInt(g)) return null; tg.push(g); to.push(b ? 1 : 0) }
+      rd = { aln: m.aln, sample: m.sample, ...(m.group !== undefined ? { group: m.group } : {}), name: m.name, mapq: m.mapq, ps: d.path_start, cs: d.cs, tg, to, i0: m.i0, i1: m.i1, tix: r.tix } }
+    mr.push({ label: r.label, samp: r.samp, path: r.path, isref: r.isref, pi: r.pi ?? null, dir: r.pi == null ? null : (RDIR.get(r.pi) ?? null), n: ids.length, brk: r.brk, cend: r.cend, rd })
+  }
+  const seqIds: number[] = [], seqs: string[] = []; for (const [k, v] of seqleaf) { if (typeof v !== 'string') return null; seqIds.push(idn(k)); seqs.push(v) }
+  const rbIds: number[] = [], rbV: number[] = []; for (const [k, v] of refbp) { rbIds.push(idn(k)); rbV.push(v) }
+  const meta = { label: o.label, nLeaves: leaves.length, nContigs: o.nContigs, ntokAll: o.ntokAll, cap: o.cap, maxCols: o.maxCols, hasOrder: !!(C.orderOf || C.order), leaves: leaves.map(idn),
+    runs: mr, seqIds, seqs, rbIds, rbV, rcIds: [...refcid.keys()].map(idn), prof: o.prof }
+  const tA = Date.now(); const ms = JSON.stringify(meta); const tB = Date.now()
+  const out = nat.msaCompute(ms, gid, ordv, ors); if (o.prof) console.error(`[msa] Rust 版: 材料 ${tB - t0} ms（うち JSON ${tB - tA} ms、${ms.length} 字）・呼び出し ${Date.now() - tB} ms`); if (!out) return null
+  let refname: string | null = null
+  if (out.refNode != null) { const c = refcid.get('n' + out.refNode); const rr = con.prepare('SELECT name FROM ref_contigs WHERE contig_id=?').get(c) as { name: string } | undefined; refname = rr ? rr.name : null }
+  return { __rawParts: [out.head + JSON.stringify(refname), out.tail] }
 }

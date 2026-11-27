@@ -16,6 +16,7 @@ import { openTravX, binQuery, bpAt, nleafX, denseSlice, arrByIds, type TravX } f
 import { openXTiles, readTiles, rowTokens, forEachRowToken, type XTiles, type RowToks } from './xtiles'
 import { openGeneX, genexCount, genexRows, genexChildren } from './genex'
 import { bubbleMsaRanges } from './msa'
+import { isRawObj } from './msaNative'
 import { readsSourceFor } from './msaReads'
 import { GffStore } from './gffStore'
 import { FeatStore } from './featStore'
@@ -1657,7 +1658,7 @@ function isIdentity(t: Trav): boolean {
   let v = false; try { const dir = distillFor(path.join(getDbDir(), path.basename(t.dbFile))); if (dir) v = !!JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')).dense_identity } catch { /* */ }
   ;(t as any).__ident = v; return v
 }
-function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number }, x0: number, x1: number): any {
+function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number; raw?: boolean }, x0: number, x1: number): any {
   const xt = t.xt!, tx = t.tx!; const dir = distillFor(path.join(getDbDir(), path.basename(t.dbFile))); if (!dir) return null
   const dist = t.dist ?? openDistill(dir); const PADT = 1
   const tA = Math.max(0, (x0 >> xt.S) - PADT), tB = Math.min(xt.ntile - 1, (x1 >> xt.S) + PADT); const tiles = readTiles(xt, tA, tB)
@@ -1690,7 +1691,8 @@ function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?
   //   読んでいた。cold で 13〜18 s）。id の写しは従来の経路と同じ idOf・denseOf、ノードの塩基と参照座標は従来どおり本体 DB から（nodeInfo を使わない）
   const ident = isIdentity(t)
   const o = bubbleMsaRanges({ dbFile: t.dbFile, dist, idOf: ident ? (d => d) : idOf(t), denseOf: ident ? (v => (v >= 1 && v <= N ? v : -1)) : denseOf(t), order: null, reads, tok, nodeInfo: ident ? nodeInfo : null, orderOf: ds => arrByIds(tx, 'order', ds) ?? new Map() }, req, opt)
-  if (o && !o.error && ident) { o.tiles = { hit: nHit, miss: nMiss } }   // 診断（以前から identity の DB だけ付けていたので、それ以外には付けない＝応答は従来の経路と同じ）
+  if (isRawObj(o)) { if (ident) o.__rawParts.push(',"tiles":' + JSON.stringify({ hit: nHit, miss: nMiss })) }   // Rust 版（msaNative.ts）は JSON のバイト列で返る
+  else if (o && !o.error && ident) { o.tiles = { hit: nHit, miss: nMiss } }   // 診断（以前から identity の DB だけ付けていたので、それ以外には付けない＝応答は従来の経路と同じ）
   if (nMiss > 20) console.log(`[trav/msa] タイルに無いトークンの読み ${nMiss} 回（${x0}-${x1}）`)
   return o
 }
@@ -1705,7 +1707,7 @@ function orderArray(t: Trav): Float64Array | null {
   const o = e ? new Float64Array(e.sab) : null
   ;(t as any).__order = o; return o
 }
-export function travMsa(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number }): any {
+export function travMsa(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number; raw?: boolean }): any {
   const xw = Array.isArray(req?.xwin) && req.xwin.length === 2 ? [Math.floor(Number(req.xwin[0])), Math.floor(Number(req.xwin[1]))] : null
   if (xw && t.tx && t.xt && (isIdentity(t) || process.env.AMIPA_MSA_TILES_NONIDENT !== '0') && Number.isFinite(xw[0]) && Number.isFinite(xw[1]) && xw[1] >= xw[0]) {
     const o = travMsaX(t, req, opt, xw[0], xw[1]); if (o) return o

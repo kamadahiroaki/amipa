@@ -15,3 +15,6 @@ out/
 CLAUDE.md
 CLAUDE.local.md
 .claude/
+
+# Rust 版の塩基の段（viewer/native/msa_core/build.sh が作る）
+viewer/backend/native/

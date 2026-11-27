@@ -16,7 +16,7 @@ parentPort!.on('message', (m: { id: number; op: string; q: any; budget?: number 
   if ((m as any).__mem) { parentPort!.postMessage({ __mem: (m as any).__mem, mem: isolateMem({ gc: !!(m as any).gc, kind: 'trav', trav: travMemReport() }) }); return }   // demo-workers: /api/admin/mem
   const t0 = Date.now(); beginJob(m.id, m.budget || 0); let r
   try { r = runTravOp(m.op, m.q) } finally { endJob() }
-  let body: string; let status = r.status
-  try { body = r.json && typeof r.json.__raw === 'string' ? r.json.__raw : JSON.stringify(r.json) } catch (e) { body = JSON.stringify({ error: String(e) }); status = 500 }   // __raw＝前計算の JSON の文字列（11-25）
+  let body: string | Uint8Array; let status = r.status
+  try { body = r.json && (typeof r.json.__raw === 'string' || r.json.__raw instanceof Uint8Array) ? r.json.__raw : JSON.stringify(r.json) } catch (e) { body = JSON.stringify({ error: String(e) }); status = 500 }   // __raw＝前計算の JSON の文字列（11-25）。11-27: バイト列のこともある（塩基の段の Rust 版）
   parentPort!.postMessage({ id: m.id, status, body, ms: Date.now() - t0 })
 })

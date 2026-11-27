@@ -30,7 +30,7 @@ const PRIO: Record<string, number> = { root: 0, chroms: 0, atoms: 0, nodes: 1, n
 // 11-25（linear-fast）: 画面が全体図・後回しの要求に pri=bg を付ける（全体表示の範囲・原子の集計・参照の株の通過・遺伝子の密度）。それらは最後に回す
 const BG = 5
 const prOf = (op: string, q: Record<string, any>) => (q && q.pri === 'bg' ? BG : (PRIO[op] ?? 3))
-type TJob = { id: number; op: string; q: Record<string, any>; client: string; db: string; gone: boolean; t0: number; pr: number; alive: () => boolean; done: (status: number, body: string) => void; fail: (e: unknown) => void; watch?: ReturnType<typeof setTimeout> | null; gwatch?: ReturnType<typeof setTimeout> | null; preempted?: boolean; npre?: number; tick?: ReturnType<typeof setInterval>; t1?: number; slot?: Slot }
+type TJob = { id: number; op: string; q: Record<string, any>; client: string; db: string; gone: boolean; t0: number; pr: number; alive: () => boolean; done: (status: number, body: string | Uint8Array) => void; fail: (e: unknown) => void; watch?: ReturnType<typeof setTimeout> | null; gwatch?: ReturnType<typeof setTimeout> | null; preempted?: boolean; npre?: number; tick?: ReturnType<typeof setInterval>; t1?: number; slot?: Slot }
 interface Slot { idx: number; w: Worker | null; cancel: Int32Array; cancelBuf: SharedArrayBuffer; job: TJob | null; lastDb: string; killReason: string; pending: Map<number, { resolve: (m: any) => void; reject: (e: unknown) => void }>; detach?: () => void; restarts: number }
 const slots: Slot[] = []
 const tqueue: TJob[] = []
@@ -134,11 +134,14 @@ function enqueue(j: TJob): void { tqueue.push(j); maybePreempt(j); tpump() }
 type Proxy = (op: string, q: Record<string, any>) => Promise<{ status: number; json: any }>
 let proxy: Proxy | null = null
 export function setCallTravProxy(p: Proxy): void { proxy = p }
+// 11-27: worker の本文は文字列か、バイト列（塩基の段の Rust 版。postMessage で Uint8Array になる）
+const asBody = (b: string | Uint8Array): string | Buffer => (typeof b === 'string' ? b : Buffer.isBuffer(b) ? b : Buffer.from(b.buffer, b.byteOffset, b.byteLength))
+const bodyText = (b: string | Uint8Array): string => (typeof b === 'string' ? b : asBody(b).toString('utf8'))
 export function sendTrav(res: Response, op: string, q: Record<string, any>): void {
   if (proxy) { proxy(op, q).then(r => { if (!(res.writableEnded || res.destroyed)) res.status(r.status).json(r.json) }); return }
-  if (!USE_WORKER) { const r = runTravOp(op, q); if (r.json && typeof r.json.__raw === 'string') res.status(r.status).type('application/json').send(r.json.__raw); else res.status(r.status).json(r.json); return }
+  if (!USE_WORKER) { const r = runTravOp(op, q); if (r.json && (typeof r.json.__raw === 'string' || r.json.__raw instanceof Uint8Array)) res.status(r.status).type('application/json').send(asBody(r.json.__raw)); else res.status(r.status).json(r.json); return }
   const j: TJob = { id: nextId++, op, q, client: clientOfRes(res), db: String(q?.db || ''), gone: false, t0: Date.now(), pr: prOf(op, q), alive: () => !res.destroyed,
-    done: (st, body) => { if (!(res.writableEnded || res.destroyed)) res.status(st).type('application/json').send(body) },
+    done: (st, body) => { if (!(res.writableEnded || res.destroyed)) res.status(st).type('application/json').send(asBody(body)) },
     fail: e => { if (!res.headersSent) res.status(503).json({ error: String((e as any)?.message ?? e), timeout: true, op }) } }
   res.on('close', () => { if (res.writableEnded) return; j.gone = true
     const s = j.slot; if (s && s.job === j) { Atomics.store(s.cancel, 0, j.id); j.gwatch = setTimeout(() => { if (s.job === j) killWorker(s, `取り消した ${j.op} が ${GRACE_MS} ms のうちに止まらない`) }, GRACE_MS) } })
@@ -148,10 +151,10 @@ export function sendTrav(res: Response, op: string, q: Record<string, any>): voi
 /** worker の計算を Promise で受ける（11-25: 別の API の中で Traversals の計算を使う。/api/node_paths?ori=1）。列の順番は sendTrav と同じ */
 export function callTrav(op: string, q: Record<string, any>, client = 'internal'): Promise<{ status: number; json: any }> {
   if (proxy) return proxy(op, q)
-  if (!USE_WORKER) { const r = runTravOp(op, q); return Promise.resolve(r.json && typeof r.json.__raw === 'string' ? { status: r.status, json: JSON.parse(r.json.__raw) } : r) }
+  if (!USE_WORKER) { const r = runTravOp(op, q); return Promise.resolve(r.json && (typeof r.json.__raw === 'string' || r.json.__raw instanceof Uint8Array) ? { status: r.status, json: JSON.parse(bodyText(r.json.__raw)) } : r) }
   return new Promise(resolve => {
     const j: TJob = { id: nextId++, op, q, client, db: String(q?.db || ''), gone: false, t0: Date.now(), pr: prOf(op, q), alive: () => true,
-      done: (st, body) => { try { resolve({ status: st, json: JSON.parse(body) }) } catch (e) { resolve({ status: 500, json: { error: String(e) } }) } },
+      done: (st, body) => { try { resolve({ status: st, json: JSON.parse(bodyText(body)) }) } catch (e) { resolve({ status: 500, json: { error: String(e) } }) } },
       fail: e => resolve({ status: 503, json: { error: String((e as any)?.message ?? e), timeout: true } }) }
     enqueue(j)
   })

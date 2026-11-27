@@ -5,6 +5,7 @@ import fs from 'fs'
 import path from 'path'
 import Database from 'better-sqlite3'
 import { decompress } from 'fzstd'
+import { msaNative } from './msaNative'
 
 const SEEKABLE_MAGIC = 0x8f92eab1
 class SeekableZstd {
@@ -19,7 +20,10 @@ class SeekableZstd {
   }
   private frame(i: number): Buffer {
     let b = this.cache.get(i); if (b) return b
-    const cb = Buffer.alloc(this.cOff[i + 1] - this.cOff[i]); fs.readSync(this.fd, cb, 0, cb.length, this.cOff[i]); b = Buffer.from(decompress(cb))
+    const cb = Buffer.alloc(this.cOff[i + 1] - this.cOff[i]); fs.readSync(this.fd, cb, 0, cb.length, this.cOff[i])
+    // 11-27（msa-rust）: Rust 版（libzstd）があればそれで展開する（fzstd と同じバイト列で、数倍速い）。失敗したら fzstd
+    const nat = msaNative(); if (nat) { try { b = nat.zstdDecompress(cb, this.dOff[i + 1] - this.dOff[i]) } catch { b = undefined } }
+    if (!b) b = Buffer.from(decompress(cb))
     this.cache.set(i, b); if (this.cache.size > 4) this.cache.delete(this.cache.keys().next().value as number)   // 直近 4 フレームを持つ（python 版の cache=4）
     return b
   }

@@ -23,8 +23,12 @@ From: node:20-bookworm
     rm -rf /src/viewer/backend/node_modules /src/viewer/backend/dist \
            /src/viewer/frontend/node_modules /src/viewer/frontend/dist
     chmod 0755 /usr/local/bin/build-viewer.sh /usr/local/bin/amipa
-    /usr/local/bin/build-viewer.sh /src /opt/amipa
-    rm -rf /src
+    # 塩基の段の Rust 版（viewer/native/msa_core）を焼く Rust。版は Cargo.lock を書いた側と揃える（prep と同じ）。焼いたら消す
+    curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.97.0
+    export PATH=/root/.cargo/bin:$PATH
+    rm -rf /src/viewer/native/msa_core/target /src/viewer/backend/native
+    AMIPA_REQUIRE_RUST=1 /usr/local/bin/build-viewer.sh /src /opt/amipa
+    rm -rf /src /root/.cargo /root/.rustup
     mkdir -p /data
     chmod -R a+rX /opt/amipa
 
@@ -41,6 +45,7 @@ From: node:20-bookworm
 
 %test
     node -e "require('/opt/amipa/viewer/backend/node_modules/better-sqlite3')" && echo "better-sqlite3 OK"
+    node -e "require('/opt/amipa/viewer/backend/native/msa_core.node').zstdDecompress" && echo "msa_core OK"
     test -f /opt/amipa/viewer/frontend/dist/index.html && echo "frontend OK"
     python3 -c "import numpy, zstandard, Bio.bgzf" && echo "python deps OK"
     python3 -c "import sys; sys.path.insert(0,'/opt/amipa/viewer/scripts'); import zstd_seek, cs_ops" && echo "shared modules OK"
