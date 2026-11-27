@@ -5,6 +5,7 @@ import fs from 'fs'
 import path from 'path'
 import Database from 'better-sqlite3'
 import { decompress } from 'fzstd'
+import { msaNative } from './msaNative'
 
 const SEEKABLE_MAGIC = 0x8f92eab1
 class SeekableZstd {
@@ -19,7 +20,10 @@ class SeekableZstd {
   }
   private frame(i: number): Buffer {
     let b = this.cache.get(i); if (b) return b
-    const cb = Buffer.alloc(this.cOff[i + 1] - this.cOff[i]); fs.readSync(this.fd, cb, 0, cb.length, this.cOff[i]); b = Buffer.from(decompress(cb))
+    const cb = Buffer.alloc(this.cOff[i + 1] - this.cOff[i]); fs.readSync(this.fd, cb, 0, cb.length, this.cOff[i])
+    // 11-27（msa-rust）: Rust 版（libzstd）があればそれで展開する（fzstd と同じバイト列で、数倍速い）。失敗したら fzstd
+    const nat = msaNative(); if (nat) { try { b = nat.zstdDecompress(cb, this.dOff[i + 1] - this.dOff[i]) } catch { b = undefined } }
+    if (!b) b = Buffer.from(decompress(cb))
     this.cache.set(i, b); if (this.cache.size > 4) this.cache.delete(this.cache.keys().next().value as number)   // 直近 4 フレームを持つ（python 版の cache=4）
     return b
   }
@@ -46,6 +50,8 @@ export interface ReadsSource {
   nodeAlnIdsRange(lo: number, hi: number, want?: Set<number>): Map<number, number[]>
   sampleOf(aln: number): number   // 整列 id → サンプル番号（read_chunk の id の範囲から。read_aln を読まない）
   alnInfo(ids: number[]): Map<number, [number, number, string]>   // aln_id → [sample_no, voff, read_name]
+  // 11-28: <db>.reads.aln（prep の reads_alnidx.py）があれば、aln_id → [sample_no, voff, '']（名前は空）を位置で読む。無い・.reads と組でなければ null（alnInfo を使う）
+  alnVoff(ids: number[]): Map<number, [number, number, string]> | null
   fetchLines(rows: [number, number, number][]): string[]          // [(sample_no, aln_id, voff)] → 行（入力の順）
   // 11-17: リードのラベル <db>.rlabel（prep/amipa_prep/reads_labels.py。例: 父由来・母由来）。無ければ null。labelOf は aln_id → ラベル（表に無い整列は返さない）
   labeled: Set<number> | null   // ラベルを持つサンプル番号
@@ -67,7 +73,8 @@ export function readsSourceFor(dbPath: string): ReadsSource | null {
   for (const r of db.prepare(srcCols.has('path') ? "SELECT sample_no, path, COALESCE(container,'zstd') AS container, sample_id FROM read_src" : "SELECT sample_no, bgzf_path AS path, 'bgzf' AS container, sample_id FROM read_src").all() as any[]) src.set(r.sample_no, [r.path, r.container, r.sample_id])
   const sampleName = new Map([...src].map(([sn, v]) => [sn, v[2]] as [number, string]))
   const readers = new Map<number, SeekableZstd>()
-  const resolve = (recorded: string) => { const b = path.basename(recorded), d = path.dirname(path.resolve(dbPath)); for (const c of [recorded, path.join(d, 'reads', b), path.join(d, b)]) if (fs.existsSync(c)) return c; return recorded }   // 11-11: 記録の絶対パスを先に（DB_DIR/reads に同じ名前の古い GAF があるとオフセットがずれ、リードの行が全部消えた）
+  // 11-28: AMIPA_READS_LOCAL=1 は DB の隣の reads/ を先に（出力一式を別の場所＝手元のディスクへ写したとき。記録の絶対パスは元の場所を指す）
+  const resolve = (recorded: string) => { const b = path.basename(recorded), d = path.dirname(path.resolve(dbPath)); for (const c of (process.env.AMIPA_READS_LOCAL === '1' ? [path.join(d, 'reads', b), path.join(d, b), recorded] : [recorded, path.join(d, 'reads', b), path.join(d, b)])) if (fs.existsSync(c)) return c; return recorded }   // 11-11: 記録の絶対パスを先に（DB_DIR/reads に同じ名前の古い GAF があるとオフセットがずれ、リードの行が全部消えた）
   const reader = (sn: number) => { let r = readers.get(sn); if (!r) { const s = src.get(sn)!; if (s[1] !== 'zstd') throw new Error('BGZF のリード実体は TS 版では読めない（旧 DB）'); r = new SeekableZstd(resolve(s[0])); readers.set(sn, r) } return r }
   const decode = (blob: Buffer, prev: number) => { const out: number[] = []; let shift = 0, cur = 0; for (const b of blob) { cur += (b & 0x7f) * 2 ** shift; if (b & 0x80) { shift += 7 } else { prev += cur; out.push(prev); cur = 0; shift = 0 } } return out }
   const qRange = hasChunk ? db.prepare('SELECT gfa_id, chunk_no, postings FROM node_reads WHERE gfa_id BETWEEN ? AND ?') : db.prepare('SELECT gfa_id, NULL AS chunk_no, postings FROM node_reads WHERE gfa_id BETWEEN ? AND ?')
@@ -81,8 +88,26 @@ export function readsSourceFor(dbPath: string): ReadsSource | null {
       else { ldb = L; labeled = new Set((L.prepare('SELECT DISTINCT sample_no FROM label').all() as any[]).map(r => r.sample_no)) } } catch (e) { console.warn(`[reads] ${lp}: ${(e as Error).message}`) } } }
   const labelOf = (ids: number[]) => { const m = new Map<number, string>(); if (!ldb) return m
     for (let i = 0; i < ids.length; i += 900) { const ch = ids.slice(i, i + 900); for (const r of ldb.prepare(`SELECT a.aln_id, l.label FROM aln_label a JOIN label l ON l.lid = a.lid WHERE a.aln_id IN (${ch.map(() => '?').join(',')})`).all(...ch) as any[]) m.set(r.aln_id, r.label) } return m }
+  // 11-28（linear-speed）: 整列 id → (サンプル, voff) の固定幅の配列。見出しの reads_size が今の .reads の大きさと合うときだけ使う
+  let aln: { fd: number; n: number } | null = null
+  { const af = [side + '.aln', real + '.reads.aln'].find(f => { try { return fs.existsSync(f) } catch { return false } })
+    if (af && process.env.AMIPA_READS_ALN !== '0') { try { const fd = fs.openSync(af, 'r'); const hb = Buffer.alloc(4096); fs.readSync(fd, hb, 0, 4096, 0); const h = JSON.parse(hb.toString('utf8').trim())
+      const ok = h.format === 1 && h.reads_size === fs.statSync(side).size && fs.fstatSync(fd).size === 4096 + 8 * (h.n + 1)
+      if (ok) aln = { fd, n: h.n }; else { fs.closeSync(fd); console.warn(`[reads] ${af}: .reads と組でない（作ったときの大きさ ${h.reads_size}）→ read_aln を引く`) } } catch (e) { console.warn(`[reads] ${af}: ${(e as Error).message}`) } } }
+  const alnVoff = (ids: number[]): Map<number, [number, number, string]> | null => {
+    if (!aln) return null; const A = aln; const m = new Map<number, [number, number, string]>()
+    const s = [...new Set(ids)].filter(v => Number.isInteger(v) && v >= 1 && v <= A.n).sort((a, b) => a - b); if (!s.length) return m
+    // 読む頁を先に非同期で読み始める（並列。下の同期の読みはそれを待つだけ）。読む量は整列ごとに 8 バイト（頁 4 KB）
+    const pages = [...new Set(s.map(v => Math.floor((4096 + 8 * v) / 4096)))]; if (pages.length > 1) for (const p of pages) fs.read(A.fd, Buffer.allocUnsafe(4096), 0, 4096, p * 4096, () => { /* 捨てる */ })
+    let i = 0
+    while (i < s.length) { let j = i; while (j + 1 < s.length && s[j + 1] - s[j] <= 512) j++
+      const a = s[i], b = s[j]; const buf = Buffer.alloc(8 * (b - a + 1)); fs.readSync(A.fd, buf, 0, buf.length, 4096 + 8 * a)
+      for (let k = i; k <= j; k++) { const v = buf.readBigUInt64LE(8 * (s[k] - a)); if (v === 0xFFFFFFFFFFFFFFFFn) continue; m.set(s[k], [Number(v >> 48n), Number(v & 0xFFFFFFFFFFFFn), '']) }
+      i = j + 1 }
+    return m
+  }
   const rs: ReadsSource = {
-    sampleName, labeled, labelOf,
+    sampleName, labeled, labelOf, alnVoff,
     nodeAlnIdsRange: (lo, hi, want) => { const m = new Map<number, number[]>(); for (const r of qRange.all(lo, hi) as any[]) { if (want && !want.has(r.gfa_id)) continue; const v = decode(r.postings, r.chunk_no == null ? 0 : (base.get(r.chunk_no) ?? 0)); const a = m.get(r.gfa_id); if (a) { for (const x of v) a.push(x) } else m.set(r.gfa_id, v) } return m },
     sampleOf: aln => { let lo = 0, hi = chunks.length - 1, k = -1; while (lo <= hi) { const md = (lo + hi) >> 1; if (chunks[md].b < aln) { k = md; lo = md + 1 } else hi = md - 1 } return k >= 0 && aln <= chunks[k].b + chunks[k].n ? chunks[k].s : -1 },   // 整列 id は 1 始まり: 塊は (base_aln_id, base_aln_id + n_aln]（11-17 修正。以前は各サンプルの最後の 1 本を次のサンプルに数えていた）
     nodeAlnIds: gid => { const out: number[] = []; for (const r of qNode.all(gid) as any[]) out.push(...decode(r.postings, r.chunk_no == null ? 0 : (base.get(r.chunk_no) ?? 0))); return out },

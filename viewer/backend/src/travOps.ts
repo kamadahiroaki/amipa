@@ -11,6 +11,7 @@ import { dataAvail } from './availability'
 import { insannPathOf } from './insann'
 import { travContigPair } from './contigPair'
 import Database from 'better-sqlite3'
+import { isRawObj, rawClose } from './msaNative'
 import { genesPathOf } from './trav'
 import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange } from './trav'
 
@@ -83,7 +84,9 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   edgecoords: q => withT(q, t => edgeCoords(t, q)),
   seqpath: q => { if (!q.db) return bad('Missing db'); const t = loadTrav(String(q.db)); if (!t) return { status: 404, json: { error: 'no .trav sidecar' } }; return pathSeq(t, q) },
   findgene: q => withStale(withT(q, t => travFindGene(t, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60)))), q),
-  msa: q => withT(q, t => { const t0 = Date.now(); const o: any = travMsa(t, q.req || {}, { label: q.label, flank: q.flank != null ? Number(q.flank) : 0, cap: q.cap != null ? Number(q.cap) : null, maxLeaves: q.maxLeaves != null ? Number(q.maxLeaves) : null, maxTokens: q.maxTokens ? Number(q.maxTokens) : undefined }); if (o && !o.error) o.ms = Date.now() - t0; return o }),
+  msa: q => withT(q, t => { const t0 = Date.now(); const o: any = travMsa(t, q.req || {}, { label: q.label, flank: q.flank != null ? Number(q.flank) : 0, cap: q.cap != null ? Number(q.cap) : null, maxLeaves: q.maxLeaves != null ? Number(q.maxLeaves) : null, maxTokens: q.maxTokens ? Number(q.maxTokens) : undefined, raw: true })
+    if (isRawObj(o)) return { __raw: rawClose(o, [['ms', Date.now() - t0]]) }   // Rust 版（msaNative.ts）: JSON のバイト列のまま（worker からメインへもそのまま渡して送る）
+    if (o && !o.error) o.ms = Date.now() - t0; return o }),
   readname: q => withT(q, t => travReadName(t, Number(q.a))),
   // 11-23: 2 本の直接の対応（共有ノードの対角線。contigPair.ts）。tgt=path:<コンティグ>|hap:<株>、par=ref|hap:<株>|path:<コンティグ>、x0/x1＝窓、win=1＝コンティグも窓の中だけ
   pair: q => withT(q, t => { if (!q.tgt) return { error: 'tgt が要る' }; const n = (v: any) => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined

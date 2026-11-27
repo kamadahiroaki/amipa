@@ -16,6 +16,7 @@ import { openTravX, binQuery, bpAt, nleafX, denseSlice, arrByIds, type TravX } f
 import { openXTiles, readTiles, rowTokens, forEachRowToken, type XTiles, type RowToks } from './xtiles'
 import { openGeneX, genexCount, genexRows, genexChildren } from './genex'
 import { bubbleMsaRanges } from './msa'
+import { isRawObj } from './msaNative'
 import { readsSourceFor } from './msaReads'
 import { GffStore } from './gffStore'
 import { FeatStore } from './featStore'
@@ -232,33 +233,50 @@ export function travPathBp(t: Trav, items: [number, number][], x0: number, x1: n
  *  行ごとに点を bp の順（主キー＝ファイルの並び）に読み、x の順に並べてキャッシュ。返すのは [x0, x1] の中を n 個以下に間引いたもの */
 type RowPts = { x: Int32Array; bp: Float64Array }
 const ROWPTS_MAX = 8_000_000   // キャッシュする点の総数の上限（約 100 MB）
-function refRowPts(t: Trav, R: RefX, id: number): RowPts | null {
-  const C: Map<number, RowPts> = (t as any).__rowPts || ((t as any).__rowPts = new Map())
-  const hit = C.get(id); if (hit) { C.delete(id); C.set(id, hit); return hit }
+// 11-28（linear-speed）: 間引いた点 <db>.refx.thin（prep の trav_refx_thin.py）。meta の refx_size が今の .refx と合うときだけ
+function refxThinOf(R: RefX): Database.Database | null {
+  const c = (R as any).__thin; if (c !== undefined) return c
+  let d: Database.Database | null = null
+  try { const f = R.db.name + '.thin'
+    if (process.env.AMIPA_REFX_THIN !== '0' && fs.existsSync(f)) { const db = openSidecar(f); const m = Object.fromEntries((db.prepare('SELECT key, value FROM meta').all() as any[]).map(o => [o.key, o.value]))
+      if (m.format === '1' && Number(m.refx_size) === fs.statSync(R.db.name).size) d = db; else console.warn(`[refx] ${f} は今の .refx と合わない（作り直す）`) } } catch (e) { console.warn('[refx.thin]', e) }
+  ;(R as any).__thin = d; return d
+}
+function refRowPts(t: Trav, R: RefX, id: number, thin = false): RowPts | null {
+  const C: Map<number | string, RowPts> = (t as any).__rowPts || ((t as any).__rowPts = new Map())
+  const key: number | string = thin ? 't' + id : id
+  const hit = C.get(key); if (hit) { C.delete(key); C.set(key, hit); return hit }
+  const TD = thin ? refxThinOf(R) : null; if (thin && !TD) return null
   const row = t.db.prepare('SELECT pid, i0, i1, hid FROM trav WHERE id = ?').get(id) as { pid: number; i0: number; i1: number; hid: number } | undefined
   if (!row || row.hid !== refHidOf(t)) return null
   const S: any = (R as any).__rp || ((R as any).__rp = {
     first: R.db.prepare('SELECT bp FROM refx WHERE pid = ? AND ti >= ? ORDER BY ti LIMIT 1'),
     last: R.db.prepare('SELECT bp FROM refx WHERE pid = ? AND ti <= ? ORDER BY ti DESC LIMIT 1'),
     span: R.db.prepare('SELECT x, bp, ti FROM refx WHERE pid = ? AND bp >= ? AND bp <= ?') })
+  const span = TD ? ((R as any).__rpt || ((R as any).__rpt = TD.prepare('SELECT x, bp, ti FROM refx WHERE pid = ? AND bp >= ? AND bp <= ?'))) : S.span
   const a = S.first.get(row.pid, row.i0) as { bp: number } | undefined, b = S.last.get(row.pid, row.i1) as { bp: number } | undefined
   if (!a || !b || b.bp < a.bp) return null
   // 11-26: 行を流しながら 8,192 行ごとに取り消し・時間の上限を見る（全体表示で 1 行 数百万点、cold で 10 s。以前は .all() の中で止められなかった）
   const raw: [number, number, number][] = []; let nIt = 0
-  for (const r of S.span.raw(true).iterate(row.pid, a.bp, b.bp) as Iterable<[number, number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); if (r[2] >= row.i0 && r[2] <= row.i1) raw.push(r) }
+  for (const r of span.raw(true).iterate(row.pid, a.bp, b.bp) as Iterable<[number, number, number]>) { if ((++nIt & 8191) === 0) checkCancel(); if (r[2] >= row.i0 && r[2] <= row.i1) raw.push(r) }
   raw.sort((u, v) => u[0] - v[0] || u[1] - v[1])
   const P: RowPts = { x: new Int32Array(raw.length), bp: new Float64Array(raw.length) }; raw.forEach((r, i) => { P.x[i] = r[0]; P.bp[i] = r[1] })
-  C.set(id, P); let tot = 0; for (const v of C.values()) tot += v.x.length
-  for (const k of [...C.keys()]) { if (tot <= ROWPTS_MAX || k === id) break; tot -= C.get(k)!.x.length; C.delete(k) }
+  C.set(key, P); let tot = 0; for (const v of C.values()) tot += v.x.length
+  for (const k of [...C.keys()]) { if (tot <= ROWPTS_MAX || k === key) break; tot -= C.get(k)!.x.length; C.delete(k) }
   return P
 }
 export function travRefPts(t: Trav, ids: number[], x0: number, x1: number, n: number): any {
   const R = refxOf(t); if (!R) return { error: '索引 .refx が無い' }
   const out: { id: number; x: number[]; bp: number[] }[] = []
   for (const id of ids.slice(0, 64)) {
-    checkCancel(); const P = refRowPts(t, R, id); if (!P || !P.x.length) continue
-    let lo = 0, hi = P.x.length; while (lo < hi) { const m = (lo + hi) >> 1; if (P.x[m] < x0) lo = m + 1; else hi = m }
-    let e = lo, h2 = P.x.length; while (e < h2) { const m = (e + h2) >> 1; if (P.x[m] <= x1) e = m + 1; else h2 = m }
+    checkCancel()
+    const cnt = (Q: RowPts): [number, number] => { let lo = 0, hi = Q.x.length; while (lo < hi) { const m = (lo + hi) >> 1; if (Q.x[m] < x0) lo = m + 1; else hi = m }
+      let e = lo, h2 = Q.x.length; while (e < h2) { const m = (e + h2) >> 1; if (Q.x[m] <= x1) e = m + 1; else h2 = m } return [lo, e] }
+    // 11-28: 間引いた点だけで 1 行 n 点が足りる広い範囲（全体表示など）は間引いた点から選ぶ（読む点が 1/64）。狭い範囲は従来どおり全部の点から（同じ点）
+    let P: RowPts | null = null; const PT = refxThinOf(R) ? refRowPts(t, R, id, true) : null
+    if (PT && PT.x.length) { const [l0, e0] = cnt(PT); if (e0 - l0 >= n) P = PT }
+    if (!P) P = refRowPts(t, R, id); if (!P || !P.x.length) continue
+    const [lo, e] = cnt(P)
     const s = Math.max(0, lo - 1), en = Math.min(P.x.length, e + 1)   // 範囲の外の点も 1 つずつ（端の補間用）
     const step = Math.max(1, Math.ceil((en - s) / n))
     const xs: number[] = [], bs: number[] = []
@@ -1640,7 +1658,7 @@ function isIdentity(t: Trav): boolean {
   let v = false; try { const dir = distillFor(path.join(getDbDir(), path.basename(t.dbFile))); if (dir) v = !!JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')).dense_identity } catch { /* */ }
   ;(t as any).__ident = v; return v
 }
-function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number }, x0: number, x1: number): any {
+function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number; raw?: boolean }, x0: number, x1: number): any {
   const xt = t.xt!, tx = t.tx!; const dir = distillFor(path.join(getDbDir(), path.basename(t.dbFile))); if (!dir) return null
   const dist = t.dist ?? openDistill(dir); const PADT = 1
   const tA = Math.max(0, (x0 >> xt.S) - PADT), tB = Math.min(xt.ntile - 1, (x1 >> xt.S) + PADT); const tiles = readTiles(xt, tA, tB)
@@ -1673,7 +1691,8 @@ function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?
   //   読んでいた。cold で 13〜18 s）。id の写しは従来の経路と同じ idOf・denseOf、ノードの塩基と参照座標は従来どおり本体 DB から（nodeInfo を使わない）
   const ident = isIdentity(t)
   const o = bubbleMsaRanges({ dbFile: t.dbFile, dist, idOf: ident ? (d => d) : idOf(t), denseOf: ident ? (v => (v >= 1 && v <= N ? v : -1)) : denseOf(t), order: null, reads, tok, nodeInfo: ident ? nodeInfo : null, orderOf: ds => arrByIds(tx, 'order', ds) ?? new Map() }, req, opt)
-  if (o && !o.error && ident) { o.tiles = { hit: nHit, miss: nMiss } }   // 診断（以前から identity の DB だけ付けていたので、それ以外には付けない＝応答は従来の経路と同じ）
+  if (isRawObj(o)) { if (ident) o.__rawParts.push(',"tiles":' + JSON.stringify({ hit: nHit, miss: nMiss })) }   // Rust 版（msaNative.ts）は JSON のバイト列で返る
+  else if (o && !o.error && ident) { o.tiles = { hit: nHit, miss: nMiss } }   // 診断（以前から identity の DB だけ付けていたので、それ以外には付けない＝応答は従来の経路と同じ）
   if (nMiss > 20) console.log(`[trav/msa] タイルに無いトークンの読み ${nMiss} 回（${x0}-${x1}）`)
   return o
 }
@@ -1688,7 +1707,7 @@ function orderArray(t: Trav): Float64Array | null {
   const o = e ? new Float64Array(e.sab) : null
   ;(t as any).__order = o; return o
 }
-export function travMsa(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number }): any {
+export function travMsa(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number; raw?: boolean }): any {
   const xw = Array.isArray(req?.xwin) && req.xwin.length === 2 ? [Math.floor(Number(req.xwin[0])), Math.floor(Number(req.xwin[1]))] : null
   if (xw && t.tx && t.xt && (isIdentity(t) || process.env.AMIPA_MSA_TILES_NONIDENT !== '0') && Number.isFinite(xw[0]) && Number.isFinite(xw[1]) && xw[1] >= xw[0]) {
     const o = travMsaX(t, req, opt, xw[0], xw[1]); if (o) return o

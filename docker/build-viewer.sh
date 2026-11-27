@@ -18,10 +18,14 @@ echo "[build-viewer] build (tsc / vite)"
 ( cd "$SRC/viewer/backend"  && yarn build )
 ( cd "$SRC/viewer/frontend" && yarn build )
 
+# 11-27: 塩基の段の Rust 版（N-API アドオン）。cargo が無ければ焼かない（viewer は JS 版で動く）。イメージでは AMIPA_REQUIRE_RUST=1 で必須にする
+echo "[build-viewer] Rust core (msa_core)"
+bash "$SRC/viewer/native/msa_core/build.sh" "$SRC/viewer/backend/native"
 echo "[build-viewer] stage into $APP/viewer"
 mkdir -p "$APP/viewer/backend" "$APP/viewer/frontend"
 cp -r "$SRC/viewer/backend/dist"  "$APP/viewer/backend/dist"
 cp    "$SRC/viewer/backend/package.json" "$SRC/viewer/backend/yarn.lock" "$APP/viewer/backend/"
+if [[ -f "$SRC/viewer/backend/native/msa_core.node" ]]; then mkdir -p "$APP/viewer/backend/native" && cp "$SRC/viewer/backend/native/msa_core.node" "$APP/viewer/backend/native/"; fi
 cp -r "$SRC/viewer/frontend/dist" "$APP/viewer/frontend/dist"
 cp -r "$SRC/viewer/scripts"       "$APP/viewer/scripts"
 # ★前処理側と共有する python モジュール（形式・アルゴリズムの正は prep 側にある）。

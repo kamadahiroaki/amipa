@@ -7,9 +7,12 @@
 # ★DB はイメージに焼き込まない。`/data` に mount する（DB_DIR で変えられる）。
 #   ビューアにはノードを編集する機能があるので、それを使うなら :ro を外す。
 
-# ───────── builder: tsc / vite / ネイティブモジュール ─────────
+# ───────── builder: tsc / vite / ネイティブモジュール（better-sqlite3・塩基の段の Rust 版） ─────────
 FROM node:20-bookworm AS builder
 ENV DEBIAN_FRONTEND=noninteractive CI=1
+# 塩基の段の Rust 版（viewer/native/msa_core）を焼く Rust。版は Cargo.lock を書いた側と揃える（prep と同じ）。runtime へは持ち出さない
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.97.0
+ENV PATH=/root/.cargo/bin:$PATH CARGO_HOME=/root/.cargo AMIPA_REQUIRE_RUST=1
 WORKDIR /src
 COPY viewer  ./viewer
 COPY NOTICE  ./NOTICE
@@ -50,6 +53,7 @@ ENV AMIPA_VERSION=$AMIPA_REV \
 # ★**最終イメージで**動くかを確かめる。ネイティブモジュールの取りこぼしや
 #   python 依存の抜けは、ここで落とさないと「開いた後で一部の機能だけ黙って死ぬ」形になる。
 RUN node -e "require('/opt/amipa/viewer/backend/node_modules/better-sqlite3')" \
+ && node -e "require('/opt/amipa/viewer/backend/native/msa_core.node').zstdDecompress" \
  && test -f /opt/amipa/viewer/frontend/dist/index.html \
  && python3 -c "import numpy, zstandard, Bio.bgzf" \
  && python3 -c "import sys; sys.path.insert(0,'/opt/amipa/viewer/scripts'); import zstd_seek, cs_ops" \

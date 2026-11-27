@@ -1,0 +1,26 @@
+[package]
+name = "msa_core"
+version = "0.1.0"
+edition = "2021"
+# viewer の塩基の段（Traversals の Nodes/Bases、msa.ts の bubbleMsaRanges）の計算部分。Node の N-API アドオン（napi-rs）。
+# 読み出し（distill・タイル・本体 DB・.reads・GAF）は JS 側に残し、集めた材料から応答の JSON を作るところだけをここで行う。
+# 出力は JS 版と同じバイト列（tests: functions/linear-speed/rust の cmp）。Traversals の worker が読み込む（msaNative.ts）。
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+napi = { version = "2", default-features = false, features = ["napi6"] }
+napi-derive = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustc-hash = "2"
+zstd = { version = "0.13", default-features = false }
+
+[build-dependencies]
+napi-build = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
