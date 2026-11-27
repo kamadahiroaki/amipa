@@ -10,7 +10,10 @@ import { parseGafLine, type ReadsSource } from './msaReads'
 
 const HEAD = 7, TAIL = 3, MAX_ROWS = 600, MAX_COLS = 320
 const COMP: Record<string, string> = { A: 'T', C: 'G', G: 'C', T: 'A', N: 'N', a: 't', c: 'g', g: 'c', t: 'a', n: 'n' }
-export const rc = (s: string): string => { let o = ''; for (let i = s.length - 1; i >= 0; i--) { const c = s[i]; o += COMP[c] ?? c } return o }
+const rcSlow = (s: string): string => { let o = ''; for (let i = s.length - 1; i >= 0; i--) { const c = s[i]; o += COMP[c] ?? c } return o }
+// 11-27（linear-speed）: 1 バイトの文字だけの文字列はバイトの表で（結果は rcSlow と同じ。それ以外の文字を含めば rcSlow）
+const COMPB = (() => { const t = new Uint8Array(256); for (let i = 0; i < 256; i++) t[i] = i; for (const [k, v] of Object.entries(COMP)) t[k.charCodeAt(0)] = v.charCodeAt(0); return t })()
+export const rc = (s: string): string => { const n = s.length; if (n < 16) return rcSlow(s); const b = Buffer.allocUnsafe(n); for (let i = 0; i < n; i++) { const c = s.charCodeAt(n - 1 - i); if (c > 255) return rcSlow(s); b[i] = COMPB[c] } return b.toString('latin1') }
 const idn = (n: string) => Number(n.slice(1))
 // Python の値の並び（数・文字列・配列）
 function cmpPy(a: any, b: any): number {
@@ -407,7 +410,8 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   const padDots = (sq: string) => { const i0 = firstNon(sq); if (i0 < 0) return '.'.repeat(sq.length); const i1 = lastNon(sq); return '.'.repeat(i0) + sq.slice(i0, i1 + 1) + '.'.repeat(sq.length - i1 - 1) }
   for (const r of raw) {
     const oc = new Int32Array(nC).fill(-1); for (const [k, v] of r.occ_at as Map<string, number>) { const cs = colsOfKey.get(k); if (cs) for (const ci of cs) oc[ci] = v }
-    r._ocA = oc; r.seq = padDots(rowStr(r.occ, oc)); r.seqt = padDots(rowStr(r.occ0, oc))
+    r._ocA = oc; r.seq = padDots(rowStr(r.occ, oc)); const o0: string[] = r.occ0, o1: string[] = r.occ; let same = o0.length === o1.length; for (let q = 0; same && q < o0.length; q++) if (o0[q] !== o1[q]) same = false
+    r.seqt = same ? r.seq : padDots(rowStr(r.occ0, oc))   // 11-27: 向きを直していない行は同じ文字列（以前は 2 回作った）
   }
   let ocShift = 0
   prof('行の文字列'); if (cols.length) {
@@ -427,13 +431,16 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   const max_cols = opt.cap === 0 ? 0 : MAX_COLS
   if (max_cols && b - a > max_cols) b = a + max_cols
   cols = cols.slice(a, b); ocShift += a; for (const r of raw) { r.seq = r.seq.slice(a, b); r.seqt = r.seqt.slice(a, b) }
-  cols.forEach((c, ci) => { const vals = new Set<string>(); for (const r of raw) if (!r.rdinfo) vals.add(r.seq[ci]); vals.delete('~'); vals.delete('.'); c.variant = !!c.variant || vals.size > 1 })
-  prof('切り詰め'); for (const r of raw) { const A = r._ocA as Int32Array; const o: (number | undefined)[] = new Array(cols.length); for (let ci = 0; ci < cols.length; ci++) { const v = A[ci + ocShift]; o[ci] = v < 0 ? undefined : v } r._oc = o; r._ocA = undefined }
+  { const hr = raw.filter(r => !r.rdinfo); cols.forEach((c, ci) => { if (c.variant) { c.variant = true; return } let have = false, v0: string | undefined, nv = false   // 11-27: 2 種類目の文字が出たら止める（以前は列ごとに Set。値は同じ）
+    for (const r of hr) { const ch = r.seq[ci]; if (ch === '~' || ch === '.') continue; if (!have) { have = true; v0 = ch } else if (ch !== v0) { nv = true; break } } c.variant = nv }) }
+  prof('切り詰め'); for (const r of raw) { const A = r._ocA as Int32Array; r._oc = A.subarray(ocShift, ocShift + cols.length); r._ocA = undefined }   // 11-27（linear-speed）: 列ごとの出現の番号（−1＝無い）。以前は undefined 入りの配列に写していた（行 × 列、chr1 の窓で 1 秒）
   prof('_oc')
   // リードの、列に置かれなかった通過（株より多い周回・株に無い経路）を連なりごとに 1 つの印にする（10-29）
   for (const r of raw) {
     if (!r.rdinfo) continue
-    const placed = new Map<number, [number, number]>(); r._oc.forEach((k_: number | undefined, ci: number) => { if (k_ != null) { if (!placed.has(k_)) placed.set(k_, [ci, ci]); placed.get(k_)![1] = ci } })
+    const placed = new Map<number, [number, number]>()   // 出現 → 置かれた列の最初と最後。11-27: 全列をなめず、出現の列の鍵から（列は鍵ごとに 1 つなので同じ）
+    { const lo0 = ocShift, hi0 = ocShift + cols.length; for (const [k, v] of r.occ_at as Map<string, number>) { const cs = colsOfKey.get(k); if (!cs) continue
+        for (const c0 of cs) { if (c0 < lo0 || c0 >= hi0) continue; const ci = c0 - lo0; const e = placed.get(v); if (!e) placed.set(v, [ci, ci]); else { if (ci < e[0]) e[0] = ci; if (ci > e[1]) e[1] = ci } } } }
     const sq_: string[] = r.seqn; let i = 0; const ext: any[] = []
     if (!placed.size) continue
     const pk = [...placed.keys()].sort((x, y) => x - y); const lo_k = pk[0], hi_k = pk[pk.length - 1]
@@ -441,7 +448,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
       if (placed.has(i) || i < lo_k || i > hi_k) { i++; continue }
       let j = i; while (j < sq_.length && !placed.has(j)) j++
       const bases = (r.occ0 as string[]).slice(i, j).join('').replace(/-/g, '').replace(/\./g, '')
-      if (bases) { let prv: number | null = null, nxt: number | null = null; for (const q of placed.keys()) { if (q < i && (prv == null || q > prv)) prv = q; if (q >= j && (nxt == null || q < nxt)) nxt = q }
+      if (bases) { let prv: number | null = null, nxt: number | null = null; { const lo = bisectLeft(pk, i); if (lo > 0) prv = pk[lo - 1]; const hi = bisectLeft(pk, j); if (hi < pk.length) nxt = pk[hi] }   // 11-27: 並べた鍵を二分探索（以前は切れ目ごとに全部の鍵をなめた。値は同じ）
         const [ci, side] = prv != null ? [placed.get(prv)![1], 1] : [placed.get(nxt!)![0], 0]
         const nn = sq_.slice(i, j); const kind = nn.every(n => gidx.has(n)) ? '株より多い周回' : '株に無い経路'
         ext.push([ci, side, bases, `${kind}（ノード ${nn.length} 個: ${nn.slice(0, 4).join(' ')}${nn.length > 4 ? ' …' : ''}）`]) }
@@ -453,9 +460,11 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   if (raw.some(r => r.rins && r.rins.length)) for (const r of raw) {
     if (!r.rins || !r.rins.length) continue
     const so_at = new Map<string, number>(); const qset = new Set((r.rins as any[]).map(x => x[3]))   // 11-12: 挿入のある出現の列だけ（以前は全列 × 全ノード、0.8 秒）
-    cols.forEach((c, ci) => { const q_ = r._oc[ci]; if (q_ == null || !qset.has(q_)) return
-      (c.nodes as string[]).forEach((n, j) => { const so_ = c.so; const v = so_ && j < so_.length ? so_[j] : null
-        if (c.kind === 'ell') { const k = `${q_}|${n}|ell`; if (!so_at.has(k)) so_at.set(k, ci) } else if (v != null && v >= 0) so_at.set(`${q_}|${n}|${v}`, ci) }) })
+    // 11-27（linear-speed）: 後で引く鍵（挿入ごとに 塩基 k-2..k+1 と ell）だけを置く。引く鍵の値は以前と同じ（ell は最初の列、他は最後の列）
+    const want = new Map<number, Map<string, Set<number>>>(); for (const [n0, k, , q_] of r.rins as [string, number, string, number][]) { let m = want.get(q_); if (!m) want.set(q_, m = new Map()); let st = m.get(n0); if (!st) m.set(n0, st = new Set()); for (let d = -2; d <= 1; d++) st.add(k + d) }
+    cols.forEach((c, ci) => { const q_ = r._oc[ci]; if (q_ < 0 || !qset.has(q_)) return; const wq = want.get(q_)!;
+      (c.nodes as string[]).forEach((n, j) => { const ws = wq.get(n); if (!ws) return; const so_ = c.so; const v = so_ && j < so_.length ? so_[j] : null
+        if (c.kind === 'ell') { const k = `${q_}|${n}|ell`; if (!so_at.has(k)) so_at.set(k, ci) } else if (v != null && v >= 0 && ws.has(v)) so_at.set(`${q_}|${n}|${v}`, ci) }) })
     const out_: any[] = []
     for (const [n0, k, sq_, q_] of r.rins as [string, number, string, number][]) {
       const g = (kk: number | string) => so_at.get(`${q_}|${n0}|${kk}`)
@@ -473,10 +482,12 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   prof('リードの挿入'); let gseq = -1; let lastKey: string | null = null
   for (const c of cols) { const key = JSON.stringify(c.nodes); if (lastKey !== key) { gseq++; lastKey = key } c.g = gseq }
   const invcols = (r: any) => { const out_: number[][] = []; let st_: number | null = null
-    cols.forEach((c, ci) => { const k_ = r._oc[ci]; const f_ = k_ != null && (r.occ_inv[k_] !== ((rc_votes.get(r.seqn[k_]) ?? 0) > 0)); if (f_ && st_ == null) st_ = ci; if (!f_ && st_ != null) { out_.push([st_, ci - 1]); st_ = null } })
+    // 11-27（linear-speed）: 出現ごとの「逆向き」を先に 1 回だけ求める（以前は列ごとに Map を引いた。行 × 列）。値は同じ
+    const O = r._oc as Int32Array; const fq = (k_: number) => r.occ_inv[k_] !== ((rc_votes.get(r.seqn[k_]) ?? 0) > 0); const nO = Math.max(r.occ_inv.length, r.seqn.length); const F = new Uint8Array(nO); for (let k = 0; k < nO; k++) F[k] = fq(k) ? 1 : 0
+    for (let ci = 0; ci < cols.length; ci++) { const k_ = O[ci]; const f_ = k_ >= 0 && (k_ < nO ? F[k_] === 1 : fq(k_)); if (f_ && st_ == null) st_ = ci; if (!f_ && st_ != null) { out_.push([st_, ci - 1]); st_ = null } }
     if (st_ != null) out_.push([st_, cols.length - 1]); return out_ }
   // コンティグの主な向きと逆に通る行（cflip）: 行が塩基を持つ列の最初から最後までを 1 本の逆位の帯に
-  const ctgInvCols = (r: any) => { let a = -1, b = -1; cols.forEach((_c, ci) => { if (r._oc[ci] != null) { if (a < 0) a = ci; b = ci } }); return a >= 0 ? [[a, b]] : [] }
+  const ctgInvCols = (r: any) => { let a = -1, b = -1; cols.forEach((_c, ci) => { if (r._oc[ci] >= 0) { if (a < 0) a = ci; b = ci } }); return a >= 0 ? [[a, b]] : [] }
   const invmaj = (r: any) => { const iv = new Set(r.inv); return [...r.cells.keys()].filter((n: string) => iv.has(n) !== ((rc_votes.get(n) ?? 0) > 0)) }
   prof('群の番号'); const ord = raw.map((_, i) => i).sort((i, j) => cmpPy([!raw[i].isref, raw[i].seq, raw[i].label], [!raw[j].isref, raw[j].seq, raw[j].label]) || i - j)
   const rows2 = ord.map(i => raw[i])

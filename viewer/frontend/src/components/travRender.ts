@@ -34,7 +34,7 @@ import { SvgContext } from './svgCtx'
 import { parseTarget, parseWorklist, targetText, toJsonl, type Target, type WorkRecord, type Status } from './worklist'
 import { naReason, naTag, AvailMap } from '../avail'
 import { mountOverview, computePeaks, OvBand, OvPoint, OvPeak, OverviewHandle } from './travOverview'
-import { buildTree, compareTrees, medoid, Clade } from './travTree'
+import { buildTree, compareTrees, medoid, Clade, codeDist } from './travTree'
 import { fitBar } from '../fitBar'
 import { placeNearSoon, fitDown } from '../floatPos'
 import { sel as selStore, strainKey } from '../selection'
@@ -413,7 +413,9 @@ async function loadRefPts() {
   for (const t of cand) { if (ids.length >= 64) break; if (t.bp > bud) continue; bud -= t.bp; ids.push(t.id) }
   const key = `${db}|${v0}|${v1}|${ids.join(',')}`; if (key === refPtsKey) return; refPtsKey = key
   if (!ids.length) { refPts = new Map(); return }
-  try { const r = await getJson(`/api/trav/refpts?db=${encodeURIComponent(db)}&x0=${v0}&x1=${v1}&n=2048&ids=${ids.join(',')}`); if (!r.ok || key !== refPtsKey) return
+  // 11-27（linear-speed）: 全体表示では後回し（全ゲノムの参照の行の点を全部読むので cold で 5 秒。走っている間に範囲を動かすと、その範囲の要求が待っていた）
+  const bg = root && v0 <= 0 && v1 >= root.R - 2 ? '&pri=bg' : ''
+  try { const r = await getJson(`/api/trav/refpts?db=${encodeURIComponent(db)}&x0=${v0}&x1=${v1}&n=2048&ids=${ids.join(',')}${bg}`); if (!r.ok || key !== refPtsKey) return
     const j = await r.json(); if (!j.rows) return; const m = new Map<number, { x: number[]; bp: number[] }>(); for (const o of j.rows) m.set(o.id, { x: o.x, bp: o.bp }); refPts = m; draw()
   } catch { /* 無ければ直線の補いのまま */ }
 }
@@ -1046,6 +1048,10 @@ function applyBase(d: BubbleMsaResp, ranges: number[][], label: string, mode: 'n
   $('basegrp').style.display = ''; $('info').style.color = ''; draw()
 }
 let baseGenesSeq = 0, baseGenesReq = 0
+// 11-27（linear-speed）: 塩基の段の遺伝子・注釈が届いたときの描き直しを次の画面の更新にまとめる。開いた直後の描画（v1 の 50 kb 窓で 1 秒）の間に
+//   両方が届くと、以前は全部の描き直しを 2 回続けていた。描く中身は同じ（まとめた後の状態で 1 回描く）
+let drawSoonRaf = 0
+function drawSoon(B: BaseState) { if (drawSoonRaf) return; drawSoonRaf = requestAnimationFrame(() => { drawSoonRaf = 0; if (base === B) draw() }) }
 // ---- 参照座標の注釈（10-28）: 列の参照位置 = rb + so[ri]（参照のノードの格納向きのオフセット。ref_bp は 0 始まり）。参照を通らない列（挿入・株固有のアレル）には付かない ----
 const annOn = () => (($('bann') as HTMLInputElement | null)?.checked !== false)
 const REP_COL: Record<string, string> = { SINE: '#e8890c', LINE: '#c92a2a', LTR: '#862e9c', DNA: '#1971c2', Simple_repeat: '#0ca678', Low_complexity: '#868e96', Satellite: '#d9480f', Retroposon: '#a61e4d', RC: '#5c940d' }
@@ -1066,7 +1072,7 @@ async function loadBaseAnn(B: BaseState) {
   B.ann = { refPos, rep, reps: j.rmsk, samples: j.samples, varAt, inBench, contig }
   if (j.src?.rmsk) useSource({ name: 'UCSC RepeatMasker track (rmsk)', version: String(j.src.rmsk), how: `前処理で取り込んだ表（${db}.ann）`, url: 'https://genome.ucsc.edu/', citation: CITE.ucsc })
   if ((j.samples || []).length) useSource({ name: 'GIAB benchmark (VCF/BED)', version: (j.src?.vcf || []).filter(Boolean).join(', '), how: `前処理で取り込んだ表（${db}.ann）`, url: 'https://www.nist.gov/programs-projects/genome-bottle', citation: CITE.giab })
-  draw()
+  drawSoon(B)
 }
 // 塩基の段の遺伝子: 範囲の遺伝子のノード名を列に写す（CDS＝1、エキソン＝2、他＝3）。見出しのトラックと行の下の帯、変異の効果の材料
 async function loadBaseGenes(B: BaseState) {
@@ -1082,7 +1088,7 @@ async function loadBaseGenes(B: BaseState) {
     if (mi < 0) continue; out.push({ g, c0, c1, cols, kindOf, mi }) }
   B.eff = undefined
   B.genes = out; B.genesByHid = new Map(); for (const bg of out) { if (!B.genesByHid.has(bg.g.hid)) B.genesByHid.set(bg.g.hid, []); B.genesByHid.get(bg.g.hid)!.push(bg) }
-  draw()
+  drawSoon(B)
 }
 function baseUngapped(B: BaseState, mi: number): { posOf: Int32Array; colOf: number[] } { const seq = B.rows[mi].seq || ''; const n = seq.length; const posOf = new Int32Array(n).fill(-1); const colOf: number[] = []; for (let i = 0; i < n; i++) { const ch = seq[i]; if (ch && ch !== '-' && ch !== '~' && ch !== '.') { posOf[i] = colOf.length; colOf.push(i) } } return { posOf, colOf } }
 // ノード名と（格納向きの）オフセット → 列。列に off があればそれで、無ければノードの列の並びの中の位置で
@@ -1251,7 +1257,9 @@ function drawReadCov(B: BaseState, sm: string, y: number, h: number, k0: number,
       if (letters && f >= 0.2) { g.fillStyle = col[0]; g.fillText(ch, x + w / 2, y + h / 2 + 1) } } }
 }
 // リードの行（10-29）: 展開＝1 本 1 行、詰める＝サンプルごとに列の範囲が重ならないリードを同じ行へ（貪欲、間は 4 列空ける）、要約＝サンプルごとに 1 行
-function readSpan(B: BaseState, mi: number): [number, number] { const sq = B.rows[mi].seq; let a = 0, b = sq.length - 1; while (a <= b && sq[a] === '.') a++; while (b >= a && sq[b] === '.') b--; return [a, b] }
+const spanMemo = new WeakMap<object, [number, number]>()   // 11-27: 行（応答の行のオブジェクト）ごとに 1 回だけ数える（描くたびに 11.7 万列を両端からなめていた）
+function readSpan(B: BaseState, mi: number): [number, number] { const row = B.rows[mi]; const hit = spanMemo.get(row); if (hit && (hit as any).s === row.seq) return [hit[0], hit[1]]
+  const sq = row.seq; let a = 0, b = sq.length - 1; while (a <= b && sq[a] === '.') a++; while (b >= a && sq[b] === '.') b--; const v: [number, number] = [a, b]; (v as any).s = sq; spanMemo.set(row, v); return [a, b] }
 // リードのまとまりの鍵（11-17）: サンプル、ラベル（<db>.rlabel。例: 父由来・母由来）があれば「サンプル · ラベル」
 const rkey = (rd: any): string => rd.group != null ? `${rd.sample} · ${rd.group}` : rd.sample
 function readLines(B: BaseState, mis: number[]): BaseState['lines'] {
@@ -1292,7 +1300,8 @@ function drawBaseCore() {
   if (rt) for (const mi of rt.order) B.lines.push({ hid: B.hidOfRow.get(mi)!, mi })
   else for (const hid of hapOrder) for (const mi of (B.rowsOf.get(hid) || [])) B.lines.push({ hid, mi })
   { const rr = B.rows.map((r, mi) => ({ r, mi })).filter(e => (e.r as any).read); const first = (sq: string) => { for (let i = 0; i < sq.length; i++) if (sq[i] !== '.' && sq[i] !== '-') return i; return 1e9 }
-    rr.sort((a, b) => (isFocusRead(b.mi) ? 1 : 0) - (isFocusRead(a.mi) ? 1 : 0) || (rkey((a.r as any).read) < rkey((b.r as any).read) ? -1 : rkey((a.r as any).read) > rkey((b.r as any).read) ? 1 : 0) || first(a.r.seq) - first(b.r.seq))
+    const fst = new Map<number, number>(); for (const e of rr) fst.set(e.mi, first(e.r.seq))   // 11-27: 比較のたびに配列をなめていた（窓 11.7 万列・リード 200 本で 0.5 秒）
+    rr.sort((a, b) => (isFocusRead(b.mi) ? 1 : 0) - (isFocusRead(a.mi) ? 1 : 0) || (rkey((a.r as any).read) < rkey((b.r as any).read) ? -1 : rkey((a.r as any).read) > rkey((b.r as any).read) ? 1 : 0) || fst.get(a.mi)! - fst.get(b.mi)!)
     if (($('breads') as HTMLInputElement | null)?.checked !== false && rr.length) B.lines.push(...readLines(B, rr.map(e => e.mi))) }   // リード（10-28）: 株の行の下に、サンプル・開始位置の順。10-29: 展開・詰める・要約
   if (B.sortCi.length) {   // 選んだサイトの塩基で並べ替え（複数なら先のサイトを優先。塩基の順は A, C, G, T, その他, 欠け。木の順を基準に安定）
     const rank = (ch: string | undefined) => ch === 'A' ? 0 : ch === 'C' ? 1 : ch === 'G' ? 2 : ch === 'T' ? 3 : (!ch || ch === '-' || ch === '.' || ch === '~') ? 5 : 4
@@ -1313,6 +1322,7 @@ function drawBaseCore() {
   g.fillStyle = '#fafafa'; g.fillRect(0, 0, W, H)
   const cmp = baseCmpSeq(); const cw = B.cw; const [k0, k1] = baseVisible(Wb)
   g.fillStyle = '#666'; g.font = '10px system-ui'; g.fillText(`塩基の段 ${B.label} · 行 ${B.lines.length}（通過）· 基準 ${cmp.row != null ? ('参照 ' + B.rows[cmp.row].label) : '多数派'}` + (B.sortCi.length ? ` · 並べ替え: サイト ${B.sortCi.map(ci => (B.cols[ci].nodes || [])[0] || ci).join(', ')}（列見出しのクリックで追加／解除）` : ' · 列見出しのクリック＝そのサイトで並べ替え'), LAB + 2, TOP - 2)
+  const baseTf = g.getTransform()   // 11-27（linear-speed）: ホバーの強調だけを描き直すときに同じ変換に戻す
   g.save(); g.beginPath(); g.rect(LAB, 0, W - LAB, H); g.clip(); g.translate(LAB - B.sx, 0)
   // 上段（11-11 に詰めた）: ノードの箱（BH_BOX..+12）、基準の配列（BH_REF..+14）、底の印（BH_MARK..+5）
   // 見出し（11-12）: ノードの箱（区画の濃淡と境目。複数ノードを重ねた群＝濃い、写しの列＝薄い橙、畳んだ群＝灰みの青。名前と bp はホバーで）、
@@ -1380,8 +1390,13 @@ function drawBaseCore() {
         for (let ci = c0; ci <= c1; ci++) { if (A.refPos[ci] >= 0) anyRef = true; if (ib[ci]) inb = 1; if (!v) v = m.get(ci) || null }
         if (!anyRef) return; g.fillStyle = inb ? '#edf5ee' : '#dee2e6'; g.fillRect(x, yy + 1, w, ANN_VAR_H - 2)
         if (v) { const hom = /^1[/|]1$/.test(v.gt); g.fillStyle = hom ? '#c2255c' : '#f08c00'; g.fillRect(x, yy + (v.first ? 0 : 2), Math.max(2, w), v.first ? ANN_VAR_H : ANN_VAR_H - 4) } }) } }
-  if (B.hoverCi != null && B.colItem[B.hoverCi] >= 0) { const kk = B.colItem[B.hoverCi]; g.fillStyle = 'rgba(13,148,136,.10)'; g.fillRect(B.xs[kk], 0, B.xs[kk + 1] - B.xs[kk], H) }
+  // 11-27（linear-speed）: ホバーの列の強調は、強調の直前の画の写し（hoverSnaps）から描き直せるようにする。以前はホバーの列が変わるたびに
+  //   塩基の段を全部描き直していた（全ゲノム v1 の 50 kb 窓で 1 回 1.1 秒。ホイールで縦に動かす間に指が少しでも動くと毎回）
+  const hl = () => { if (B.hoverCi != null && B.colItem[B.hoverCi] >= 0) { const kk = B.colItem[B.hoverCi]; g.fillStyle = 'rgba(13,148,136,.10)'; g.fillRect(B.xs[kk], 0, B.xs[kk + 1] - B.xs[kk], H) } }
+  if (!exportPass) hoverSnapTake(B, baseTf, W, H, hl)
+  hl()
   g.restore()
+  const post = () => {   // 強調の後に描くもの（ラベル欄・木・リードの枠）。ホバーの描き直しでも同じ順に描く
   { g.font = '8px system-ui'; g.fillStyle = '#495057'; g.textAlign = 'right'; g.textBaseline = 'middle'
     g.fillText('ノード', LAB - 4, BH_BOX + BH_BOXH / 2 + 0.5); if (BH_REF >= 0) g.fillText('基準', LAB - 4, BH_REF + BH_REFH / 2 + 0.5); g.fillText('参照／変異', LAB - 4, BH_MARK + BH_MARKH / 2 + 0.5)
     g.textBaseline = 'alphabetic'; g.textAlign = 'left' }
@@ -1409,6 +1424,8 @@ function drawBaseCore() {
     if (k >= 0) { g.save(); g.strokeStyle = '#f08c00'; g.lineWidth = 2; g.strokeRect(1, rowTop[k] - 1, W - 2, rowHgt[k] + 2); g.fillStyle = 'rgba(255,212,59,.18)'; g.fillRect(TREEW, rowTop[k], LAB - TREEW, rowHgt[k]); g.restore() } }
   if (rt) { const rowOf = new Map<number, number>(); B.lines.forEach((ln, k) => { if (!ln.pin && ln.hid >= 0 && !rowOf.has(ln.mi)) rowOf.set(ln.mi, k) }); drawTree(rowOf, rt.root, mi => B.hidOfRow.get(mi)!) }
   else { const rowOf = new Map<number, number>(); B.lines.forEach((ln, k) => { if (!ln.pin && !rowOf.has(ln.hid)) rowOf.set(ln.hid, k) }); drawTree(rowOf) }
+  }
+  post(); if (!exportPass) hoverSnapPost(post)
   baseScrollSync(Wb)
   baseEmitVisible(Wb)
 }
@@ -1431,11 +1448,12 @@ function baseRowTree(B: BaseState): { root: Clade; order: number[] } | null {
   if (!mis.length) return null
   const seqs = mis.map(mi => B.norm[mi] || B.rows[mi].seq), invs = mis.map(mi => B.inv[mi])
   // 対象の列: 行で文字（欠けを含む）が揃っていない列。多ければ等間隔に 4,000 列まで
-  let vc: number[] = []; for (let c = 0; c < B.cols.length; c++) { const c0 = seqs[0][c]; const b0 = isBaseCh(c0); let v = false
-    for (let i = 0; i < seqs.length && !v; i++) { const x = seqs[i][c]; if (isBaseCh(x) !== b0 || (b0 && x !== c0) || invs[i].has(c) !== invs[0].has(c)) v = true } if (v) vc.push(c) }
+  // 11-27（linear-speed）: 向きの違いは「逆向きの行の数が 0 でも全部でもない列」と同じ（以前は列ごとに全行の Set を引いた）。選ぶ列・距離の値は以前と同じ
+  const nInv = new Int32Array(B.cols.length); for (const st of invs) for (const c of st) if (c >= 0 && c < nInv.length) nInv[c]++
+  let vc: number[] = []; for (let c = 0; c < B.cols.length; c++) { if (nInv[c] > 0 && nInv[c] < seqs.length) { vc.push(c); continue } const c0 = seqs[0][c]; const b0 = isBaseCh(c0); let v = false
+    for (let i = 0; i < seqs.length && !v; i++) { const x = seqs[i][c]; if (isBaseCh(x) !== b0 || (b0 && x !== c0)) v = true } if (v) vc.push(c) }
   if (vc.length > 4000) { const st = vc.length / 4000; vc = Array.from({ length: 4000 }, (_, k) => vc[Math.floor(k * st)]) }
-  const dist = (i: number, j: number) => { const a = seqs[i], b = seqs[j]; let diff = 0, any = 0
-    for (const c of vc) { const x = a[c], y = b[c]; const bx = isBaseCh(x), by = isBaseCh(y); if (!bx && !by) continue; any++; if (bx !== by || x !== y || invs[i].has(c) !== invs[j].has(c)) diff++ } return any ? diff / any : 0 }
+  const VC = vc.length; const dist = codeDist(seqs.map((a, i) => { const u = new Int32Array(VC); const iv = invs[i]; for (let k = 0; k < VC; k++) { const c = vc[k]; const x = a[c]; if (isBaseCh(x)) u[k] = (x.charCodeAt(0) + 1) | (iv.has(c) ? 1 << 20 : 0) } return u }), VC, 'any')
   const fill = mis.map(mi => rowFill(B, mi))
   const orient = (c: Clade): number => { if (!c.kids.length) return fill[c.leaves[0]]; const fs = c.kids.map(orient); const ord = c.kids.map((k, i) => ({ k, f: fs[i] })).sort((p, q) => q.f - p.f); c.kids = ord.map(e => e.k); c.leaves = c.kids.flatMap(k => k.leaves); void fs; return c.leaves.reduce((t, l) => t + fill[l], 0) / c.leaves.length }
   // 群（属性・選択など）: hapOrder の群の順に、群ごとの木
@@ -1462,9 +1480,10 @@ function treeOrder(): number[] {
     const vcols: number[] = []; for (let c = 0; c < B.cols.length; c++) if (B.cols[c].variant || anyInv[c]) vcols.push(c)
     const miOf = (hid: number): number => { const ms = B.rowsOf.get(hid); if (!ms || !ms.length) return -1; let best = ms[0], bf = -1; for (const m of ms) { const f = rowFill(B, m); if (f > bf) { bf = f; best = m } } return best }   // 株の代表は範囲を最も埋める通過（11-17）
     const mis = ids.map(miOf)
-    dist = (i, j) => { const mi = mis[i], mj = mis[j]; if (mi < 0 || mj < 0) return 1
-      const a = B.norm[mi] || B.rows[mi].seq, b = B.norm[mj] || B.rows[mj].seq, ia = B.inv[mi], ib = B.inv[mj]; let diff = 0, both = 0
-      for (const c of vcols) { const x = a[c], y = b[c]; if (!x || !y || x === '-' || y === '-' || x === '.' || y === '.' || x === '~' || y === '~') continue; both++; if (x !== y || ia.has(c) !== ib.has(c)) diff++ } return both ? diff / both : 1 }
+    // 11-27（linear-speed）: 値は以前の式（両方が塩基・欠けでない列のうち、文字か向きが違う列の割合）と同じ。行を数の列にして codeDist で（ヒト v2 の 464 株で 10 万対）
+    const V = vcols.length; const codes = mis.map(mi => { if (mi < 0) return null; const a = B.norm[mi] || B.rows[mi].seq, ia = B.inv[mi]; const u = new Int32Array(V)
+      for (let k = 0; k < V; k++) { const c = vcols[k]; const x = a[c]; if (!x || x === '-' || x === '.' || x === '~') continue; u[k] = (x.charCodeAt(0) + 1) | (ia.has(c) ? 1 << 20 : 0) } return u })
+    dist = codeDist(codes, V, 'both')
   } else if (cols && wantCols()) {   // 錨の列の段: ハプロタイプごとの列のアレル番号（複数の通過は先のもの）。距離＝両方が持つ列のうちアレルが違う列の割合
     // 向き（10-27）: 列の状態＝アレル番号 ＋ 向き（その通過がコンティグの主な向きと逆なら +1000）。同じ株の複数の通過は、その列の錨が多い方を採る
     // （以前は先の通過。逆位の片と両側の通過が同じ列に掛かると、錨の無い両側の方を拾って逆位が消えた）
@@ -2478,11 +2497,40 @@ function surface(W: number, H: number) {
   ov.width = cv.width; ov.height = cv.height; ov.style.width = cv.style.width; ov.style.height = cv.style.height; ov.style.top = winTop + 'px'; og.setTransform(dpr, 0, 0, dpr, 0, -winTop * dpr)
 }
 function paintAll() {
+  hoverSnaps.length = 0
   drawCore(); drawPinMarks(); headOK = false
   if (winTop <= 0 || !root || !(pinSec || hdrStrips.some(st => pinnedStrips.has(st.id)))) return
   const main = g; headPass = true; g = hc.getContext('2d')!
   try { drawCore(); drawPinMarks(); headOK = true } finally { g = main; headPass = false; curOff = winTop }
 }
+// 11-27（linear-speed）: 塩基・ノードの段のホバーの強調だけの描き直し。paintAll の 1 回ごとに、描いた canvas（本体 cv と固定域の hc）ごとに
+//   「強調の直前の画の写し」と、その後に描く手順（post と drawPinMarks）を持つ。列が変わったら 写し → 強調 → post → drawPinMarks を同じ状態から描く
+//   （全部を描き直したときと同じ画素。tools/hover_cost.mjs で比べる）。描いた後に範囲・幅・横の位置などが変わったら写しは使わず全部を描く
+type HoverSnap = { B: BaseState; canvas: HTMLCanvasElement; snap: HTMLCanvasElement; tf: DOMMatrix; W: number; H: number; sx: number; curOff: number; curY1: number; head: boolean; hl: () => void; post: (() => void) | null }
+const hoverSnaps: HoverSnap[] = []; const snapPool = new Map<HTMLCanvasElement, HTMLCanvasElement>()
+function hoverSnapTake(B: BaseState, tf: DOMMatrix, W: number, H: number, hl: () => void) {
+  const c = g.canvas as HTMLCanvasElement; if (!c.width || !c.height) return; let s = snapPool.get(c); if (!s) { s = document.createElement('canvas'); snapPool.set(c, s) }
+  s.width = c.width; s.height = c.height; s.getContext('2d')!.drawImage(c, 0, 0)
+  hoverSnaps.push({ B, canvas: c, snap: s, tf, W, H, sx: B.sx, curOff, curY1, head: headPass, hl, post: null })
+}
+function hoverSnapPost(post: () => void) { const S = hoverSnaps[hoverSnaps.length - 1]; if (S && S.canvas === g.canvas) S.post = post }
+function baseHoverRepaint(): boolean {
+  const B = base; if (!B || exportPass || !hoverSnaps.length) return false
+  for (const S of hoverSnaps) if (S.B !== B || !S.post || S.sx !== B.sx || S.canvas.width !== S.snap.width || S.canvas.height !== S.snap.height) return false
+  if (cv.parentElement!.clientWidth !== hoverSnaps[0].W || hoverSnaps.some(S => !S.head && S.curOff !== winTop)) return false
+  const main = g, off = curOff, y1 = curY1, hp = headPass
+  try {
+    for (const S of hoverSnaps) {
+      const c = S.canvas; c.width = c.width   // 状態（変換・切り抜き・色）を既定に戻して消す
+      const ctx = c.getContext('2d')!; ctx.drawImage(S.snap, 0, 0); ctx.setTransform(S.tf); ctx.fillStyle = '#666'; ctx.font = '10px system-ui'   // drawBaseCore の強調の前の save の時点と同じ状態
+      g = ctx; curOff = S.curOff; curY1 = S.curY1; headPass = S.head
+      ctx.save(); ctx.beginPath(); ctx.rect(LAB, 0, S.W - LAB, S.H); ctx.clip(); ctx.translate(LAB - B.sx, 0); S.hl(); ctx.restore()
+      S.post!(); drawPinMarks()
+    }
+  } finally { g = main; curOff = off; curY1 = y1; headPass = hp }
+  paintPins(); return true
+}
+;(window as any).__amipaRedraw = () => draw()   // 検証用（ホバーの描き直しと全部の描き直しの画素を比べる）
 // 行の固定（11-13）: 印（ラベル欄の左端の青い縦線）、固定域の画（本体の canvas から写す）、固定域の上の操作を本体へ渡す
 function drawPinMarks() {
   if (!root) return; g.save(); { const sc = exportPass ? exportPass.scale : devicePixelRatio; g.setTransform(sc, 0, 0, sc, 0, -curOff * sc) } g.fillStyle = '#3b5bdb'
@@ -2509,10 +2557,10 @@ function paintPins() {
   for (const u of units) { if (root && u.y - s < stack) pinMap.push({ ...u, at: stack }); stack += u.h }
   const H = pinMap.length ? pinMap[pinMap.length - 1].at + pinMap[pinMap.length - 1].h : 0
   if (!H) { pc.style.display = 'none'; return }
-  const src = winTop > 0 ? (headOK ? hc : null) : cv; if (!src) { pc.style.display = 'none'; return }
+  const src = winTop > 0 ? (headOK ? hc : null) : cv; if (!src || !src.width || !src.height || !cv.width) { pc.style.display = 'none'; return }   // 11-27: 大きさ 0 の canvas を drawImage に渡すと例外（Bases の下端までスクロールしたとき）
   const W = cv.width; pc.width = W; pc.height = Math.round(H * devicePixelRatio); pc.style.width = cv.style.width; pc.style.height = H + 'px'; pc.style.marginBottom = -H + 'px'; pc.style.display = 'block'
   const pg = pc.getContext('2d')!; pg.fillStyle = '#fafafa'; pg.fillRect(0, 0, W, pc.height)
-  for (const m of pinMap) { const sy = Math.round(m.y * devicePixelRatio), sh = Math.round(m.h * devicePixelRatio), dy = Math.round(m.at * devicePixelRatio); pg.drawImage(src, 0, sy, W, sh, 0, dy, W, sh); if (src === cv && ov.width === W) pg.drawImage(ov, 0, sy, W, sh, 0, dy, W, sh) }
+  for (const m of pinMap) { const sy = Math.round(m.y * devicePixelRatio), sh = Math.round(m.h * devicePixelRatio), dy = Math.round(m.at * devicePixelRatio); if (sh <= 0) continue; pg.drawImage(src, 0, sy, W, sh, 0, dy, W, sh); if (src === cv && ov.width === W) pg.drawImage(ov, 0, sy, W, sh, 0, dy, W, sh) }
 }
 const schedulePins = () => { if (!pinRaf) pinRaf = requestAnimationFrame(() => { pinRaf = 0; paintPins() }) }
 $('wrap').addEventListener('scroll', () => { const w = $('wrap'); const s0 = w.scrollTop, vh = w.clientHeight
@@ -2684,7 +2732,7 @@ cv.addEventListener('mousemove', e => {
       else { const b = blocks[blockAt(x)]; if (b && b.x0 <= x && b.x1 >= x) r = [b.x0, b.x1] } } }
   if (r) linkHover(r[0], r[1]); else sendHover(null)
 })
-cv.addEventListener('mouseleave', () => { tip.style.display = 'none'; sendHover(null); if (base && base.hoverCi != null) { base.hoverCi = null; draw() } })
+cv.addEventListener('mouseleave', () => { tip.style.display = 'none'; sendHover(null); if (base && base.hoverCi != null) { base.hoverCi = null; if (!baseHoverRepaint()) draw() } })
 $('zout').addEventListener('click', () => { if (base) baseZoomStep(-1, null) }); $('zin').addEventListener('click', () => { if (base) baseZoomStep(1, null) })
 $('zfit').addEventListener('click', () => { if (base) { base.sx = 0; baseSetZoom(null, null) } }); $('zbase').addEventListener('click', () => { if (base) baseSetZoom(BASE_LETTER_Z, null) })
 $('bmode').addEventListener('change', () => { if (base) draw() })
@@ -2708,8 +2756,8 @@ function hoverLine(B: BaseState, ln: BaseState['lines'][number], it: BItem, line
 }
 // 塩基の段のホバー: 列（ノード・bp・位置）とその行の塩基・アレル
 function baseHover(e: MouseEvent) {
-  const B = base!; if (e.offsetX < LAB) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; draw() } return }
-  const px = e.offsetX - LAB + B.sx; const k = baseItemAt(px); if (k == null) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; draw() } return }
+  const B = base!; if (e.offsetX < LAB) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; if (!baseHoverRepaint()) draw() } return }
+  const px = e.offsetX - LAB + B.sx; const k = baseItemAt(px); if (k == null) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; if (!baseHoverRepaint()) draw() } return }
   const it = B.items[k]; const ci = it.kind === 'col' ? it.ci : it.ci0; const gr = B.groups.find(gr => gr.g === it.g); const lines: string[] = [], head: string[] = []   // head＝その行の要点（先頭に出す）
   sendHover(gr ? gr.nodes.filter(n => /^n\d+$/.test(n)) : null)
   if (gr) lines.push(`ノード ${gr.nodes.slice(0, 4).map(segName).join(' / ')}${gr.nodes.length > 4 ? ` ほか ${gr.nodes.length - 4}` : ''}（${fmtbp(gr.bp)}）`)
@@ -2743,7 +2791,7 @@ function baseHover(e: MouseEvent) {
       if (ec) head.push(`  ${EFF[ec]}${EI ? ` p.${AA3[EI.ac] || EI.ac}${EI.k + 1}${AA3[EI.ar] || EI.ar}（${EI.gene}）` : ''}`)
       for (const L of BE.loci) { if (ci < L.cA || ci > L.cB) continue; const S = L.rows.get(ln.mi); if (!S || S.absent) continue; const cnt = ([['非同義', S.mis], ['終止獲得', S.nonsense], ['終止喪失', S.stopLost], ['開始喪失', S.startLost], ['フレームシフト', S.fs], ['インフレーム indel', S.inframe]] as [string, number][]).filter(([, n]) => n > 0).map(([t, n]) => `${t} ${n}`).join('・'); head.push(`  ${L.name}: ${S.lof ? '★機能喪失の目安・' : ''}${cnt || '同義のみ'}`) } } }
   tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY); tip.textContent = [...head, ...lines].join('\n')
-  if (B.hoverCi !== ci) { B.hoverCi = ci; draw() }
+  if (B.hoverCi !== ci) { B.hoverCi = ci; if (!baseHoverRepaint()) draw() }
 }
 $('minanch').addEventListener('change', () => { loadAtoms().then(loadRange) }); $('nblk').addEventListener('change', () => { blocks = makeBlocks(); if (($('order') as HTMLSelectElement).value === 'tree') hapOrder = treeOrder(); draw() })
 for (const id of ['showcopies', 'showbounds', 'showreps', 'mode', 'showlines', 'showctg', 'showclip']) $(id).addEventListener('change', draw)

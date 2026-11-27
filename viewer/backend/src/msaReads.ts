@@ -23,6 +23,14 @@ class SeekableZstd {
     this.cache.set(i, b); if (this.cache.size > 4) this.cache.delete(this.cache.keys().next().value as number)   // 直近 4 フレームを持つ（python 版の cache=4）
     return b
   }
+  // 11-27（linear-speed）: 要るフレームを先に非同期で読み始める（libuv のスレッドで並列に読まれて OS のページキャッシュに載り、後の同期の readLine はそれを待つだけ）。
+  //   読むフレームは同じ（数も量も増えない）。cold の Lustre で 1 フレーム 10 ms 前後の読みを順に待っていたのを、並列に重ねる
+  prefetch(voffs: number[]) {
+    const seen = new Set<number>()
+    for (const voff of voffs) { let lo = 0, hi = this.dOff.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (this.dOff[m] <= voff) lo = m; else hi = m - 1 }
+      if (seen.has(lo) || this.cache.has(lo) || lo >= this.cOff.length - 1) continue; seen.add(lo)
+      const len = this.cOff[lo + 1] - this.cOff[lo]; fs.read(this.fd, Buffer.allocUnsafe(len), 0, len, this.cOff[lo], () => { /* 中身は捨てる */ }) }
+  }
   readLine(voff: number): string {
     let lo = 0, hi = this.dOff.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (this.dOff[m] <= voff) lo = m; else hi = m - 1 }
     let i = lo; let pos = voff - this.dOff[i]; const parts: Buffer[] = []
@@ -79,7 +87,9 @@ export function readsSourceFor(dbPath: string): ReadsSource | null {
     sampleOf: aln => { let lo = 0, hi = chunks.length - 1, k = -1; while (lo <= hi) { const md = (lo + hi) >> 1; if (chunks[md].b < aln) { k = md; lo = md + 1 } else hi = md - 1 } return k >= 0 && aln <= chunks[k].b + chunks[k].n ? chunks[k].s : -1 },   // 整列 id は 1 始まり: 塊は (base_aln_id, base_aln_id + n_aln]（11-17 修正。以前は各サンプルの最後の 1 本を次のサンプルに数えていた）
     nodeAlnIds: gid => { const out: number[] = []; for (const r of qNode.all(gid) as any[]) out.push(...decode(r.postings, r.chunk_no == null ? 0 : (base.get(r.chunk_no) ?? 0))); return out },
     alnInfo: ids => { const m = new Map<number, [number, number, string]>(); for (let i = 0; i < ids.length; i += 900) { const ch = ids.slice(i, i + 900); for (const r of db.prepare(`SELECT aln_id, sample_no, voff, read_name FROM read_aln WHERE aln_id IN (${ch.map(() => '?').join(',')})`).all(...ch) as any[]) m.set(r.aln_id, [r.sample_no, r.voff, r.read_name]) } return m },
-    fetchLines: rows => { const ord = rows.map((_, i) => i).sort((a, b) => rows[a][0] - rows[b][0] || rows[a][2] - rows[b][2]); const out = new Array<string>(rows.length); for (const i of ord) out[i] = reader(rows[i][0]).readLine(rows[i][2]); return out },
+    fetchLines: rows => { const ord = rows.map((_, i) => i).sort((a, b) => rows[a][0] - rows[b][0] || rows[a][2] - rows[b][2])
+      if (process.env.AMIPA_READS_PREFETCH !== '0') { const by = new Map<number, number[]>(); for (const i of ord) { const sn = rows[i][0]; if (!by.has(sn)) by.set(sn, []); by.get(sn)!.push(rows[i][2]) } for (const [sn, vs] of by) reader(sn).prefetch(vs) }
+      const out = new Array<string>(rows.length); for (const i of ord) out[i] = reader(rows[i][0]).readLine(rows[i][2]); return out },
   }
   srcCache.set(dbPath, rs); return rs
 }
