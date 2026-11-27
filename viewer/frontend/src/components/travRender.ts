@@ -1286,7 +1286,8 @@ function drawBaseCore() {
   if (rt) for (const mi of rt.order) B.lines.push({ hid: B.hidOfRow.get(mi)!, mi })
   else for (const hid of hapOrder) for (const mi of (B.rowsOf.get(hid) || [])) B.lines.push({ hid, mi })
   { const rr = B.rows.map((r, mi) => ({ r, mi })).filter(e => (e.r as any).read); const first = (sq: string) => { for (let i = 0; i < sq.length; i++) if (sq[i] !== '.' && sq[i] !== '-') return i; return 1e9 }
-    rr.sort((a, b) => (isFocusRead(b.mi) ? 1 : 0) - (isFocusRead(a.mi) ? 1 : 0) || (rkey((a.r as any).read) < rkey((b.r as any).read) ? -1 : rkey((a.r as any).read) > rkey((b.r as any).read) ? 1 : 0) || first(a.r.seq) - first(b.r.seq))
+    const fst = new Map<number, number>(); for (const e of rr) fst.set(e.mi, first(e.r.seq))   // 11-27: 比較のたびに配列をなめていた（窓 11.7 万列・リード 200 本で 0.5 秒）
+    rr.sort((a, b) => (isFocusRead(b.mi) ? 1 : 0) - (isFocusRead(a.mi) ? 1 : 0) || (rkey((a.r as any).read) < rkey((b.r as any).read) ? -1 : rkey((a.r as any).read) > rkey((b.r as any).read) ? 1 : 0) || fst.get(a.mi)! - fst.get(b.mi)!)
     if (($('breads') as HTMLInputElement | null)?.checked !== false && rr.length) B.lines.push(...readLines(B, rr.map(e => e.mi))) }   // リード（10-28）: 株の行の下に、サンプル・開始位置の順。10-29: 展開・詰める・要約
   if (B.sortCi.length) {   // 選んだサイトの塩基で並べ替え（複数なら先のサイトを優先。塩基の順は A, C, G, T, その他, 欠け。木の順を基準に安定）
     const rank = (ch: string | undefined) => ch === 'A' ? 0 : ch === 'C' ? 1 : ch === 'G' ? 2 : ch === 'T' ? 3 : (!ch || ch === '-' || ch === '.' || ch === '~') ? 5 : 4
@@ -1307,6 +1308,7 @@ function drawBaseCore() {
   g.fillStyle = '#fafafa'; g.fillRect(0, 0, W, H)
   const cmp = baseCmpSeq(); const cw = B.cw; const [k0, k1] = baseVisible(Wb)
   g.fillStyle = '#666'; g.font = '10px system-ui'; g.fillText(`塩基の段 ${B.label} · 行 ${B.lines.length}（通過）· 基準 ${cmp.row != null ? ('参照 ' + B.rows[cmp.row].label) : '多数派'}` + (B.sortCi.length ? ` · 並べ替え: サイト ${B.sortCi.map(ci => (B.cols[ci].nodes || [])[0] || ci).join(', ')}（列見出しのクリックで追加／解除）` : ' · 列見出しのクリック＝そのサイトで並べ替え'), LAB + 2, TOP - 2)
+  const baseTf = g.getTransform()   // 11-27（linear-speed）: ホバーの強調だけを描き直すときに同じ変換に戻す
   g.save(); g.beginPath(); g.rect(LAB, 0, W - LAB, H); g.clip(); g.translate(LAB - B.sx, 0)
   // 上段（11-11 に詰めた）: ノードの箱（BH_BOX..+12）、基準の配列（BH_REF..+14）、底の印（BH_MARK..+5）
   // 見出し（11-12）: ノードの箱（区画の濃淡と境目。複数ノードを重ねた群＝濃い、写しの列＝薄い橙、畳んだ群＝灰みの青。名前と bp はホバーで）、
@@ -1374,8 +1376,13 @@ function drawBaseCore() {
         for (let ci = c0; ci <= c1; ci++) { if (A.refPos[ci] >= 0) anyRef = true; if (ib[ci]) inb = 1; if (!v) v = m.get(ci) || null }
         if (!anyRef) return; g.fillStyle = inb ? '#edf5ee' : '#dee2e6'; g.fillRect(x, yy + 1, w, ANN_VAR_H - 2)
         if (v) { const hom = /^1[/|]1$/.test(v.gt); g.fillStyle = hom ? '#c2255c' : '#f08c00'; g.fillRect(x, yy + (v.first ? 0 : 2), Math.max(2, w), v.first ? ANN_VAR_H : ANN_VAR_H - 4) } }) } }
-  if (B.hoverCi != null && B.colItem[B.hoverCi] >= 0) { const kk = B.colItem[B.hoverCi]; g.fillStyle = 'rgba(13,148,136,.10)'; g.fillRect(B.xs[kk], 0, B.xs[kk + 1] - B.xs[kk], H) }
+  // 11-27（linear-speed）: ホバーの列の強調は、強調の直前の画の写し（hoverSnaps）から描き直せるようにする。以前はホバーの列が変わるたびに
+  //   塩基の段を全部描き直していた（全ゲノム v1 の 50 kb 窓で 1 回 1.1 秒。ホイールで縦に動かす間に指が少しでも動くと毎回）
+  const hl = () => { if (B.hoverCi != null && B.colItem[B.hoverCi] >= 0) { const kk = B.colItem[B.hoverCi]; g.fillStyle = 'rgba(13,148,136,.10)'; g.fillRect(B.xs[kk], 0, B.xs[kk + 1] - B.xs[kk], H) } }
+  if (!exportPass) hoverSnapTake(B, baseTf, W, H, hl)
+  hl()
   g.restore()
+  const post = () => {   // 強調の後に描くもの（ラベル欄・木・リードの枠）。ホバーの描き直しでも同じ順に描く
   { g.font = '8px system-ui'; g.fillStyle = '#495057'; g.textAlign = 'right'; g.textBaseline = 'middle'
     g.fillText('ノード', LAB - 4, BH_BOX + BH_BOXH / 2 + 0.5); if (BH_REF >= 0) g.fillText('基準', LAB - 4, BH_REF + BH_REFH / 2 + 0.5); g.fillText('参照／変異', LAB - 4, BH_MARK + BH_MARKH / 2 + 0.5)
     g.textBaseline = 'alphabetic'; g.textAlign = 'left' }
@@ -1387,6 +1394,8 @@ function drawBaseCore() {
     if (k >= 0) { g.save(); g.strokeStyle = '#f08c00'; g.lineWidth = 2; g.strokeRect(1, rowTop[k] - 1, W - 2, rowHgt[k] + 2); g.fillStyle = 'rgba(255,212,59,.18)'; g.fillRect(TREEW, rowTop[k], LAB - TREEW, rowHgt[k]); g.restore() } }
   if (rt) { const rowOf = new Map<number, number>(); B.lines.forEach((ln, k) => { if (!ln.pin && ln.hid >= 0 && !rowOf.has(ln.mi)) rowOf.set(ln.mi, k) }); drawTree(rowOf, rt.root, mi => B.hidOfRow.get(mi)!) }
   else { const rowOf = new Map<number, number>(); B.lines.forEach((ln, k) => { if (!ln.pin && !rowOf.has(ln.hid)) rowOf.set(ln.hid, k) }); drawTree(rowOf) }
+  }
+  post(); if (!exportPass) hoverSnapPost(post)
   baseScrollSync(Wb)
   baseEmitVisible(Wb)
 }
@@ -2450,11 +2459,40 @@ function surface(W: number, H: number) {
   ov.width = cv.width; ov.height = cv.height; ov.style.width = cv.style.width; ov.style.height = cv.style.height; ov.style.top = winTop + 'px'; og.setTransform(dpr, 0, 0, dpr, 0, -winTop * dpr)
 }
 function paintAll() {
+  hoverSnaps.length = 0
   drawCore(); drawPinMarks(); headOK = false
   if (winTop <= 0 || !root || !(pinSec || hdrStrips.some(st => pinnedStrips.has(st.id)))) return
   const main = g; headPass = true; g = hc.getContext('2d')!
   try { drawCore(); drawPinMarks(); headOK = true } finally { g = main; headPass = false; curOff = winTop }
 }
+// 11-27（linear-speed）: 塩基・ノードの段のホバーの強調だけの描き直し。paintAll の 1 回ごとに、描いた canvas（本体 cv と固定域の hc）ごとに
+//   「強調の直前の画の写し」と、その後に描く手順（post と drawPinMarks）を持つ。列が変わったら 写し → 強調 → post → drawPinMarks を同じ状態から描く
+//   （全部を描き直したときと同じ画素。tools/hover_cost.mjs で比べる）。描いた後に範囲・幅・横の位置などが変わったら写しは使わず全部を描く
+type HoverSnap = { B: BaseState; canvas: HTMLCanvasElement; snap: HTMLCanvasElement; tf: DOMMatrix; W: number; H: number; sx: number; curOff: number; curY1: number; head: boolean; hl: () => void; post: (() => void) | null }
+const hoverSnaps: HoverSnap[] = []; const snapPool = new Map<HTMLCanvasElement, HTMLCanvasElement>()
+function hoverSnapTake(B: BaseState, tf: DOMMatrix, W: number, H: number, hl: () => void) {
+  const c = g.canvas as HTMLCanvasElement; let s = snapPool.get(c); if (!s) { s = document.createElement('canvas'); snapPool.set(c, s) }
+  s.width = c.width; s.height = c.height; s.getContext('2d')!.drawImage(c, 0, 0)
+  hoverSnaps.push({ B, canvas: c, snap: s, tf, W, H, sx: B.sx, curOff, curY1, head: headPass, hl, post: null })
+}
+function hoverSnapPost(post: () => void) { const S = hoverSnaps[hoverSnaps.length - 1]; if (S && S.canvas === g.canvas) S.post = post }
+function baseHoverRepaint(): boolean {
+  const B = base; if (!B || exportPass || !hoverSnaps.length) return false
+  for (const S of hoverSnaps) if (S.B !== B || !S.post || S.sx !== B.sx || S.canvas.width !== S.snap.width || S.canvas.height !== S.snap.height) return false
+  if (cv.parentElement!.clientWidth !== hoverSnaps[0].W || hoverSnaps.some(S => !S.head && S.curOff !== winTop)) return false
+  const main = g, off = curOff, y1 = curY1, hp = headPass
+  try {
+    for (const S of hoverSnaps) {
+      const c = S.canvas; c.width = c.width   // 状態（変換・切り抜き・色）を既定に戻して消す
+      const ctx = c.getContext('2d')!; ctx.drawImage(S.snap, 0, 0); ctx.setTransform(S.tf); ctx.fillStyle = '#666'; ctx.font = '10px system-ui'   // drawBaseCore の強調の前の save の時点と同じ状態
+      g = ctx; curOff = S.curOff; curY1 = S.curY1; headPass = S.head
+      ctx.save(); ctx.beginPath(); ctx.rect(LAB, 0, S.W - LAB, S.H); ctx.clip(); ctx.translate(LAB - B.sx, 0); S.hl(); ctx.restore()
+      S.post!(); drawPinMarks()
+    }
+  } finally { g = main; curOff = off; curY1 = y1; headPass = hp }
+  paintPins(); return true
+}
+;(window as any).__amipaRedraw = () => draw()   // 検証用（ホバーの描き直しと全部の描き直しの画素を比べる）
 // 行の固定（11-13）: 印（ラベル欄の左端の青い縦線）、固定域の画（本体の canvas から写す）、固定域の上の操作を本体へ渡す
 function drawPinMarks() {
   if (!root) return; g.save(); { const sc = exportPass ? exportPass.scale : devicePixelRatio; g.setTransform(sc, 0, 0, sc, 0, -curOff * sc) } g.fillStyle = '#3b5bdb'
@@ -2656,7 +2694,7 @@ cv.addEventListener('mousemove', e => {
       else { const b = blocks[blockAt(x)]; if (b && b.x0 <= x && b.x1 >= x) r = [b.x0, b.x1] } } }
   if (r) linkHover(r[0], r[1]); else sendHover(null)
 })
-cv.addEventListener('mouseleave', () => { tip.style.display = 'none'; sendHover(null); if (base && base.hoverCi != null) { base.hoverCi = null; draw() } })
+cv.addEventListener('mouseleave', () => { tip.style.display = 'none'; sendHover(null); if (base && base.hoverCi != null) { base.hoverCi = null; if (!baseHoverRepaint()) draw() } })
 $('zout').addEventListener('click', () => { if (base) baseZoomStep(-1, null) }); $('zin').addEventListener('click', () => { if (base) baseZoomStep(1, null) })
 $('zfit').addEventListener('click', () => { if (base) { base.sx = 0; baseSetZoom(null, null) } }); $('zbase').addEventListener('click', () => { if (base) baseSetZoom(BASE_LETTER_Z, null) })
 $('bmode').addEventListener('change', () => { if (base) draw() })
@@ -2680,8 +2718,8 @@ function hoverLine(B: BaseState, ln: BaseState['lines'][number], it: BItem, line
 }
 // 塩基の段のホバー: 列（ノード・bp・位置）とその行の塩基・アレル
 function baseHover(e: MouseEvent) {
-  const B = base!; if (e.offsetX < LAB) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; draw() } return }
-  const px = e.offsetX - LAB + B.sx; const k = baseItemAt(px); if (k == null) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; draw() } return }
+  const B = base!; if (e.offsetX < LAB) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; if (!baseHoverRepaint()) draw() } return }
+  const px = e.offsetX - LAB + B.sx; const k = baseItemAt(px); if (k == null) { tip.style.display = 'none'; sendHover(null); if (B.hoverCi != null) { B.hoverCi = null; if (!baseHoverRepaint()) draw() } return }
   const it = B.items[k]; const ci = it.kind === 'col' ? it.ci : it.ci0; const gr = B.groups.find(gr => gr.g === it.g); const lines: string[] = [], head: string[] = []   // head＝その行の要点（先頭に出す）
   sendHover(gr ? gr.nodes.filter(n => /^n\d+$/.test(n)) : null)
   if (gr) lines.push(`ノード ${gr.nodes.slice(0, 4).map(segName).join(' / ')}${gr.nodes.length > 4 ? ` ほか ${gr.nodes.length - 4}` : ''}（${fmtbp(gr.bp)}）`)
@@ -2715,7 +2753,7 @@ function baseHover(e: MouseEvent) {
       if (ec) head.push(`  ${EFF[ec]}${EI ? ` p.${AA3[EI.ac] || EI.ac}${EI.k + 1}${AA3[EI.ar] || EI.ar}（${EI.gene}）` : ''}`)
       for (const L of BE.loci) { if (ci < L.cA || ci > L.cB) continue; const S = L.rows.get(ln.mi); if (!S || S.absent) continue; const cnt = ([['非同義', S.mis], ['終止獲得', S.nonsense], ['終止喪失', S.stopLost], ['開始喪失', S.startLost], ['フレームシフト', S.fs], ['インフレーム indel', S.inframe]] as [string, number][]).filter(([, n]) => n > 0).map(([t, n]) => `${t} ${n}`).join('・'); head.push(`  ${L.name}: ${S.lof ? '★機能喪失の目安・' : ''}${cnt || '同義のみ'}`) } } }
   tip.style.display = 'block'; placeNearSoon(tip, e.clientX, e.clientY); tip.textContent = [...head, ...lines].join('\n')
-  if (B.hoverCi !== ci) { B.hoverCi = ci; draw() }
+  if (B.hoverCi !== ci) { B.hoverCi = ci; if (!baseHoverRepaint()) draw() }
 }
 $('minanch').addEventListener('change', () => { loadAtoms().then(loadRange) }); $('nblk').addEventListener('change', () => { blocks = makeBlocks(); if (($('order') as HTMLSelectElement).value === 'tree') hapOrder = treeOrder(); draw() })
 for (const id of ['showcopies', 'showbounds', 'showreps', 'mode', 'showlines', 'showctg', 'showclip']) $(id).addEventListener('change', draw)
