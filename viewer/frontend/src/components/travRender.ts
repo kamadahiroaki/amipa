@@ -1007,16 +1007,33 @@ $('base').addEventListener('click', () => {
 // ---- 塩基の段 ----
 async function openBase(ranges: number[][], label: string, mode: 'node' | 'base' = 'node', centerCi: number | null = null) {
   if (!root) return
-  const my = ++loading; $('busy').style.display = 'inline'
+  const my = ++loading; $('busy').style.display = 'inline'; baseJson.clear()
   const wantReads = !!(root as any)?.hasReads && (($('breads') as HTMLInputElement | null)?.checked !== false)
+  const rq = wantReads ? { max: numOf('breadmax', 40), ...(effReadSel().length ? { samples: effReadSel() } : {}), ...(focusRead ? { include: [focusRead.aln] } : {}) } : undefined
   // xwin＝今の範囲（11-12）: サーバは通過のトークンをこの範囲のタイルから読む（範囲の外のトークンは distill を読むので、ずれていても結果は同じ）
-  const tq = performance.now(); const d = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, 3000, wantReads ? { max: numOf('breadmax', 40), ...(effReadSel().length ? { samples: effReadSel() } : {}), ...(focusRead ? { include: [focusRead.aln] } : {}) } : undefined, [Math.floor(view[0]), Math.ceil(view[1])])   // cap 0＝畳まない（画面側で畳む）、葉の上限 3,000
+  const xw: [number, number] = [Math.floor(view[0]), Math.ceil(view[1])]
+  // 11-28（linear-speed）: リードの行は後から。先にリード無しで計算して描き（リードの標本・GAF の行の読みが cold で 10 秒を超える）、続けてリード込みで取り直して差し替える。
+  //   差し替えた後の画面は、以前の 1 回で取っていたときと同じ（間に操作が無ければ同じ引数で反映する）。リードの行と列は株の行の列に載るので、列は 2 回で同じ
+  const tq = performance.now(); const d = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, 3000, undefined, xw)   // cap 0＝畳まない（画面側で畳む）、葉の上限 3,000
   if (my !== loading) return
-  $('busy').style.display = 'none'
+  if (!wantReads || d.error) $('busy').style.display = 'none'
   const t1 = performance.now(); applyBase(d, ranges, label, mode, centerCi); const t2 = performance.now()
-  // 計測用（11-22）: 要求から画面までの内訳。fetch＝サーバの計算＋転送＋JSON の解釈、apply＝applyBase（描画 1 回を含む）。d.ms＝サーバの計算時間
-  try { (window as any).__amipaBaseTiming = { fetch: Math.round(t1 - tq), server: (d as any).ms ?? null, apply: Math.round(t2 - t1), rows: d.rows?.length ?? 0, cols: d.cols?.length ?? 0 } } catch { /* */ }
+  // 計測用（11-22）: 要求から画面までの内訳。fetch＝サーバの計算＋転送＋JSON の解釈、apply＝applyBase（描画 1 回を含む）。d.ms＝サーバの計算時間。reads＝リードを後から取るか
+  try { (window as any).__amipaBaseTiming = { fetch: Math.round(t1 - tq), server: (d as any).ms ?? null, apply: Math.round(t2 - t1), rows: d.rows?.length ?? 0, cols: d.cols?.length ?? 0, reads: !!(wantReads && !d.error) } } catch { /* */ }
+  if (!wantReads || d.error || !base) return
+  const B0 = base; const snap = () => JSON.stringify([B0.mode, B0.z, B0.nw ?? null, B0.sx, B0.sortCi, ($('order') as HTMLSelectElement).value]); const s0 = snap()
+  const t3 = performance.now(); const d2 = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, 3000, rq, xw)
+  if (my !== loading || base !== B0) return
+  $('busy').style.display = 'none'
+  if (d2.error || !d2.cols || !d2.rows) { $('info').textContent = `リードの行: ${d2.error || '応答が空'}`; return }
+  const t4 = performance.now()
+  if (snap() === s0) applyBase(d2, ranges, label, mode, centerCi)   // 間に操作が無い: 以前と同じ引数で
+  else { const ci = baseCenterCi(); const z = B0.z, nw = B0.nw, sortCi = B0.sortCi; applyBase(d2, ranges, label, B0.mode || 'node', ci); if (base && base !== B0) { base.z = z; base.nw = nw; base.sortCi = sortCi.filter(c => c < base!.cols.length); baseCenterOn(Math.min(ci, base.cols.length - 1)); draw() } }
+  try { (window as any).__amipaBaseTimingReads = { fetch: Math.round(t4 - t3), server: (d2 as any).ms ?? null, apply: Math.round(performance.now() - t4), rows: d2.rows?.length ?? 0, cols: d2.cols?.length ?? 0, total: Math.round(performance.now() - tq) } } catch { /* */ }
 }
+// 11-28: 塩基の段の遺伝子・注釈の応答を、同じ範囲を開いている間は使い回す（リードの行を後から差し替えるとき、同じ要求をもう一度出さない）
+const baseJson = new Map<string, Promise<any>>()
+function baseJsonGet(url: string): Promise<any> { let p = baseJson.get(url); if (!p) { p = getJson(url).then(r => r.json()); p.catch(() => baseJson.delete(url)); baseJson.set(url, p) } return p }
 /** 塩基段の応答を画面に反映（11-17: パスの無いグラフの歩みの段からも使う） */
 function applyBase(d: BubbleMsaResp, ranges: number[][], label: string, mode: 'node' | 'base' = 'node', centerCi: number | null = null) {
   if (!root) return
@@ -1062,7 +1079,7 @@ async function loadBaseAnn(B: BaseState) {
   const n = B.cols.length; const refPos = new Int32Array(n).fill(-1); let lo = Infinity, hi = -Infinity
   B.cols.forEach((c, i) => { const cc = c as any; if (c.kind !== 'base' || c.rb == null || cc.ri == null || !c.so || cc.cp) return; const o = c.so[cc.ri]; if (o == null || o < 0) return; const p = c.rb + o; refPos[i] = p; if (p < lo) lo = p; if (p > hi) hi = p })
   const contig = B.M.refname; if (!contig || !(hi >= lo)) return
-  const r = await getJson(`/api/trav/ann?db=${encodeURIComponent(db)}&contig=${encodeURIComponent(contig)}&s=${lo}&e=${hi + 1}`); const j = await r.json(); if (base !== B || j.error) return
+  const j = await baseJsonGet(`/api/trav/ann?db=${encodeURIComponent(db)}&contig=${encodeURIComponent(contig)}&s=${lo}&e=${hi + 1}`); if (base !== B || j.error) return
   const colOf = new Map<number, number>(); refPos.forEach((p, i) => { if (p >= 0 && !colOf.has(p)) colOf.set(p, i) })
   const rep = new Int32Array(n).fill(-1); (j.rmsk as BaseAnn['reps']).forEach((rp, k) => { for (let p = Math.max(rp.s, lo); p < Math.min(rp.e, hi + 1); p++) { const ci = colOf.get(p); if (ci != null) rep[ci] = k } })
   const varAt = new Map<string, Map<number, any>>(); for (const sm of j.samples as string[]) varAt.set(sm, new Map())
@@ -1077,7 +1094,7 @@ async function loadBaseAnn(B: BaseState) {
 // 塩基の段の遺伝子: 範囲の遺伝子のノード名を列に写す（CDS＝1、エキソン＝2、他＝3）。見出しのトラックと行の下の帯、変異の効果の材料
 async function loadBaseGenes(B: BaseState) {
   const my = baseGenesReq
-  const r = await getJson(`/api/trav/genes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}&nodes=1${gsetQ(true)}`); const j = await r.json()
+  const j = await baseJsonGet(`/api/trav/genes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}&nodes=1${gsetQ(true)}`)
   if (my !== baseGenesReq || base !== B || !Array.isArray(j.genes)) return
   const ncol = B.cols.length; const out: BGene[] = []
   for (const g of j.genes as Gene[]) { if (!g.nodes || !srcOk(g)) continue; const cols = new Uint8Array(ncol), kindOf = new Uint8Array(ncol); let c0 = ncol, c1 = -1
@@ -1371,7 +1388,15 @@ function drawBaseCore() {
     const seen = new Set<number>()
     for (const bg of B.genes) { if (seen.has(bg.g.gid)) continue; seen.add(bg.g.gid); const sp = span(bg); if (!sp || sp[1] < B.sx || sp[0] > B.sx + Wb) continue; const col = geneColor(bg.g); const right = bg.g.fwd
       g.fillStyle = col; g.globalAlpha = .45; g.fillRect(sp[0], y0 + 3, sp[1] - sp[0], OGH - 6); g.globalAlpha = 1
-      for (let ci = bg.c0; ci <= bg.c1; ci++) { if (bg.kindOf[ci] !== 1 && bg.kindOf[ci] !== 2) continue; const r = xOfCol(ci); if (!r) continue; g.fillStyle = col; g.globalAlpha = bg.kindOf[ci] === 1 ? 1 : .7; g.fillRect(r[0], y0 + (bg.kindOf[ci] === 1 ? 1 : 4), Math.max(1, r[1] - r[0]), bg.kindOf[ci] === 1 ? OGH - 2 : OGH - 8); g.globalAlpha = 1 }
+      // 11-28（linear-speed）: 区画（ノード段ではノード）ごとに列の数だけ同じ矩形を描いていた（v1 の 50 kb 窓で 1 回の描画に 160 万回）。
+      //   同じ矩形が続き、矩形の左右の端が装置の画素の境に乗る（どの画素も全部覆う）とき、不透明（CDS、alpha 1）は 2 回目以降を、半透明（エキソン、alpha 0.7）は
+      //   9 回目以降を省く。不透明は重ねても画素が変わらず、alpha 0.7 は 1 回ごとに色との差が 0.3 倍になり、8 回で 255 × 0.3^8 ＝ 0.002 未満（8 ビットでは色そのもの）。
+      //   端が画素の途中にある（ノードの幅が 1.6 px など）ときは、端の画素は一部しか覆わず重ねるたびに少しずつ変わるので、従来どおり全部描く
+      const tf = g.getTransform(); const fullPx = (a0: number, b0: number) => { const u = tf.a * a0 + tf.e, v = tf.a * b0 + tf.e; return tf.b === 0 && tf.c === 0 && Number.isInteger(tf.d) && Number.isInteger(tf.f) && Number.isInteger(y0) && Math.abs(u - Math.round(u)) < 1e-9 && Math.abs(v - Math.round(v)) < 1e-9 }
+      let lastK = -1, lastKd = 0, run = 0
+      for (let ci = bg.c0; ci <= bg.c1; ci++) { const kd = bg.kindOf[ci]; if (kd !== 1 && kd !== 2) { lastK = -1; continue } const kk = B.colItem[ci]; const r = xOfCol(ci); if (!r) { lastK = -1; continue }
+        if (kk === lastK && kd === lastKd) { run++; if (fullPx(r[0], r[1]) && (kd === 1 || run >= 8)) continue } else { lastK = kk; lastKd = kd; run = 0 }
+        g.fillStyle = col; g.globalAlpha = kd === 1 ? 1 : .7; g.fillRect(r[0], y0 + (kd === 1 ? 1 : 4), Math.max(1, r[1] - r[0]), kd === 1 ? OGH - 2 : OGH - 8); g.globalAlpha = 1 }
       const w = sp[1] - sp[0]; if (w >= 10) { g.fillStyle = '#fff'; g.beginPath(); if (right) { g.moveTo(sp[1] - 5, y0 + 2); g.lineTo(sp[1] - 1, y0 + OGH / 2); g.lineTo(sp[1] - 5, y0 + OGH - 2) } else { g.moveTo(sp[0] + 5, y0 + 2); g.lineTo(sp[0] + 1, y0 + OGH / 2); g.lineTo(sp[0] + 5, y0 + OGH - 2) } g.fill() }
       const nm = bg.g.name || bg.g.locus || ''; g.font = '8px system-ui'; const tw = g.measureText(nm).width; if (nm && w >= tw + 12) { g.fillStyle = '#111'; g.fillText(nm, sp[0] + (right ? 3 : 7), y0 + OGH - 3) } }
     B.lines.forEach((ln, k) => { if (rowTop[k] + rowHgt[k] < curOff - 40 || rowTop[k] > curY1 + 40) return; const gs = B.genesByHid.get(ln.hid); if (!gs || isRead(ln)) return; const y = rowTop[k] + ROW - 4
