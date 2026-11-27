@@ -1245,7 +1245,9 @@ function drawReadCov(B: BaseState, sm: string, y: number, h: number, k0: number,
       if (letters && f >= 0.2) { g.fillStyle = col[0]; g.fillText(ch, x + w / 2, y + h / 2 + 1) } } }
 }
 // リードの行（10-29）: 展開＝1 本 1 行、詰める＝サンプルごとに列の範囲が重ならないリードを同じ行へ（貪欲、間は 4 列空ける）、要約＝サンプルごとに 1 行
-function readSpan(B: BaseState, mi: number): [number, number] { const sq = B.rows[mi].seq; let a = 0, b = sq.length - 1; while (a <= b && sq[a] === '.') a++; while (b >= a && sq[b] === '.') b--; return [a, b] }
+const spanMemo = new WeakMap<object, [number, number]>()   // 11-27: 行（応答の行のオブジェクト）ごとに 1 回だけ数える（描くたびに 11.7 万列を両端からなめていた）
+function readSpan(B: BaseState, mi: number): [number, number] { const row = B.rows[mi]; const hit = spanMemo.get(row); if (hit && (hit as any).s === row.seq) return [hit[0], hit[1]]
+  const sq = row.seq; let a = 0, b = sq.length - 1; while (a <= b && sq[a] === '.') a++; while (b >= a && sq[b] === '.') b--; const v: [number, number] = [a, b]; (v as any).s = sq; spanMemo.set(row, v); return [a, b] }
 // リードのまとまりの鍵（11-17）: サンプル、ラベル（<db>.rlabel。例: 父由来・母由来）があれば「サンプル · ラベル」
 const rkey = (rd: any): string => rd.group != null ? `${rd.sample} · ${rd.group}` : rd.sample
 function readLines(B: BaseState, mis: number[]): BaseState['lines'] {
@@ -2473,7 +2475,7 @@ function paintAll() {
 type HoverSnap = { B: BaseState; canvas: HTMLCanvasElement; snap: HTMLCanvasElement; tf: DOMMatrix; W: number; H: number; sx: number; curOff: number; curY1: number; head: boolean; hl: () => void; post: (() => void) | null }
 const hoverSnaps: HoverSnap[] = []; const snapPool = new Map<HTMLCanvasElement, HTMLCanvasElement>()
 function hoverSnapTake(B: BaseState, tf: DOMMatrix, W: number, H: number, hl: () => void) {
-  const c = g.canvas as HTMLCanvasElement; let s = snapPool.get(c); if (!s) { s = document.createElement('canvas'); snapPool.set(c, s) }
+  const c = g.canvas as HTMLCanvasElement; if (!c.width || !c.height) return; let s = snapPool.get(c); if (!s) { s = document.createElement('canvas'); snapPool.set(c, s) }
   s.width = c.width; s.height = c.height; s.getContext('2d')!.drawImage(c, 0, 0)
   hoverSnaps.push({ B, canvas: c, snap: s, tf, W, H, sx: B.sx, curOff, curY1, head: headPass, hl, post: null })
 }
@@ -2521,10 +2523,10 @@ function paintPins() {
   for (const u of units) { if (root && u.y - s < stack) pinMap.push({ ...u, at: stack }); stack += u.h }
   const H = pinMap.length ? pinMap[pinMap.length - 1].at + pinMap[pinMap.length - 1].h : 0
   if (!H) { pc.style.display = 'none'; return }
-  const src = winTop > 0 ? (headOK ? hc : null) : cv; if (!src) { pc.style.display = 'none'; return }
+  const src = winTop > 0 ? (headOK ? hc : null) : cv; if (!src || !src.width || !src.height || !cv.width) { pc.style.display = 'none'; return }   // 11-27: 大きさ 0 の canvas を drawImage に渡すと例外（Bases の下端までスクロールしたとき）
   const W = cv.width; pc.width = W; pc.height = Math.round(H * devicePixelRatio); pc.style.width = cv.style.width; pc.style.height = H + 'px'; pc.style.marginBottom = -H + 'px'; pc.style.display = 'block'
   const pg = pc.getContext('2d')!; pg.fillStyle = '#fafafa'; pg.fillRect(0, 0, W, pc.height)
-  for (const m of pinMap) { const sy = Math.round(m.y * devicePixelRatio), sh = Math.round(m.h * devicePixelRatio), dy = Math.round(m.at * devicePixelRatio); pg.drawImage(src, 0, sy, W, sh, 0, dy, W, sh); if (src === cv && ov.width === W) pg.drawImage(ov, 0, sy, W, sh, 0, dy, W, sh) }
+  for (const m of pinMap) { const sy = Math.round(m.y * devicePixelRatio), sh = Math.round(m.h * devicePixelRatio), dy = Math.round(m.at * devicePixelRatio); if (sh <= 0) continue; pg.drawImage(src, 0, sy, W, sh, 0, dy, W, sh); if (src === cv && ov.width === W) pg.drawImage(ov, 0, sy, W, sh, 0, dy, W, sh) }
 }
 const schedulePins = () => { if (!pinRaf) pinRaf = requestAnimationFrame(() => { pinRaf = 0; paintPins() }) }
 $('wrap').addEventListener('scroll', () => { const w = $('wrap'); const s0 = w.scrollTop, vh = w.clientHeight
