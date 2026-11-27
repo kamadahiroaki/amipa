@@ -12,7 +12,7 @@ import { insannPathOf } from './insann'
 import { travContigPair } from './contigPair'
 import Database from 'better-sqlite3'
 import { genesPathOf } from './trav'
-import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav, travNodeOri } from './trav'
+import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange } from './trav'
 
 export interface OpResult { status: number; json: any }
 type Q = Record<string, any>
@@ -53,7 +53,11 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
     const T3 = Date.now(); if (T3 - T0 > 500) console.log(`[trav/root] ${q.db} 開く ${T1 - T0} ms・根 ${T2 - T1} ms・付属の確認 ${T3 - T2} ms`)   // 11-25: cold の内訳
     return r
   }) },
-  range: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travRange(t, Math.floor(r[0]), Math.floor(r[1]), { minOverlap: Number(q.min) || 0, minAnchors: minanch(q), hid: q.hid != null && q.hid !== '' ? Number(q.hid) : undefined, dups: q.dups === '1', pxw: q.pxw != null ? Number(q.pxw) : undefined, bx: q.bx ? String(q.bx).split(',').map(Number).filter(Number.isFinite) : null, lod: q.lod !== '0' })) },
+  range: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => { const hid = q.hid != null && q.hid !== '' ? Number(q.hid) : undefined
+    const o = travRange(t, Math.floor(r[0]), Math.floor(r[1]), { minOverlap: Number(q.min) || 0, minAnchors: minanch(q), hid, dups: q.dups === '1', pxw: q.pxw != null ? Number(q.pxw) : undefined, bx: q.bx ? String(q.bx).split(',').map(Number).filter(Number.isFinite) : null, lod: q.lod !== '0' })
+    // 11-27（linear-redmark）: 行頭の印の材料（範囲に掛かる冗長コンティグ。.excl から 1 ms 未満）
+    if (o && hid == null) { try { o.redund = redundInRange(t, Math.floor(r[0]), Math.floor(r[1])) } catch (e) { console.warn('[trav/range] redund', e) } }
+    return o }) },
   path: q => withT(q, t => { const pid = Number(q.pid); return { path: t.paths[pid], trav: travOfPath(t, pid), reps: repsOfRange(t, [pid]) } }),
   atoms: q => withT(q, t => { const raw = travAtomStatsRaw(t, minanch(q)); return raw != null ? { __raw: raw } : travAtomStats(t, minanch(q)) }),   // 11-25: 前計算があれば文字列のまま
   pathbp: q => { const it = Array.isArray(q.items) ? (q.items as unknown[]).filter((v): v is [number, number] => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)) : []; return withT(q, t => ({ items: travPathBp(t, it, Number(q.x0) || 0, Number(q.x1) || 0) })) },
