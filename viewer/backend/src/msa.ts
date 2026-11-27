@@ -59,7 +59,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   const tokRange = (pi: number, a: number, b: number) => C.tok ? C.tok.read(pi, a, b) : dist.read(pi, a, b)
   const oriRange = (pi: number, a: number, b: number) => C.tok ? C.tok.ori(pi, a, b) : dist.readOri(pi, a, b)
   const nname = (t: number) => 'n' + C.idOf(t)
-  const con: Database.Database = getDb(C.dbFile)
+  const con: Database.Database = getDb(C.dbFile); prof('開く（getDb）')
   // ---- 範囲 ----
   const RNG = new Map<number, [number, number][]>(); const RDIR = new Map<number, number>()
   for (const r of (req.ranges || [])) {
@@ -72,7 +72,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   if (!RNG.size) return { error: '範囲が空です（パス名が distill と一致しません）' }
   const EXT = 20000, GAPMAX = 64, STEP = 512
   const unionOf = () => { const s = new Set<number>(); for (const [pi, rs] of RNG) for (const [s0, e0] of rs) { const t = tokRange(pi, s0, e0); for (let i = 0; i < t.length; i++) s.add(t[i]) } return s }
-  let Sall = unionOf()
+  prof('範囲'); let Sall = unionOf(); prof('窓のトークン')
   for (let pass = 0; pass < 2; pass++) {
     let grew = false
     for (const [pi, rs] of RNG) {
@@ -92,7 +92,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     if (!grew) break
     Sall = unionOf()
   }
-  const RG = new Map<number, [number, number][][]>()
+  prof('両側へ伸ばす'); const RG = new Map<number, [number, number][][]>()
   for (const [pi, rs] of RNG) {
     const out_: [number, number][] = []
     for (const [s0, e0] of [...rs].sort((a, b) => a[0] - b[0] || a[1] - b[1])) { if (out_.length && s0 <= out_[out_.length - 1][1] + 2) out_[out_.length - 1] = [out_[out_.length - 1][0], Math.max(out_[out_.length - 1][1], e0)]; else out_.push([s0, e0]) }
@@ -107,14 +107,14 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   if (Sdense.size > MAX_LEAVES) return { error: `この範囲は葉が ${Sdense.size} 個あり、塩基レベル MSA の上限 ${MAX_LEAVES} を超えます。Blocks でさらに内側へ降りてください。`, leaves: Sdense.size, maxLeaves: MAX_LEAVES }   // rel-fixes: 数も返す（画面が自分の言葉で言い換える）
   const leaves = [...new Set([...Sdense].map(nname))].sort((a, b) => idn(a) - idn(b))
   if (!Sdense.size) return { error: '葉を distill の dense id に対応づけできません(グラフ不一致?)' }
-  // ---- 参照 ----
+  prof('葉'); // ---- 参照 ----
   const refpref = new Set(['grch38', 'chm13'])
   try { for (const r of con.prepare('SELECT DISTINCT ref_key FROM ref_contigs').raw().all() as any[][]) if (r[0]) refpref.add(String(r[0]).toLowerCase()) } catch { /* */ }
   const isrefPi = (pi: number) => { const low = p_names[pi].toLowerCase(); for (const p of refpref) if (low === p || low.startsWith(p + '#') || low.startsWith(p + '.')) return true; return false }
   const pis = [...new Set(RG.keys())].sort((a, b) => (Number(!isrefPi(a)) - Number(!isrefPi(b))) || a - b)
   let ntokAll = 0; for (const pi of pis) for (const grp of RG.get(pi)!) for (const [s0, e0] of grp) ntokAll += e0 - s0
   if (ntokAll > maxTokens) return { error: `走査対象が大きすぎます(${pis.length} contig / ${(ntokAll / 1e6).toFixed(1)}M token)。対象サンプル/ハプロタイプを絞ってください。` }
-  // ---- 行（通過）----
+  prof('参照'); // ---- 行（通過）----
   const labelsOf = (pi: number): [string, string, string, string] => { const full = p_names[pi]; const base = full.replace(/\[[^\]]*\]$/, ''); const sp = splitPath(full); return [sp.sample, sp.hap != null ? `${sp.sample}#${sp.hap}` : base, sp.hap != null ? sp.contig : '', full] }   // 11-18: pathNames の規則（4 項目の PanSN も）
   const runs: any[] = []
   outer: for (const pi of pis) {
