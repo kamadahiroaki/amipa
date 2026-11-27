@@ -1669,8 +1669,11 @@ function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?
   if (!tx.arr?.hdr.order || !tx.arr?.hdr.refbp) return null
   const reads = req && req.reads ? readsSourceFor(path.join(getDbDir(), path.basename(t.dbFile))) : null
   const N = Number(t.meta.N) || Infinity
-  const o = bubbleMsaRanges({ dbFile: t.dbFile, dist, idOf: d => d, denseOf: v => (v >= 1 && v <= N ? v : -1), order: null, reads, tok, nodeInfo, orderOf: ds => arrByIds(tx, 'order', ds) ?? new Map() }, req, opt)
-  if (o && !o.error) { o.tiles = { hit: nHit, miss: nMiss } }
+  // 11-27（linear-speed）: dense id が GFA の id と違う DB（ヒト v2 など）でも、トークンは窓のタイルから読む（以前はこの経路に入らず、パスごとに p_tok（v2 で 153 GB）を
+  //   読んでいた。cold で 13〜18 s）。id の写しは従来の経路と同じ idOf・denseOf、ノードの塩基と参照座標は従来どおり本体 DB から（nodeInfo を使わない）
+  const ident = isIdentity(t)
+  const o = bubbleMsaRanges({ dbFile: t.dbFile, dist, idOf: ident ? (d => d) : idOf(t), denseOf: ident ? (v => (v >= 1 && v <= N ? v : -1)) : denseOf(t), order: null, reads, tok, nodeInfo: ident ? nodeInfo : null, orderOf: ds => arrByIds(tx, 'order', ds) ?? new Map() }, req, opt)
+  if (o && !o.error && ident) { o.tiles = { hit: nHit, miss: nMiss } }   // 診断（以前から identity の DB だけ付けていたので、それ以外には付けない＝応答は従来の経路と同じ）
   if (nMiss > 20) console.log(`[trav/msa] タイルに無いトークンの読み ${nMiss} 回（${x0}-${x1}）`)
   return o
 }
@@ -1687,7 +1690,7 @@ function orderArray(t: Trav): Float64Array | null {
 }
 export function travMsa(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number }): any {
   const xw = Array.isArray(req?.xwin) && req.xwin.length === 2 ? [Math.floor(Number(req.xwin[0])), Math.floor(Number(req.xwin[1]))] : null
-  if (xw && t.tx && t.xt && isIdentity(t) && Number.isFinite(xw[0]) && Number.isFinite(xw[1]) && xw[1] >= xw[0]) {
+  if (xw && t.tx && t.xt && (isIdentity(t) || process.env.AMIPA_MSA_TILES_NONIDENT !== '0') && Number.isFinite(xw[0]) && Number.isFinite(xw[1]) && xw[1] >= xw[0]) {
     const o = travMsaX(t, req, opt, xw[0], xw[1]); if (o) return o
   }
   if (!ensureCols(t)) return { error: 'distill か x_of_dense が無い' }
