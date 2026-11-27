@@ -407,7 +407,9 @@ async function loadRefPts() {
   for (const t of cand) { if (ids.length >= 64) break; if (t.bp > bud) continue; bud -= t.bp; ids.push(t.id) }
   const key = `${db}|${v0}|${v1}|${ids.join(',')}`; if (key === refPtsKey) return; refPtsKey = key
   if (!ids.length) { refPts = new Map(); return }
-  try { const r = await getJson(`/api/trav/refpts?db=${encodeURIComponent(db)}&x0=${v0}&x1=${v1}&n=2048&ids=${ids.join(',')}`); if (!r.ok || key !== refPtsKey) return
+  // 11-27（linear-speed）: 全体表示では後回し（全ゲノムの参照の行の点を全部読むので cold で 5 秒。走っている間に範囲を動かすと、その範囲の要求が待っていた）
+  const bg = root && v0 <= 0 && v1 >= root.R - 2 ? '&pri=bg' : ''
+  try { const r = await getJson(`/api/trav/refpts?db=${encodeURIComponent(db)}&x0=${v0}&x1=${v1}&n=2048&ids=${ids.join(',')}${bg}`); if (!r.ok || key !== refPtsKey) return
     const j = await r.json(); if (!j.rows) return; const m = new Map<number, { x: number[]; bp: number[] }>(); for (const o of j.rows) m.set(o.id, { x: o.x, bp: o.bp }); refPts = m; draw()
   } catch { /* 無ければ直線の補いのまま */ }
 }
@@ -1040,6 +1042,10 @@ function applyBase(d: BubbleMsaResp, ranges: number[][], label: string, mode: 'n
   $('basegrp').style.display = ''; $('info').style.color = ''; draw()
 }
 let baseGenesSeq = 0, baseGenesReq = 0
+// 11-27（linear-speed）: 塩基の段の遺伝子・注釈が届いたときの描き直しを次の画面の更新にまとめる。開いた直後の描画（v1 の 50 kb 窓で 1 秒）の間に
+//   両方が届くと、以前は全部の描き直しを 2 回続けていた。描く中身は同じ（まとめた後の状態で 1 回描く）
+let drawSoonRaf = 0
+function drawSoon(B: BaseState) { if (drawSoonRaf) return; drawSoonRaf = requestAnimationFrame(() => { drawSoonRaf = 0; if (base === B) draw() }) }
 // ---- 参照座標の注釈（10-28）: 列の参照位置 = rb + so[ri]（参照のノードの格納向きのオフセット。ref_bp は 0 始まり）。参照を通らない列（挿入・株固有のアレル）には付かない ----
 const annOn = () => (($('bann') as HTMLInputElement | null)?.checked !== false)
 const REP_COL: Record<string, string> = { SINE: '#e8890c', LINE: '#c92a2a', LTR: '#862e9c', DNA: '#1971c2', Simple_repeat: '#0ca678', Low_complexity: '#868e96', Satellite: '#d9480f', Retroposon: '#a61e4d', RC: '#5c940d' }
@@ -1060,7 +1066,7 @@ async function loadBaseAnn(B: BaseState) {
   B.ann = { refPos, rep, reps: j.rmsk, samples: j.samples, varAt, inBench, contig }
   if (j.src?.rmsk) useSource({ name: 'UCSC RepeatMasker track (rmsk)', version: String(j.src.rmsk), how: `前処理で取り込んだ表（${db}.ann）`, url: 'https://genome.ucsc.edu/', citation: CITE.ucsc })
   if ((j.samples || []).length) useSource({ name: 'GIAB benchmark (VCF/BED)', version: (j.src?.vcf || []).filter(Boolean).join(', '), how: `前処理で取り込んだ表（${db}.ann）`, url: 'https://www.nist.gov/programs-projects/genome-bottle', citation: CITE.giab })
-  draw()
+  drawSoon(B)
 }
 // 塩基の段の遺伝子: 範囲の遺伝子のノード名を列に写す（CDS＝1、エキソン＝2、他＝3）。見出しのトラックと行の下の帯、変異の効果の材料
 async function loadBaseGenes(B: BaseState) {
@@ -1076,7 +1082,7 @@ async function loadBaseGenes(B: BaseState) {
     if (mi < 0) continue; out.push({ g, c0, c1, cols, kindOf, mi }) }
   B.eff = undefined
   B.genes = out; B.genesByHid = new Map(); for (const bg of out) { if (!B.genesByHid.has(bg.g.hid)) B.genesByHid.set(bg.g.hid, []); B.genesByHid.get(bg.g.hid)!.push(bg) }
-  draw()
+  drawSoon(B)
 }
 function baseUngapped(B: BaseState, mi: number): { posOf: Int32Array; colOf: number[] } { const seq = B.rows[mi].seq || ''; const n = seq.length; const posOf = new Int32Array(n).fill(-1); const colOf: number[] = []; for (let i = 0; i < n; i++) { const ch = seq[i]; if (ch && ch !== '-' && ch !== '~' && ch !== '.') { posOf[i] = colOf.length; colOf.push(i) } } return { posOf, colOf } }
 // ノード名と（格納向きの）オフセット → 列。列に off があればそれで、無ければノードの列の並びの中の位置で
