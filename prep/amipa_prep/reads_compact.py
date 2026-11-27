@@ -82,8 +82,11 @@ def main():
         if os.path.exists(new): os.remove(new)
         if sz > 100e9:
             import subprocess
-            r = subprocess.run(["lfs", "setstripe", "-c", "8", new], capture_output=True, text=True)
-            log(t0, f"stripe 8 で作る: {new}" if r.returncode == 0 else f"lfs setstripe に失敗（{r.stderr.strip()}）→ 既定の stripe")
+            try:   # コンテナの中には lfs が無い（release-2612: v2 の追記で FileNotFoundError になって段が落ちた）
+                r = subprocess.run(["lfs", "setstripe", "-c", "8", new], capture_output=True, text=True)
+                log(t0, f"stripe 8 で作る: {new}" if r.returncode == 0 else f"lfs setstripe に失敗（{r.stderr.strip()}）→ 既定の stripe")
+            except OSError as e:
+                log(t0, f"lfs を使えない（{e}）→ 既定の stripe")
         if fast is None:
             loc = os.path.join(tmpd, "src.reads")
             shutil.copyfile(src, loc); log(t0, f"写した: {sz / 1e9:.2f} GB → {loc}")
