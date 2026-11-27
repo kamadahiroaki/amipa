@@ -1281,10 +1281,12 @@ def cmd_upgrade(a) -> None:
       linlod  … <db>.linlod（Linear の広い窓の詳細度の段、trav_linlod.py、11-26）。.trav・.travx と合わない（作り直した後）ものも作り直す
       gdens   … 遺伝子の密度のピラミッド <db>.gdens（gene_density.py。Linear の全景の遺伝子の帯）
       restamp … 以前の analyze で目印がずれた .genex・.gsearch・.gdens を直す（差が統計の頁の分のときだけ。既定には入らない）
-    atoms・analyze・linlod・gdens は既にあれば飛ばす（--force でやり直す）。viewer はどれが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
+      readsaln … 整列 id → (サンプル, voff) の固定幅の配列 <db>.reads.aln（reads_alnidx.py。塩基の段のリードの行の位置を引く。.reads は変えない）
+      refxthin … 全体表示の参照の位置の点の間引き <db>.refx.thin（trav_refx_thin.py。.refx は変えない）
+    atoms・analyze・linlod・gdens・readsaln・refxthin は既にあれば飛ばす（--force でやり直す）。viewer はどれが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
     import sqlite3
     sys.path.insert(0, str(PKG)); import trav_atoms
-    b = Bundle(a.out); want = set((a.only or "atoms,analyze,linlod,gdens").split(","))
+    b = Bundle(a.out); want = set((a.only or "atoms,analyze,linlod,gdens,readsaln,refxthin").split(","))
     if "atoms" in want:
         if not (b.travx.exists() and b.trav.exists()): log("atoms: .travx か .trav が無いので飛ばす")
         else:
@@ -1351,6 +1353,21 @@ def cmd_upgrade(a) -> None:
                 t0 = time.time(); gene_density.build(str(b.genes), str(b.trav), str(b.gdens), log=log); log(f"gdens: {b.gdens.name} {time.time() - t0:.1f} s")
     if "restamp" in want and b.genes.exists():   # 既に analyze で目印がずれた出力一式（11-26 以前の upgrade）を直す。既定には入れない
         stamp_sidecars(None)
+    if "readsaln" in want:   # 11-28: 整列 id → (サンプル, voff) の固定幅の配列 <db>.reads.aln（reads_alnidx.py）。.reads は変えない。無くても viewer は read_aln を引く
+        rs = Path(str(b.db) + ".reads")
+        if not rs.exists(): log("readsaln: .reads が無いので飛ばす")
+        else:
+            sys.path.insert(0, str(PKG)); import reads_alnidx
+            out = str(rs) + ".aln"
+            if reads_alnidx.current(str(rs), out) and not a.force: log("readsaln: 既にある（.reads と組）")
+            else: reads_alnidx.build(str(rs), out, log=log)
+    if "refxthin" in want:   # 11-28: 全体表示の参照の位置の点の間引き <db>.refx.thin（trav_refx_thin.py）。.refx は変えない。無くても viewer は .refx を読む
+        if not b.refx.exists(): log("refxthin: .refx が無いので飛ばす")
+        else:
+            sys.path.insert(0, str(PKG)); import trav_refx_thin
+            out = str(b.refx) + ".thin"
+            if trav_refx_thin.current(str(b.refx), out) and not a.force: log("refxthin: 既にある（.refx と組）")
+            else: trav_refx_thin.build(str(b.refx), out, log=log)
     if "homol" in want:   # 11-27: 相同な組の索引（段 homol と同じもの。段の鍵を state.json に記録し、manifest を書き直す）
         upgrade_homol(b, a)
     if "linlod" in want:
@@ -1975,7 +1992,7 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,restamp,homol,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens。gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、"
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、"
                       "genes6＝.genes を format 6 に変換（GFF の行の数値の列を遺伝子の順の塊に。中身は同じで小さく、閲覧側は 5・6 のどちらも読める））")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
     p_up.add_argument("--tmp", default=os.environ.get("AMIPA_TMP"), help="genes6 の変換の作業場所（速い手元のディスク。既定は .genes と同じ場所）")

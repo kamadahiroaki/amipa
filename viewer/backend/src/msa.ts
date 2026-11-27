@@ -169,7 +169,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
           chosen.add(a); got.set(sn, (got.get(sn) ?? 0) + 1); pick0.push([sn, a]); more = true; break } } }
     // 11-17: 検索で選んだリード（include の整列 id）は、サンプルの上限や標本に関わらず必ず入れる
     for (const a of (Array.isArray(rq.include) ? rq.include : []).map(Number).filter(Number.isFinite)) { if (chosen.has(a)) continue; const sn = RS.sampleOf(a); if (sn < 0) continue; chosen.add(a); pick0.unshift([sn, a]) }
-    const info = RS.alnInfo(pick0.map(p => p[1])); const pick: [number, number, number, string][] = []
+    const info = RS.alnVoff(pick0.map(p => p[1])) ?? RS.alnInfo(pick0.map(p => p[1])); const pick: [number, number, number, string][] = []
     for (const [sn, a] of pick0) { const v = info.get(a); if (v) pick.push([sn, a, v[1], v[2]]) }
     const labs = RS.labeled ? RS.labelOf(pick.map(p => p[1])) : null
     prof('リード: 標本と選択'); const lines = RS.fetchLines(pick.map(([sn, a, vo]) => [sn, a, vo] as [number, number, number]))
