@@ -28,7 +28,7 @@ From: node:20-bookworm
     export PATH=/root/.cargo/bin:$PATH
     rm -rf /src/viewer/native/msa_core/target /src/viewer/backend/native
     AMIPA_REQUIRE_RUST=1 /usr/local/bin/build-viewer.sh /src /opt/amipa
-    rm -rf /src /root/.cargo /root/.rustup
+    rm -rf /src /root/.cargo /root/.rustup /root/.cache
     mkdir -p /data
     chmod -R a+rX /opt/amipa
 
