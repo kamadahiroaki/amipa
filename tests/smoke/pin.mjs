@@ -42,13 +42,20 @@ const selinfo = () => $('selinfo').textContent
 console.log('[既定] pinsel', $('pinsel').checked, 'pinref', $('pinref').checked, '固定域 scroll 300:', await at(300), selinfo())
 if (!$('pinsel').checked || !$('pinref').checked) fails.push('既定で写しの切り替えが入っていない')
 const h0 = await at(300)
-await at(0); ctx(100, 200); await sleep(200)
+// release-2612: 押す行は固定の y=200 でなく、行の配置（amipaLinear.layout）から選ぶ。y=200 以下で中心が一番下の株の行のうち、上の行（固定の写し）と同じ株でないもの。
+//   株の少ない DB（類人猿 10 本）では行が y=186 で終わり、y=200 は行の外だった（右クリックが何にも当たらず「株が選ばれない」で落ちた）
+const ROWY = (() => { const L = W.amipaLinear.layout(); const seen = new Set(); let y = 200, best = null
+  for (let k = 0; k < L.rowHids.length; k++) { const top = L.rowTop[k], h = L.rowHgt[k], hid = L.rowHids[k]; if (top == null || hid < 0) continue
+    const c = top + h / 2; if (c <= 200 && !seen.has(hid)) best = c; seen.add(hid) }
+  return best != null ? best : y })()
+console.log('[押す行] y', ROWY)
+await at(0); ctx(100, ROWY); await sleep(200)
 const h1 = await at(300); console.log('[行ラベルの右クリック＝株を選ぶ] 固定域', h1, selinfo())
 if (!/1 selected/.test(selinfo())) fails.push('右クリックで株が選ばれない: ' + selinfo())
 if (!(h1 > h0)) fails.push(`選んだ株の写しが出ない（${h0} → ${h1}）`)
 await chk('pinsel', false); const h2 = await at(300); console.log('[選んだ株を上に写す を外す] 固定域', h2)
 if (!(h2 < h1)) fails.push(`写しが消えない（${h1} → ${h2}）`)
-await at(0); ctx(100, 200); await sleep(200); console.log('[同じ行をもう一度右クリック＝外す]', selinfo())   // 写しを外したので行の並びは最初と同じ
+await at(0); ctx(100, ROWY); await sleep(200); console.log('[同じ行をもう一度右クリック＝外す]', selinfo())   // 写しを外したので行の並びは最初と同じ
 if (!/None selected/.test(selinfo())) fails.push('右クリックで株が外れない: ' + selinfo())
 await chk('pinref', false); const h3 = await at(300); console.log('[参照の株も外す] 固定域', h3)
 if (!(h3 < h2)) fails.push(`参照の株の写しが消えない（${h2} → ${h3}）`)
