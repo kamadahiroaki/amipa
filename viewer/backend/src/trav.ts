@@ -1648,7 +1648,12 @@ function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?
   // パスごとに、窓のタイルにあるトークンを番号の順に（同じパスの通過をまとめる）
   const byPid = new Map<number, { ti: Int32Array; d: Int32Array; rev: Uint8Array; n: number }>()
   { const rows = txRows(t, xa, xb); const per = new Map<number, RowToks[]>(); for (const r of rows) { const T = rowTokens(xt, tiles, tA, r.id); if (!T.n) continue; const a = per.get(r.pid); if (a) a.push(T); else per.set(r.pid, [T]) }
-    for (const [pid, Ts] of per) { const all: [number, number, number][] = []; for (const T of Ts) for (let k = 0; k < T.n; k++) all.push([T.ti[k], T.d[k], T.rev[k]]); all.sort((p, q) => p[0] - q[0])
+    for (const [pid, Ts] of per) {
+      // 11-27（linear-speed）: 並べ替えが要らない（番号が既に昇順）ことが多いので、そのときは組を作らずに写す（同じ番号は先のものを残す。以前の安定な並べ替えと同じ）
+      { let tot = 0; for (const T of Ts) tot += T.n; let sorted = true, prev = -Infinity; for (const T of Ts) { for (let k = 0; k < T.n && sorted; k++) { if (T.ti[k] < prev) sorted = false; prev = T.ti[k] } if (!sorted) break }
+        if (sorted) { const ti = new Int32Array(tot), d = new Int32Array(tot), rev = new Uint8Array(tot); let n = 0; for (const T of Ts) for (let k = 0; k < T.n; k++) { const a = T.ti[k]; if (n && ti[n - 1] === a) continue; ti[n] = a; d[n] = T.d[k]; rev[n] = T.rev[k]; n++ }
+          byPid.set(pid, { ti, d, rev, n }); continue } }
+      const all: [number, number, number][] = []; for (const T of Ts) for (let k = 0; k < T.n; k++) all.push([T.ti[k], T.d[k], T.rev[k]]); all.sort((p, q) => p[0] - q[0])
       const ti = new Int32Array(all.length), d = new Int32Array(all.length), rev = new Uint8Array(all.length); let n = 0; for (const [a, b, c] of all) { if (n && ti[n - 1] === a) continue; ti[n] = a; d[n] = b; rev[n] = c; n++ }
       byPid.set(pid, { ti, d, rev, n }) } }
   let nHit = 0, nMiss = 0
