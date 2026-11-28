@@ -2529,7 +2529,9 @@ const onWinUp = (e: MouseEvent) => {
   if (b - a < 4) { if (base) { const k = baseItemAt(a - LAB + base.sx); if (k != null && base.items[k].kind === 'col') { const ci = (base.items[k] as any).ci as number; const i = base.sortCi.indexOf(ci); if (i >= 0) base.sortCi.splice(i, 1); else base.sortCi.push(ci); draw() } else if (k != null) { const it = base.items[k] as any; const ci = it.ci0 as number; const i = base.sortCi.indexOf(ci); if (i >= 0) base.sortCi.splice(i, 1); else base.sortCi.push(ci); draw() } } return }
   if (base) { const k0 = baseItemAt(a - LAB + base.sx), k1 = baseItemAt(b - LAB + base.sx); if (k0 == null || k1 == null) return; const i0 = base.items[k0].kind === 'col' ? (base.items[k0] as any).ci : (base.items[k0] as any).ci0, i1 = base.items[k1].kind === 'col' ? (base.items[k1] as any).ci : (base.items[k1] as any).ci1; baseZoomToCols(i0, i1); return }
   pushHist(); view = [xOfPx(a), xOfPx(b)]; sel = [a, b]; userMoved = true; draw(); loadRange() }; window.addEventListener('mouseup', onWinUp)
-cv.addEventListener('dblclick', e => { if (!root) return; if (base) { if (e.offsetX >= LAB) baseZoomStep(2, e.offsetX - LAB); return } userMoved = true; pushHist(); if (oy(e) < TOP && e.offsetX >= LAB) { const b = blocks[topBlockAt(e.offsetX)]; view = b ? [b.x0, b.x1] : [0, root.R - 1] } else view = [0, root.R - 1]; loadRange() })
+// 11-28（ui-fix、項目 3）: 行ラベル・木の欄（x < LAB）のダブルクリックは何もしない。以前は全体に戻していたため、株の名前を続けて押してリボンを付け外しすると
+//   ダブルクリックと見なされ、Linear が全体表示に戻り（まとめの見え方も全体の木に変わる）、グラフ連動でグラフも全体に寄っていた
+cv.addEventListener('dblclick', e => { if (!root || e.offsetX < LAB) return; if (base) { if (e.offsetX >= LAB) baseZoomStep(2, e.offsetX - LAB); return } userMoved = true; pushHist(); if (oy(e) < TOP && e.offsetX >= LAB) { const b = blocks[topBlockAt(e.offsetX)]; view = b ? [b.x0, b.x1] : [0, root.R - 1] } else view = [0, root.R - 1]; loadRange() })
 // 見えている所だけの canvas（11-16）: 本体と重ね描きの canvas は全体の高さ fullH を持たず、画面の約 3 倍の窓 [winTop, winTop+winH) だけ。
 //   上下の空き（tv_sp0/1）で全体の高さを保つのでスクロールの位置は全体の座標のまま。窓から出たら描き直す。マウスの y は oy(e)＝窓の中の y + winTop
 //   固定域の画は、窓が先頭から外れたら見出し＋固定した株の写しの所だけを別の canvas（hc）に描いて写す

@@ -48,6 +48,8 @@ export interface ReadsSource {
   nodeAlnIds(gid: number): number[]
   // 11-12: 窓のノード（id が連続）の整列を範囲 1 回で引く（node_reads は塊ごとに gfa_id の順に並ぶので、塊ごとに連続した読みになる）。gid → 整列 id
   nodeAlnIdsRange(lo: number, hi: number, want?: Set<number>): Map<number, number[]>
+  // 11-28（ui-fix）: 使う id だけを索引の等号で（昇順に 500 個ずつ IN）。行の並びは (gfa_id, chunk_no) で範囲で引いたときと同じ
+  nodeAlnIdsMany(ids: number[]): Map<number, number[]>
   sampleOf(aln: number): number   // 整列 id → サンプル番号（read_chunk の id の範囲から。read_aln を読まない）
   alnInfo(ids: number[]): Map<number, [number, number, string]>   // aln_id → [sample_no, voff, read_name]
   // 11-28: <db>.reads.aln（prep の reads_alnidx.py）があれば、aln_id → [sample_no, voff, '']（名前は空）を位置で読む。無い・.reads と組でなければ null（alnInfo を使う）
@@ -108,6 +110,11 @@ export function readsSourceFor(dbPath: string): ReadsSource | null {
   }
   const rs: ReadsSource = {
     sampleName, labeled, labelOf, alnVoff,
+    nodeAlnIdsMany: ids => { const m = new Map<number, number[]>(); const s = [...new Set(ids)].sort((a, b) => a - b)
+      for (let i = 0; i < s.length; i += 500) { const part = s.slice(i, i + 500)
+        const sql = `SELECT gfa_id, ${hasChunk ? 'chunk_no' : 'NULL AS chunk_no'}, postings FROM node_reads WHERE gfa_id IN (${part.map(() => '?').join(',')}) ORDER BY gfa_id${hasChunk ? ', chunk_no' : ''}`
+        for (const r of db.prepare(sql).all(...part) as any[]) { const v = decode(r.postings, r.chunk_no == null ? 0 : (base.get(r.chunk_no) ?? 0)); const a = m.get(r.gfa_id); if (a) { for (const x of v) a.push(x) } else m.set(r.gfa_id, v) } }
+      return m },
     nodeAlnIdsRange: (lo, hi, want) => { const m = new Map<number, number[]>(); for (const r of qRange.all(lo, hi) as any[]) { if (want && !want.has(r.gfa_id)) continue; const v = decode(r.postings, r.chunk_no == null ? 0 : (base.get(r.chunk_no) ?? 0)); const a = m.get(r.gfa_id); if (a) { for (const x of v) a.push(x) } else m.set(r.gfa_id, v) } return m },
     sampleOf: aln => { let lo = 0, hi = chunks.length - 1, k = -1; while (lo <= hi) { const md = (lo + hi) >> 1; if (chunks[md].b < aln) { k = md; lo = md + 1 } else hi = md - 1 } return k >= 0 && aln <= chunks[k].b + chunks[k].n ? chunks[k].s : -1 },   // 整列 id は 1 始まり: 塊は (base_aln_id, base_aln_id + n_aln]（11-17 修正。以前は各サンプルの最後の 1 本を次のサンプルに数えていた）
     nodeAlnIds: gid => { const out: number[] = []; for (const r of qNode.all(gid) as any[]) out.push(...decode(r.postings, r.chunk_no == null ? 0 : (base.get(r.chunk_no) ?? 0))); return out },
