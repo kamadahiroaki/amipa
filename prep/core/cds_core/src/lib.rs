@@ -47,6 +47,18 @@ fn translate(sq: &[u8], sec: bool) -> Vec<u8> {
     }
     out
 }
+/// 11-28: コドン（code の 3 つ）の中で事象の原因の塩基の添字。違う塩基が 2 つ以上なら、その 1 塩基だけを参照のコドンに入れて
+/// 株のアミノ酸（終止を含む）になるものを先に。無ければ最初に違う塩基（genevar_build._cause_q と同じ）
+fn cause_q(rc: &[u8; 3], hc: &[u8; 3], h_: i64) -> i64 {
+    let qs: Vec<usize> = (0..3).filter(|&q| rc[q] != hc[q]).collect();
+    if qs.len() > 1 {
+        for &q in &qs {
+            let mut x = *rc; x[q] = hc[q];
+            if AAS[(x[0] as usize) * 16 + (x[1] as usize) * 4 + x[2] as usize] as i64 == h_ { return q as i64; }
+        }
+    }
+    qs.first().map(|&q| q as i64).unwrap_or(0)
+}
 fn is_start(cds: &[u8], t11: bool) -> bool {
     if cds.len() < 3 { return false; }
     let s = &cds[..3];
@@ -693,15 +705,18 @@ fn classify(v: &Var, c: &Ctx, r: &[u8], h: &[u8], ops: &[u8], iv: &[(i64, i64)],
                 let hc = (h0.div_euclid(3)).min(hmax);
                 let mut diff = false;
                 let mut bad = false;
-                let mut q0: i64 = 0;   // 11-28: コドンの中で参照と最初に違う塩基（事象の位置）
+                let mut q0: i64 = 0;   // 11-28: 事象の位置＝コドンの中で原因の塩基（cause_q。genevar_build._cause_q と同じ）
+                let mut rcs = [0u8; 3]; let mut hcs = [0u8; 3];
                 for q in 0..3 {
                     let rc = code(r[3 * ci + q]);
                     let hcd = code(h[(h0 + q as i64) as usize]);
-                    if rc != hcd { if !diff { q0 = q as i64; } diff = true; }
+                    rcs[q] = rc; hcs[q] = hcd;
+                    if rc != hcd { diff = true; }
                     if rc == 4 || hcd == 4 { bad = true; }
                 }
                 if !diff || bad { continue; }
                 let (r_, h_) = (rp[ci] as i64, hp[hc as usize] as i64);
+                if !bad { q0 = cause_q(&rcs, &hcs, h_); }
                 if ci == 0 && r_ == b'M' as i64 {
                     if h_ != b'M' as i64 { ev.push(Ev { e: [STL, 1, r_, h_, tok_h(h0 + q0), 0], x6: None, x7: None }); }
                     continue;
