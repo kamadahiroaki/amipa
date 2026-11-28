@@ -307,6 +307,15 @@ def cds_pos_to_bp(iv, strand, c):
         acc += n
     x0, x1 = order[-1]; return x1 if strand != "-" else x0
 
+def _cause_q(rc, hc, h_):
+    """コドン（CODE の 3 つ）の中で事象の原因の塩基の添字（genevar の置換の事象の位置。cds_core の cause_q と同じ）"""
+    qs = [q for q in range(3) if rc[q] != hc[q]]
+    if len(qs) > 1:
+        for q in qs:
+            x = [int(rc[0]), int(rc[1]), int(rc[2])]; x[q] = int(hc[q])
+            if AAS[x[0] * 16 + x[1] * 4 + x[2]] == h_: return q
+    return qs[0] if qs else 0
+
 def translate(sq, se):
     nc = len(sq) // 3
     if nc == 0: return np.zeros(0, np.uint8)
@@ -448,8 +457,9 @@ def classify(R, H, ops, iv, strand, P, se, ref_naa):
             ra = Rp[ci]; ha = Hp[hc]
             for k_ in np.flatnonzero(diff):
                 c = int(ci[k_]); r_, h_ = int(ra[k_]), int(ha[k_])
-                # 11-28: 事象の位置はコドンの中で参照と最初に違う塩基（以前はコドンの 1 塩基目＝2・3 塩基目の置換で一つ前のノードを指した）
-                hq = int(h0[c]) + int(np.argmax(rcod[k_] != hcod[k_]))
+                # 11-28: 事象の位置はコドンの中で参照と違う塩基（以前はコドンの 1 塩基目＝2・3 塩基目の置換で一つ前のノードを指した）。
+                #   違う塩基が 2 つ以上なら、その 1 塩基だけを参照のコドンに入れて株のアミノ酸（終止を含む）になるものを先に。無ければ最初に違う塩基
+                hq = int(h0[c]) + _cause_q(rcod[k_], hcod[k_], h_)
                 if c == 0 and r_ == ord('M'):
                     if h_ != ord('M'): ev.append([STL, 1, r_, h_, tok_h(hq), 0])
                     continue
