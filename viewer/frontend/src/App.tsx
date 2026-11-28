@@ -339,12 +339,17 @@ export default function App() {
   // ドラッグ中は draft だけ動かし、離した時に nodeScale へ確定＝重い再描画をドラッグ中に走らせない。
   const [nodeScale, setNodeScale] = useState(1)
   const [nodeScaleDraft, setNodeScaleDraft] = useState(1)
-  const NODE_SCALE_MIN = 0.25, NODE_SCALE_MAX = 6
+  const NODE_SCALE_MIN = 0.1, NODE_SCALE_MAX = 6
+  // 11-28: DB ごとの既定の倍率（manifest.json の display.node_scale。密度から決めて prep 側で書く。無ければ 1）。
+  //   DB を開いた・切り替えたときに既定を入れる。利用者が動かした値・スナップショットの値はその DB の間は保つ
+  const [dbNodeScale, setDbNodeScale] = useState<Record<string, number>>({})
+  const scaleUserRef = useRef(false)
   // 確定値を即反映（±ボタン・リセット・スナップショット用）。スライダーは onChange で draft のみ更新。
   const applyNodeScale = (v: number) => {
     const c = Math.min(NODE_SCALE_MAX, Math.max(NODE_SCALE_MIN, Math.round(v * 100) / 100))
     setNodeScale(c); setNodeScaleDraft(c)
   }
+  useEffect(() => { if (!selectedDb || scaleUserRef.current) return; applyNodeScale(dbNodeScale[selectedDb] || 1) }, [selectedDb, dbNodeScale])   // eslint-disable-line react-hooks/exhaustive-deps
   const [maxHb, setMaxHb] = useState(1)      // Paths(=hb) エッジ太さのスケール上限（/api/max_hb で遅延取得）
   const [coverageMin, setCoverageMin] = useState(0)
   const [coverageMinInput, setCoverageMinInput] = useState('')
@@ -1025,7 +1030,7 @@ export default function App() {
     if (typeof g.labelColor === 'string' && /^#[0-9a-fA-F]{6}$/.test(g.labelColor)) setLabelColor(g.labelColor)
     if (typeof g.labelOffset === 'number' && g.labelOffset >= 0) setLabelOffset(g.labelOffset)
     if (typeof g.coverageMin === 'number') { setCoverageMin(g.coverageMin); setCoverageMinInput(g.coverageMin ? String(g.coverageMin) : '') }
-    if (typeof g.nodeScale === 'number' && g.nodeScale > 0) applyNodeScale(g.nodeScale)
+    if (typeof g.nodeScale === 'number' && g.nodeScale > 0) { scaleUserRef.current = true; applyNodeScale(g.nodeScale) }
     if (typeof g.edgeMin === 'number') { setEdgeMin(g.edgeMin); setEdgeMinInput(g.edgeMin ? String(g.edgeMin) : '') }
     if (typeof g.mapMapq === 'number') setMapMapq(g.mapMapq)
     if (typeof g.maxEdgePx === 'number') setMaxEdgePx(g.maxEdgePx)
@@ -1201,7 +1206,7 @@ export default function App() {
     if (!d || d === selectedDb) return
     const p = new URLSearchParams(window.location.search); for (const k of DB_SCOPED) p.delete(k); p.set('db', d)
     window.history.replaceState(null, '', '?' + p.toString())
-    sel.clearFocus(); sel.clearStrains(); sel.setCmp('a', null); sel.setCmp('b', null); setCmpWin(null); setSelectedDb(d)
+    sel.clearFocus(); sel.clearStrains(); sel.setCmp('a', null); sel.setCmp('b', null); setCmpWin(null); scaleUserRef.current = false; setSelectedDb(d)
   }
   // inspector から Linear へ（11-25）: 閉じていれば開き、準備ができてから渡す。onlySel＝Selected only を入れる
   const waitTrav = async () => { for (let i = 0; i < 80 && !travApiRef.current; i++) await new Promise(ok => setTimeout(ok, 250)); return travApiRef.current }
@@ -1250,6 +1255,7 @@ export default function App() {
         fetch('/api/dbinfo').then(r => r.ok ? r.json() : []).then((xs: { db: string; label: string | null; credit_line?: string | null }[]) => {
           const m: Record<string, string> = {}; for (const x of xs ?? []) if (x && x.label) m[x.db] = x.label; setDbLabels(m)
           const c: Record<string, string> = {}; for (const x of xs ?? []) if (x && x.credit_line) c[x.db] = x.credit_line; setDbCredit(c)
+          const ns: Record<string, number> = {}; for (const x of xs ?? []) if (x && typeof (x as any).node_scale === 'number' && (x as any).node_scale > 0) ns[x.db] = (x as any).node_scale; setDbNodeScale(ns)
         }).catch(() => { /* 表示名なし */ })
         // ?st=<base64url> があれば自己完結スナップショットを復元（サーバ session 不要）。
         const stParam = new URLSearchParams(window.location.search).get('st')
@@ -1910,12 +1916,12 @@ export default function App() {
                 </select>
               </div>
               <div className="ui-field">
-                <label htmlFor="set-nodescale">ノードの長さ<span className="ui-help">厚みは変えない。数字のクリックで 1× に戻す</span></label>
+                <label htmlFor="set-nodescale">ノードの長さ<span className="ui-help">厚みは変えない。数字のクリックでこの DB の既定（多くは 1×）に戻す</span></label>
                 <input id="set-nodescale" type="range" min={0} max={100} style={{ width: 120 }}
                   value={Math.round(100 * Math.log(nodeScaleDraft / NODE_SCALE_MIN) / Math.log(NODE_SCALE_MAX / NODE_SCALE_MIN))}
                   onChange={e => setNodeScaleDraft(NODE_SCALE_MIN * Math.pow(NODE_SCALE_MAX / NODE_SCALE_MIN, Number(e.target.value) / 100))}
-                  onMouseUp={() => setNodeScale(nodeScaleDraft)} onKeyUp={() => setNodeScale(nodeScaleDraft)} onTouchEnd={() => setNodeScale(nodeScaleDraft)} />
-                <button className="ui-btn ui-btn-ghost ui-btn-sm ui-num" onClick={() => applyNodeScale(1)}>{nodeScaleDraft.toFixed(nodeScaleDraft < 1 ? 2 : 1)}×</button>
+                  onMouseUp={() => { scaleUserRef.current = true; setNodeScale(nodeScaleDraft) }} onKeyUp={() => { scaleUserRef.current = true; setNodeScale(nodeScaleDraft) }} onTouchEnd={() => { scaleUserRef.current = true; setNodeScale(nodeScaleDraft) }} />
+                <button className="ui-btn ui-btn-ghost ui-btn-sm ui-num" title="この DB の既定に戻す" onClick={() => { scaleUserRef.current = false; applyNodeScale((selectedDb && dbNodeScale[selectedDb]) || 1) }}>{nodeScaleDraft.toFixed(nodeScaleDraft < 1 ? 2 : 1)}×</button>
               </div>
             </section>
             <section className="ui-section">
