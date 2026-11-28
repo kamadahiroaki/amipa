@@ -76,7 +76,8 @@ export function mountOverview(host: HTMLElement, LAB: number, deps: OverviewDeps
     wrap.style.height = (autoHide ? HT : HF) + 'px'; wrap.style.borderBottom = autoHide && !ex ? 'none' : '1px solid #ddd'
     inner.style.position = autoHide ? 'absolute' : 'relative'; inner.style.height = (ex ? HF : HT_HOT) + 'px'; inner.style.overflow = 'hidden'
     inner.style.opacity = ex ? '1' : '0'
-    inner.style.left = autoHide && !ex ? (inner.firstElementChild as HTMLElement).offsetWidth + 'px' : '0'   // 畳んだときの受け口は左のラベル欄を外す（そこは畳んだ凡例「Legend ▸」の受け口）
+    inner.style.zIndex = ex ? '8' : '6'   // 11-29: 広げた全体図は畳んだ凡例（Legend ▸ の受け口、z-index 7）より上に。以前は見えない受け口が全体図の左上のボタンに重なり、固定のボタンを押すと凡例が開いた
+    inner.style.left = '0'; inner.style.right = autoHide && !ex ? '96px' : '0'   // 11-29: 畳んだときの受け口は右端 96 px を外す（そこは畳んだ凡例「Legend ▸」の受け口）。以前は左のラベル欄を外していて、左上の固定のボタンへ向かうと凡例が開いた
     inner.style.boxShadow = autoHide && ex ? '0 2px 6px rgba(0,0,0,.18)' : 'none'
     ;(inner.firstElementChild as HTMLElement).style.visibility = ex ? '' : 'hidden'   // 畳んだときは左の札（Overview とボタン）を隠す（文字の上端だけが覗いた）
     autoBtn.title = autoHide ? '全体図を自動的に畳む: オン（マウスを乗せる・大きく動いた直後に広げる）。クリックで常に表示' : '全体図を自動的に畳む（細い線にして、マウスを乗せたときなどだけ広げる）'

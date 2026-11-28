@@ -56,9 +56,11 @@ A contig at least 90% contained in another contig of the same haplotype. It is n
 
 The grey dotted frame at the Blocks stage: at least 80% of the haplotypes through the range carry the same piece displaced to the same place. It only looks displaced because of how the consensus is ordered; on the haplotypes' contigs it is continuous with its neighbors, so it is not counted as a translocation.
 
-## Contig jump (コンティグの跳び)
+## Contig discontinuity (コンティグ内の不連続)
 
-The brown double line in Per row and the orange dashed line in the route panel: a place where the reference position jumps by a large amount within the same contig.
+The brown double line in Per row: a place where two stretches of the same contig that lie far apart on the reference are placed next to each other.
+
+In the route panel, ≈ on an axis marks where part of the same contig is omitted from the axis (the contig leaves the window and comes back, a fragment clipped at construction, and so on).
 
 ## Duplicate copy (重複の写し)
 

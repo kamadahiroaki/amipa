@@ -65,9 +65,9 @@ Consensus and Per row in the bar switch how rows are laid out.
 
 ![ecoli50 in Per row](../../images/guide/linear-perrow.png)
 
-In Per row, a brown double line (コンティグの跳び, contig jump) marks where the reference position jumps by a large amount within the same contig: a different stretch placed next to it on the consensus, not a translocation. Hover to see the contig name and the positions on either side.
+In Per row, a brown double line (コンティグ内の不連続, contig discontinuity) marks where stretches lying far apart on the reference are placed next to each other within the same contig: a different stretch placed next to it on the consensus, not a translocation. Hover to see the contig name and the positions on either side.
 
-![chr15:20–30 Mb of hprc-v1.0-mc-grch38 in Per row. Under the cursor is a brown double line (contig jump)](../../images/guide/wg-chr15-jump.png)
+![chr15:20–30 Mb of hprc-v1.0-mc-grch38 in Per row. Under the cursor is a brown double line (contig discontinuity)](../../images/guide/wg-chr15-jump.png)
 
 ### Example: the 8p23.1 inversion
 
@@ -120,7 +120,8 @@ Reading the plot:
 
 - Blue (同じ向き): same orientation. Red (逆向き): opposite. Contigs on both axes are oriented to the consensus (contigs drawn as reverse complements for this are listed above the plot).
 - Faint lines (重複の写し): duplicate copies, i.e. other correspondences overlapping the main one horizontally or vertically (segmental duplications and the like). Not counted as inversions.
-- Grey solid lines are contig ends; orange dashed lines are jumps within the same contig (for example clipped fragments).
+- Axis labels: each segment shows the contig name and its bp range, in axis order (from the larger end for reverse complements). Hover over a segment whose label does not fit.
+- Grey solid lines mark a change to another contig. ≈ on an axis marks where part of the same contig is omitted (the contig leaves the window and comes back, a fragment clipped at construction, and so on); the range in between is not on the axis.
 - Grey bars on the bottom and left edges (対応なし): ranges present on one side only.
 - Yellow band: the contig you clicked.
 
