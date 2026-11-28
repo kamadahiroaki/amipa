@@ -709,6 +709,9 @@ export default function App() {
   const layerZoomRef = useRef<number[] | null>(null); const lodMetaRef = useRef<{ world: { x0: number; x1: number } | null }>({ world: null })
   const layerZoomEff = useMemo(() => { const V = lodMeta.calib || 2000; const B = maxRows || Math.max(...MAXROWS_OPTS); if (B <= V || !lodMeta.layerZoom.length) return lodMeta.layerZoom; const f = Math.sqrt(V / B); return lodMeta.layerZoom.map(z => z * f) }, [lodMeta, maxRows])   // 11-05: 全層を同じ倍率で。以前は layer 0 を据え置き他を 0.999 で頭打ちにしていたため、浅い層の閾値が重なって全体表示の layer 0 から少しの拡大で layer 3〜4 に飛んだ
   layerZoomRef.current = layerZoomEff; lodMetaRef.current = { world: lodMeta.world }
+  // 11-28（ui-fix）: Over budget の札を利用者が閉じたら、そのセッション（sessionStorage）では出さない
+  const [clampDismissed, setClampDismissed] = useState(() => { try { return sessionStorage.getItem('amipa.overBudgetDismissed') === '1' } catch { return false } })
+  const dismissClamp = useCallback(() => { setClampDismissed(true); try { sessionStorage.setItem('amipa.overBudgetDismissed', '1') } catch { /* 保存できない環境 */ } }, [])
   const [lodClamp, setLodClamp] =
     useState<{ requested: number; served: number; counts?: Record<string, number> } | null>(null)
   // 選択群 → backend の sel= に渡す contig_id レンジ列。絞り込み OFF・索引無し・選択無しなら空文字。
@@ -1150,6 +1153,7 @@ export default function App() {
     if (v?.hide && v.names.length && v.fitNames && v.fitNames.length) { graphRef.current?.fitSub(); return }   // 絞りモード: 届いた部分グラフ（表示している層の範囲のノード）に寄せる
     const fn = v?.fitNames; if (fn && fn.length && selectedDb) { const my = ++trvRangeReq.current; void fetchBlockBbox(selectedDb, { names: fn.slice(0, 5000) }).then(f => { if (my !== trvRangeReq.current) return; if (!f || f.minx == null || f.maxx == null || f.miny == null || f.maxy == null) return; graphRef.current?.fitBounds(f.minx, f.miny, f.maxx, f.maxy) }) }
   }, [selectedDb])
+  // 11-28（ui-fix）: リボンを出している間は Linear のブロックの色をグラフのノードに塗らない（GraphCanvas の nodeColors で外す）
   const trvNodeColors = useMemo(() => { const m = new Map<string, number>(); if (trvRange && trvRange.colors) trvRange.names.forEach((n, i) => { const c = trvRange.colors![i]; if (c != null && c >= 0) m.set(n, c) }); return m }, [trvRange])
   useEffect(() => {   // 範囲の葉の名前 → 表示している層の名前（/api/graph/subgraph の名前だけ）。層が変わるたびに引き直す
     const withF = (m: BlockColorMap): BlockColorMap => trvFilter ? { ...m, filter: true, filterSel: { names: trvFilter } } : m
@@ -1576,7 +1580,7 @@ export default function App() {
       <span className="ui-check">{on ? '✓' : ''}</span><span>{label}</span>
     </button>
   )
-  const anyGraphLabelOn = showNodeNames || showNodeBp || seqMode || showRefPos || coverageTextMode || cnvMode !== 'off'
+  const anyGraphLabelOn = (homolOn && !naHomol) || showNodeNames || showNodeBp || seqMode || showRefPos || coverageTextMode || cnvMode !== 'off'
   const anyAnnotOn = bandMode || regionMode || geneMode || showBandLabels || showRegionMarks || showGeneLabels
 
   if (error) return (
@@ -1715,6 +1719,8 @@ export default function App() {
                   </div>
                 </>)}
                 <div className="ui-menu-sep" />
+                {menuCheck('Homology', homolOn, () => setHomolOn(v => { const nv = !v; const p = new URLSearchParams(window.location.search); if (nv) p.set('homol', '1'); else p.delete('homol'); window.history.replaceState(null, '', '?' + p.toString()); return nv }),
+                  '相同な組: 描いている層で、配列（k-mer）を共有するノードの組を薄い線で結ぶ。濃い線ほど強い。線に重ねると詳細、クリックで遠い方の端へ', naHomol)}
                 {menuCheck('Dim unselected', nodeGreyMode, () => setNodeGreyMode(m => !m), '左のパスの一覧で選んだパスが通らないノードを薄く描く')}
                 {menuCheck('Match Alignment colors', showAlignColors, () => setShowAlignColors(v => { alignColorsUserOff.current = v; return !v }), 'Alignment パネルの各ノードの色で、グラフの同じノードも塗る')}
                 {devMode && menuCheck('近さの色分け（開発）', floodMode, () => setFloodMode(m => {
@@ -1756,16 +1762,6 @@ export default function App() {
               </div>
             )}
           </div>
-
-          {/* ── 相同な組（11-27）: 押せないときは理由をツールチップに */}
-          {naHomol ? (
-            <button className="ui-btn ui-btn-ghost is-na" aria-pressed={false} aria-disabled="true" title={naHomol.why} data-short="Hom" data-tiny="H">Homology</button>
-          ) : (
-            <button className={'ui-btn ui-btn-ghost' + (homolOn ? ' is-on' : '')} aria-pressed={homolOn} disabled={!selectedDb}
-              onClick={() => setHomolOn(v => { const nv = !v; const p = new URLSearchParams(window.location.search); if (nv) p.set('homol', '1'); else p.delete('homol'); window.history.replaceState(null, '', '?' + p.toString()); return nv })}
-              title="相同な組: 描いている層で、配列（k-mer）を共有するノードの組を薄い線で結ぶ。濃い線ほど強い。線に重ねると詳細、クリックで遠い方の端へ"
-              data-short="Hom" data-tiny="H">Homology</button>
-          )}
 
           {/* ── 注釈（11-16 再編）: 注釈 1 つ＝1 行に「塗る（1 つだけ）」と「名前（複数可）」を並べる（以前は塗りが View、名前が Labels に分かれていた） ── */}
           <div ref={labelsMenuRef} className="ui-menu-wrap">
@@ -2246,7 +2242,7 @@ export default function App() {
                   msaHighlight={readHi}
                   msaHoverColor={trvHovColor}
                   blockColors={trvColors}
-                  nodeColors={trvNodeColors.size ? new Map([...activeNodeColors, ...trvNodeColors]) : activeNodeColors}
+                  nodeColors={trvNodeColors.size && ribbonSel.size === 0 ? new Map([...activeNodeColors, ...trvNodeColors]) : activeNodeColors}
                   onViewportChange={(vp, layer, glyphs) => {
                     setMapViewport(vp); setMapLayer(layer); travApiRef.current?.graphMoved?.()   // Traversals: 広い範囲の塗り分けは見えているノードで引き直す
                     if (glyphs !== undefined) setMapGlyphs(glyphs)
@@ -2421,9 +2417,12 @@ export default function App() {
                   {/* LOD 安全弁: 密すぎて要求層が出せず上位層に clamp された時だけ出る。
                       clamp は下げる方向にしか働かないので、抜ければ自動で元の層に戻る。
                       絞り込めば収まって元の層に戻れるので、その導線をここに置く。 */}
-                  {lodClamp && (
+                  {lodClamp && !clampDismissed && (
                     <div style={{ background: '#fff4e6', border: '1px solid #ffd8a8', borderRadius: 3,
-                      padding: '3px 5px', fontSize: 11, color: '#a8620a', lineHeight: 1.35 }}>
+                      padding: '3px 5px', fontSize: 11, color: '#a8620a', lineHeight: 1.35, position: 'relative', paddingRight: 64 }}>
+                      <button onClick={dismissClamp} title="この札を閉じる（このタブを開いている間は出さない）" aria-label="閉じる"
+                        style={{ position: 'absolute', top: 2, right: 2, border: '1px solid #ffc078', background: '#fff', color: '#a8620a', borderRadius: 3,
+                          fontSize: 11, lineHeight: 1.2, padding: '1px 5px', cursor: 'pointer' }}>× 閉じる</button>
                       Over budget: <b>layer {lodClamp.served}</b> (needs {lodClamp.requested})
                       {trvH > 0 && !trvColors?.filter && (
                         <>
