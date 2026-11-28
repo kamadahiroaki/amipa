@@ -1014,7 +1014,7 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
       let gx0 = g.x0, gx1 = g.x1
       if (g.s0 < r.i0 || g.e0 > r.i1 + 1) { if (hi >= 0) { gx0 = lo; gx1 = hi } else { gx0 = Math.max(g.x0, r.x0); gx1 = Math.min(g.x1, r.x1); if (gx1 < gx0) { gx0 = r.x0; gx1 = r.x1 } } }
       if (gx1 < x0 || gx0 > x1) continue
-      let ch: [string, number, number][] | undefined; let nodesOut: any; let vx: number[][] | undefined
+      let ch: [string, number, number][] | undefined; let nodesOut: any; let vx: any[][] | undefined
       if (rows.length <= GENE_CHILD_ROWS && n <= 20000) {
         const L = Math.max(1, g.e0 - g.s0); const span2 = gx1 - gx0; const rev = r.dir < 0
         const propX = (tk: number) => { const f = Math.max(0, Math.min(1, (tk - g.s0) / L)); return rev ? gx1 - f * span2 : gx0 + f * span2 }
@@ -1039,7 +1039,10 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
           nodesOut = { names, cds, exon, t0: ta, t1: tc }
         }
         // 11-20: 配列の違いの事象 → 座標（トークン → x。子と同じ toX）。[種類, x, 参照のアミノ酸位置, ref, alt, 印]
-        const ev = decodeVev(g.vev); if (ev) { vx = []; for (let i = 0; i + 5 < ev.length && vx.length < VEV_MAX; i += 6) { const tk = ev[i + 4]; if (tk < g.s0 - 2 || tk > g.e0 + 2) continue; vx.push([ev[i], Math.round(toX(tk)), ev[i + 1], ev[i + 2], ev[i + 3], ev[i + 5]]) } }
+        // 11-28: nodes=1 のときは 7 番目に原因のノード名（そのトークンのノード。names の範囲＝t0..t1 の外なら null）。塩基の段で事象の列に印を描き、寄せるため
+        const ev = decodeVev(g.vev); if (ev) { vx = []; for (let i = 0; i + 5 < ev.length && vx.length < VEV_MAX; i += 6) { const tk = ev[i + 4]; if (tk < g.s0 - 2 || tk > g.e0 + 2) continue; const e6: any[] = [ev[i], Math.round(toX(tk)), ev[i + 1], ev[i + 2], ev[i + 3], ev[i + 5]]
+            if (nodesOut) e6.push(tk >= nodesOut.t0 && tk < nodesOut.t1 ? (nodesOut.names[tk - nodesOut.t0] || null) : null)
+            vx.push(e6) } }
         if (per.size) { ch = []; for (const [kind, iv] of per) { iv.sort((u, v) => u[0] - v[0]); let cur: [number, number] | null = null; for (const [lo, hi] of iv) { if (cur && lo <= cur[1] + 1) cur[1] = Math.max(cur[1], hi); else { if (cur) ch.push([kind, cur[0], cur[1]]); cur = [lo, hi] } } if (cur) ch.push([kind, cur[0], cur[1]]) } }
       }
       // 機能喪失の目安（前計算、genelof_build.py）。/genelof と同じ形 { st, aa, ref, src }
@@ -1070,10 +1073,16 @@ function genesGroups(out: any[], geneAnch: number[][], rows: TravRow[], hasProj:
   for (const lst of byNode.values()) { if (lst.length < 2 || lst.length > 400) continue
     // 11-12: このノードを持つ遺伝子がもう全部同じ群なら、組を数えない（同じ群の組は数えても結果が変わらない。1 ノードに 90 株の写しが並ぶと 4,000 組をなめていた）
     { const r0 = find(lst[0]); let all = true; for (let q = 1; q < lst.length; q++) if (find(lst[q]) !== r0) { all = false; break } if (all) continue }
-    for (let a = 0; a < lst.length; a++) for (let b = a + 1; b < lst.length; b++) { let i = lst[a], j = lst[b]; if (i === j || out[i].hid === out[j].hid && out[i].tr === out[j].tr) continue
-      if (kinds[i] !== kinds[j]) continue; const ri = find(i), rj = find(j); if (ri === rj) continue
-      if (i > j) { const tmp = i; i = j; j = tmp } const key = i * NG + j; const n = (shared.get(key) || 0) + 1; shared.set(key, n)
-      if (n >= 2 || n >= 0.1 * Math.min(nA[i], nA[j])) par[ri] = rj } }
+    // 11-28: 種類ごと・今の群ごとに分け、別の群どうしの組だけをなめる（種類の違う組と同じ群の組は以前も数えていない。CDS と RNA が同じノードに並ぶと
+    //   「全部同じ群」にならず、毎回すべての組をなめていた: MAPT の逆位 v2 で 2.8 s）。結ぶ条件は共有数について単調なので、なめる順が変わっても最終の群は同じ
+    const byK = new Map<string, number[]>(); for (const i of lst) { const k = kinds[i]; const a = byK.get(k); if (a) a.push(i); else byK.set(k, [i]) }
+    for (const sub of byK.values()) { if (sub.length < 2) continue
+      const byR = new Map<number, number[]>(); for (const i of sub) { const r = find(i); const a = byR.get(r); if (a) a.push(i); else byR.set(r, [i]) } if (byR.size < 2) continue
+      const gl = [...byR.values()]
+      for (let x = 0; x < gl.length; x++) for (let y = x + 1; y < gl.length; y++) for (const i0 of gl[x]) for (const j0 of gl[y]) { let i = i0, j = j0; if (i === j || out[i].hid === out[j].hid && out[i].tr === out[j].tr) continue
+        const ri = find(i), rj = find(j); if (ri === rj) continue
+        if (i > j) { const tmp = i; i = j; j = tmp } const key = i * NG + j; const n = (shared.get(key) || 0) + 1; shared.set(key, n)
+        if (n >= 2 || n >= 0.1 * Math.min(nA[i], nA[j])) par[ri] = rj } } }
   const groups = new Map<number, { og: number; x0: number; x1: number; n: number; haps: Set<number>; names: Map<string, number>; fwd: number; npseudo: number; kind: string; members: number[] }>()
   out.forEach((g, i) => { const r = find(i); let G = groups.get(r); if (!G) { G = { og: groups.size, x0: g.x0, x1: g.x1, n: 0, haps: new Set(), names: new Map(), fwd: 0, npseudo: 0, kind: kindOf(g), members: [] }; groups.set(r, G) }
     G.x0 = Math.min(G.x0, g.x0); G.x1 = Math.max(G.x1, g.x1); G.n++; G.haps.add(g.hid); if (g.name) G.names.set(g.name, (G.names.get(g.name) || 0) + 1); if (g.fwd) G.fwd++; if (g.pseudo) G.npseudo++; G.members.push(g.gid); g.og = G.og })
@@ -1085,11 +1094,12 @@ function genesGroups(out: any[], geneAnch: number[][], rows: TravRow[], hasProj:
   const idxByGid = new Map<number, number[]>(), idxBySrc = new Map<number, number[]>()
   out.forEach((g, i) => { const a = idxByGid.get(g.gid); if (a) a.push(i); else idxByGid.set(g.gid, [i]); if (hasProj) { const k = srcOf(g); if (k != null) { const b = idxBySrc.get(k); if (b) b.push(i); else idxBySrc.set(k, [i]) } } })
   let maxHid = 0; for (const r of rows) if (r.hid > maxHid) maxHid = r.hid; const stamp = new Int32Array(maxHid + 1); let stampGen = 0
+  const NR = rows.length, rX0 = new Float64Array(NR), rX1 = new Float64Array(NR), rH = new Int32Array(NR); rows.forEach((r, k) => { rX0[k] = r.x0; rX1[k] = r.x1; rH[k] = r.hid })   // 群ごとに行をなめるので型付きの配列に
   const idxOfMembers = (members: number[]): number[] => { const u = new Set<number>(); for (const gid of members) for (const i of idxByGid.get(gid) ?? []) u.add(i); return [...u].sort((a, b) => a - b) }
   const presOf = (G: { x0: number; x1: number; members: number[]; src?: number | null; idx?: number[] }) => { const per = new Map<number, { n: number; f: number }>()
     const ii = G.src != null ? (idxBySrc.get(G.src) ?? []) : (G.idx ?? idxOfMembers(G.members))
     const seenG = new Set<number>(); for (const i of ii) { const g = out[i]; if (seenG.has(g.gid)) continue; { seenG.add(g.gid); const e = per.get(g.hid) || { n: 0, f: 0 }; e.n++; e.f = Math.max(e.f, g.frac ?? 1); per.set(g.hid, e) } }   // 同じ遺伝子が 2 本の通過に掛かると 2 回出るので gid で数える
-    stampGen++; const cover: number[] = []; for (const r of rows) if (r.x0 <= G.x1 && r.x1 >= G.x0 && stamp[r.hid] !== stampGen) { stamp[r.hid] = stampGen; cover.push(r.hid) }   // 11-28: Set の代わりに印（並びは行の順で以前と同じ）
+    stampGen++; const cover: number[] = []; for (let k = 0; k < NR; k++) if (rX0[k] <= G.x1 && rX1[k] >= G.x0 && stamp[rH[k]] !== stampGen) { stamp[rH[k]] = stampGen; cover.push(rH[k]) }   // 11-28: Set の代わりに印（並びは行の順で以前と同じ）
     let n0 = 0, n1 = 0, n2 = 0, part = 0; const absent: number[] = [], multi: number[] = [], partial: number[] = []
     for (const h of cover) { const e = per.get(h); if (!e) { n0++; absent.push(h) } else { if (e.n >= 2) { n2++; multi.push(h) } else n1++; if (e.f < 0.8) { part++; partial.push(h) } } }
     return { cover: cover.length, n0, n1, n2, part, absent, multi, partial } }
