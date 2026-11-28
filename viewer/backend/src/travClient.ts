@@ -26,7 +26,7 @@ const GRACE_MS = envMs('AMIPA_TRAV_GRACE_MS', 15_000)          // 上限・取�
 
 // 11-11: 要求をメイン側の列に溜め、worker へは空いた分だけ渡す。軽い要求を先に回し、接続が切れた要求（画面が範囲を変えて取り消した fetch）は計算せずに捨てる
 // 11-12: locate（グラフ連動）は範囲の行（range）より後に。初回のスーパーノードの引きが重く、範囲の表示が後ろで待った
-const PRIO: Record<string, number> = { root: 0, chroms: 0, atoms: 0, nodes: 1, nleaf: 1, readname: 0, refx: 1, findgene: 1, locate: 1, nodeori: 1, range: 2, path: 2 }   // 無いものは 3
+const PRIO: Record<string, number> = { root: 0, chroms: 0, atoms: 0, nodes: 1, nleaf: 1, readname: 0, refx: 1, findgene: 1, locate: 1, nodeori: 1, range: 2, path: 2, reads: 4 }   // 無いものは 3。11-28（ui-fix）: Linear のリードの段（reads）は遺伝子・錨の列の後に（v2 の cold で 7〜14 秒かかり、跳んだ後の遺伝子の表示とグラフ連動が後ろで待った）
 // 11-25（linear-fast）: 画面が全体図・後回しの要求に pri=bg を付ける（全体表示の範囲・原子の集計・参照の株の通過・遺伝子の密度）。それらは最後に回す
 const BG = 5
 const prOf = (op: string, q: Record<string, any>) => (q && q.pri === 'bg' ? BG : (PRIO[op] ?? 3))
