@@ -80,7 +80,7 @@ if DEFAULT_DECOMPOSER not in DECOMPOSERS:
 # insann（株の側の挿入配列を RepeatMasker＋Dfam と minimap2 で手元で分類、Linear の札）は --insann-lib のときだけ（既定は作らない）。
 # tiled は reads の後: 葉層のリード支持(rs)を edges_t に焼き込むため。reads を後から足したら tiled も作り直す
 # homol（レイアウトで近い相同な組、homol.py、11-27）は --homol のときだけ。.tiled の格子を使うので tiled の後
-STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "tiled", "homol", "bundle"]
+STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "refxthin", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "readsaln", "tiled", "homol", "bundle"]
 
 STATE_VERSION = 1
 PREP_REV = prov.prep_version()   # 段の記録と manifest の provenance に残す（分からなければ None）
@@ -693,6 +693,16 @@ def build_stages(b: Bundle, a) -> dict:
             note="Traversals の錨・座標・通過（種は参照パス）",
         )
 
+    # 全体表示の参照の位置の点の間引き <db>.refx.thin（release-2612、trav_refx_thin.py）。.refx は変えない。
+    #   upgrade --only refxthin と同じもの。一気通貫で最新の出力一式にするため段にした（既にあって .refx と組なら中で飛ばす）
+    if "trav" in st or b.refx.exists():
+        st["refxthin"] = Stage(
+            "refxthin", [[py, str(PKG / "trav_refx_thin.py"), str(b.refx)]],
+            inputs=[b.refx], outputs=[Path(str(b.refx) + ".thin")], env=thread_env(1),
+            note="参照の位置の点の間引き（Linear の全体表示）",
+        )
+
+
     # 遺伝子（--gff-dir のとき）: パス名の先頭を名前にした <gff-dir>/<名前>.gff を各パスのトークン範囲に写す（genes_build.py）。
     #   続けて、注釈の無いパスへ注釈のあるパスの遺伝子をノードの共有で写す（genes_project.py。全株に注釈があれば何も足さない）
     #   11-17: パスの無いグラフでは作らない（trav と同じ）。座標に .trav を使うので trav も要る（--no-trav なら飛ばす）
@@ -876,6 +886,15 @@ def build_stages(b: Bundle, a) -> dict:
             inputs=[reads_side], outputs=[reads_side], env=thread_env(1),
             key_exclude=["--tmp"],
             note="リード索引の詰め直し（node_reads を (gfa_id, chunk_no) の順に）",
+        )
+
+    # 整列 id → (サンプル, voff) の配列 <db>.reads.aln（release-2612、reads_alnidx.py）。.reads は変えない。rcompact の後（詰め直すと .reads の大きさが変わる）。
+    #   upgrade --only readsaln と同じもの。既にあって .reads と組なら中で飛ばす
+    if a.reads or reads_side.exists():
+        st["readsaln"] = Stage(
+            "readsaln", [[py, str(PKG / "reads_alnidx.py"), str(reads_side)]],
+            inputs=[reads_side], outputs=[Path(str(reads_side) + ".aln")], env=thread_env(1),
+            note="整列 id の位置の表（Linear の塩基の段のリード）",
         )
 
     # タイル索引（既定で作る。★本体は R-Tree を持たないので、viewer にはこれが唯一の空間索引）:
@@ -1730,6 +1749,9 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         # rcompact（11-21）: SQLite の頁キャッシュ 2 GB＋Python。時間は .reads の大きさに比例（実測は sequential-io.md §7.7）
         #   reads-fast（11-26）: 新規の reads は詰め直した形で書くので何もしない。追記の後は run の併合でページを直接書く（写さない）
         "rcompact":  dict(slots=1, total=8, hours=0.1 + g / 100),
+        # refxthin・readsaln（release-2612 の実測）: v2 全ゲノムで refxthin 108 s・readsaln 70 s、最大 RSS 1.2 GB
+        "refxthin":  dict(slots=1, total=4, hours=0.05 + g / 2000),
+        "readsaln":  dict(slots=1, total=4, hours=0.05 + g / 2000),
         # homol（11-27 の実測、Rust core・16 スレッド）: 全ゲノム MC v1（GFA 48GB・葉 8,140 万）403〜742 s（ノードの読みの速さで変わる）・最大 RSS 17.8 GB（--evidence-dmax を付けると +4 GB・+50 s）、
         #   chr20–22 61 s・9.5 GB（1 回の分割が 1.5 億窓までなので、小さいグラフでも分割 1 つ分の約 6 GB は要る）。Python の経路は 1 スレッドで 6 倍ほど
         "homol":     dict(slots=min(16, t), total=clamp(1.3 * (9 + 0.22 * g), 8, 96), hours=0.05 + g / 400),
@@ -2094,7 +2116,7 @@ def main():
         # リード支持は edges_t に焼き込んであるので、タイル索引も作り直す（無ければ作る）
         # reads-fast（11-26）: 座標の深さ（xdepth）も作り直す（以前は追記したサンプルが .xdepth に入らなかった）。
         #   前のサンプルは work/xdepth_cache の控えを使うので、数え直すのは足したサンプルだけ
-        execute(b, a, ["reads", "xdepth", "rcompact", "tiled", "bundle"])
+        execute(b, a, ["reads", "xdepth", "rcompact", "readsaln", "tiled", "bundle"])
         return
     if a.cmd == "add-read-labels":
         if not getattr(a, "read_labels", None):
