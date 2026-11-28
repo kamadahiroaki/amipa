@@ -1763,7 +1763,7 @@ export default function App() {
           ) : (
             <button className={'ui-btn ui-btn-ghost' + (homolOn ? ' is-on' : '')} aria-pressed={homolOn} disabled={!selectedDb}
               onClick={() => setHomolOn(v => { const nv = !v; const p = new URLSearchParams(window.location.search); if (nv) p.set('homol', '1'); else p.delete('homol'); window.history.replaceState(null, '', '?' + p.toString()); return nv })}
-              title="相同な組: 描いている層で、配列（k-mer）を共有するノードの組を薄い線で結ぶ。濃い線ほど強い。紫 = 同じ向き、橙 = 逆相補。線に重ねると詳細、クリックで遠い方の端へ"
+              title="相同な組: 描いている層で、配列（k-mer）を共有するノードの組を薄い線で結ぶ。濃い線ほど強い。線に重ねると詳細、クリックで遠い方の端へ"
               data-short="Hom" data-tiny="H">Homology</button>
           )}
 

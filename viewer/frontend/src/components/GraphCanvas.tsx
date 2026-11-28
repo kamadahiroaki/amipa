@@ -1324,7 +1324,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     //   ・本数は強い順に HOMOL_CAP 本まで（backend で間引き、間引いたら上の札に出す）
     //   OFF の間は何も要求しない・何も描かない
     const HOMOL_CAP = (() => { const v = Number(new URLSearchParams(window.location.search).get('homolcap')); return v > 0 ? Math.min(20000, v) : 2000 })()
-    const HOMOL_COL_SAME = 0x7048e8, HOMOL_COL_REV = 0xe8590c
+    // release-2612（ユーザ判断）: 向きで色を分けない。ori は GFA に書かれた配列の向きの比較で、株の通り方を表さず、株の間の逆位と誤解されるため
+    const HOMOL_COL = 0x7048e8
     let homol: { layer: number; rect: Rect; links: HomolLink[]; seen: number; thinned: boolean; partial: boolean; minScore: number } | null = null
     let homolPending: { layer: number; rect: Rect } | null = null
     let homolCtrl: AbortController | null = null
@@ -1351,7 +1352,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       else if (!homol) t += ': loading…'
       else {
         const n = homol.links.length
-        t += `: ${n.toLocaleString('en-US')} link${n === 1 ? '' : 's'}${sw(HOMOL_COL_SAME)}same strand${sw(HOMOL_COL_REV)}reverse complement`
+        t += `:${sw(HOMOL_COL)}${n.toLocaleString('en-US')} link${n === 1 ? '' : 's'}`
         if (homol.thinned) t += ` · thinned: the ${n.toLocaleString('en-US')} strongest of ${homol.partial ? 'more than ' : ''}${homol.seen.toLocaleString('en-US')}`
         if (homol.layer !== Math.max(0, displayLayer) || homolPending) t += ' · updating…'
       }
@@ -1365,12 +1366,12 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       const ls = [...homol.links].sort((p, q) => p.best - q.best)   // 強いものを上に
       for (const l of ls) {
         const t = homolStrength(l.best, homol.minScore)
-        homolLayer.lineStyle(1, l.ori ? HOMOL_COL_REV : HOMOL_COL_SAME, 0.12 + 0.5 * t, 0.5, true)
+        homolLayer.lineStyle(1, HOMOL_COL, 0.12 + 0.5 * t, 0.5, true)
         homolLayer.moveTo(l.ax - ox, l.ay - oy); homolLayer.lineTo(l.bx - ox, l.by - oy)
       }
       const h = homolHover
       if (h) {
-        const z = world.scale.x, c = h.ori ? HOMOL_COL_REV : HOMOL_COL_SAME
+        const z = world.scale.x, c = HOMOL_COL
         homolLayer.lineStyle(3 / z, c, 0.95, 0.5, false)
         homolLayer.moveTo(h.ax - ox, h.ay - oy); homolLayer.lineTo(h.bx - ox, h.by - oy)
         homolLayer.lineStyle(1.5 / z, c, 1, 0.5, false)
@@ -1435,7 +1436,6 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       if (!h) { homolTip.style.display = 'none'; return false }
       const up = h.up > 0 ? ` (from ${h.up} layer${h.up === 1 ? '' : 's'} below)` : ''
       homolTip.innerHTML = `<div><b>${segName(h.an)}</b> ↔ <b>${segName(h.bn)}</b></div>` +
-        `<div>${h.ori ? 'reverse complement' : 'same strand'}</div>` +
         `<div>best ${fmtNum(h.best)}${up} · score ${fmtNum(h.score)}</div>` +
         `<div>shared k-mers ${h.m.toLocaleString('en-US')} (${(100 * h.frac).toFixed(0)}% of the smaller)</div>` +
         `<div style="color:#868e96">click: go to the far end</div>`
