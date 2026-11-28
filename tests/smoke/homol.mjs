@@ -37,6 +37,7 @@ const until = async (f, ms = WAIT_MS) => { const t = Date.now(); while (Date.now
 // 11-28: Homology は上部バーの Graph ▾ の中の項目（以前は単独のボタン）。メニューが閉じていれば開いてから探す
 const btn = async () => { await p.evaluate(() => { const g = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Graph ▾'); if (g && g.getAttribute('aria-expanded') !== 'true') g.click() }); await sleep(200)
   return p.evaluateHandle(() => [...document.querySelectorAll('[role=menuitemcheckbox]')].find(x => /^✓?Homology/.test(x.textContent.trim())) || null) }
+const closeMenu = () => p.evaluate(() => { const g = [...document.querySelectorAll('button')].find(x => x.textContent.trim() === 'Graph ▾'); if (g && g.getAttribute('aria-expanded') === 'true') g.click() })   // 開いたメニューが線の上の点を覆わないように
 const drag = async (dx, dy) => { await p.mouse.move(640, 450); await p.mouse.down(); for (let i = 1; i <= 8; i++) await p.mouse.move(640 + dx * i / 8, 450 + dy * i / 8); await p.mouse.up() }
 const viewReqs = () => homolReq.filter(u => /[?&]layer=/.test(u)).length
 
@@ -57,11 +58,11 @@ ok(viewReqs() === 0, `OFF の間は /api/homol を要求しない（${viewReqs()
 
 if (!info?.ok) {
   ok(meta?.na === 'true' && (meta?.title || '').length > 10, `.homol が使えない DB ではボタンが押せない形で理由がある（${(meta?.title || '').slice(0, 60)}…）`)
-  await (await btn()).click(); await idle(1500)
+  await (await btn()).click(); await closeMenu(); await idle(1500)
   ok(viewReqs() === 0, '押せない形のボタンを押しても要求しない')
 } else {
   ok(meta?.na !== 'true' && meta?.pressed === 'false', '既定は OFF')
-  await (await btn()).click()
+  await (await btn()).click(); await closeMenu()
   const s1 = await until(async () => { const s = await st(); return s && s.layer != null && !s.pending ? s : null })
   ok(!!s1 && viewReqs() > 0, `ON で要求が出て結果が届く（要求 ${viewReqs()} 件、層 ${s1?.layer}、線 ${s1?.shown}/${s1?.seen}）`)
   ok(!!s1 && /Homology/.test(s1.note || ''), `上の札が出る（${(s1?.note || '').slice(0, 100)}）`)
@@ -86,7 +87,7 @@ if (!info?.ok) {
   if (s2 && s2.seen > 5) ok(s2.shown === 5 && s2.thinned && /thinned/.test(s2.note || ''), `上限を超えると強い順に間引いて札に出す（${s2.shown}/${s2.seen}: ${(s2.note || '').slice(0, 120)}）`)
   else console.log(`  SKIP 間引き（画面の組が ${s2?.seen} 本で上限 5 を超えない）`)
   // OFF に戻す
-  const h1 = await btn(); await h1.click(); await sleep(300)
+  const h1 = await btn(); await h1.click(); await closeMenu(); await sleep(300)
   const n0 = viewReqs(); await drag(150, -60); await idle(2000)
   const s3 = await st()
   ok(s3 && !s3.on && !s3.visible && viewReqs() === n0, `OFF に戻すと線が消え、パンしても要求しない（${viewReqs() - n0} 件）`)
