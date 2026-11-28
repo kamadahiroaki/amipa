@@ -1460,11 +1460,14 @@ export function travReads(t: Trav, x0: number, x1: number, ncol: number, maxRead
   const wantG = new Set<number>(); for (const g of colNode) if (g >= 0) wantG.add(g)
   const post = new Map<number, { chunk_no: number; postings: Buffer }[]>()
   if (wantG.size) {
-    // id が飛び飛び（窓が複数の染色体の継ぎ目にまたがるなど）なら塊に分けて引く
-    const ids = [...wantG].sort((a, b) => a - b); let i = 0
-    while (i < ids.length) { let j = i; while (j + 1 < ids.length && ids[j + 1] - ids[j] <= 65536) j++
-      for (const r of R.range.all(ids[i], ids[j]) as { gfa_id: number; chunk_no: number; postings: Buffer }[]) { if (!wantG.has(r.gfa_id)) continue; const a = post.get(r.gfa_id); if (a) a.push(r); else post.set(r.gfa_id, [r]) }
-      i = j + 1 }
+    // 11-28（ui-fix）: 使う id だけを索引 (gfa_id, chunk_no) の等号で引く（id を昇順に 500 個ずつ IN）。以前は id の最小〜最大（隣との差 65,536 以下を 1 塊）を範囲で読み、
+    //   ヒト v2 の SMN1 では 576 id のために 8.3 万 id・168 万行・30 MB を読んで使うのは 0.2%（warm 4 s、cold 74 s）。塩基の段（msa.ts）は 11-22 に塊の差を 256 に詰めて直していたが、ここが残っていた。
+    //   サンプルを絞る（samples=）ときは chunk_no も SQL で絞る（以前は読んでから捨てていた）。返す内容は同じ
+    const ids = [...wantG].sort((a, b) => a - b)
+    const chunkF = want ? [...R.chunk].filter(([, c]) => keep(c.sn)).map(([k]) => k).sort((a, b) => a - b) : null
+    if (!chunkF || chunkF.length) for (let i = 0; i < ids.length; i += 500) { const part = ids.slice(i, i + 500)
+      const sql = `SELECT gfa_id, chunk_no, postings FROM node_reads WHERE gfa_id IN (${part.map(() => '?').join(',')})${chunkF ? ` AND chunk_no IN (${chunkF.join(',')})` : ''} ORDER BY gfa_id, chunk_no`
+      for (const r of R.db.prepare(sql).all(...part) as { gfa_id: number; chunk_no: number; postings: Buffer }[]) { const a = post.get(r.gfa_id); if (a) a.push(r); else post.set(r.gfa_id, [r]) } }
   }
   for (let c = 0; c < ncol && !wide; c++) {
     checkCancel()

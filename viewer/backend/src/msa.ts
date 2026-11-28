@@ -155,10 +155,8 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     // 11-12: 標本のノードの整列を、id の範囲 1 回で引く（以前は標本 200 個を 1 件ずつ）。サンプルは整列 id の範囲から（read_aln を読むのは選んだ整列だけ）
     // 11-22: 標本の id を「隣との差が PROBE_GAP 以下」の塊に分け、塊ごとに範囲で引く（離れた 1 個は 1 件で引く）。窓に離れた id のノード（挿入・別の場所の写し）が
     //   混じると、最小〜最大の 1 範囲では数百万行を読み、全ゲノム v1 の 52 kb の窓で 31〜113 秒かかっていた。読む行は 標本数 × PROBE_GAP 以下に収まる
-    const pmap = new Map<number, number[]>(); { const want = new Set(probe); const PROBE_GAP = 256
-      for (let i = 0; i < probe.length;) { let j = i; while (j + 1 < probe.length && probe[j + 1] - probe[j] <= PROBE_GAP) j++
-        if (j === i) pmap.set(probe[i], RS.nodeAlnIds(probe[i])); else for (const [k, v] of RS.nodeAlnIdsRange(probe[i], probe[j], want)) pmap.set(k, v)
-        i = j + 1 } }
+    // 11-28（ui-fix）: 標本の id だけを索引の等号で引く（塊の範囲だと、塊の中の標本でない id の行も読んでいた）。出力は同じ
+    const pmap = RS.nodeAlnIdsMany(probe)
     for (const gid of probe) { const al_ = (pmap.get(gid) ?? []).slice(0, 2000); plist.push(al_); for (const aid of al_) cand.set(aid, (cand.get(aid) ?? 0) + 1) }
     const snOf = new Map<number, number>()
     for (const aid of cand.keys()) { const sn = RS.sampleOf(aid); if (sn < 0) continue; if (want.size && !want.has(RS.sampleName.get(sn) as string)) continue; snOf.set(aid, sn) }
