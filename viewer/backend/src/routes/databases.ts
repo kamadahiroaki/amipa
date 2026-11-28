@@ -101,7 +101,7 @@ databasesRouter.get('/databases', (_req, res) => {
 // ときは、リンクの先（実体のあるディレクトリ）の manifest.json を見る。manifest の db が開いた DB の名前と合うものだけ使う
 // （別の出力一式の manifest を取り違えない）。DB の本体だけをノードローカルへ複製して配るときは、横に <db>.manifest.json
 // （出力一式の manifest.json へのリンクか複製）を置けばそれを先に見る。ファイルの更新時刻で覚えておくので、2 回目からは stat 1 回。
-type Manifest = { db?: string; name?: string; label?: string | null; provenance?: any; emitter_rev?: string; db_built_at?: string; total_bytes?: number; files?: unknown[]; manifest_built_at?: string }
+type Manifest = { display?: { node_scale?: number }; db?: string; name?: string; label?: string | null; provenance?: any; emitter_rev?: string; db_built_at?: string; total_bytes?: number; files?: unknown[]; manifest_built_at?: string }
 const manCache = new Map<string, { mtimeMs: number; man: Manifest | null }>()
 function manifestFor(dbFile: string): Manifest | null {
   const dir = getDbDir()
@@ -125,7 +125,7 @@ function manifestFor(dbFile: string): Manifest | null {
 function listDbFiles(): string[] {
   try { return fs.readdirSync(getDbDir()).filter(f => f.endsWith('.db')).sort() } catch { return [] }
 }
-// GET /api/dbinfo         → [{ db, label, builder, reference, n_haplotypes, credit_line }]（DB の一覧の表示名と画面の隅の出典の 1 行。manifest が無ければ label は null）
+// GET /api/dbinfo         → [{ db, label, builder, reference, n_haplotypes, credit_line, node_scale }]（DB の一覧の表示名と画面の隅の出典の 1 行。manifest が無ければ label は null）
 // GET /api/dbinfo?db=X    → { db, name, label, provenance, emitter_rev, built_at, total_bytes, n_files, manifest_built_at }
 databasesRouter.get('/dbinfo', (req, res) => {
   const db = typeof req.query.db === 'string' ? req.query.db : ''
@@ -133,7 +133,8 @@ databasesRouter.get('/dbinfo', (req, res) => {
   if (!db) {
     res.json(files.map(f => { const m = manifestFor(f); const g = m?.provenance?.graph ?? {}
       return { db: f, label: m?.label || null, builder: g.builder ?? null, reference: g.reference ?? null, n_haplotypes: g.n_haplotypes ?? null,
-               credit_line: typeof m?.provenance?.credit_line === 'string' ? m.provenance.credit_line : null } }))
+               credit_line: typeof m?.provenance?.credit_line === 'string' ? m.provenance.credit_line : null,
+               node_scale: typeof m?.display?.node_scale === 'number' && m.display.node_scale > 0 ? m.display.node_scale : null } }))   // 11-28: 既定のノードの長さの倍率（密度から。prep が書く）
     return
   }
   if (!files.includes(db)) { res.status(404).json({ error: `DB が無い: ${db}` }); return }
