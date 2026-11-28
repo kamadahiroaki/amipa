@@ -1485,7 +1485,7 @@ function drawBaseCore() {
         g.strokeStyle = lk === 'refdiff' ? '#f39c12' : '#d62728'; g.lineWidth = lk === 'refdiff' ? 1 : 1.2; if (lk !== 'solid') g.setLineDash([2, 2]); g.strokeRect(a + .5, y - 1.5, Math.max(2, b - a - 1), 6); g.setLineDash([]); g.lineWidth = 1 } })
     // 11-28: 事象の原因のノードの列に印（機能喪失の目安を持つ行だけ）。終止獲得・終止喪失・開始喪失・フレームシフト＝赤、ミスセンス＝橙、読み枠を保つ indel＝青。
     //   9 割以上の株が同じ事象（参照が外れ値）は薄く。ノードの中に変異の効果（Effects）の赤の種類の列があればそこを太い枠で、無ければノードの列の範囲を枠で
-    if (B.lofr && B.lofr.size) { const ECOL = (ty: number) => VEV_LOF(ty) ? '#c0392b' : ty === 1 ? '#e67e22' : '#2471a3'
+    if (B.lofr && B.lofr.size) { const ECOL = (ty: number) => VEV_COLOR[ty] ?? '#c0392b'   // 11-28: Blocks・Anchors と同じ色（終止喪失は紫）
       B.lines.forEach((ln, k) => { if (ln.cov || ln.pack || isRead(ln) || rowTop[k] + rowHgt[k] < curOff - 40 || rowTop[k] > curY1 + 40) return; const r = B.lofr!.get(ln.mi); if (!r) return
         const y = rowTop[k] + 1, h = hcell; const EC = BE ? BE.code.get(ln.mi) : null
         for (const v of r.evs) { if (!v.cols.length) continue; let lo = Infinity, hi = -Infinity; for (const ci of v.cols) { const kk = B.colItem[ci]; if (kk < 0) continue; if (B.xs[kk] < lo) lo = B.xs[kk]; if (B.xs[kk + 1] > hi) hi = B.xs[kk + 1] }
