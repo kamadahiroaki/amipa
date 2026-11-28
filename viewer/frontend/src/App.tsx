@@ -185,6 +185,13 @@ const EMPTY_RIBBONS: RibbonData[] = []   // リボン一時非表示用の安定
 //   以前は rAF ごとに setState していたので、ドラッグ中にグラフの renderer.resize・タイルの取り直し・URL・Linear の描き直しが続いた。
 //   clamp(delta) は「実際に適用される大きさ」に対応する移動量を返す（下限・上限・閉じる判定を案内線にも反映する）。
 //   全画面の透明な覆いを張って、ドラッグ中にグラフや Linear がホバーを受けないようにする（ツールチップ・ホバーの再描画も止まる）
+// 11-28: 左の Paths パネルの操作の行も上部バーと同じく折り返さずに詰める（fitBar。略称・頭文字は data-short・data-tiny）
+function FitRow({ style, children, ...rest }: React.HTMLAttributes<HTMLDivElement>) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => ref.current ? fitBar(ref.current) : undefined, [])
+  return <div ref={ref} {...rest} style={{ overflow: 'hidden', ...style }}>{children}</div>
+}
+
 function makeDragHandler(
   clamp: (delta: number) => number,
   commit: (delta: number) => void,
@@ -671,6 +678,9 @@ export default function App() {
   // パスパネル
   const [showPaths, setShowPaths] = useState(true)   // 左のパス選択パネル（主要な操作面なので既定 ON）
   const [leftW, setLeftW] = useState(260)
+  const [winW, setWinW] = useState(() => window.innerWidth)   // 11-28: 窓を狭めたら左の Paths も縮める（窓の 3 割まで、120 px 以上）
+  useEffect(() => { const f = () => setWinW(window.innerWidth); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f) }, [])
+  const leftWEff = Math.min(leftW, Math.max(120, Math.round(winW * 0.3)))
   // CTG パスの折れ線描画。現行スキーマでは `ctg_paths` を埋める処理が無いので**常に空**
   // （GraphCanvas 側の renderPaths も同じ理由で何も描かない）。
   const [selectedPaths, setSelectedPaths] = useState<Map<string, number>>(new Map())
@@ -1356,8 +1366,8 @@ export default function App() {
     makeDragHandler(d => start - width(d), d => setRightW(width(d)))(e)
   }
   function onLeftHandleDown(e: React.MouseEvent) {
-    const start = leftW
-    const width = (d: number) => Math.max(180, Math.min(500, start + d))
+    const start = leftWEff
+    const width = (d: number) => Math.max(120, Math.min(500, start + d))
     makeDragHandler(d => width(d) - start, d => setLeftW(width(d)))(e)
   }
 
@@ -2015,7 +2025,7 @@ export default function App() {
         {showPaths && (
           <>
             <div style={{
-              width: leftW, flexShrink: 0, overflow: 'hidden',
+              width: leftWEff, flexShrink: 0, overflow: 'hidden',
               background: 'var(--ui-panel)', borderRight: '1px solid var(--ui-border)',
               display: 'flex', flexDirection: 'column', fontSize: 'var(--ui-fs)', color: 'var(--ui-text)',
             }}>
@@ -2035,7 +2045,7 @@ export default function App() {
                     <input type="range" min={0} max={100} value={Math.round(ribbonTheta * 100)}
                       onChange={e => setRibbonTheta(Number(e.target.value) / 100)} style={{ flex: 1 }} />
                   </div>}
-                  <div style={{ display: 'flex', gap: 6, padding: '0 12px 8px' }}>
+                  <FitRow className="paths-fit" style={{ display: 'flex', gap: 6, padding: '0 12px 8px' }}>
                     <label htmlFor="ribbon-q" className="ui-sr">絞り込み</label>
                     <input id="ribbon-q" type="text" className="ui-input ui-select-sm" placeholder="Filter" value={ribbonSearch}
                       onChange={e => setRibbonSearch(e.target.value)} style={{ flex: 1, minWidth: 0 }} />
@@ -2045,32 +2055,32 @@ export default function App() {
                       <option value="name">Name</option>
                       <option value="cov">Length</option>
                     </select>
-                  </div>
+                  </FitRow>
                   {(() => { const noSel = ribbonSel.size === 0
                     return (
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '0 12px 8px', flexWrap: 'wrap', fontSize: 'var(--ui-fs-sm)' }}>
-                        <span style={{ color: 'var(--ui-muted)', marginRight: 'auto' }}>{ribbonSel.size ? `${ribbonSel.size} of ${pathGroups.length}` : `${pathGroups.length} haplotypes`}</span>
+                      <FitRow className="paths-fit" style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '0 12px 8px', fontSize: 'var(--ui-fs-sm)' }}>
+                        <span style={{ color: 'var(--ui-muted)', marginRight: 'auto', whiteSpace: 'nowrap' }} data-short={ribbonSel.size ? `${ribbonSel.size}/${pathGroups.length}` : `${pathGroups.length}`}>{ribbonSel.size ? `${ribbonSel.size} of ${pathGroups.length}` : `${pathGroups.length} haplotypes`}</span>
                         <CopyBtn text={(ribbonSel.size ? [...ribbonSel.keys()] : sortedPathGroups.filter(g => !ribbonSearch || g.key.toLowerCase().includes(ribbonSearch.toLowerCase())).map(g => g.key)).join('\n')} title={ribbonSel.size ? '選んだ株の名前をコピー（1 行に 1 つ）' : '一覧の株の名前をコピー（絞り込みの結果、1 行に 1 つ）'} />
-                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={selectAllRibbon} title="表示中（絞り込みの結果）を全部選ぶ">All</button>
-                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={invertRibbon} title="表示中（絞り込みの結果）の選択を反転">Invert</button>
+                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={selectAllRibbon} title="表示中（絞り込みの結果）を全部選ぶ" data-tiny="A">All</button>
+                        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={invertRibbon} title="表示中（絞り込みの結果）の選択を反転" data-short="Inv" data-tiny="I">Invert</button>
                         <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => { sel.clearStrains(); setRibbonHidden(false) }} disabled={noSel}
-                          title={ribbonSel.size ? `選んだ株をすべて外す（${ribbonSel.size} 個。上部バーの「すべて解除」と同じ）` : '選択なし'}>Clear</button>
-                      </div>
+                          title={ribbonSel.size ? `選んだ株をすべて外す（${ribbonSel.size} 個。上部バーの「すべて解除」と同じ）` : '選択なし'} data-tiny="C">Clear</button>
+                      </FitRow>
                     ) })()}
                   {(() => { const noSel = ribbonSel.size === 0
                     return (
-                      <div style={{ display: 'flex', gap: 6, padding: '0 12px 8px', flexWrap: 'wrap' }}>
+                      <FitRow className="paths-fit" style={{ display: 'flex', gap: 6, padding: '0 12px 8px' }}>
                         <button className={'ui-btn ui-btn-sm' + (ribbonHidden ? ' is-on' : '')} onClick={() => setRibbonHidden(h => !h)} disabled={noSel}
-                          title="選択は保ったまま、グラフのリボンを一時的に隠す">{ribbonHidden ? 'Show ribbons' : 'Hide ribbons'}</button>
+                          title="選択は保ったまま、グラフのリボンを一時的に隠す" data-short={ribbonHidden ? 'Show' : 'Hide'} data-tiny={ribbonHidden ? 'S' : 'H'}>{ribbonHidden ? 'Show ribbons' : 'Hide ribbons'}</button>
                         {hapIdx && (
                           <button className={'ui-btn ui-btn-sm' + (hapFilter ? ' is-on' : '')} onClick={() => setHapFilter(v => !v)}
                             title={ribbonSel.size === 0 ? '選んだ株が通るノードだけ描く（先に一覧で株を選ぶ）'
                               : hapFilter ? '選んだ株が通るノードだけ描いている（押すと全体に戻す）'
                               : `選んだ株が通るノードだけ描く。表示予算を超える場所でも深い層まで出せる（${hapIdx.nHap} hap の索引${hapIdx.mode === 'bucket' ? '・近似と厳密判定' : ''}）`}>
-                            Selected only
+                            <span data-short="Sel only" data-tiny="O">Selected only</span>
                           </button>
                         )}
-                      </div>
+                      </FitRow>
                     ) })()}
                   {ribbonSel.size > 0 && (
                     <div data-testid="ribbon-arrow-note" style={{ padding: '0 12px 6px', fontSize: 'var(--ui-fs-xs)', color: 'var(--ui-muted)' }}
@@ -2589,16 +2599,16 @@ export default function App() {
           )}
         </div>
 
-        {/* Right resize handle */}
-        <div
+        {/* Right resize handle（11-28: 閉じているときは置かない。窓の右端をドラッグすると掴み手を掴んでいた） */}
+        {rightW > 0 && <div
           onMouseDown={onRightHandleDown}
           title="Drag to resize right panel"
           className="amipa-grip-col"
           style={{ ...handleStyle, width: HANDLE_SIZE, cursor: 'col-resize', borderLeft: '1px solid #c8cdd3' }}
-        />
+        />}
 
         {/* Right panel — node detail */}
-        <div style={{ width: rightW, flexShrink: 0, overflowY: 'auto', background: 'var(--ui-panel)', borderLeft: '1px solid var(--ui-border)', userSelect: 'text', WebkitUserSelect: 'text' }}>   {/* 11-25: 右パネルの文字は選んでコピーできる（body は user-select: none） */}
+        <div style={{ width: rightW, display: rightW > 0 ? undefined : 'none', flexShrink: 0, overflowY: 'auto', background: 'var(--ui-panel)', borderLeft: '1px solid var(--ui-border)', userSelect: 'text', WebkitUserSelect: 'text' }}>   {/* 11-25: 右パネルの文字は選んでコピーできる（body は user-select: none） */}
           {rightW > 80 && (
             <>
             {/* 11-25: 調べる窓（inspector、設計 selection-inspector.md §4）。いま調べているもの（selection.ts の focus）を、決まった順の節で出す */}
