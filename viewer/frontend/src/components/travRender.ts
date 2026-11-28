@@ -516,7 +516,7 @@ async function loadRoot() {
   const gq0 = PARAMS.get('go'); let goNote = ''
   if (gq0 && !PARAMS.get('list') && !vq) {
     const tg = parseTarget(gq0); const rr = tg ? await resolveTarget(tg) : null
-    if (tg && rr && rr.ok && rr.resolved) { const { x0, x1 } = rr.resolved; const pad = Math.max(200, 0.2 * (x1 - x0 + 1))
+    if (tg && rr && rr.ok && rr.resolved) { const { x0, x1 } = rr.resolved; const pad = Math.max(200, 0.05 * (x1 - x0 + 1))
       view = [Math.max(0, Math.floor(x0 - pad)), Math.min(root!.R - 1, Math.ceil(x1 + pad))]; setLocated([x0, x1]); userMoved = true; explicitFit = true; goAuto = true
       goRef = tg.kind === 'ref' && !tg.ref ? { chrom: tg.chrom, start: tg.start, end: tg.end, v0: view[0], v1: view[1] } : null
       goNote = `${targetText(tg)}: 座標 ${fmt(x0)}–${fmt(x1)}${rr.note ? '　' + rr.note : ''}` }   // goTarget と同じ案内
@@ -590,7 +590,7 @@ async function loadRange() {
     rows = j.trav; copies = j.copies; reps = j.reps || []; dups = j.dups || []; perHap = j.perHap; sel = null
     redund = new Map(((j.redund || []) as { hid: number; n: number; items: RedundItem[] }[]).map(o => [o.hid, { n: o.n, items: o.items }]))
     summ = null; if (j.sum) { const S = j.sum; const byHid = new Map<number, { a: Uint8Array; f: Uint8Array; au: Uint8Array; fu: Uint8Array; ca: Uint8Array; ra: Uint8Array }>(); for (const h of S.H) byHid.set(h.hid, { a: u8(h.a), f: u8(h.f), au: u8(h.au), fu: u8(h.fu), ca: u8(h.ca), ra: u8(h.ra) }); summ = { pxw: S.pxw, N: S.N, byHid, ntrav: j.ntrav ?? rows.length, ncopies: j.ncopies ?? copies.length, bx: S.bx, bstate: j.bstate ? u8(j.bstate) : null } }
-   ; colsScan = j.colsScan || null; colsFail = ''; $('info').style.color = ''; void loadTReads()
+   ; colsScan = j.colsScan || null; colsFail = ''; $('info').style.color = ''   // 11-28: loadTReads は遺伝子・錨の列の要求を出した後に（下）
     // 反復でない重なり（backend の trim）: 錨を持たない側の通過からその区間を除く。残る側が 2 つに割れたら広い方（ε で吸われた端の数錨は捨てる）
     for (const t of rows as Trav[]) { if (!t.trim) continue; const [a, b] = t.trim; t.ox0 = t.x0; t.ox1 = t.x1; const lo = a - t.x0, hi = t.x1 - b; if (lo >= hi) t.x1 = Math.max(t.x0, a - 1); else t.x0 = Math.min(t.x1, b + 1) }
     tp = pmark('lin:range-post', tp)
@@ -599,24 +599,24 @@ async function loadRange() {
     tp = pmark('lin:order', tp)
     const nh2 = Object.values(perHap).filter(n => (n as number) >= 2).length
     $('info').textContent = `${db}: 座標 ${fmt(Math.floor(view[0]))}–${fmt(Math.ceil(view[1]))} / ${fmt(root.R)}（${fmtbp(j.bp0)}–${fmtbp(j.bp1)}） ブロック ${blocks.length}（原子 ${root.atoms.length}） 通過 ${fmt(summ ? summ.ntrav : rows.length)} コピー ${fmt(summ ? summ.ncopies : copies.length)} 2 回以上通る株 ${nh2} | 錨 強 ${fmt(root.meta.strong)} 補間 ${fmt(root.meta.interp)}`
+    // 11-28（ui-fix）: 遺伝子（と上の帯）を錨の列より先に描く。錨の列の要求は先に出しておき（並行）、遺伝子を描いてから待つ。
+    //   以前は 錨の列（v2 の cold で 14 秒）→ 遺伝子 の順に待ち、跳んだ後の遺伝子の表示が 20 秒あまり遅れた
     cols = null; colsNote = ''
     const viewBp = bpOfX(view[1] + 1) - bpOfX(view[0])
-    if ((wantCols() || viewBp <= 2_000_000) && !colsWhy()) {   // 錨の列（開けない範囲では取りに行かない）: まずブロックの段を描いてから取りに行く（ブロックの段でも 2 Mb 以下なら読み、欠失の切れ目に使う）
-      draw()
-      const rc = await getJson(`/api/trav/cols?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&ncol=${Math.floor(bodyPx())}&minanch=${numOf('minanch', 50)}`)
-      if (my !== loading) return
-      const jc = await rc.json(); if (my !== loading) return
-      if (jc.tooBig) { colsScan = { ntok: jc.ntok, max: jc.max, nrows: colsScan?.nrows ?? 0 }; colsNote = `Anchors: ${colsWhy()}` }   // 古い backend（colsScan を返さない）はここで初めて分かる
-      else if (jc.error) { colsFail = `開けません（${jc.error}）`; colsNote = `Anchors: ${colsFail}` }
-      else { const rc2: ColRow[] = (jc.rows as any[]).map(r => ({ ...r, pres: u8(r.pres), cls: u8(r.cls), ins: u16(r.ins), frq: r.frq ? u8(r.frq) : new Uint8Array(0), bpc: r.bpc ? u32(r.bpc) : new Uint32Array(0) })); cols = { x0: jc.x0, x1: jc.x1, ncol: jc.ncol, ntok: jc.ntok, nleaf: jc.nleaf, nanch: u16(jc.cols.nanch), ncls: u8(jc.cols.ncls), nrow: u16(jc.cols.nrow), major: u16(jc.cols.major), rows: rc2, byId: new Map(rc2.map(r => [r.id, r])) }; cols.majIns = majInsOf(cols) }
-      $('info').textContent = (colsNote ? colsNote : `錨の列 ${fmt(jc.ncol)} 列（トークン ${fmt(jc.nread)}・${fmt(jc.ms)} ms）`) + ' | ' + $('info').textContent
-      if (cols && ($('order') as HTMLSelectElement).value === 'tree') hapOrder = treeOrder()   // 木を錨の列（アレル）で作り直す
-    }
-    updateBase()
+    // 11-28（ui-fix）: グラフを寄せる（場所を選んだとき・Fit graph）のは、範囲が出た直後に（以前は遺伝子・錨の列・挿入の後で、跳んでからグラフが動くまで 10 秒かかった）。
+    //   寄せるだけの知らせ（direct・名前なし・fitNames）は塗りを変えない。絞る（gfilter）ときは従来どおり最後に
+    let earlyFit = false
+    { const hide0 = ($('gfilter') as HTMLInputElement).checked && view[1] - view[0] < 0.98 * (root.R - 1); const fg0 = !!graphView && graphView[0] === view[0] && graphView[1] === view[1]
+      if (cb.onRange && !hide0 && userMoved && (explicitFit || (!fg0 && ($('gfit') as HTMLInputElement).checked))) { earlyFit = true
+        void getJson(`/api/trav/nodes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&max=1500`).then(r => r.json()).then(jn => { if (my !== loading || !jn || !Array.isArray(jn.names)) return; cb.onRange!({ names: [], colors: null, fit: false, hide: false, direct: true, fitNames: jn.names as string[] }) }).catch(() => { /* 取り消し */ }) } }
+    const genesP = getJson(`/api/trav/genes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}${gsetQ()}`); genesP.catch(() => { /* 同上 */ })
+    const colsP = (wantCols() || viewBp <= 2_000_000) && !colsWhy() ? getJson(`/api/trav/cols?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&ncol=${Math.floor(bodyPx())}&minanch=${numOf('minanch', 50)}`) : null
+    colsP?.catch(() => { /* 取り消し・失敗は下の await で扱う */ })
+    void loadTReads()   // 11-28: リードの段は遺伝子・錨の列の後（サーバの列で後回し: travClient の PRIO reads 4）
     genes = []; genesAll = []; genesNote = ''; ogroups = []; gdens = null; lof = new Map()
     {   // 遺伝子レーン: 通過ごとの遺伝子を座標に写したもの。11-28: 上の合意の遺伝子の帯は Genes の入り切りに関わらず出すので、いつも取る（行の遺伝子だけ Genes で隠す）
       draw()
-      const rg = await getJson(`/api/trav/genes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}${gsetQ()}`)
+      const rg = await genesP
       if (my !== loading) return
       const jg = await rg.json(); if (my !== loading) return
       if (jg.tooMany) genesNote = `遺伝子: 多すぎる（${fmt(jg.n)} > ${fmt(jg.max)}。範囲を狭める）`; else if (jg.error || !Array.isArray(jg.genes)) genesNote = `遺伝子: ${jg.error ?? '応答が空'}`; else { genesAll = jg.genes as Gene[]; applyGeneSrc(); ogroups = (jg.groups || []) as OGroup[]; srcPres = jg.srcPres || null } renderGpres()
@@ -632,15 +632,28 @@ async function loadRange() {
       if (Array.isArray(jg.stale) && jg.stale.length) { genesNote = (genesNote ? genesNote + '・' : '') + `索引が使えず遅い経路: ${jg.stale.join('・')}`; $('info').style.color = '#b9770e' }   // 11-26: 黙って遅くならないように
       if (genesNote) $('info').textContent += ' | ' + genesNote; else $('info').textContent += ` | 遺伝子 ${fmt(genes.length)}${genes.length < genesAll.length ? `（写し ${fmt(genesAll.length - genes.length)} を除く）` : ''}`
     }
+    if (colsP) {   // 錨の列（開けない範囲では取りに行かない）: まずブロックの段を描いてから取りに行く（ブロックの段でも 2 Mb 以下なら読み、欠失の切れ目に使う）
+      draw()
+      const rc = await colsP
+      if (my !== loading) return
+      const jc = await rc.json(); if (my !== loading) return
+      if (jc.tooBig) { colsScan = { ntok: jc.ntok, max: jc.max, nrows: colsScan?.nrows ?? 0 }; colsNote = `Anchors: ${colsWhy()}` }   // 古い backend（colsScan を返さない）はここで初めて分かる
+      else if (jc.error) { colsFail = `開けません（${jc.error}）`; colsNote = `Anchors: ${colsFail}` }
+      else { const rc2: ColRow[] = (jc.rows as any[]).map(r => ({ ...r, pres: u8(r.pres), cls: u8(r.cls), ins: u16(r.ins), frq: r.frq ? u8(r.frq) : new Uint8Array(0), bpc: r.bpc ? u32(r.bpc) : new Uint32Array(0) })); cols = { x0: jc.x0, x1: jc.x1, ncol: jc.ncol, ntok: jc.ntok, nleaf: jc.nleaf, nanch: u16(jc.cols.nanch), ncls: u8(jc.cols.ncls), nrow: u16(jc.cols.nrow), major: u16(jc.cols.major), rows: rc2, byId: new Map(rc2.map(r => [r.id, r])) }; cols.majIns = majInsOf(cols) }
+      $('info').textContent = (colsNote ? colsNote : `錨の列 ${fmt(jc.ncol)} 列（トークン ${fmt(jc.nread)}・${fmt(jc.ms)} ms）`) + ' | ' + $('info').textContent
+      if (cols && ($('order') as HTMLSelectElement).value === 'tree') hapOrder = treeOrder()   // 木を錨の列（アレル）で作り直す
+    }
+    updateBase()
     await loadIns(my); if (my !== loading) return; if (insNote) $('info').textContent += ' | ' + insNote
     const syncOn = ($('sync') as HTMLInputElement).checked, hideOn = ($('gfilter') as HTMLInputElement).checked && !!root && (view[1] - view[0] < 0.98 * (root.R - 1)); const fromGraph = !!graphView && graphView[0] === view[0] && graphView[1] === view[1]; const fitNow = userMoved && (explicitFit || (!fromGraph && ($('gfit') as HTMLInputElement).checked)); userMoved = false; explicitFit = false; graphView = null   /* 全体を見ているときは絞らない。寄せるのは「グラフを寄せる」か、場所を選んだとき（11-05） */
-    if (cb.onRange && !syncOn && !hideOn && fitNow) {   // 塗らず絞らずに寄せるだけ
+    if (cb.onRange && !syncOn && !hideOn && fitNow && earlyFit) { rangeMode = 'none' }   // 11-28: 上で寄せ済み
+    else if (cb.onRange && !syncOn && !hideOn && fitNow) {   // 塗らず絞らずに寄せるだけ
       const rn = await getJson(`/api/trav/nodes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&max=1500`); if (my !== loading) return
       const jn = await rn.json(); if (my !== loading) return; rangeMode = 'none'; cb.onRange({ names: [], colors: null, fit: false, hide: false, direct: true, fitNames: (jn.names || []) as string[] })
     } else if (cb.onRange && (syncOn || hideOn)) {
       // 塗り分けは常に「グラフに見えているノード」を座標に引く（葉・錨でない葉・スーパーノードのどれでも）。範囲のノード集合は、非表示（絞る）と寄せる先にだけ使う
       let setNames: string[] | null = null; let fitNames: string[] | undefined
-      if (fitNow) {   // 寄せる先: 範囲全体から座標で等間隔に標本した錨（範囲のノード集合は株ごと・位置順で先頭に偏り、広い範囲では最初のブロック付近だけに寄っていた）
+      if (fitNow && !(earlyFit && !hideOn)) {   // 寄せる先: 範囲全体から座標で等間隔に標本した錨（範囲のノード集合は株ごと・位置順で先頭に偏り、広い範囲では最初のブロック付近だけに寄っていた）
         const rn = await getJson(`/api/trav/nodes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&max=1500`); if (my !== loading) return
         const jn = await rn.json(); if (my !== loading) return; fitNames = (jn.names || []) as string[]
       }
@@ -1633,8 +1646,18 @@ let lastPieces = new Map<number, Piece[]>(); let mrowsByHap = new Map<number, Tr
 let ogHits: { o: OGroup; pa: number; pb: number; ly: number; lh: number }[] = []
 // 11-20: 見出しの遺伝子帯で重なる群（APP の中の lncRNA など）を段に分ける（最大 3 段）。ogTH＝帯の高さ
 const OGL = OGH; let ogTH = OGH; let ogLane = new Map<number, number>()
-function ogLayout() { ogLane = new Map(); const vis = ogroups.filter(o => o.x1 >= view[0] && o.x0 <= view[1]).sort((a, b) => a.x0 - b.x0 || (b.x1 - b.x0) - (a.x1 - a.x0)); const ends: number[] = []
-  for (const o of vis) { let L = ends.findIndex(e => e < o.x0); if (L < 0) { if (ends.length < 3) { L = ends.length; ends.push(o.x1) } else { L = 2; ends[2] = Math.max(ends[2], o.x1) } } else ends[L] = o.x1; ogLane.set(o.og, L) }
+// 11-28（ui-fix）: 1 株にしか無い群（nhap=1。v2 では RNU2・U2 snRNA・lncRNA が多い）は株が多い DB（20 株以上）では 1 本の段に畳む（最下段・最背面）。
+//   段は core（株の 9 割以上）→ その他 の順に割り当て、描くのは 畳んだ群 → その他 → core の順（core が最前面）
+const ogSingle = (o: OGroup) => !!root && root.H >= 20 && o.nhap <= 1
+const ogCore = (o: OGroup) => !!root && o.nhap >= 0.9 * root.H
+let ogOrder: OGroup[] = []
+function ogLayout() { ogLane = new Map(); const vis = ogroups.filter(o => o.x1 >= view[0] && o.x0 <= view[1])
+  const byX = (a: OGroup, b: OGroup) => a.x0 - b.x0 || (b.x1 - b.x0) - (a.x1 - a.x0)
+  const core = vis.filter(o => !ogSingle(o) && ogCore(o)).sort(byX), rest = vis.filter(o => !ogSingle(o) && !ogCore(o)).sort(byX), single = vis.filter(ogSingle)
+  const maxL = single.length ? 2 : 3; const ends: number[] = []
+  for (const o of [...core, ...rest]) { let L = ends.findIndex(e => e < o.x0); if (L < 0) { if (ends.length < maxL) { L = ends.length; ends.push(o.x1) } else { L = maxL - 1; ends[L] = Math.max(ends[L], o.x1) } } else ends[L] = o.x1; ogLane.set(o.og, L) }
+  if (single.length) { const L = ends.length; ends.push(0); for (const o of single) ogLane.set(o.og, L) }
+  ogOrder = [...single, ...rest, ...core]
   ogTH = ends.length > 1 ? 1 + ends.length * OGL : OGH }   // 見出しの遺伝子トラックの当たり
 // 段の凡例（11-22）: パネルの上に 1 行。今の段で使っている色と印だけを短い語で（長い説明は ? の中）
 let lastKey = ''
@@ -1842,7 +1865,7 @@ function drawCore() {
         if (D.v[k]) { const hv = Math.max(1, (OGH - 3) * D.v[k] / mx); g.fillStyle = '#d62728'; g.fillRect(pa, y0 + OGH - 1 - hv, Math.max(1, pb - pa), hv) } }
       g.fillStyle = '#555'; g.font = '9px system-ui'; g.fillText(`遺伝子の密度（${D.hap ? `${D.hap} の注釈だけ${D.stale?.length ? `。${D.stale[0]}` : ''}、` : ''}最大 ${mx >= 10 ? mx.toFixed(0) : mx.toPrecision(2)}/区間${D.src === 'gdens' ? '・1 株あたり' : ''}${D.hasVar ? '、赤＝株で有無・コピー数が違う' : ''}。拡大すると個々の遺伝子）`, LAB + 4, y0 + 9)
     }
-    for (const o of ogroups) { if (o.x1 < v0 || o.x0 > v1) continue; const pa = Math.max(LAB, X(o.x0)), pb = Math.min(W, X(o.x1 + 1)); const w = Math.max(2, pb - pa); const core = o.nhap >= 0.9 * root.H; const nlg = ogTH > OGH ? (ogTH - 1) / OGL : 1; const ly = nlg > 1 ? y0 + 1 + (ogLane.get(o.og) || 0) * OGL : y0, lh = nlg > 1 ? OGL : OGH
+    for (const o of ogOrder) { if (o.x1 < v0 || o.x0 > v1) continue; const pa = Math.max(LAB, X(o.x0)), pb = Math.min(W, X(o.x1 + 1)); const w = Math.max(2, pb - pa); const core = o.nhap >= 0.9 * root.H; const nlg = ogTH > OGH ? (ogTH - 1) / OGL : 1; const ly = nlg > 1 ? y0 + 1 + (ogLane.get(o.og) || 0) * OGL : y0, lh = nlg > 1 ? OGL : OGH
       g.fillStyle = o.npseudo * 2 > o.n ? '#9a9a9a' : o.kind === 'rna' ? (core ? '#6c5ce7' : '#b89be0') : (core ? '#0d7c86' : '#8cc3c8'); const right = o.fwd * 2 >= o.n
       g.beginPath(); if (w >= 8) { if (right) { g.moveTo(pa, ly + 2); g.lineTo(pb - 5, ly + 2); g.lineTo(pb, ly + lh / 2); g.lineTo(pb - 5, ly + lh - 2); g.lineTo(pa, ly + lh - 2) } else { g.moveTo(pb, ly + 2); g.lineTo(pa + 5, ly + 2); g.lineTo(pa, ly + lh / 2); g.lineTo(pa + 5, ly + lh - 2); g.lineTo(pb, ly + lh - 2) } g.closePath(); g.fill() } else g.fillRect(pa, ly + 2, w, lh - 4)
       if (o.name) { g.font = '8px system-ui'; const tw = g.measureText(o.name).width; if (w >= tw + 12) { g.fillStyle = '#fff'; g.fillText(o.name, pa + (right ? 3 : 7), ly + lh - 3) } }
@@ -1850,7 +1873,7 @@ function drawCore() {
       // 有無・コピー数の印（10-27）: 矢印の下に、欠ける株（赤）・2 コピー以上の株（青）・一部だけの株（橙）の割合を細い帯で。どの株も同じなら印なし
       if (o.pres && o.pres.cover) { const P = o.pres; let xx = pa; const seg = (n: number, col: string) => { if (!n) return; const ww = Math.max(2, w * n / P.cover); g.fillStyle = col; g.fillRect(xx, ly + lh - 2, ww, 3); xx += ww }
         seg(P.n0, '#d62728'); seg(P.n2, '#1f63c6'); seg(P.part, '#f39c12') }
-      ogHits.push({ o, pa, pb, ly, lh }) }
+      ogHits.unshift({ o, pa, pb, ly, lh }) }   // 11-28: 最前面（後に描いた群）を先に当てる
   }
   if (($('showbounds') as HTMLInputElement).checked) for (const b of root.bounds) {
     if (b.x < v0 || b.x > v1) continue
@@ -2728,7 +2751,7 @@ function goGene(g: GGene, place?: number) {
   if (!root) return; if (base) { base = null; $('basegrp').style.display = 'none' }
   // 場所が分かれる遺伝子は、選んだ場所（指定が無ければ株の多い場所）だけを開く（和集合だと染色体をまたいで広すぎる）
   const pl = g.places && g.places.length > 1 ? (place != null ? g.places[place] : g.places.reduce((a, b) => (b[2] > a[2] ? b : a))) : null
-  const x0 = pl ? pl[0] : g.x0, x1 = pl ? pl[1] : g.x1; const pad = Math.max(200, 0.2 * (x1 - x0 + 1))
+  const x0 = pl ? pl[0] : g.x0, x1 = pl ? pl[1] : g.x1; const pad = Math.max(200, 0.05 * (x1 - x0 + 1))   // 11-28: 前後の余白 20% → 5%（BRCA1 全体を Nodes・Bases で開けるように）
   pushHist(); view = [Math.max(0, Math.floor(x0 - pad)), Math.min(root.R - 1, Math.ceil(x1 + pad))]; setLocated([x0, x1]); ($('genes') as HTMLInputElement).checked = true; userMoved = true; explicitFit = true; loadRange()
   { const inp = $('gfind') as HTMLInputElement | null; if (inp && (g.name || g.locus)) inp.value = g.name || g.locus }   // 11-28: 途中まで打った文字を選んだ遺伝子の名前で置き換える
   $('info').textContent = `遺伝子 ${g.name || g.locus}: ${pl ? pl[2] : g.nhap} 株、座標 ${fmt(x0)}–${fmt(x1)}`
@@ -3026,7 +3049,7 @@ async function goTarget(tt: Target | string, opt: { pad?: number; label?: string
   if (!t) { $('info').textContent = `読めない地点: ${tt}`; return { ok: false, target: { kind: 'gene', name: String(tt) }, reason: '読めない地点' } }
   const r = await resolveTarget(t); const lab = opt.label || targetText(t)
   if (!r.ok || !r.resolved || !root) { $('info').textContent = `${lab}: ${r.reason}`; draw(); return r }
-  const { x0, x1 } = r.resolved; const pad = opt.pad ?? Math.max(200, 0.2 * (x1 - x0 + 1))
+  const { x0, x1 } = r.resolved; const pad = opt.pad ?? Math.max(200, 0.05 * (x1 - x0 + 1))
   if (base) { base = null; $('basegrp').style.display = 'none' }
   pushHist(); view = [Math.max(0, Math.floor(x0 - pad)), Math.min(root.R - 1, Math.ceil(x1 + pad))]; setLocated([x0, x1]); userMoved = true; explicitFit = true
   goRef = t.kind === 'ref' && !t.ref ? { chrom: t.chrom, start: t.start, end: t.end, v0: view[0], v1: view[1] } : null   // 11-23: 道筋の参照の窓（範囲を動かすまで）

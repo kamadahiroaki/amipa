@@ -859,6 +859,8 @@ function genesDbOf(t: Trav): Database.Database | null {
   return t.genesDb
 }
 const GENES_MAX = Number(process.env.AMIPA_TRAV_GENES_MAX) || 30_000
+// 11-28（ui-fix）: 遺伝子の子（エキソン・CDS・UTR）を返す通過の本数の上限。400 だと v2（464 株）の BRCA1 などで子が返らず、行の遺伝子が細い線だけになった
+const GENE_CHILD_ROWS = Number(process.env.AMIPA_TRAV_GENE_CHILD_ROWS) || 2000
 export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, withNodes = false, gset = 'annot'): any {
   { const gx = t.tx && t.xt ? openGeneX(t.file, genesPathOf(t)) : null; if (gx) return travGenesX(t, gx, x0, x1, minAnchors, withNodes, gset) }
   const gdb = genesDbOf(t); if (!gdb) return { error: 'この DB には .genes サイドカーが無い', genes: [] }
@@ -916,11 +918,11 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
     const rd = (a: number, b: number): ArrayLike<number> => (cache && a >= cache.lo && b <= cache.lo + cache.toks.length ? cache.toks.subarray(a - cache.lo, b - cache.lo) : dist.read(pi, a, b))
     // 子（エキソン・CDS・UTR）もこの通過の遺伝子の分をまとめて引く（以前は遺伝子ごとに 1 回）
     const chMap = new Map<number, any[]>()
-    if (rows.length <= 400 && gs.length && fst) {   // genes-v3 format 6: 子は fcol の塊から（gid ごと。並びは (gid, s0, fid)）
+    if (rows.length <= GENE_CHILD_ROWS && gs.length && fst) {   // genes-v3 format 6: 子は fcol の塊から（gid ごと。並びは (gid, s0, fid)）
       const KT = new Set(['CDS', 'cds', 'exon', 'five_prime_UTR', 'three_prime_UTR', 'UTR'])
       const rs = fst.rowsForGids(gs.map(g => g.gid)).filter(c => c.has && c.type != null && KT.has(c.type)).sort((a, b) => a.gid! - b.gid! || a.s0 - b.s0 || a.fid - b.fid)
       for (const c of rs) { const a = chMap.get(c.gid!); if (a) a.push(c); else chMap.set(c.gid!, [c]) }
-    } else if (rows.length <= 400 && gs.length) { const ids = gs.map(g => g.gid); for (let i = 0; i < ids.length; i += 900) { const part = ids.slice(i, i + 900)
+    } else if (rows.length <= GENE_CHILD_ROWS && gs.length) { const ids = gs.map(g => g.gid); for (let i = 0; i < ids.length; i += 900) { const part = ids.slice(i, i + 900)
       for (const c of gdb.prepare(`SELECT f.gid, f.type, f.phase, f.strand, f.parent, f.start, f.end, t.s0, t.e0, t.so, t.eo FROM feature f JOIN feature_tok t ON t.fid = f.fid WHERE f.gid IN (${part.map(() => '?').join(',')}) AND f.type IN ('CDS','cds','exon','five_prime_UTR','three_prime_UTR','UTR') ORDER BY f.gid, t.s0`).all(...part) as any[]) { const a = chMap.get(c.gid); if (a) a.push(c); else chMap.set(c.gid, [c]) } } }
     for (const g of gs) {
       if (++n > GENES_MAX) return { tooMany: true, n, max: GENES_MAX, genes: [] }
@@ -933,7 +935,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
       if (gx1 < x0 || gx0 > x1) continue
       // 子（エキソン・CDS・UTR）: 遺伝子のトークン範囲の中の位置を座標に比例で写す（転写産物が複数なら種類ごとに併合）。遺伝子が多い範囲（5,000 超）では省く
       let ch: [string, number, number][] | undefined; let nodesOut: any; let vx: number[][] | undefined
-      if (rows.length <= 400 && n <= 20000) {
+      if (rows.length <= GENE_CHILD_ROWS && n <= 20000) {
         const L = Math.max(1, g.e0 - g.s0); const span2 = gx1 - gx0; const rev = r.dir < 0
         // 子の位置は、遺伝子のトークンを読んで各トークンの錨の座標（錨でなければ直前の錨、前に無ければ次の錨）で引く（10-27: トークン数の比例だと、
         // 株固有の挿入・欠失のある遺伝子でエキソンが別の座標に描かれ、欠失した株の空白の中にエキソンが出た。FAM227A の 5.6 kb の挿入）
@@ -1013,7 +1015,7 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
       if (g.s0 < r.i0 || g.e0 > r.i1 + 1) { if (hi >= 0) { gx0 = lo; gx1 = hi } else { gx0 = Math.max(g.x0, r.x0); gx1 = Math.min(g.x1, r.x1); if (gx1 < gx0) { gx0 = r.x0; gx1 = r.x1 } } }
       if (gx1 < x0 || gx0 > x1) continue
       let ch: [string, number, number][] | undefined; let nodesOut: any; let vx: number[][] | undefined
-      if (rows.length <= 400 && n <= 20000) {
+      if (rows.length <= GENE_CHILD_ROWS && n <= 20000) {
         const L = Math.max(1, g.e0 - g.s0); const span2 = gx1 - gx0; const rev = r.dir < 0
         const propX = (tk: number) => { const f = Math.max(0, Math.min(1, (tk - g.s0) / L)); return rev ? gx1 - f * span2 : gx0 + f * span2 }
         // 遺伝子のトークンの座標（錨はその座標、錨でなければ直前の錨、前に無ければ次の錨）。窓のタイルにあるトークンだけ
