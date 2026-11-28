@@ -63,7 +63,7 @@ export function mountOverview(host: HTMLElement, LAB: number, deps: OverviewDeps
   const chk = host.querySelector('.ovc') as HTMLInputElement; const noteEl = host.querySelector('.ovn') as HTMLElement; const hovEl = host.querySelector('.ovh') as HTMLElement
   chk.addEventListener('change', onCenterToggle)
   const HF = 32, BAND = 13, HIST0 = 14, HIST1 = 27, STR0 = 28, STR1 = 32   // 11-10: 58 → 29 px、11-11: 染色体名を読める大きさに（帯 9 → 13 px）
-  const HT = 7   // 畳んだときの高さ
+  const HT = 3, HT_HOT = 8   // 畳んだときに取る高さ（何も描かない）と、カーソルを受ける高さ（下の表示に重なる、見えない）
   const wrap = host.querySelector('.ovwrap') as HTMLElement, inner = host.querySelector('.ovin') as HTMLElement, autoBtn = host.querySelector('.ovauto') as HTMLButtonElement, arr = host.querySelector('.ovarr') as SVGPathElement
   let autoHide = true; try { autoHide = localStorage.getItem('amipa.trav.ovwAuto') !== '0' } catch { /* */ }
   let hover = false, force = false, hidden = false, flashUntil = 0, flashTimer: ReturnType<typeof setTimeout> | null = null, leaveTimer: ReturnType<typeof setTimeout> | null = null
@@ -72,8 +72,11 @@ export function mountOverview(host: HTMLElement, LAB: number, deps: OverviewDeps
   function layout() {
     wrap.style.display = hidden ? 'none' : ''
     const ex = expanded(); H = ex ? HF : HT
-    wrap.style.height = (autoHide ? HT : HF) + 'px'
-    inner.style.position = autoHide ? 'absolute' : 'relative'; inner.style.height = H + 'px'; inner.style.overflow = 'hidden'
+    // 11-28: 畳んでいる間は何も見せない（以前は 7 px の細い線が残っていた）。場所は 3 px だけ取り、カーソルが来たら（見えない 8 px の受け口）重ねて広げる
+    wrap.style.height = (autoHide ? HT : HF) + 'px'; wrap.style.borderBottom = autoHide && !ex ? 'none' : '1px solid #ddd'
+    inner.style.position = autoHide ? 'absolute' : 'relative'; inner.style.height = (ex ? HF : HT_HOT) + 'px'; inner.style.overflow = 'hidden'
+    inner.style.opacity = ex ? '1' : '0'
+    inner.style.left = autoHide && !ex ? (inner.firstElementChild as HTMLElement).offsetWidth + 'px' : '0'   // 畳んだときの受け口は左のラベル欄を外す（そこは畳んだ凡例「Legend ▸」の受け口）
     inner.style.boxShadow = autoHide && ex ? '0 2px 6px rgba(0,0,0,.18)' : 'none'
     ;(inner.firstElementChild as HTMLElement).style.visibility = ex ? '' : 'hidden'   // 畳んだときは左の札（Overview とボタン）を隠す（文字の上端だけが覗いた）
     autoBtn.title = autoHide ? '全体図を自動的に畳む: オン（マウスを乗せる・大きく動いた直後に広げる）。クリックで常に表示' : '全体図を自動的に畳む（細い線にして、マウスを乗せたときなどだけ広げる）'

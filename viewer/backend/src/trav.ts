@@ -1080,26 +1080,33 @@ function genesGroups(out: any[], geneAnch: number[][], rows: TravRow[], hasProj:
   // 有無とコピー数（10-27）: 群の座標範囲を通る株（通過が掛かる株）ごとに、その群の遺伝子の数と最大の一致率。通らない株は「範囲外」で数えない
   // 参照を写した注釈（proj）があるときは、群でなく「元の遺伝子」ごとに数える（群は重なる別の遺伝子を結ぶので、POLR2F と SOX10 が 1 群になり全株 2 コピーに見えた）
   const srcOf = (g: any) => hasProj ? (g.proj ?? g.orth ?? g.gid) : null
-  const presOf = (G: { x0: number; x1: number; members: number[]; src?: number | null }) => { const per = new Map<number, { n: number; f: number }>(); const memSet = new Set(G.members)
-    const seenG = new Set<number>(); for (const g of out) if ((G.src != null ? srcOf(g) === G.src : memSet.has(g.gid)) && !seenG.has(g.gid)) { seenG.add(g.gid); const e = per.get(g.hid) || { n: 0, f: 0 }; e.n++; e.f = Math.max(e.f, g.frac ?? 1); per.set(g.hid, e) }   // 同じ遺伝子が 2 本の通過に掛かると 2 回出るので gid で数える
-    const cover = new Set<number>(); for (const r of rows) if (r.x0 <= G.x1 && r.x1 >= G.x0) cover.add(r.hid)
+  // 11-28: 群・元遺伝子ごとに out 全体をなめていた（MAPT の逆位 v2 で 28,490 遺伝子、群分け 16.5 s）。gid・元遺伝子 → out の添字の索引を先に作り、
+  //   その添字だけを out の順に見る（なめる対象と順序は以前と同じなので、結果も同じ）
+  const idxByGid = new Map<number, number[]>(), idxBySrc = new Map<number, number[]>()
+  out.forEach((g, i) => { const a = idxByGid.get(g.gid); if (a) a.push(i); else idxByGid.set(g.gid, [i]); if (hasProj) { const k = srcOf(g); if (k != null) { const b = idxBySrc.get(k); if (b) b.push(i); else idxBySrc.set(k, [i]) } } })
+  let maxHid = 0; for (const r of rows) if (r.hid > maxHid) maxHid = r.hid; const stamp = new Int32Array(maxHid + 1); let stampGen = 0
+  const idxOfMembers = (members: number[]): number[] => { const u = new Set<number>(); for (const gid of members) for (const i of idxByGid.get(gid) ?? []) u.add(i); return [...u].sort((a, b) => a - b) }
+  const presOf = (G: { x0: number; x1: number; members: number[]; src?: number | null; idx?: number[] }) => { const per = new Map<number, { n: number; f: number }>()
+    const ii = G.src != null ? (idxBySrc.get(G.src) ?? []) : (G.idx ?? idxOfMembers(G.members))
+    const seenG = new Set<number>(); for (const i of ii) { const g = out[i]; if (seenG.has(g.gid)) continue; { seenG.add(g.gid); const e = per.get(g.hid) || { n: 0, f: 0 }; e.n++; e.f = Math.max(e.f, g.frac ?? 1); per.set(g.hid, e) } }   // 同じ遺伝子が 2 本の通過に掛かると 2 回出るので gid で数える
+    stampGen++; const cover: number[] = []; for (const r of rows) if (r.x0 <= G.x1 && r.x1 >= G.x0 && stamp[r.hid] !== stampGen) { stamp[r.hid] = stampGen; cover.push(r.hid) }   // 11-28: Set の代わりに印（並びは行の順で以前と同じ）
     let n0 = 0, n1 = 0, n2 = 0, part = 0; const absent: number[] = [], multi: number[] = [], partial: number[] = []
     for (const h of cover) { const e = per.get(h); if (!e) { n0++; absent.push(h) } else { if (e.n >= 2) { n2++; multi.push(h) } else n1++; if (e.f < 0.8) { part++; partial.push(h) } } }
-    return { cover: cover.size, n0, n1, n2, part, absent, multi, partial } }
+    return { cover: cover.length, n0, n1, n2, part, absent, multi, partial } }
   // 群の代表の元遺伝子＝群の名前を持つ参照の遺伝子（無ければ群の最初）
-  const srcRep = (G: { members: number[]; names: Map<string, number> }) => { if (!hasProj) return null; const nm = [...G.names.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]; const ms = new Set(G.members); const g = out.find(x => ms.has(x.gid) && x.name === nm) || out.find(x => ms.has(x.gid)); return g ? srcOf(g) : null }
+  const srcRep = (G: { names: Map<string, number>; idx: number[] }) => { if (!hasProj) return null; const nm = [...G.names.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]; const ii = G.idx; let gi = ii.find(i => out[i].name === nm); if (gi == null) gi = ii[0]; return gi != null ? srcOf(out[gi]) : null }
   const srcList: any[] = []
   if (hasProj) { const bySrc = new Map<number, any>(); for (const g of out) { const k = srcOf(g); if (k == null) continue; const e = bySrc.get(k); if (!e) bySrc.set(k, { src: k, name: g.name || g.locus || '', type: g.type, x0: g.x0, x1: g.x1, members: [g.gid] }); else { e.x0 = Math.min(e.x0, g.x0); e.x1 = Math.max(e.x1, g.x1); e.members.push(g.gid) } }
     for (const e of bySrc.values()) { const P = presOf(e); if (P.n0 || P.n2 || P.part) srcList.push({ name: e.name, type: e.type, x0: e.x0, x1: e.x1, pres: P }) } }
   // 旁系（4）: 1 群に別の元遺伝子（名前）が 2 つ以上あり、かつ同じ株の同じ通過にそれらが並ぶ（＝別の座位が錨の共有で結ばれた）とき、その名前を para に
   //   重なり合う遺伝子（POLR2F と SOX10 のように同じ座位で重なる）は旁系でない: 同じ通過の上で座標が重ならない別名の組があるときだけ
-  const paraOf = (G: { members: number[] }) => { const ms = new Set(G.members); const byTr = new Map<number, any[]>()
-    for (const g of out) if (ms.has(g.gid) && (g.name || g.locus)) { if (!byTr.has(g.tr)) byTr.set(g.tr, []); byTr.get(g.tr)!.push(g) }
+  const paraOf = (G: { idx: number[] }) => { const byTr = new Map<number, any[]>()
+    for (const i of G.idx) { const g = out[i]; if (!(g.name || g.locus)) continue; if (!byTr.has(g.tr)) byTr.set(g.tr, []); byTr.get(g.tr)!.push(g) }
     const names = new Set<string>()
     for (const gs of byTr.values()) for (let i = 0; i < gs.length; i++) for (let j = i + 1; j < gs.length; j++) { const A = gs[i], B = gs[j]; const na = A.name || A.locus, nb = B.name || B.locus
       if (na !== nb && (A.x1 < B.x0 || B.x1 < A.x0)) { names.add(na); names.add(nb) } }
     return names.size >= 2 ? [...names].slice(0, 6) : null }
-  const ogs = [...groups.values()].map(G => ({ para: paraOf(G), pres: presOf({ ...G, src: srcRep(G) }), og: G.og, x0: G.x0, x1: G.x1, n: G.n, nhap: G.haps.size, name: [...G.names.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '', fwd: G.fwd, npseudo: G.npseudo, kind: G.kind })).sort((a, b) => a.x0 - b.x0)
+  const ogs = [...groups.values()].map(G0 => { const G = { ...G0, idx: idxOfMembers(G0.members) }; return G }).map(G => ({ para: paraOf(G), pres: presOf({ ...G, src: srcRep(G) }), og: G.og, x0: G.x0, x1: G.x1, n: G.n, nhap: G.haps.size, name: [...G.names.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || '', fwd: G.fwd, npseudo: G.npseudo, kind: G.kind })).sort((a, b) => a.x0 - b.x0)
   return { x0, x1, n: out.length, ms: Date.now() - T0, msScan: T1 - T0, msGroup: Date.now() - T1, nrows: rows.length, genes: out, groups: ogs, srcPres: hasProj ? srcList : null }
 }
 
