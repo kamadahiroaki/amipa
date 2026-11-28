@@ -82,13 +82,21 @@ databasesRouter.get('/version', (req, res) => {
   res.json(out)
 })
 
+// 11-28: 一覧の並び。DB のディレクトリに order.txt（1 行に 1 つ DB のファイル名。# 以降は無視）があれば、その順を先に、
+//   書いていない DB はその後ろに名前の順で。無ければ名前の順。初めて開く人には一覧の先頭の DB が出る（App.tsx）
+export function orderDbs(files: string[]): string[] {
+  const byName = [...files].sort()
+  let lines: string[] = []
+  try { lines = fs.readFileSync(path.join(getDbDir(), 'order.txt'), 'utf8').split('\n').map(l => l.replace(/#.*/, '').trim()).filter(Boolean) } catch { return byName }
+  const have = new Set(byName); const head: string[] = []
+  for (const l of lines) { const f = l.endsWith('.db') ? l : l + '.db'; if (have.has(f) && !head.includes(f)) head.push(f) }
+  return [...head, ...byName.filter(f => !head.includes(f))]
+}
 databasesRouter.get('/databases', (_req, res) => {
   const dbDir = getDbDir()
   let files: string[]
   try {
-    files = fs.readdirSync(dbDir)
-      .filter(f => f.endsWith('.db'))
-      .sort()
+    files = orderDbs(fs.readdirSync(dbDir).filter(f => f.endsWith('.db')))
   } catch (e) {
     res.status(500).json({ error: 'Could not read DB directory' })
     return
@@ -123,7 +131,7 @@ function manifestFor(dbFile: string): Manifest | null {
   return null
 }
 function listDbFiles(): string[] {
-  try { return fs.readdirSync(getDbDir()).filter(f => f.endsWith('.db')).sort() } catch { return [] }
+  try { return orderDbs(fs.readdirSync(getDbDir()).filter(f => f.endsWith('.db'))) } catch { return [] }
 }
 // GET /api/dbinfo         → [{ db, label, builder, reference, n_haplotypes, credit_line, node_scale }]（DB の一覧の表示名と画面の隅の出典の 1 行。manifest が無ければ label は null）
 // GET /api/dbinfo?db=X    → { db, name, label, provenance, emitter_rev, built_at, total_bytes, n_files, manifest_built_at }

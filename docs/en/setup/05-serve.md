@@ -51,6 +51,16 @@ On large graphs applying an edit (updating descendant nodes and their edges on a
 
 `SESSION_DIR`, where shared-URL states are stored, must remain writable (it is the viewer's only write location).
 
+### Order of the DB list (`order.txt`)
+
+If the DB directory contains `order.txt`, the DB list follows it. Write one DB file name per line (`.db` may be omitted; text after `#` is ignored). DBs not listed follow in name order. Without the file, DBs are listed in name order. First-time visitors see the first DB in the list, so put the one to show first at the top.
+
+```
+# order.txt
+hprc-v1.0-mc-grch38
+hprc-v2.0-mc-grch38
+```
+
 ### Disk and memory
 
 Viewing is dominated by small random reads, so seek count and IOPS set the perceived speed.
