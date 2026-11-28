@@ -693,20 +693,21 @@ fn classify(v: &Var, c: &Ctx, r: &[u8], h: &[u8], ops: &[u8], iv: &[(i64, i64)],
                 let hc = (h0.div_euclid(3)).min(hmax);
                 let mut diff = false;
                 let mut bad = false;
+                let mut q0: i64 = 0;   // 11-28: コドンの中で参照と最初に違う塩基（事象の位置）
                 for q in 0..3 {
                     let rc = code(r[3 * ci + q]);
                     let hcd = code(h[(h0 + q as i64) as usize]);
-                    if rc != hcd { diff = true; }
+                    if rc != hcd { if !diff { q0 = q as i64; } diff = true; }
                     if rc == 4 || hcd == 4 { bad = true; }
                 }
                 if !diff || bad { continue; }
                 let (r_, h_) = (rp[ci] as i64, hp[hc as usize] as i64);
                 if ci == 0 && r_ == b'M' as i64 {
-                    if h_ != b'M' as i64 { ev.push(Ev { e: [STL, 1, r_, h_, tok_h(h0), 0], x6: None, x7: None }); }
+                    if h_ != b'M' as i64 { ev.push(Ev { e: [STL, 1, r_, h_, tok_h(h0 + q0), 0], x6: None, x7: None }); }
                     continue;
                 }
                 let ty = if r_ == h_ { SYN } else if h_ == STOP as i64 { SG } else if r_ == STOP as i64 { SL } else { MIS };
-                ev.push(Ev { e: [ty, ci as i64 + 1, r_, h_, tok_h(h0), 0], x6: Some(hc), x7: None });
+                ev.push(Ev { e: [ty, ci as i64 + 1, r_, h_, tok_h(h0 + q0), 0], x6: Some(hc), x7: None });
             }
         }
         if !rp.is_empty() && rp[0] == b'M' && !cmpb[0] {

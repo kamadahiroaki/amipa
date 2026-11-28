@@ -448,14 +448,16 @@ def classify(R, H, ops, iv, strand, P, se, ref_naa):
             ra = Rp[ci]; ha = Hp[hc]
             for k_ in np.flatnonzero(diff):
                 c = int(ci[k_]); r_, h_ = int(ra[k_]), int(ha[k_])
+                # 11-28: 事象の位置はコドンの中で参照と最初に違う塩基（以前はコドンの 1 塩基目＝2・3 塩基目の置換で一つ前のノードを指した）
+                hq = int(h0[c]) + int(np.argmax(rcod[k_] != hcod[k_]))
                 if c == 0 and r_ == ord('M'):
-                    if h_ != ord('M'): ev.append([STL, 1, r_, h_, tok_h(int(h0[c])), 0])
+                    if h_ != ord('M'): ev.append([STL, 1, r_, h_, tok_h(hq), 0])
                     continue
                 if r_ == h_: ty = SYN
                 elif h_ == STOP: ty = SG
                 elif r_ == STOP: ty = SL
                 else: ty = MIS
-                ev.append([ty, c + 1, r_, h_, tok_h(int(h0[c])), 0, int(hc[k_])])   # 7 列目＝株のコドンの番号（終止獲得の機能喪失は株のタンパク質の長さで決める）
+                ev.append([ty, c + 1, r_, h_, tok_h(hq), 0, int(hc[k_])])   # 7 列目＝株のコドンの番号（終止獲得の機能喪失は株のタンパク質の長さで決める）
         # 開始コドンが欠けた（整列で消えた・読み枠の外）
         if Rp.size and Rp[0] == ord('M') and not cmpb[0]:
             ev.append([STL, 1, ord('M'), ord('-'), tok_h(0), 0])
