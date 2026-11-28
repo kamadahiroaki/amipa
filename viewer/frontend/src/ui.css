@@ -252,3 +252,8 @@
 [data-fit="3"] #tv_breadmax { width: 44px !important; }
 [data-fit="3"][data-fit] #tv_bexp, [data-fit="3"][data-fit] #tv_bexpw { width: 66px !important; }
 [data-fit="3"] .ui-divider { display: none; }
+
+/* 11-28: 左の Paths パネルの操作の行（FitRow）。狭いときは並びの選択と絞り込みの欄も縮める */
+.paths-fit[data-fit]:not([data-fit="0"]) select { max-width: 76px; }
+.paths-fit[data-fit="3"] select { max-width: 56px; }
+.paths-fit[data-fit]:not([data-fit="0"]) .ui-input { min-width: 40px; }
