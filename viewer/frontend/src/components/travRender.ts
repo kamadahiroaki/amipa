@@ -1672,6 +1672,7 @@ function invArrow(x: number, yy: number, hh: number) {
 function drawContigMarks(g: CanvasRenderingContext2D, hid: number, pcs: Piece[], y: number, W: number, mode: string, cellsMode: boolean) {
   void hid
   const yy = y + 2, hh = BLK
+  const ctgOn = ($('showctg') as HTMLInputElement).checked   // 11-29: Clips は Contigs を切っていても出す（以前は Contigs の中でしか描かず、Clips だけ入れても何も出なかった）
   const byRow = new Map<Trav, Piece[]>(); for (const p of pcs) { if (!byRow.has(p.tr)) byRow.set(p.tr, []); byRow.get(p.tr)!.push(p) }
   type Span = { r: Trav; lo: number; hi: number; fwd: boolean }
   const spans: Span[] = []
@@ -1686,10 +1687,10 @@ function drawContigMarks(g: CanvasRenderingContext2D, hid: number, pcs: Piece[],
       // 同じ行の別の片（別コンティグ・同じコンティグの別の通過）がその点を覆っていれば、その株の並びはそこで切れていないので描かない（11-10:
       //   ヘテロの別アレルの小さなコンティグが 3R の上に何十本も重なり、その端の黒線で 3R が切れているように見えた）
       if (spansAll.some(o => o.r !== r && o.lo - 2 <= px && o.hi + 2 >= px)) continue
-      if (atCtg) { g.fillStyle = '#111'; g.fillRect(px - 1.5, yy - 3, 3, hh + 6) }
+      if (atCtg) { if (ctgOn) { g.fillStyle = '#111'; g.fillRect(px - 1.5, yy - 3, 3, hh + 6) } }
       else if (($('showclip') as HTMLInputElement).checked) { g.strokeStyle = '#777'; g.lineWidth = 1.5; g.setLineDash([2, 2]); g.beginPath(); g.moveTo(px, yy - 3); g.lineTo(px, yy + hh + 3); g.stroke(); g.setLineDash([]) }
     }
-    if (hi - lo > 90 && r.pn) {   // 名前と区間
+    if (ctgOn && hi - lo > 90 && r.pn) {   // 名前と区間
       const a = Math.max(LAB, lo), b = Math.min(W, hi)
       if (b - a > 90) {
         const nm = contigOf(r.pn) || r.pn; const t = r.cs != null && r.ce != null ? `${nm} ${(r.cs / 1e6).toFixed(2)}–${(r.ce / 1e6).toFixed(2)}M` : nm
@@ -1698,7 +1699,7 @@ function drawContigMarks(g: CanvasRenderingContext2D, hid: number, pcs: Piece[],
       }
     }
   }
-  if (mode !== 'coord') return
+  if (mode !== 'coord' || !ctgOn) return
   // 同じコンティグの続きを結ぶ弧（コンティグ上の位置の順に隣り合う通過）。行の上に描く。別の断片へ（クリップをまたぐ）は破線
   const byCtg = new Map<string, Span[]>(); for (const s of spans) { if (!s.r.pn || s.r.cs == null) continue; if (!byCtg.has(s.r.pn)) byCtg.set(s.r.pn, []); byCtg.get(s.r.pn)!.push(s) }
   for (const ss of byCtg.values()) {
@@ -2173,7 +2174,7 @@ function drawCore() {
       // コピー番号（·n）の表示はやめた（10-27: 判定がゆるく、小さな断片が重なるだけで付いた。薄塗りと同じ理由）
     }
     for (const bk of rowBreaks.get(hid) || []) { const xx = Math.round(bk.px); g.fillStyle = '#fff'; g.fillRect(xx - 2, y, 5, BLK + 4); g.fillStyle = '#b45309'; g.fillRect(xx - 2, y, 1.5, BLK + 4); g.fillRect(xx + 1.5, y, 1.5, BLK + 4) }   // 11-23: 同じコンティグの跳び＝茶の二重線
-    if (($('showctg') as HTMLInputElement).checked) drawContigMarks(g, hid, pcs, y, W, mode, !!(useCols && cols))
+    if (($('showctg') as HTMLInputElement).checked || ($('showclip') as HTMLInputElement).checked) drawContigMarks(g, hid, pcs, y, W, mode, !!(useCols && cols))
     if (genesByTr.size) {   // 遺伝子レーン: 片の下。種類 × 向きの色、重なりは段に分ける、三角＝向き、幅があれば名前
       const mine: Gene[] = []; for (const p of pcs) for (const gn of (genesByTr.get(p.tr.id) || [])) if (gn.x1 >= p.c0 && gn.x0 <= p.c1) mine.push(gn)
       const lanes = geneLanesByHid.get(hid) || geneLanes(mine); const drawn = new Set<number>()
@@ -2974,7 +2975,8 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && focusRead)
     applyGeneSrc(); renderGpres()
     if (base) { baseGenesReq = ++baseGenesSeq; base.eff = undefined; void loadBaseGenes(base); return }
     draw() }) }
-$('genes').addEventListener('change', () => { if (base) { if (showGenes() && !base.genes.length) { baseGenesReq = ++baseGenesSeq; void loadBaseGenes(base) } else draw(); return } if (showGenes() && !genes.length && !genesAll.length) loadRange(); else draw() })
+$('genes').addEventListener('change', () => { if (base) { if (showGenes() && !base.genes.length) { baseGenesReq = ++baseGenesSeq; void loadBaseGenes(base) } else draw(); return } draw() })   // 11-29: 遺伝子は Genes の入り切りに関わらず取っている（loadRange）ので描き直すだけ。以前は遺伝子が届く前や遺伝子の無い範囲で入れると範囲を全部読み直し（前の要求も取り消し）、ヒト v2 で数十秒反映されなかった
+$('insann').addEventListener('change', () => { if (!base && showIns() && !insItems.length) void loadIns(loading); else draw() })   // 11-29: 以前は受ける処理が無く、次に描き直すまで反映されなかった（切ったときは描き直す、入れたときは取りに行く）
 $('sync').addEventListener('change', () => loadRange())
 $('gfilter').addEventListener('change', () => loadRange())
 $('cut').addEventListener('input', () => { const v = Number(($('cut') as HTMLInputElement).value); treeCut = v >= 100 ? null : Math.pow(1 - v / 100, 2); if (($('order') as HTMLSelectElement).value === 'tree') { hapOrder = treeOrder(); draw() } })   // 棒の位置は木の横軸（平方根の尺度）
@@ -2997,12 +2999,23 @@ const onCopyKey = (e: KeyboardEvent) => {
 }
 document.addEventListener('keydown', onCopyKey)
 for (const b of host.querySelectorAll<HTMLButtonElement>('#tv_modeseg button')) b.addEventListener('click', () => { const sel = $('mode') as HTMLSelectElement; if (sel.value !== b.dataset.mode) { sel.value = b.dataset.mode!; sel.dispatchEvent(new Event('change')) } uiSync() })
-const LANE_IDS = ['genes', 'treads', 'showctg', 'showclip', 'showdup', 'showlines', 'showcopies', 'showreps', 'showbounds']
+const LANE_IDS = ['genes', 'treads', 'showctg', 'showclip', 'insann', 'showdup', 'showlines', 'showcopies', 'showreps', 'showbounds']
+// 11-29: 今の段・並びで描かない帯は薄くし、どこで出るかを添える（入れても何も変わらず「反映されない」と見えていた）。チェック自体は切り替えられる（好みは残す）
+function laneWhyOff(k: string): string {
+  const coord = ($('mode') as HTMLSelectElement).value === 'coord'
+  if (base) return k === 'genes' ? '' : 'Nodes・Bases の段では出ない（Blocks・Anchors の段で出る）'
+  if (k === 'insann' && !(root as any)?.hasInsann) return 'この DB には挿入配列の分類（insann 段）が無い'
+  if (k === 'showlines' && coord) return 'Per row の並びで出る'
+  if ((k === 'treads' || k === 'showdup' || k === 'showreps' || k === 'showcopies') && !coord && !(summ && (k === 'showreps' || k === 'showcopies'))) return 'Consensus の並びで出る'
+  return ''
+}
 function uiSync() {
   const mv = ($('mode') as HTMLSelectElement).value
   for (const b of host.querySelectorAll<HTMLButtonElement>('#tv_modeseg button')) { const on = b.dataset.mode === mv; b.classList.toggle('is-on', on); b.setAttribute('aria-checked', String(on)) }
   const link = ['sync', 'gfit', 'gfilter'].filter(k => ($(k) as HTMLInputElement).checked).length; $('linkbtn').classList.toggle('is-on', link > 0)
-  const ids = LANE_IDS.filter(k => k !== 'treads' || $('lanereads').style.display !== 'none'); $('lanescnt').textContent = `${ids.filter(k => ($(k) as HTMLInputElement).checked).length}/${ids.length}`
+  for (const k of LANE_IDS) { const inp = $(k) as HTMLInputElement | null; const lb = inp?.closest('label') as HTMLElement | null; if (!lb) continue; const why = laneWhyOff(k)
+    if (lb.dataset.t0 == null) lb.dataset.t0 = lb.title || ''; lb.style.opacity = why ? '0.45' : ''; lb.title = why ? `${why}${lb.dataset.t0 ? '\n' + lb.dataset.t0 : ''}` : lb.dataset.t0 }
+  const ids = LANE_IDS.filter(k => (k !== 'treads' || $('lanereads').style.display !== 'none') && (k !== 'insann' || !!(root as any)?.hasInsann)); $('lanescnt').textContent = `${ids.filter(k => ($(k) as HTMLInputElement).checked).length}/${ids.length}`
 }
 for (const k of ['sync', 'gfit', 'gfilter', ...LANE_IDS]) $(k).addEventListener('change', uiSync)
 const lanesRedraw = () => { requestAnimationFrame(() => draw()) }
@@ -3081,7 +3094,7 @@ function renderGpres() {
   el.querySelectorAll('tr[data-i]').forEach(tr => tr.addEventListener('click', () => { const o = rowsG[Number((tr as HTMLElement).dataset.i)]; const pad = Math.max(50, (o.x1 - o.x0) * 0.5); pushHist(); view = [Math.max(0, Math.floor(o.x0 - pad)), Math.min(root!.R - 1, Math.ceil(o.x1 + pad))]; userMoved = true; loadRange() }))
 }
 if (PARAMS.get('gpres') === '1') $('gptab').style.display = 'block'   // URL で一覧を開く（撮影用）
-$('gpres').addEventListener('click', () => { const el = $('gptab'); el.style.display = el.style.display === 'none' ? 'block' : 'none'; if (!($('genes') as HTMLInputElement).checked) { ($('genes') as HTMLInputElement).checked = true; loadRange() } else renderGpres() })
+$('gpres').addEventListener('click', () => { const el = $('gptab'); el.style.display = el.style.display === 'none' ? 'block' : 'none'; if (!($('genes') as HTMLInputElement).checked) { ($('genes') as HTMLInputElement).checked = true; uiSync(); draw() } renderGpres() })
 // 書き出し（10-28）: FASTA。整列は列のとおり（- 欠失、. 範囲の外。表示の向き＝参照の向き）。実際の向きの整列は逆位の区間を株の向きの文字で。各株の配列はコンティグの向きの本当の配列（整列なし）
 function baseExport(kind: string, which: string) {
   const B = base; if (!B) return
