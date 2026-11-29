@@ -7,10 +7,10 @@ Linear lays all haplotypes on one shared horizontal axis (the [consensus coordin
 ![The whole of chrY at the Blocks stage](../../images/guide/linear-blocks.png)
 
 - Left: tree and row names. `(n)` after a name is the number of [traversals](glossary.md#traversal) in range. A small purple mark after a name means that the current range overlaps a contig of that haplotype that is not shown as a row, because it follows nearly the same path as another contig of the same haplotype. Hover over the mark to see the contig names and positions. Turn on Hidden copies under Tracks to draw those spans as purple dashed lines under the row. Drag the border between the name column and the body to change the column width; double-click it to fit the names in view. The width is saved in the browser.
-- Top: the consensus scale and the strip of blocks (the overview). The strip's height is the fraction of haplotypes passing; red marks show where some haplotype passes twice or more.
+- Top: the consensus scale and the strip of blocks (the overview). The strip's height is the fraction of haplotypes passing; red marks show where some haplotype passes twice or more. The label at the top left of the strip gives the reference position and length of the whole view and the number of blocks; hover over a block for its length and the number of haplotypes passing.
 - Tracks at the right edge chooses the bands drawn under each row (genes, reads, insertion classes and so on).
 - ? at the right end of the bar shows or hides the full legend.
-- The line below the bar is the color key. ▾ at its left end hides it; Legend ▸ brings it back.
+- The line below the bar is the color key. ▾ at its right end hides it; Legend ▸, at the same right end, brings it back.
 
 ## Move the range
 
@@ -120,8 +120,8 @@ Reading the plot:
 
 - Blue (同じ向き): same orientation. Red (逆向き): opposite. Contigs on both axes are oriented to the consensus (contigs drawn as reverse complements for this are listed above the plot).
 - Faint lines (重複の写し): duplicate copies, i.e. other correspondences overlapping the main one horizontally or vertically (segmental duplications and the like). Not counted as inversions.
-- Axis labels: each segment shows the contig name and its bp range, in axis order (from the larger end for reverse complements). Hover over a segment whose label does not fit.
-- Grey solid lines mark a change to another contig. ≈ on an axis marks where part of the same contig is omitted (the contig leaves the window and comes back, a fragment clipped at construction, and so on); the range in between is not on the axis.
+- Axis labels: the row next to the frame holds tick values and the row outside it holds contig names. Tick values mark both ends of each segment; the ends of the plot and every break always get a value (values that collide move to a second row, and any that still do not fit appear on hover). Each axis uses one unit, given in its title. Segments drawn as reverse complements run from the larger value.
+- Grey solid lines mark a change to another contig. ≈ on an axis marks where the same contig leaves the window and comes back (the range in between does not pass through the window's nodes, so it is not on the axis). // on an axis marks a change to another fragment of the same contig (the sequence in between is not in the graph; it was removed at construction).
 - Grey bars on the bottom and left edges (対応なし): ranges present on one side only.
 - Yellow band: the contig you clicked.
 

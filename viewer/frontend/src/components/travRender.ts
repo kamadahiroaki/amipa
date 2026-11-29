@@ -743,6 +743,7 @@ const ovw: OverviewHandle = mountOverview($('ovw'), LAB, {
   onGoPeak: q => goPeakQ(q),
   onHoverPeak: q => cb.onPeakHover?.(q ? q.letter : null, q ? q.names : null),
   target: () => { if (base) return null; const r = cv.getBoundingClientRect(); return r.width ? [r.left + LAB, r.left + LAB + wPx()] : null },
+  onShown: () => draw(),   // 11-29: 畳んだ全体図からは線を引かない（以前は見えない 3 px の帯の枠から黒線が残った）
 }, () => { void refreshOverview() })
 // 11-25: 張り（子孫の座標の xmin–xmax）が中身より桁で広いスーパーノード。逆位などの接合部の片は両側の座標を持ち、数百 bp で間の 0.8 Mb を張る
 //   （全ゲノム v1 の chr7:5.88/6.80 Mb の S68903099 は 222 bp で x 27,425,288–27,452,100）。判定: 塩基が分かれば張りの合意 bp が自分の 20 倍（かつ 20 kb）超。
@@ -1830,8 +1831,8 @@ function updateKey() {
     }
   }
   if (html && insItems.length && showIns() && !base) html += `<span class="kt">Insertions</span>` + INS_LEGEND.map(([l, c]) => k(sw(c), l)).join('') + k(sw('#fff', 'border:1px dashed #111'), '参照だけ')
-  // 11-27: 凡例の行は隠せる（左端の ▾。隠すと細い「Legend ▸」だけ残る）。状態はブラウザに覚える。行の高さが変わるので描き直す（draw → 縦の窓・固定域）
-  if (html) html = keyHidden ? `<button class="kx" type="button" title="凡例を出す">Legend ▸</button>` : `<button class="kx" type="button" title="凡例を隠す" style="margin-right:-8px">▾</button>` + html
+  // 11-27: 凡例の行は隠せる（右端の ▾、11-29 に左端から移した＝隠したときの「Legend ▸」と同じ側。隠すと細い「Legend ▸」だけ残る）。状態はブラウザに覚える。行の高さが変わるので描き直す（draw → 縦の窓・固定域）
+  if (html) html = keyHidden ? `<button class="kx" type="button" title="凡例を出す">Legend ▸</button>` : html + `<button class="kx" type="button" title="凡例を隠す" style="margin-left:auto">▾</button>`
   el.classList.toggle('is-min', !!html && keyHidden)
   if (html !== lastKey) { el.innerHTML = html; lastKey = html }
 }
@@ -1927,17 +1928,20 @@ function drawCore() {
   const [v0, v1] = view; const BB = TOP - 12 - (ogOn ? ogTH + 2 : 0)   // ブロックの帯の底（遺伝子トラックを出すときはその上）
   // 上段: ブロック（色は番号、高さは通るハプロタイプの割合）、×n の赤い帯、もつれの縦縞、境界（支持と持続度）
   const rcp = (mode === 'rows' && rowColPx && rowColPx.length === blocks.length + 1) ? rowColPx : null   // 各行の並び: 上段のブロックを行の列の位置に描く（行と上段の幅を揃える）
-  let blkLabEnd = -1e9
   const RT = root; blocks.forEach((b, bi) => {
     const px0 = rcp ? rcp[bi] : Math.max(LAB, X(b.x0)), px1 = rcp ? Math.max(rcp[bi] + 1, rcp[bi + 1]) : Math.min(W, X(b.x1 + 1)); const h = 4 + 6 * Math.min(1, b.nhap / RT.H)
     g.fillStyle = `hsla(${hue(b.id)}, 70%, 50%, .85)`; g.fillRect(px0, BB - h, Math.max(1, px1 - px0), h); g.strokeStyle = 'rgba(0,0,0,.5)'; g.lineWidth = 1; g.strokeRect(px0 + .5, BB - h + .5, Math.max(1, px1 - px0) - 1, h - 1)
     if (b.nhap2 > 0) { g.fillStyle = 'rgba(192,57,43,.9)'; g.fillRect(px0, BB, Math.max(1, px1 - px0), 3) }
     if (b.tangled) { g.fillStyle = 'rgba(120,120,120,.45)'; g.fillRect(px0, BB - h, Math.max(1, px1 - px0), h); if (px1 - px0 > 10 && h >= 8) { g.fillStyle = '#fff'; g.font = 'bold 9px system-ui'; g.fillText('?', (px0 + px1) / 2 - 3, BB - h / 2 + 4) } }
-    if (px1 - px0 > 44) { g.font = '10px system-ui'; const lt = `${fmtbp(b.bp)} ${b.nhap}/${RT.H}${b.nhap2 ? ` ×${b.nhap2}` : ''}`; const lw = g.measureText(lt).width; if (px0 + 2 >= blkLabEnd) { g.fillStyle = '#333'; g.fillText(lt, px0 + 2, BB - 2 - h); blkLabEnd = px0 + 2 + lw + 6 } }   // 11-11: 前の札と重なる札は出さない（札はブロックより広いことがある）
   })
   { // 全体図の枠（開いている範囲）の両端から合意列の両端へ黒線（11-10）。全体図はこのキャンバスの真上にあるので、上端 y=0 から引く
     const vc = ovw.viewClient(); const r = cv.getBoundingClientRect()
     if (vc && r.width && !rcp) { const top = BB - 18; g.strokeStyle = '#111'; g.lineWidth = 1.2; g.beginPath(); g.moveTo(vc[0] - r.left, 0); g.lineTo(LAB, top); g.moveTo(vc[1] - r.left, 0); g.lineTo(W, top); g.stroke() }
+  }
+  { // 11-29: 札はブロックごとでなく表示範囲全体に 1 つ（以前はブロックごとの「長さ 株数/全株」で、ブロックが多いと前の札と重なるものを省くため一部にだけ付いて見えた）。個々のブロックはホバーで
+    const t = viewRangeText(); const nb = blocks.filter(b => b.x1 >= v0 && b.x0 <= v1).length
+    const lt = `${t.short === 'All' ? t.text : t.short}　ブロック ${nb.toLocaleString('en-US')}`; g.font = '10px system-ui'; const tw = g.measureText(lt).width
+    g.fillStyle = 'rgba(250,250,250,.85)'; g.fillRect(LAB, BB - 21, tw + 6, 11); g.fillStyle = '#333'; g.fillText(lt, LAB + 3, BB - 12)
   }
   if (ogOn) {   // 見出しの遺伝子トラック: 群＝1 本の矢印（濃い青緑＝core 90% 以上、薄い＝accessory、灰＝擬似が多数、紫＝RNA）。向きは群の多数
     const y0 = TOP - 12 - ogTH; g.fillStyle = '#f3f6f7'; g.fillRect(LAB, y0, W - LAB, ogTH); g.fillStyle = '#666'; g.font = '10px system-ui'; const lbl = '遺伝子群'; g.fillText(lbl, LAB - g.measureText(lbl).width - 4, y0 + OGH - 2)

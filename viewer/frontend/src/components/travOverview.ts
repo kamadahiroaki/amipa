@@ -8,6 +8,7 @@ export type OvBand = { x0: number; x1: number; name: string; ref: boolean }
 export type OvPoint = { x: number; w: number; name: string; wx: number; wy: number; a?: number; b?: number }   // a–b＝座標の張り（スーパーノード。無ければ x の 1 点）
 export type OvPeak = { letter: string; x0: number; x1: number; xm: number; n: number; w: number; share: number; label: string; names: string[]; wx: number; wy: number; box: [number, number, number, number]; full: [number, number, number, number]; inView: boolean }
 export interface OverviewDeps {
+  onShown?: (shown: boolean) => void   // 11-29: 広げた／畳んだ（隠した）が替わったとき。Linear は全体図の枠から引く線を描き直す
   R: () => number
   bpOfX: (x: number) => number
   xOfBp: (bp: number) => number
@@ -68,10 +69,11 @@ export function mountOverview(host: HTMLElement, LAB: number, deps: OverviewDeps
   let autoHide = true; try { autoHide = localStorage.getItem('amipa.trav.ovwAuto') !== '0' } catch { /* */ }
   let hover = false, force = false, hidden = false, flashUntil = 0, flashTimer: ReturnType<typeof setTimeout> | null = null, leaveTimer: ReturnType<typeof setTimeout> | null = null
   const expanded = () => !autoHide || hover || force || Date.now() < flashUntil
-  let H = HF
+  let H = HF, lastShown: boolean | null = null
   function layout() {
     wrap.style.display = hidden ? 'none' : ''
     const ex = expanded(); H = ex ? HF : HT
+    { const sh = ex && !hidden; if (sh !== lastShown) { const first = lastShown === null; lastShown = sh; if (!first) queueMicrotask(() => deps.onShown?.(sh)) } }
     // 11-28: 畳んでいる間は何も見せない（以前は 7 px の細い線が残っていた）。場所は 3 px だけ取り、カーソルが来たら（見えない 8 px の受け口）重ねて広げる
     wrap.style.height = (autoHide ? HT : HF) + 'px'; wrap.style.borderBottom = autoHide && !ex ? 'none' : '1px solid #ddd'
     inner.style.position = autoHide ? 'absolute' : 'relative'; inner.style.height = (ex ? HF : HT_HOT) + 'px'; inner.style.overflow = 'hidden'
@@ -169,7 +171,7 @@ export function mountOverview(host: HTMLElement, LAB: number, deps: OverviewDeps
     flash(ms = 3000) { if (!autoHide || hidden) return; flashUntil = Date.now() + ms; layout(); draw(); if (flashTimer) clearTimeout(flashTimer); flashTimer = setTimeout(() => { flashTimer = null; layout(); draw() }, ms + 30) },
     setForce(on) { if (on === force) return; force = on; layout(); draw() },
     setHidden(on) { if (on === hidden) return; hidden = on; layout() },
-    viewClient: () => { const r = cv.getBoundingClientRect(); if (!r.width) return null; const [v0, v1] = deps.view(); return [r.left + px(v0), r.left + px(v1 + 1)] },   // 開いている範囲の枠の左右（画面の座標）。合意列から線で結ぶ
+    viewClient: () => { if (hidden || !expanded()) return null; const r = cv.getBoundingClientRect(); if (!r.width) return null; const [v0, v1] = deps.view(); return [r.left + px(v0), r.left + px(v1 + 1)] },   // 開いている範囲の枠の左右（画面の座標）。合意列から線で結ぶ
     draw,
     setBands(b) { bands = b; draw() },
     setPoints(p, peaks, note) { pts = p; pks = peaks; noteEl.textContent = note; noteEl.title = note; if (hovL && !pks.some(q => q.letter === hovL)) hovL = null; draw() },

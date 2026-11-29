@@ -25,7 +25,7 @@ export const contigShort = (p: string) => { const a = p.split('#'); const z = a[
   return z }
 const esc = (s: string) => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!))
 import { DOT_FWD, DOT_REV, dotSeg } from './dotplot'
-const FWD = DOT_FWD, REV = DOT_REV, JUMP = '#d97706', DUP = '#bf8700', HL = 'rgba(255,212,0,.18)'
+const FWD = DOT_FWD, REV = DOT_REV, JUMP = '#d97706', FRAG = '#57606a', DUP = '#bf8700', HL = 'rgba(255,212,0,.18)'
 export const DIFF_MAX_BP = 50_000   // 差分を出す範囲の上限（塩基段と同じく 1 要求の量を抑える）。測るのは合意座標の bp（ほかの株の挿入も含む）で、対象のコンティグの長さではない
 
 /** 差分: 2 行（このコンティグと参照）の塩基 MSA の列を比べて SNP・挿入・欠失を拾う。pos[i]＝列 i の参照の位置（1 始まり。参照の塩基が無い列は直前の位置） */
@@ -92,10 +92,10 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
   html += `<div class="cr-note">相手 <b>${esc(d.partner.label)}</b>。共有するノードで直接つないだ対応（bp の精度）。対応 ${(100 * d.stats.matchedX / Math.max(1, d.X)).toFixed(1)}%・主な区間 ${prims.length}・逆位 ${nInv}${nRevAll ? `・向き逆（コンティグ全体） ${nRevAll}` : ''}・重複の写し ${cps.length}（${kb(cps.reduce((a, r) => a + r.mbp, 0))}）・対応なし ${d.gaps.length}（${kb(gapBp)}）</div>`
   for (const n of d.notes) html += `<div class="cr-note">${esc(n)}</div>`
   if (d.truncated) html += `<div class="cr-note" style="color:#9a6700">${esc(d.truncated)}</div>`
-  html += `<div class="cr-key"><span title="両軸とも、コンティグの向きを合意座標の向きに揃えてある（逆なら逆相補で表示）"><i style="background:${FWD}"></i>同じ向き</span><span title="揃えた後で向きが逆の区間。同じコンティグに同じ向きの区間もあれば「逆位」、全部逆なら「向き逆（コンティグ全体）」"><i style="background:${REV}"></i>逆向き</span><span title="軸の上で別のコンティグに替わる所"><i style="background:#8c959f;width:2px"></i>別のコンティグへ</span><span title="軸の上で同じコンティグの途中を省いた所。窓の外へ出て戻る・構築時に切られた断片など、その間のコンティグの範囲は軸に無い。前後の範囲は軸の札とホバーで"><b style="color:${JUMP};font-weight:700">≈</b> 同じコンティグの途中を省略</span><span title="主な対応（横の順につながる鎖）と横か縦で重なる別の対応。分節重複の写しなど。逆位の印は付けない"><i style="background:${FWD};opacity:.4"></i>重複の写し（薄い）</span><span title="横軸の下辺＝X だけ、縦軸の左辺＝Y だけにある範囲"><i style="background:#8c959f;height:6px"></i>対応なし</span></div>`
+  html += `<div class="cr-key"><span title="両軸とも、コンティグの向きを合意座標の向きに揃えてある（逆なら逆相補で表示）"><i style="background:${FWD}"></i>同じ向き</span><span title="揃えた後で向きが逆の区間。同じコンティグに同じ向きの区間もあれば「逆位」、全部逆なら「向き逆（コンティグ全体）」"><i style="background:${REV}"></i>逆向き</span><span title="軸の上で別のコンティグに替わる所"><i style="background:#8c959f;width:2px"></i>別のコンティグへ</span><span title="同じコンティグが窓の外へ出て戻った所。間のコンティグの範囲は窓のノードを通らないので軸に無い。前後の位置は軸の目盛りとホバーで"><b style="color:${JUMP};font-weight:700">≈</b> 同じコンティグの途中を省略</span><span title="同じコンティグの別の断片に替わる所。間の配列はグラフに入っていない（構築のときに外された配列）"><svg width="12" height="10" style="vertical-align:-1px;margin-right:3px"><path d="M2 9l3 -8M6 9l3 -8" stroke="${FRAG}" stroke-width="1.5" fill="none"/></svg>同じコンティグの別の断片（間はグラフに無い）</span><span title="主な対応（横の順につながる鎖）と横か縦で重なる別の対応。分節重複の写しなど。逆位の印は付けない"><i style="background:${FWD};opacity:.4"></i>重複の写し（薄い）</span><span title="横軸の下辺＝X だけ、縦軸の左辺＝Y だけにある範囲"><i style="background:#8c959f;height:6px"></i>対応なし</span></div>`
   { const fl = [...new Set([...xs, ...ys].filter(s => s.flip).map(s => s.short))]; if (fl.length) html += `<div class="cr-muted">逆相補で表示（合意座標と向きを揃えた）: ${fl.map(esc).join('・')}</div>` }
   if (d.win || d.refWin) html += `<div class="cr-muted">窓＝Linear の表示範囲${d.win ? `（合意座標 x ${fmt(d.win[0])}–${fmt(d.win[1])}）` : ''}${d.refWin && d.refWin.length ? `。参照では ${d.refWin.map(w => `${esc(contigShort(w.name))}:${fmt(w.c0)}–${fmt(w.c1)}`).join('・')}（go の参照区間も含む）` : ''}。この範囲のノードを通る部分を並べる。Linear の桃色の縦線は go の地点の印</div>`
-  html += `<svg class="cr-dot" viewBox="0 0 420 356" width="100%"></svg>`
+  html += `<svg class="cr-dot" viewBox="0 0 420 342" width="100%"></svg>`
   html += `<div class="cr-sub">区間（横の順）</div><table class="cr-tbl"><thead><tr><th>#</th><th></th><th>対象</th><th>相手${ys[0]?.cons ? ' Consensus（累積 bp）' : multiY ? '' : ` ${esc(ys[0]?.short ?? '')}`}</th><th>長さ</th><th></th></tr></thead><tbody></tbody></table>`
   { const yg = (d.ygaps || []).filter(g => g.y1 - g.y0 >= 10_000).sort((a, b) => (b.y1 - b.y0) - (a.y1 - a.y0)).slice(0, 30)
     if (yg.length) html += `<div class="cr-sub">縦だけにある範囲（X に無い・10 kb 以上・長い順）</div><table class="cr-tbl"><tbody>${yg.map(g => `<tr><td class="num">${esc(ys[g.ps].short)}:${fmt(g.pc0)}–${fmt(g.pc1)}</td><td class="num">${kb(g.y1 - g.y0)}</td></tr>`).join('')}</tbody></table>` }
@@ -105,32 +105,75 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
   const NS = 'http://www.w3.org/2000/svg'
   const svg = el.querySelector('.cr-dot')!
   const mk = (tag: string, a: Record<string, string | number>, txt?: string, parent: Element = svg) => { const e = document.createElementNS(NS, tag); for (const k in a) e.setAttribute(k, String(a[k])); if (txt != null) e.textContent = txt; parent.appendChild(e); return e }
-  const L = 58, T = 8, W = 350, H = 300
-  const X = (v: number) => L + v / Math.max(1, d.X) * W, Y = (v: number) => T + H - v / Math.max(1, d.Y) * H
-  mk('rect', { x: L, y: T, width: W, height: H, fill: 'none', stroke: '#d0d7de' })
-  // コンティグの境目と名前（横は下、縦は左）
-  // 11-29: 軸の札は区間ごとに「コンティグ名」と「bp の範囲」の 2 段（入らなければ片方、それも入らなければホバーだけ）。範囲は軸の向き（左→右・下→上）の順に書く（逆相補なら大きい方から）
-  const rng = (s: PSeg) => { if (s.whole && s.cons) return ''; const a = s.flip ? s.c1 : s.c0, b = s.flip ? s.c0 : s.c1, n = Math.abs(b - a)
-    if (n < 2e5) return `${fmt(a)}–${fmt(b)} bp`   // 200 kb 未満は bp まで
-    const dg = n >= 2e6 ? 2 : 3; return `${(a / 1e6).toFixed(dg)}–${(b / 1e6).toFixed(dg)} Mb` }
+  // 11-29（軸の作り直し）: 軸の外側は 2 行に固定する。枠に近い行＝目盛り（各区間の両端の位置）、その外の行＝コンティグ名（同じ名前の区間が続く所はまとめて 1 つ）、いちばん外＝軸の見出し。
+  //   目盛りはプロットの端と切れ目の位置に置き、重なるものは 端 → 別のコンティグへの切れ目 → 同じコンティグの切れ目 の順に残す（残らなかった値はホバー）。単位は軸ごとに 1 つ（見出しに書く）
+  //   以前は区間の中央に「名前」「範囲」を入るだけ出していて、区間ごとに範囲の有無・単位が変わり、1 段だけのときは名前が範囲の列に来た
+  type Unit = { name: string; f: (v: number) => string }
+  const unitOf = (segs: PSeg[], total: number): Unit => { const ok = segs.filter(s => !s.cons); const minLen = ok.length ? Math.min(...ok.map(s => Math.abs(s.c1 - s.c0))) : total
+    if (total < 2e5) return { name: 'bp', f: v => fmt(v) }
+    let dg = total >= 2e6 ? 2 : 3; while (dg < 4 && minLen < 5 * Math.pow(10, 6 - dg)) dg++   // 短い区間の両端が同じ値にならない桁まで
+    return { name: 'Mb', f: v => (v / 1e6).toFixed(dg) } }
+  const ux = unitOf(xs, d.X), uy = unitOf(ys, d.Y)
+  const CW = 5.0   // 9 px の字の幅の目安
   const nm = (s: PSeg) => s.short + (s.flip ? '（逆相補）' : '')
   const tipOf = (s: PSeg) => `${s.name} ${s.flip ? `${fmt(s.c1)}→${fmt(s.c0)}（逆相補で表示: コンティグ全体の向きが合意座標と逆）` : `${fmt(s.c0)}–${fmt(s.c1)}`}${s.excl ? '（冗長なコンティグ）' : ''}`
-  const CW = 5.0   // 9 px の字の幅の目安
-  const labels = (s: PSeg, room: number): string[] => { const a = nm(s), b = rng(s); const fit = (t: string) => t.length * CW <= room
-    if (b && fit(a) && fit(b)) return [a, b]; if (b && fit(`${a} ${b}`)) return [`${a} ${b}`]; if (fit(a)) return [a]; if (b && fit(b)) return [b]; return [] }
-  // 境目: 別のコンティグなら灰の実線。同じコンティグの途中を省いた所（窓の外へ出て戻る・切られた断片）は薄い線と軸の上の ≈（軸を省略した印）。以前は橙の破線と「跳び」の札で、コンティグの切れ目に見えた
-  const skipTip = (a: PSeg, b: PSeg) => { const e = a.flip ? a.c0 : a.c1, st = b.flip ? b.c1 : b.c0; return `同じコンティグ ${a.name} の途中を省略: ${fmt(e)} から ${fmt(st)} へ（間の ${kb(Math.abs(st - e))} はこの軸に無い）` }
-  const bound = (segs: PSeg[], i: number, horiz: boolean) => { const a = segs[i - 1], b = segs[i]; const same = a.name === b.name
-    const at = horiz ? Y(b.off) : X(b.off); const ln = mk('line', horiz ? { x1: L, x2: L + W, y1: at, y2: at } : { x1: at, x2: at, y1: T, y2: T + H }, undefined)
-    ln.setAttribute('stroke', same ? '#e5e9ee' : '#8c959f'); ln.setAttribute('stroke-width', same ? '1' : '1.2')
-    if (same) { mk('title', {}, skipTip(a, b), ln)
-      mk('title', {}, skipTip(a, b), mk('text', horiz ? { x: L, y: at + 4, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 700, fill: JUMP, style: 'cursor:help' } : { x: at, y: T + H + 4, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 700, fill: JUMP, style: 'cursor:help' }, '≈')) } else mk('title', {}, `${a.name} → ${b.name}（別のコンティグ）`, ln) }
-  xs.forEach((s, i) => { if (i) bound(xs, i, false)
-    const w = X(s.off + s.len) - X(s.off); const t = labels(s, w - 4); const cx = X(s.off + s.len / 2)
-    t.forEach((txt, j) => mk('title', {}, tipOf(s), mk('text', { x: cx, y: T + H + 13 + 10 * j, 'font-size': 9, fill: j ? '#57606a' : '#24292f', 'text-anchor': 'middle' }, txt))) })
-  ys.forEach((s, i) => { if (i) bound(ys, i, true)
-    const h = Y(s.off) - Y(s.off + s.len); const t = labels(s, h - 4); const cy = Y(s.off + s.len / 2)
-    t.forEach((txt, j) => { const x = L - 6 - 10 * (t.length - 1 - j); mk('title', {}, tipOf(s), mk('text', { x, y: cy, 'font-size': 9, fill: j ? '#57606a' : '#24292f', 'text-anchor': 'middle', transform: `rotate(-90 ${x} ${cy})` }, txt)) }) })
+  // 切れ目の種類: 別のコンティグ／同じパスが窓の外へ出て戻った（≈）／同じコンティグの別の断片（//、間はグラフに無い＝構築のときに外された配列）
+  type BK = 'ctg' | 'skip' | 'frag'
+  const kindOf = (a: PSeg, b: PSeg): BK => a.name !== b.name ? 'ctg' : a.pid === b.pid ? 'skip' : 'frag'
+  const gapTxt = (a: PSeg, b: PSeg) => { const e = a.flip ? a.c0 : a.c1, st = b.flip ? b.c1 : b.c0; return `${fmt(e)} から ${fmt(st)} へ（間の ${kb(Math.abs(st - e))}` }
+  const bTip = (a: PSeg, b: PSeg, k: BK) => k === 'ctg' ? `${a.name} → ${b.name}（別のコンティグ）`
+    : k === 'skip' ? `同じコンティグ ${a.name} の途中を省略: ${gapTxt(a, b)}は窓のノードを通らないのでこの軸に無い）`
+    : `同じコンティグ ${a.name} の別の断片へ: ${gapTxt(a, b)}はグラフに入っていない。構築のときに外された配列）`
+  const mark = (k: BK, horiz: boolean, at: number, tip: string) => {   // 軸の上の印（白い下地＋記号）。horiz＝縦軸（横線の切れ目）
+    const cx = horiz ? L : at, cy = horiz ? at : T + H
+    const g = mk('g', { style: 'cursor:help' }); mk('title', {}, tip, g); mk('rect', horiz ? { x: cx - 5, y: cy - 4, width: 10, height: 8, fill: '#fff' } : { x: cx - 4, y: cy - 5, width: 8, height: 10, fill: '#fff' }, undefined, g)
+    if (k === 'skip') mk('text', { x: cx, y: cy + 4, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 700, fill: JUMP }, '≈', g)
+    else { const p = horiz ? `M${cx - 5} ${cy + 1}l4 -4M${cx + 1} ${cy + 1}l4 -4` : `M${cx - 3} ${cy + 4}l3 -8M${cx + 1} ${cy + 4}l3 -8`; mk('path', { d: p, stroke: FRAG, 'stroke-width': 1.5, fill: 'none' }, undefined, g) } }
+  // 目盛りの配置（描く前に決める）: 同じ優先度なら長い区間の値から置く。1 段目に入らない値は 2 段目へ、それも塞がっていれば落とす（端の値は必ず 1 段目）。2 段目を使った軸だけ余白を 9 広げる。
+  //   縦軸の段数で L（左の余白）が決まり、L で横軸の幅が決まるので、縦 → 横の順に決める
+  type Lab = { a: number; b: number; p: number; anchor: 'start' | 'end'; txt: string; prio: number; tip: string; row: number; len: number }
+  const kindsOf = (segs: PSeg[]): BK[] => segs.map((s, i) => i ? kindOf(segs[i - 1], s) : 'ctg')
+  const planTicks = (segs: PSeg[], horiz: boolean, u: Unit, P: (v: number) => number): Lab[] => {
+    const labs: Lab[] = []; const kinds = kindsOf(segs)
+    segs.forEach((s, i) => { if (s.cons) return   // 合意座標の塊は bp の目盛りを持たない（名前の行に x の範囲）
+      const v0 = s.flip ? s.c1 : s.c0, v1 = s.flip ? s.c0 : s.c1
+      const last = i === segs.length - 1, k0 = kinds[i], k1 = last ? 'ctg' : kinds[i + 1]
+      const pad0 = i && k0 !== 'ctg' ? 6 : 2, pad1 = !last && k1 !== 'ctg' ? 6 : 2   // 印のある切れ目は少し離す
+      const pr = (end: boolean, k: BK) => (end ? last : i === 0) ? 0 : k === 'ctg' ? 1 : 2
+      // 区間の始まりの値は切れ目の内側に「始まり寄せ」、終わりの値は「終わり寄せ」（横軸は右へ、-90° 回した縦軸は上へ伸びる）
+      for (const [end, v, k, pad] of [[false, v0, k0, pad0], [true, v1, k1, pad1]] as [boolean, number, BK, number][]) {
+        const txt = u.f(v), w = txt.length * CW, p = P(end ? s.off + s.len : s.off), fwd = !end
+        const q = horiz ? (fwd ? p - pad : p + pad) : (fwd ? p + pad : p - pad); const a = horiz ? (fwd ? q - w : q) : (fwd ? q : q - w)
+        labs.push({ a, b: a + w, p: q, anchor: fwd ? 'start' : 'end', txt, prio: pr(end, k), tip: tipOf(s), row: 0, len: s.len }) } })
+    const placed: Lab[] = []; const free = (l: Lab, r: number) => !placed.some(o => o.row === r && l.a < o.b + 3 && o.a < l.b + 3)
+    for (const l of [...labs].sort((p, q) => p.prio - q.prio || q.len - p.len || p.a - q.a)) { if (l.prio === 0 || free(l, 0)) { l.row = 0; placed.push(l) } else if (free(l, 1)) { l.row = 1; placed.push(l) } }
+    return placed }
+  const T = 6, H = 300, VW = 420
+  const Y = (v: number) => T + H - v / Math.max(1, d.Y) * H
+  const ty = planTicks(ys, true, uy, Y); const ry = ty.some(l => l.row) ? 9 : 0
+  const L = 34 + ry, W = VW - L - 4
+  const X = (v: number) => L + v / Math.max(1, d.X) * W
+  const tx = planTicks(xs, false, ux, X); const rx = tx.some(l => l.row) ? 9 : 0
+  svg.setAttribute('viewBox', `0 0 ${VW} ${T + H + 36 + rx}`)
+  mk('rect', { x: L, y: T, width: W, height: H, fill: 'none', stroke: '#d0d7de' })
+  const axis = (segs: PSeg[], horiz: boolean, ticks: Lab[], rr: number) => {   // horiz＝縦軸（位置は y、文字は -90° 回す）
+    const P = (v: number) => horiz ? Y(v) : X(v); const kinds = kindsOf(segs)
+    segs.forEach((s, i) => { if (!i) return; const k = kinds[i], at = P(s.off)
+      const ln = mk('line', horiz ? { x1: L, x2: L + W, y1: at, y2: at } : { x1: at, x2: at, y1: T, y2: T + H }); ln.setAttribute('stroke', k === 'ctg' ? '#8c959f' : '#e5e9ee'); ln.setAttribute('stroke-width', k === 'ctg' ? '1.2' : '1'); mk('title', {}, bTip(segs[i - 1], s, k), ln)
+      if (k !== 'ctg') mark(k, horiz, at, bTip(segs[i - 1], s, k)) })
+    for (const l of ticks) { const off = 4 + 9 * l.row; const at: Record<string, string | number> = horiz ? { x: L - off, y: l.p, transform: `rotate(-90 ${L - off} ${l.p})` } : { x: l.p, y: T + H + 10 + 9 * l.row }
+      mk('title', {}, l.tip, mk('text', { ...at, 'font-size': 9, fill: '#57606a', 'text-anchor': l.anchor }, l.txt)) }
+    // 名前の行: 同じ名前の区間が続く所は 1 つにまとめ、そのまとまりの中央に。入らなければ頭を … で詰める（4 字未満になるなら出さない。ホバーで）
+    const nx = L - 14 - rr, ny = T + H + 20 + rr
+    for (let i = 0; i < segs.length;) { let j = i; while (j + 1 < segs.length && segs[j + 1].name === segs[i].name) j++
+      const s = segs[i], p0 = P(s.off), p1 = P(segs[j].off + segs[j].len), room = Math.abs(p1 - p0) - 4, mid = (p0 + p1) / 2
+      let t = nm(s); if (t.length * CW > room) { const n = Math.floor(room / CW) - 1; t = n >= 4 ? '…' + t.slice(t.length - n) : '' }
+      const tip = segs.slice(i, j + 1).map(tipOf).join('\n')
+      const hit = mk('rect', horiz ? { x: L - 24 - rr, y: Math.min(p0, p1), width: 22 + rr, height: Math.abs(p1 - p0), fill: 'transparent' } : { x: Math.min(p0, p1), y: T + H + 2, width: Math.abs(p1 - p0), height: 22 + rr, fill: 'transparent' }); mk('title', {}, tip, hit)
+      if (t) mk('title', {}, tip, mk('text', horiz ? { x: nx, y: mid, 'font-size': 9, fill: '#24292f', 'text-anchor': 'middle', transform: `rotate(-90 ${nx} ${mid})` } : { x: mid, y: ny, 'font-size': 9, fill: '#24292f', 'text-anchor': 'middle' }, t))
+      i = j + 1 }
+  }
+  axis(xs, false, tx, rx); axis(ys, true, ty, ry)
   for (const i of hlT) { const s = xs[i]; mk('title', {}, `${s.name}（クリックしたコンティグ）`, mk('rect', { x: X(s.off), y: T, width: Math.max(1, X(s.off + s.len) - X(s.off)), height: H, fill: HL })) }
   for (const g of d.ygaps || []) mk('title', {}, `縦だけ（X に無い）: ${ys[g.ps].short}:${fmt(g.pc0)}–${fmt(g.pc1)}（${kb(Math.abs(g.pc1 - g.pc0))}）`, mk('rect', { x: L, y: Y(g.y1), width: 4, height: Math.max(1, Y(g.y0) - Y(g.y1)), fill: '#8c959f' }))
   for (const g of d.gaps) mk('rect', { x: X(g.x0), y: T + H - 4, width: Math.max(1, X(g.x1) - X(g.x0)), height: 4, fill: '#8c959f' })
@@ -140,8 +183,8 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
   for (const r of [...cps, ...prims]) { const ln = dotSeg(svg, frame, { x0: r.x0, x1: r.x1, y0: r.y0, y1: r.y1, s: r.s, width: r.primary ? 2 : 1.2, ...(r.primary ? {} : { opacity: 0.4, cls: 'cr-cpl' }) })
     mk('title', {}, `#${r.k} ${r.primary ? '' : '重複の写し・'}${r.s > 0 ? '同じ向き' : r.flags.includes('向き逆') ? '逆向き（コンティグ全体・逆位かは決まらない）' : '逆向き'}  対象 ${fmt(r.tc0)}–${fmt(r.tc1)}  相手 ${ys[r.ps].short}:${fmt(r.pc0)}→${fmt(r.pc1)}${r.flags.length ? '  ' + r.flags.join('・') : ''}${r.parent ? `（#${r.parent} の写し）` : ''}`, ln); lines.set(r.k, ln) }
   el.querySelector('.cr-showcp')?.addEventListener('change', e => { const on = (e.target as HTMLInputElement).checked; svg.querySelectorAll('.cr-cpl').forEach(x => (x as SVGElement).style.display = on ? '' : 'none') })
-  mk('text', { x: L + W / 2, y: T + H + 40, 'text-anchor': 'middle', 'font-size': 10, fill: '#24292f' }, `横: ${d.target.label}（${kb(d.X)}）`)
-  mk('text', { x: 12, y: T + H / 2, 'text-anchor': 'middle', 'font-size': 10, fill: '#24292f', transform: `rotate(-90 12 ${T + H / 2})` }, `縦: ${d.partner.label}（${kb(d.Y)}）`)
+  mk('text', { x: L + W / 2, y: T + H + 32 + rx, 'text-anchor': 'middle', 'font-size': 10, fill: '#24292f' }, `横: ${d.target.label}（${kb(d.X)}・目盛り ${ux.name}）`)
+  mk('text', { x: 8, y: T + H / 2, 'text-anchor': 'middle', 'font-size': 10, fill: '#24292f', transform: `rotate(-90 8 ${T + H / 2})` }, `縦: ${d.partner.label}（${kb(d.Y)}${ys.every(y => y.cons) ? '' : `・目盛り ${uy.name}`}）`)
   // 表: 区間と対応なしを横の順に
   const tb = el.querySelector('.cr-tbl tbody')!
   const items: ({ r: PRun } | { g: PGap })[] = [...prims.map(r => ({ r })), ...cps.filter(r => !r.parent || !byK.has(r.parent)).map(r => ({ r })), ...d.gaps.map(g => ({ g }))].sort((a, b) => ('r' in a ? a.r.x0 : a.g.x0) - ('r' in b ? b.r.x0 : b.g.x0))
