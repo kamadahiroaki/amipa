@@ -60,7 +60,7 @@ The grey dotted frame at the Blocks stage: at least 80% of the haplotypes throug
 
 The brown double line in Per row: a place where two stretches of the same contig that lie far apart on the reference are placed next to each other.
 
-In the route panel, ≈ on an axis marks where part of the same contig is omitted from the axis (the contig leaves the window and comes back, a fragment clipped at construction, and so on).
+In the route panel, ≈ on an axis marks where part of the same contig is omitted (the contig leaves the window and comes back), and // marks a change to another fragment of the same contig (the sequence in between is not in the graph).
 
 ## Duplicate copy (重複の写し)
 
