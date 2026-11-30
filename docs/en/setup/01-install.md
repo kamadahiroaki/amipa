@@ -36,9 +36,9 @@ docker run --rm ghcr.io/kamadahiroaki/amipa-viewer version
 }
 ```
 
-## Apptainer (HPC)
+## Apptainer or Singularity (HPC)
 
-On machines without Docker, pull the images with Apptainer (Singularity).
+On machines without Docker, pull the images with Apptainer. Singularity (SingularityCE 3.x and later) works the same way: type `singularity` instead of `apptainer` in the commands below.
 
 ```bash
 apptainer pull amipa-viewer.sif docker://ghcr.io/kamadahiroaki/amipa-viewer

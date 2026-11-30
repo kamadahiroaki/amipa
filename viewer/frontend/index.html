@@ -6,7 +6,15 @@
     <link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48" />
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="./brand/apple-touch-icon.png" />
-    <title>AMIPA — Annotated Multi-resolution Interactive Pangenome Architecture</title>
+    <title>AMIPA pangenome graph browser — haplotypes, genes and reads from whole genome to single bases</title>
+    <meta name="description" content="AMIPA (Annotated Multi-resolution Interactive Pangenome Architecture) is an interactive pangenome graph browser. See which haplotypes carry a structural variant, whether it affects genes, and whether sequencing reads support it, from the whole genome down to single bases. Demo with the HPRC release 2 human pangenome graph." />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="AMIPA pangenome graph browser" />
+    <meta property="og:description" content="Interactive browser for pangenome graphs: haplotypes, genes and reads from whole genome to single bases. Demo with HPRC release 2 (464 haplotypes), soybean, Drosophila, T2T primates and E. coli." />
+    <meta property="og:image" content="https://amipa-demo.japaneast.cloudapp.azure.com/og.png" />
+    <meta property="og:url" content="https://amipa-demo.japaneast.cloudapp.azure.com/" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="canonical" href="https://amipa-demo.japaneast.cloudapp.azure.com/" />
     <style>
       * { margin: 0; padding: 0; box-sizing: border-box; }
       /* ドラッグ操作（ノード掴み・パン・ボックス選択）でブラウザ既定のテキスト選択が始まらないよう
@@ -21,6 +29,7 @@
     </style>
   </head>
   <body>
+    <noscript><h1>AMIPA pangenome graph browser</h1><p>AMIPA (Annotated Multi-resolution Interactive Pangenome Architecture) is an interactive browser for pangenome graphs. It shows which haplotypes carry a structural variant, whether genes are affected, and whether sequencing reads support it, from the whole genome down to single bases. This demo needs JavaScript. Source code and documentation: <a href="https://github.com/kamadahiroaki/amipa">github.com/kamadahiroaki/amipa</a>.</p></noscript>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

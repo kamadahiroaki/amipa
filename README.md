@@ -45,7 +45,7 @@ docker run --rm -v "$PWD:/work" -w /work -u "$(id -u):$(id -g)" \
   ghcr.io/kamadahiroaki/amipa-prep prep run --gfa /work/graph.gfa --out /work/graph.amipa --threads 8
 ```
 
-With Apptainer (for HPC clusters without Docker):
+With Apptainer or Singularity (for HPC clusters without Docker; with Singularity, type `singularity` instead of `apptainer`):
 
 ```bash
 apptainer pull amipa-viewer.sif docker://ghcr.io/kamadahiroaki/amipa-viewer

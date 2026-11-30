@@ -45,7 +45,7 @@ docker run --rm -v "$PWD:/work" -w /work -u "$(id -u):$(id -g)" \
   ghcr.io/kamadahiroaki/amipa-prep prep run --gfa /work/graph.gfa --out /work/graph.amipa --threads 8
 ```
 
-Apptainer（Docker の無い HPC など）:
+Apptainer または Singularity（Docker の無い HPC など。Singularity では `apptainer` を `singularity` に読み替える）:
 
 ```bash
 apptainer pull amipa-viewer.sif docker://ghcr.io/kamadahiroaki/amipa-viewer

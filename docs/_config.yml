@@ -1,0 +1,9 @@
+# GitHub Pages（Settings → Pages → Deploy from a branch: main /docs）で docs/ をサイトにする設定
+title: AMIPA pangenome graph browser
+description: Documentation of AMIPA (Annotated Multi-resolution Interactive Pangenome Architecture), an interactive pangenome graph browser for haplotypes, genes and reads from whole genome to single bases.
+theme: jekyll-theme-primer
+plugins:
+  - jekyll-relative-links
+relative_links:
+  enabled: true
+  collections: false
