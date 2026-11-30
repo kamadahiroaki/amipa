@@ -2,7 +2,7 @@
 
 [English](../../en/guide/05-reads.md)
 
-DB にリードが入っていると、Linear の株の行の下にサンプルごとのリードが並ぶ。デモでは hprc-v1.0-mc-grch38-chr20-22（HG002・HG003・HG004）と ecoli50（MG1655）に入っている。
+DB にリードが入っていると、Linear の株の行の下にサンプルごとのリードが並ぶ。デモでは hprc-v2.0-mc-grch38 と ecoli50（MG1655）に入っている。
 
 ## Linear でリードを出す
 

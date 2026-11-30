@@ -4,8 +4,7 @@
 
 AMIPA is a browser-based viewer for pangenome graphs. A GFA with tens of millions of nodes cannot be drawn as is, so AMIPA first converts the graph into a multi-resolution database, then lets you move continuously from a whole-genome overview down to single bases.
 
-<!-- TODO(demo server): add the demo URL here once the Azure server is up, e.g. "Try the demo: https://..." -->
-Demo server: to be announced.
+Demo: <https://amipa-demo.japaneast.cloudapp.azure.com> (the HPRC release 2 human graph, and graphs of 17 soybean strains, 16 Drosophila strains, T2T primates and 50 E. coli strains).
 
 ## Features
 

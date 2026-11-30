@@ -2,23 +2,21 @@
 
 [日本語](../../ja/guide/01-first-look.md)
 
-Open the demo and try the graph and Linear once each. This page uses the small databases (hprc-v1.1-mc-grch38-chrY and hprc-v1.0-mc-grch38-chr20-22) as examples.
+Open the demo and try the graph and Linear once each. The examples and screenshots in this guide were taken on human databases (HPRC release 1: chrY, chr20–22 and the whole genome). You can build the chrY database yourself by following [Your first database](../setup/02-first-db.md). The demo databases work the same way.
 
 ## Open the demo
 
-Open the demo URL in a browser. Choose the database in the selector at the top left.
-
-<!-- TODO(demo server): add the Azure demo URL here once it is up -->
+Open the demo, <https://amipa-demo.japaneast.cloudapp.azure.com>, in a browser. Choose the database in the selector at the top left.
 
 Databases in the demo:
 
 | Database | Contents |
 |---|---|
-| hprc-v1.1-mc-grch38-chrY | Human chromosome Y (19 samples). A good place to start |
-| hprc-v1.0-mc-grch38-chr20-22 | Human chromosomes 20, 21 and 22 (90 haplotypes), with per-haplotype genes, repeats and reads (HG002, HG003, HG004) |
-| ecoli50 | 50 E. coli strains, with many inversions and rearrangements |
-| hprc-v1.0-mc-grch38 | Human whole genome (HPRC release 1 Minigraph-Cactus graph, GRCh38-based, 90 haplotypes), with genes (GENCODE v46), repeats and reads |
-| hprc-v2.0-mc-grch38 | Human whole genome (HPRC release 2, 464 haplotypes). Being prepared |
+| hprc-v2.0-mc-grch38 | Human whole genome (HPRC release 2 Minigraph-Cactus graph, GRCh38-based, 464 haplotypes), with per-haplotype genes, repeats and reads |
+| 17-soybean-mc-2022-09-26 | 17 soybean strains |
+| fly16 | 16 Drosophila strains |
+| T2T primates | Primate genomes assembled telomere to telomere |
+| ecoli50 | 50 E. coli strains, with many inversions and rearrangements, and reads (MG1655) |
 
 
 ## Parts of the screen
@@ -55,7 +53,7 @@ Linear and the graph move to the gene together. Below each row, that haplotype's
 
 - To go to a position, choose Locus in the top Find and type e.g. `chr22:42,126,000`.
 
-In databases whose graph carries gene annotations (hprc-v1.0-mc-grch38 in the demo), you can also choose Gene in the top Find. The graph moves to the gene and outlines it (the legend at the bottom left gives the exon and intron colors; × removes it).
+In databases whose graph carries gene annotations (hprc-v2.0-mc-grch38 and others in the demo), you can also choose Gene in the top Find. The graph moves to the gene and outlines it (the legend at the bottom left gives the exon and intron colors; × removes it).
 
 ![Top Find › Gene with MAPT on hprc-v1.0-mc-grch38](../../images/guide/find-gene-graph.png)
 
