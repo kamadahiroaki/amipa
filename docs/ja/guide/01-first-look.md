@@ -117,7 +117,7 @@ URL に `trav=1&go=…` を付けると、Linear を開いてその場所へ移�
 
 ACTN3 の R577X（p.Arg577Ter、rs1815739、C>T）は、途中に終止コドンを作る変化である。
 
-[デモで開く](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=ACTN3&trav=1)（ACTN3 の範囲。下の図にするには、次の操作の 2・3 とバーの Per row を行う）
+[デモで開く](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=ACTN3&trav=1&haps=HG03369%231,HG03369%232)（ACTN3 の範囲で、HG03369 の 2 本を選んだ状態で開く。下の図にするには、次の操作の 3 とバーの Per row を行う）
 
 ![ACTN3 を Anchors レベルで見たところ。各行の下が遺伝子モデル。上の 2 行が HG03369 の 2 本](../../images/guide/tour-actn3-anchors.png)
 
@@ -140,7 +140,7 @@ ACTN3 の R577X（p.Arg577Ter、rs1815739、C>T）は、途中に終止コドン
 
 R577X の 14 コドン手前には、同義の変化 T563T（p.Thr563=、A>G）がある。2 つを、ハプロタイプの配列と HG03369 のリードで見る。
 
-[デモで開く](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=chr11:66,560,560-66,560,680&trav=1&base=1)（R577X を含む約 13 kb を Nodes レベルで開く。バーの Bases を押すと塩基が読める大きさになる）
+[デモで開く](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=chr11:66,560,560-66,560,680&trav=1&base=1&haps=HG03369%231,HG03369%232)（R577X を含む約 13 kb を Nodes レベルで開く。バーの Bases を押すと塩基が読める大きさになる）
 
 ![Bases レベル。上の 2 行が HG03369 の 2 本、その下が全ハプロタイプの行、さらに下が HG03369 のリード](../../images/guide/tour-actn3-bases.png)
 

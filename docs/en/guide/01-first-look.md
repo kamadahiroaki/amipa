@@ -117,7 +117,7 @@ More: [Viewing Linear › One row at a time (Per row)](03-linear.md#one-row-at-a
 
 R577X in ACTN3 (p.Arg577Ter, rs1815739, C>T) creates a premature stop codon.
 
-[Open in the demo](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=ACTN3&trav=1) (the ACTN3 range; to get the view below, do steps 2 and 3 and press Per row in the bar)
+[Open in the demo](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=ACTN3&trav=1&haps=HG03369%231,HG03369%232) (the ACTN3 range with the two HG03369 haplotypes selected; to get the view below, do step 3 and press Per row in the bar)
 
 ![ACTN3 at the Anchors level. Gene models under each row; the top two rows are the two haplotypes of HG03369](../../images/guide/tour-actn3-anchors.png)
 
@@ -140,7 +140,7 @@ More: [Genes and variants](04-genes-variants.md) ([What the frames mean](04-gene
 
 Fourteen codons before R577X there is a synonymous change, T563T (p.Thr563=, A>G). Here you look at both in the haplotype sequences and in the sequencing reads of HG03369.
 
-[Open in the demo](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=chr11:66,560,560-66,560,680&trav=1&base=1) (opens about 13 kb including R577X at the Nodes level; press Bases in the bar to make the bases readable)
+[Open in the demo](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=chr11:66,560,560-66,560,680&trav=1&base=1&haps=HG03369%231,HG03369%232) (opens about 13 kb including R577X at the Nodes level; press Bases in the bar to make the bases readable)
 
 ![The Bases level. The top two rows are the two haplotypes of HG03369, then the rows of all haplotypes, and below them the reads of HG03369](../../images/guide/tour-actn3-bases.png)
 
