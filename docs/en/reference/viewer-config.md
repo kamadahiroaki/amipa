@@ -17,11 +17,11 @@ The viewer server (`amipa serve`) is configured with environment variables: `-e 
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `AMIPA_PREWARM` | automatic | Read DBs sequentially at startup to load them into the page cache. Unset (or `auto`): only when the DB directory is on a network filesystem. `<DB name>,...`: only those DBs. `off` (`0`, `false`): disabled |
+| `AMIPA_PREWARM` | automatic | Scan DBs sequentially at startup to load them into the page cache. Unset (or `auto`): only when the DB directory is on a network filesystem. `<DB name>,...`: only those DBs. `off` (`0`, `false`): disabled |
 | `AMIPA_PREWARM_ON_OPEN` | off | `1` also prewarms when switching DBs |
-| `AMIPA_PREWARM_MIN_MBPS` | 300 | Give up if sequential reading is slower than this (MB/s) |
+| `AMIPA_PREWARM_MIN_MBPS` | 300 | Give up if the sequential scan is slower than this (MB/s) |
 | `AMIPA_PREWARM_MIN_BYTES` | 4 GiB | DBs smaller than this are not prewarmed |
-| `AMIPA_TRAV_PREWARM` | `1` | Read a large Linear index (`.trav`) in the background before opening it. `0` disables |
+| `AMIPA_TRAV_PREWARM` | `1` | Load a large Linear index (`.trav`) in the background before opening it. `0` disables |
 | `AMIPA_CACHE_MB` | 64 (512 for DBs of 20 GB or more) | SQLite page cache per connection (MB). Lower it on small-memory machines |
 | `AMIPA_DB_WORKERS` | 2 | Number of DB reader workers. More allow parallel reads, but each has its own page cache |
 | `AMIPA_MMAP_BYTES` | 0 (off) | SQLite mmap size (bytes) |
@@ -35,8 +35,8 @@ These decide how work is spread over threads when several people use one server.
 |---|---|---|
 | `AMIPA_PROFILE` | unset | `demo-8c32g` (8 cores, 32 GB) or `demo-16c64g` (16 cores, 64 GB) fills in the variables of this section with the values in the table of [Serving publicly](../setup/05-serve.md#several-users-at-once). `local` (or unset) keeps the single-user defaults |
 | `AMIPA_TRAV_WORKERS` | 1 | Number of Linear compute workers. The large per-DB arrays are shared between them, so more workers add little memory |
-| `AMIPA_ROUTE_WORKERS` | 0 | Number of workers for the API requests that otherwise read the DB on the main thread (inspector, gene lists, node search and similar). 0 runs them on the main thread as before |
-| `AMIPA_SHARED_MB` | 0 (no limit) | Upper bound (MB) for the per-DB arrays that the workers share. When it is exceeded, the arrays of the DB used least recently are dropped and read again when that DB is next opened |
+| `AMIPA_ROUTE_WORKERS` | 0 | Number of workers for the API requests that otherwise query the DB on the main thread (inspector, gene lists, node search and similar). 0 runs them on the main thread as before |
+| `AMIPA_SHARED_MB` | 0 (no limit) | Upper bound (MB) for the per-DB arrays that the workers share. When it is exceeded, the arrays of the DB used least recently are dropped and loaded again when that DB is next opened |
 | `AMIPA_WORKER_HEAP_MB` | unset | V8 heap limit per worker (MB). A worker that exceeds it stops and is recreated; the server keeps running, and the requests that were waiting on that worker get 503 |
 | `AMIPA_SIDECAR_MEM_MAX` | 1,000,000,000 | Sidecars (`.trav`, `.genes`, `.refx`) up to this size (bytes) are copied into memory, once per worker. 0 reads them from disk through the shared OS page cache. Use 0 on a local SSD with several workers |
 | `AMIPA_DISTILL_MEM_MAX` | 2,000,000,000 | Same for the path token arrays of the distill directory (bytes). 0 reads them from disk |

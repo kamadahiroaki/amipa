@@ -12,7 +12,7 @@ AMIPA uses the following. See each project for its license. Versions and sources
 | SQLite (including FTS5) | DB storage and the name search index | https://sqlite.org/ |
 | NumPy / SciPy / Numba | Numerics and layout | — |
 | zstd (via python-zstandard / the zstd crate) | Compression container for read records | https://facebook.github.io/zstd/ |
-| Biopython | Reading BGZF from old DBs, sequence handling | https://biopython.org/ |
+| Biopython | Decompressing BGZF in old DBs, sequence handling | https://biopython.org/ |
 | PixiJS / React | Rendering and UI | — |
 | better-sqlite3 / Express | Viewer server | — |
 

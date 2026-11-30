@@ -27,10 +27,10 @@ SQLite は引用を求めていない（パブリックドメイン）。
 
 ## AMIPA の外で使ったもの
 
-AMIPA はグラフ（GFA）と整列（GAF）を入力として受け取るだけなので、それらを作ったツールとデータは利用者の側で引用する。例:
+AMIPA はグラフ（GFA）とアラインメント（GAF）を入力として受け取るだけなので、それらを作ったツールとデータは利用者の側で引用する。例:
 
 - グラフの構築（Minigraph-Cactus、PGGB など）
-- リードの整列（`vg giraffe` など）: Sirén J, et al. Pangenomics enables genotyping of known structural variants in 5202 diverse genomes. Science 374:abg8871 (2021)
+- リードのアラインメント（`vg giraffe` など）: Sirén J, et al. Pangenomics enables genotyping of known structural variants in 5202 diverse genomes. Science 374:abg8871 (2021)
 - 使ったパンゲノム（例: Human Pangenome Reference Consortium のグラフ）: Liao WW, et al. A draft human pangenome reference. Nature 617:312–324 (2023)
 - アノテーション（GENCODE、UCSC の染色体バンドなど）
 

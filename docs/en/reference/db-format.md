@@ -2,7 +2,7 @@
 
 [日本語](../../ja/reference/db-format.md)
 
-An AMIPA DB is one directory: the main DB (multi-layer SQLite) and companion files placed next to it (sidecars). Copy the whole directory and it opens on another machine as is. The stage that writes each file is in [Preprocessing stages](pipeline.md).
+An AMIPA DB is one directory: the main DB (multi-layer SQLite) and companion files placed next to it (sidecars). Copy the whole directory and it opens on another machine as is. The step that writes each file is in [Preprocessing steps](pipeline.md).
 
 ## Directory contents
 
@@ -16,17 +16,17 @@ graph.amipa/
   graph.db.distill/    optional: path walks and sequences (input for the Bases level of Linear)
   graph.db.annot       optional: reference annotations mapped onto nodes (bands, genes, regions)
   graph.db.reads       optional: read alignment index (append-only chunks; samples can be added later)
-  graph.db.trav        optional: Linear index (anchors, consensus coordinates, traversals, boundaries); built by default when there are paths
-  graph.db.travx       optional, built with .trav: range index over consensus coordinates (plus the array file .travx.arr) and per-atom counts (atom_stats)
-  graph.db.linlod      optional, built with .travx: level-of-detail pyramid for wide Linear windows (per-haplotype summaries over consensus-coordinate bins, each level twice as coarse)
-  graph.db.xtiles      optional, built with .trav: traversals grouped by consensus-coordinate tile
+  graph.db.trav        optional: Linear index (anchors, shared axis, traversals, boundaries); built by default when there are paths
+  graph.db.travx       optional, built with .trav: range index over the shared axis (plus the array file .travx.arr) and per-atom counts (atom_stats)
+  graph.db.linlod      optional, built with .travx: level-of-detail pyramid for wide Linear windows (per-haplotype summaries over bins of the shared axis, each level twice as coarse)
+  graph.db.xtiles      optional, built with .trav: traversals grouped by tiles of the shared axis
   graph.db.anc         optional, built with .trav: original node → ancestors on each layer
-  graph.db.refx        optional, built with .trav: anchor points between path coordinates and consensus coordinates (coordinate jumps, BED export)
-  graph.db.excl        optional, built with .trav: consensus-coordinate intervals of excluded (redundant) contigs (overlaps in the contig route)
-  graph.db.tiledx      optional: consensus coordinates of nodes in the same order as .tiled (when Linear exists)
-  graph.db.xdepth      optional: read depth per consensus coordinate (with reads and .trav)
+  graph.db.refx        optional, built with .trav: anchor points between path coordinates and positions on the shared axis (coordinate jumps, BED export)
+  graph.db.excl        optional, built with .trav: intervals on the shared axis of excluded (redundant) contigs (overlaps in the contig route)
+  graph.db.tiledx      optional: positions of nodes on the shared axis, in the same order as .tiled (when Linear exists)
+  graph.db.xdepth      optional: read depth per position on the shared axis (with reads and .trav)
   graph.db.genes       optional: per-strain genes; keeps the input GFF complete (below)
-  graph.db.genex       optional, built with .genes: gene lane index and loss-of-function indications
+  graph.db.genex       optional, built with .genes: gene model index and loss-of-function indications
   graph.db.gdens       optional, built with .genes: gene density (the gene band of the Linear overview)
   graph.db.gsearch     optional, built with .genes: gene search index (one entry per reference gene; haplotype genes
                        without a reference counterpart are grouped by the gene they were annotated from, CAT source_gene)
@@ -36,16 +36,16 @@ graph.amipa/
   graph.db.segnames    optional: internal node names ↔ original segment names (only for non-integer ids)
   graph.db.rlabel      optional: read labels (e.g. paternal / maternal)
   graph.db.collapse    optional: differences of collapsed bubbles and mapping to original nodes (with --collapse)
-  graph.db.ncol        optional: some columns of the main DB's nodes as plain arrays in row order (read by later preprocessing stages; not used by the viewer)
+  graph.db.ncol        optional: some columns of the main DB's nodes as plain arrays in row order (used by later preprocessing steps; not used by the viewer)
   reads/               optional: read records (seekable zstd GAF)
   work/                intermediate files and logs (used for resuming; can be removed before distribution)
-  state.json           which stages have finished
+  state.json           which steps have finished
 ```
 
 Terms:
 
 - Layer: a resolution level. In coarser layers, one node stands for more of the original nodes. Nodes of the finest layer (leaves) correspond to the segments of the original graph.
-- Anchor, consensus coordinate, traversal: the concepts behind the horizontal axis of Linear ([Preprocessing stages](pipeline.md#building-the-linear-index)).
+- Anchor, shared axis, traversal: the concepts behind the horizontal axis of Linear ([Preprocessing steps](pipeline.md#building-the-linear-index)).
 
 ## Rules
 
@@ -56,7 +56,7 @@ Terms:
 - Read records (`reads/`) are located relative to the index, so they follow when the DB is moved.
 - Read records are not the input GAF as is. They are repacked into independent zstd blocks so that single lines can be extracted, and tags not used for display (base qualities `bq:Z` by default) are dropped. Dropped tags are recorded in the index as `read_meta.dropped_tags`. `zstd -d` decompresses them directly (the trailing position table is skipped).
 - `.tiled` is required. If it is missing, older than v4 or empty, the DB cannot be viewed (rebuild with `amipa prep add-tiled`).
-- The main DB is named `<name>.db`. Older DBs named `<name>.layered.db` are still read.
+- The main DB is named `<name>.db`. Older DBs named `<name>.layered.db` are still supported.
 
 ## Display name and provenance in manifest.json
 
@@ -68,13 +68,13 @@ Terms:
 | `source.url`, `md5`, `note`, `variant` | Where it came from, md5, free text, graph variant (full, clip, ...) | `--source-url`, `--source-md5`, `--source-note`, `--variant` |
 | `source.header` | H lines of the GFA (first few lines) | Automatic |
 | `graph.builder`, `builder_basis` | How the graph was built and on what basis (`given` = specified, `file name` = guessed from the file name) | `--builder` or guessed |
-| `graph.reference` | Sample of the reference path | Stage command lines |
+| `graph.reference` | Sample of the reference path | Step command lines |
 | `graph.n_haplotypes`, `n_samples`, `n_paths` | Number of haplotypes (PanSN sample and hap pairs), samples and paths | Path names in `.distill` |
 | `graph.n_segments`, `n_links` | Number of segments and links | `.distill/meta.json` |
-| `prep.emitter_rev`, `stage_revs`, `manifest_rev` | prep version that built the main DB, that ran each stage, and that wrote the manifest | Automatic |
-| `built_at`, `updated_at` | When the main DB was built; when the last stage finished | Automatic |
-| `annotations` | File names of annotation inputs (`gene`, `band`, `region`, `gff_index`, `rmsk`, `vcf`, `bed`, `insann_lib`) and the tools and versions used to classify insertions (`insann_sources`) | Stage command lines, `sources` table of `.insann` |
-| `reads` | Read samples, number of alignments, file names of the input GAFs | `.reads`, stage command lines |
+| `prep.emitter_rev`, `stage_revs`, `manifest_rev` | prep version that built the main DB, that ran each step, and that wrote the manifest | Automatic |
+| `built_at`, `updated_at` | When the main DB was built; when the last step finished | Automatic |
+| `annotations` | File names of annotation inputs (`gene`, `band`, `region`, `gff_index`, `rmsk`, `vcf`, `bed`, `insann_lib`) and the tools and versions used to classify insertions (`insann_sources`) | Step command lines, `sources` table of `.insann` |
+| `reads` | Read samples, number of alignments, file names of the input GAFs | `.reads`, step command lines |
 | `renamed_from` | Names before renaming (oldest first) | `amipa prep rename` |
 | `credits` | Sources and citations of the data (below) | Derived by prep, then `--credits` |
 | `credit_line` | One line shown at the corner of the graph view (e.g. `Data: HPRC, GENCODE, UCSC`) | `--credits`, or built from the `provider` of entries other than software |
@@ -115,7 +115,7 @@ Top level: `credit_line` (optional), `credits` (list; a bare list is also accept
 
 Check the terms of each source before serving data publicly; the entries record what the providers state, and the viewer only displays them.
 
-The viewer returns these through `GET /api/dbinfo` (display names for the list) and `GET /api/dbinfo?db=<file name>` (provenance). When the serving directory holds links to each DB's files, the `manifest.json` in the directory the links point to is read (only if its `db` field matches). When only the main DB is copied elsewhere for serving, place `<db file name>.manifest.json` (a link to or copy of the DB's `manifest.json`) next to it; it is read first.
+The viewer returns these through `GET /api/dbinfo` (display names for the list) and `GET /api/dbinfo?db=<file name>` (provenance). When the serving directory holds links to each DB's files, the `manifest.json` in the directory the links point to is used (only if its `db` field matches). When only the main DB is copied elsewhere for serving, place `<db file name>.manifest.json` (a link to or copy of the DB's `manifest.json`) next to it; it takes precedence.
 
 ## Main DB
 
@@ -153,7 +153,7 @@ The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are
 
 ## Genes
 
-`graph.db.genes`. Keeps each strain's GFF3 as is, with tables the viewer uses to place genes, CDS and exons on each row. Of the input GFF, every line whose seqid is on a graph path and every `#` line is kept, and `GET /api/trav/gff?db=&acc=` writes it back unchanged (`acc` is the annotation file name, i.e. the path sample, or `sample#hap` for a per-haplotype file). Lines with seqids not in the graph are not read. When built with `--gff-attrs compact` (`meta.gff_attrs`), lines with a parent have fewer attributes than the input, and lines of the types in `--gff-skip-types` (`meta.gff_skip_types`) are absent.
+`graph.db.genes`. Keeps each strain's GFF3 as is, with tables the viewer uses to place genes, CDS and exons on each row. Of the input GFF, every line whose seqid is on a graph path and every `#` line is kept, and `GET /api/trav/gff?db=&acc=` writes it back unchanged (`acc` is the annotation file name, i.e. the path sample, or `sample#hap` for a per-haplotype file). Lines with seqids not in the graph are skipped. When built with `--gff-attrs compact` (`meta.gff_attrs`), lines with a parent have fewer attributes than the input, and lines of the types in `--gff-skip-types` (`meta.gff_skip_types`) are absent.
 
 | Table | Content |
 |---|---|
@@ -180,23 +180,23 @@ Format 6 (the default from 2026-12) keeps the same values as format 5 in a small
 
 | Table | Content (format 6) |
 |---|---|
-| `fcol` | The rows of `feat` and `feature_tok` sorted by (`gid`, `fid`) and cut into blocks of about 2,048 rows at gene boundaries (`b`, smallest and largest `gid` `g0` and `g1`, row count `n`). `z` is one zstd frame holding the columns of the block (differences for `fid`, `gid`, `pid`, `start`, `lineno` and `s0`; `end` and `e0` as lengths; NULLs in a flag column). Rows without a gene come last, in `fid` order, with `g0` and `g1` empty. The rows of gene `g` are in the blocks from the first block with `g1 >= g` (index `idx_fcol_g1`) while `g0 <= g`, so reading one gene touches one index lookup and one or two blocks |
+| `fcol` | The rows of `feat` and `feature_tok` sorted by (`gid`, `fid`) and cut into blocks of about 2,048 rows at gene boundaries (`b`, smallest and largest `gid` `g0` and `g1`, row count `n`). `z` is one zstd frame holding the columns of the block (differences for `fid`, `gid`, `pid`, `start`, `lineno` and `s0`; `end` and `e0` as lengths; NULLs in a flag column). Rows without a gene come last, in `fid` order, with `g0` and `g1` empty. The rows of gene `g` are in the blocks from the first block with `g1 >= g` (index `idx_fcol_g1`) while `g0 <= g`, so fetching one gene touches one index lookup and one or two blocks |
 | `flno` | Line number of each `fid` (`lineno` of format 5), one zstd frame per 65,536 `fid`s (`b` = `fid` >> 16), used to find a line's `gffblk` block when only its `fid` is known |
 
-`meta.max_fid`, `meta.fcol_rows` and `meta.fcol_blocks` describe the blocks. `amipa prep upgrade --only genes6` converts an existing format 5 sidecar in place (the genes stage is not rerun; `.genex`, `.gsearch` and `.gdens` stay valid). The block layout is described in `prep/amipa_prep/featcols.py`.
+`meta.max_fid`, `meta.fcol_rows` and `meta.fcol_blocks` describe the blocks. `amipa prep upgrade --only genes6` converts an existing format 5 sidecar in place (the genes step is not rerun; `.genex`, `.gsearch` and `.gdens` stay valid). The block layout is described in `prep/amipa_prep/featcols.py`.
 
 Projected genes have `gene_qc(gid, unanch)` (number of CDS ends that could not be aligned to the source; if 1 or more, no loss-of-function call is made).
 
 ### Gene density
 
-`graph.db.gdens`. The consensus bp axis (atom bp summed) is cut into bins of width `W0` (`meta.W0`: a power of two near 1/200,000 of the total length, at least 1,024) at level 0, and each level above doubles the width (`meta.nlev` levels). Each row of `gd(L, b, na, va, np, vp)` is bin `b` of level `L` (`[b·W0·2^L, (b+1)·W0·2^L)`).
+`graph.db.gdens`. The shared axis in bp (atom bp summed) is cut into bins of width `W0` (`meta.W0`: a power of two near 1/200,000 of the total length, at least 1,024) at level 0, and each level above doubles the width (`meta.nlev` levels). Each row of `gd(L, b, na, va, np, vp)` is bin `b` of level `L` (`[b·W0·2^L, (b+1)·W0·2^L)`).
 
 - `na` and `np` are genes per haplotype: the number of genes positioned in the bin (summed over haplotypes), divided by the number of haplotypes that cover the bin (a traversal with at least `meta.minanch` anchors overlaps the bin, and the haplotype has genes in that set). The division is done at level 0; higher levels are sums of their children
 - `na` is the Annotation set (each haplotype's own annotation, plus projections onto haplotypes without one); `np` is the Projection set (the reference haplotype's annotation and projections; a haplotype's own annotation is not included, even genes without a reference counterpart). Each gene is counted once in each set
 - `va` and `vp` count genes whose presence or copy number differs between haplotypes, on the same scale
 - If `meta.genes_size` or `meta.trav_size` does not match `.genes` or `.trav`, the viewer does not use the file (it counts only the reference haplotype's annotation and says so)
 
-### Gene lane index and loss-of-function indications
+### Gene model index and loss-of-function indications
 
 `graph.db.genex`. Each row of `g_b` is one gene (including projections). `lof_st` is the loss-of-function indication; its values follow `meta.lof_states` (`ok,fs,trunc,nostart,nocds,partial,refdiff`; the last two were added later, so older indexes have only 0–4).
 
@@ -218,32 +218,32 @@ A projection is compared with the same transcript of the source gene. Transcript
 
 `graph.db.trav`. Data for the Linear panel (the Blocks, Anchors, Nodes and Bases levels), built from `.distill` (path walks).
 
-- Anchor: a node that a haplotype passes exactly once and that most haplotypes pass in the same order. The order of anchors is the consensus coordinate (horizontal axis).
-- Traversal: a contig passing a monotonic stretch of the consensus coordinate. Passing the same stretch twice gives two traversals (a duplication).
+- Anchor: a node that a haplotype passes exactly once and that most haplotypes pass in the same order. The order of anchors is the horizontal axis of Linear (the axis shared by all haplotypes; 合意座標 in on-screen texts).
+- Traversal: a contig passing a monotonic stretch of the shared axis. Passing the same stretch twice gives two traversals (a duplication).
 - Boundary: the ends of traversals and the places where the number of haplotypes passing changes. The smallest intervals between boundaries are called atoms.
 
 | Table | Content |
 |---|---|
 | `haps` / `paths` | Haplotypes and paths (contigs). Contigs entirely contained in another contig of the same strain are `excluded` |
-| `trav` | Traversals: path, path range (`i0`–`i1`), consensus range (`x0`–`x1`), orientation, copy number, anchor count, bp |
+| `trav` | Traversals: path, path range (`i0`–`i1`), range on the shared axis (`x0`–`x1`), orientation, copy number, anchor count, bp |
 | `copies` / `reps` | Overlaps between traversals of the same contig (duplications), and runs of nodes occurring twice or more within a haplotype (repeats) |
 | `bounds` / `atoms` | Boundaries (supporting haplotype count, persistence) and atoms |
-| `super` | Consensus coordinates of upper-layer nodes (majority of descendant leaves) |
-| `arrays` | Node → consensus coordinate (`x_of_dense`; `x_fill` for non-anchors), consensus coordinate → node (`dense_of_x`), cumulative bp per coordinate (`xbp`), ... |
+| `super` | Positions of upper-layer nodes on the shared axis (majority of descendant leaves) |
+| `arrays` | Node → position on the shared axis (`x_of_dense`; `x_fill` for non-anchors), position → node (`dense_of_x`), cumulative bp per coordinate (`xbp`), ... |
 
-The orientation and order of the consensus coordinate follow the reference path ([How the reference is chosen](../setup/03-your-data.md#how-the-reference-is-chosen)); multiple chromosomes are ordered as in the reference.
+The orientation and order of the shared axis follow the reference path ([How the reference is chosen](../setup/03-your-data.md#how-the-reference-is-chosen)); multiple chromosomes are ordered as in the reference.
 
 ### Level-of-detail pyramid for wide windows
 
 `graph.db.linlod`. When a Linear window is so wide that most traversals are narrower than a screen pixel, the viewer draws a per-haplotype summary per screen column instead of every traversal. This file holds that summary precomputed at several resolutions, so a wide window reads data in proportion to (haplotypes × screen columns) rather than to the number of traversals in the window. It is built at the end of `.travx` (and again whenever `.trav` is rebuilt); for existing DBs, `amipa prep upgrade --only linlod` adds it.
 
-The horizontal axis is the consensus coordinate in bp (the screen axis). Level 0 cuts it into bins of `W0` bp (a power of two giving about 200,000 bins, at least 1,024 bp); each next level doubles the bin width, up to a single bin. The viewer reads the level with 4–8 bins per screen column (`--sub 2`) and only the bins inside the window. Pieces narrower than 3 screen pixels are folded into the column summary exactly as in the on-the-fly summary, so the same pieces are drawn individually.
+The horizontal axis is the shared axis in bp (the same as the screen axis). Level 0 cuts it into bins of `W0` bp (a power of two giving about 200,000 bins, at least 1,024 bp); each next level doubles the bin width, up to a single bin. The viewer reads the level with 4–8 bins per screen column (`--sub 2`) and only the bins inside the window. Pieces narrower than 3 screen pixels are folded into the column summary exactly as in the on-the-fly summary, so the same pieces are drawn individually.
 
 | Table | Content |
 |---|---|
 | `lod` | Per level and bin: cumulative counts of traversals and copies before the bin (window counts are the difference of two values) and, for haplotypes with narrow traversals in the bin, the fill opacity, marks (inversion, unplaced, translocation, common misplacement, copy, repeat), the layer drawn before wider pieces, and the position and width of sub-pixel pieces |
 | `det` / `detc` / `detr` | Traversals, copies and repeats that are drawn individually at a level (at least `det` bins wide, and repeat runs), keyed by the coarsest such level. Translocation and common-misplacement judgements are computed once over all traversals |
-| `root` | A copy of the small `.trav` tables the viewer reads when opening Linear (haplotypes, paths, atoms, boundaries), stored as one compressed block so a cold open reads it in one go. Used only while the size and build stamp of `.trav` match |
+| `root` | A copy of the small `.trav` tables the viewer loads when opening Linear (haplotypes, paths, atoms, boundaries), stored as one compressed block so a cold open loads it in one go. Used only while the size and build stamp of `.trav` match |
 | `bst` | Per-haplotype orientation state between the 2^k most persistent boundaries, for ordering haplotypes by block |
 | `meta` | `W0`, number of levels, anchor floor (50, the viewer default), and the size of `.trav` and build time of `.travx` it was built from. The viewer ignores the file if these do not match |
 
@@ -251,11 +251,11 @@ With a different Min anchors setting, the hidden-copies overlay, or a window nar
 
 ## Insertion classification
 
-`graph.db.insann`. SQLite, built by the prep `insann` stage (`insann_build.py`). `meta.trav_size` is the size of `graph.db.trav` when it was built; the viewer ignores the file if it does not match.
+`graph.db.insann`. SQLite, built by the prep `insann` step (`insann_build.py`). `meta.trav_size` is the size of `graph.db.trav` when it was built; the viewer ignores the file if it does not match.
 
 | Table | Contents |
 |---|---|
-| `ins` | One insertion = one stretch of one pass: consensus coordinates of the flanking nodes (`x0`–`x1`), haplotype, path, token range, position on the contig (`cs`–`ce`), allele, strand, `side` (`alt` = absent from the reference, `ref` = reference-only), 0-based half-open reference interval (`ref_contig`, `ref_s`–`ref_e`), length, orientation relative to the reference (`rdir`) |
+| `ins` | One insertion = one stretch of one pass: positions of the flanking nodes on the shared axis (`x0`–`x1`), haplotype, path, token range, position on the contig (`cs`–`ce`), allele, strand, `side` (`alt` = absent from the reference, `ref` = reference-only), 0-based half-open reference interval (`ref_contig`, `ref_s`–`ref_e`), length, orientation relative to the reference (`rdir`) |
 | `allele` | Identical node runs merged: length, GC, number of passes carrying it, label (`kind`, `label`), RepeatMasker summary (family covering most, divergence, covered fraction), best minimap2 hit (chromosome, position, identity, coverage, number of similar hits), sources used (`src`), representative allele whose labels it inherits (`rep`; alleles at the same locus within 10% in length are classified once) |
 | `rmhit` | RepeatMasker hits (0-based half-open on the allele, family, divergence, score) |
 | `seq` | Allele sequence (zlib), used by the viewer's FASTA export |
@@ -264,7 +264,7 @@ With a different Min anchors setting, the hidden-copies overlay, or a window nar
 
 ## Homologous pairs
 
-`graph.db.homol`. SQLite, built by the prep `homol` stage (`homol.py`; [Preprocessing stages](pipeline.md#finding-homologous-pairs)). `format` in `meta` is `homol-v4` (values in `meta` are JSON). `meta.tiled_size` is the size of `graph.db.tiled` when it was built; the viewer ignores the file if it does not match.
+`graph.db.homol`. SQLite, built by the prep `homol` step (`homol.py`; [Preprocessing steps](pipeline.md#finding-homologous-pairs)). `format` in `meta` is `homol-v4` (values in `meta` are JSON). `meta.tiled_size` is the size of `graph.db.tiled` when it was built; the viewer ignores the file if it does not match.
 
 | Table | Contents |
 |---|---|
@@ -283,10 +283,10 @@ With a different Min anchors setting, the hidden-copies overlay, or a window nar
 
 ## Node column file
 
-`graph.db.ncol`. The columns of the main DB's `nodes` table that the annotation stage (annotate) and the Linear index stage read for every row, stored as plain arrays in row (rowid) order.
-Reading it is faster than reading the whole table through SQLite (in large DBs the table's pages are scattered through the file). The emit stage writes it together with the main DB.
+`graph.db.ncol`. The columns of the main DB's `nodes` table that the annotation step (annotate) and the Linear index step use for every row, stored as plain arrays in row (rowid) order.
+Loading it is faster than scanning the whole table through SQLite (in large DBs the table's pages are scattered through the file). The emit step writes it together with the main DB.
 The viewer does not use it, so it is not listed in the manifest and can be removed before distribution. For an existing DB, build it with `python3 prep/amipa_prep/ncol.py build graph.db` (one pass over the main DB).
-If it does not match the main DB (different row count or different values in sampled rows), it is ignored and the stages read the main DB.
+If it does not match the main DB (different row count or different values in sampled rows), it is ignored and the steps use the main DB.
 
 Format (version 1):
 
@@ -313,6 +313,6 @@ amipa check                 # all DBs in DB_DIR
 amipa check graph.db
 ```
 
-Checks required tables, layers, the tile index, and the annotation, read and segment-name sidecars without reading whole files (seconds even for large DBs).
+Checks required tables, layers, the tile index, and the annotation, read and segment-name sidecars without scanning whole files (seconds even for large DBs).
 
 Releases that change the DB format describe the change on this page.

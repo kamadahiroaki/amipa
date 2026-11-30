@@ -18,6 +18,6 @@ AMIPA は以下を利用している。それぞれのライセンスは各プ�
 
 リードの実体の容器は、zstd seekable format v0.1.0 の仕様に沿った自前の実装（`prep/amipa_prep/zstd_seek.py` と `prep/core/reads_core/`）で、zstd の contrib のコードは取り込んでいない。圧縮・伸長そのものは上記の libzstd を使う。
 
-入力データの形式は GFA（パンゲノムグラフ）と GAF（グラフへのリードの整列）を前提にしている。
+入力データの形式は GFA（パンゲノムグラフ）と GAF（グラフへのリードのアラインメント）を前提にしている。
 
 デモに使うグラフやアノテーションのデータは、それぞれの配布元の条件に従う（Human Pangenome Reference Consortium のグラフ、UCSC の染色体バンド、GENCODE の遺伝子注釈など）。
