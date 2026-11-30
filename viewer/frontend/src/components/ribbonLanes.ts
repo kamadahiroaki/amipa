@@ -22,19 +22,24 @@ export interface RibLayout {
 const CELL_PX = 24
 /** 向きの場: segs＝[x1, y1, x2, y2, …]（world）。S＝マスの大きさ（world） */
 function orientField(segs: number[], S: number): (x: number, y: number) => [number, number] {
-  const cells = new Map<number, number>(); const acc: number[] = []   // マスの鍵 → 番号。acc＝[c, s, w, ix, iy] × マス
-  const K = (ix: number, iy: number) => ix * 73856093 ^ iy * 19349663   // 衝突は鍵の比較で弾く
+  // 11-30: マスの鍵を 2 段の Map にした。以前は ix*73856093 ^ iy*19349663 を 32 ビットに切り詰めた鍵で、深く拡大して ix・iy が大きいと衝突が頻発し、
+  //   衝突のたびに全マスを総なめしていた（O(n²)。HPRC v2 で ACTN3 に haps= 付きで開くとページが止まった）
+  const cells = new Map<number, Map<number, number>>(); const acc: number[] = []   // マス (ix, iy) → 番号。acc＝[c, s, w, ix, iy] × マス
   const cellOf = (ix: number, iy: number, make: boolean): number => {
-    const k = K(ix, iy); let i = cells.get(k)
-    if (i != null && acc[5 * i + 3] === ix && acc[5 * i + 4] === iy) return i
-    if (i != null) { for (let j = 0; j < acc.length / 5; j++) if (acc[5 * j + 3] === ix && acc[5 * j + 4] === iy) return j }   // 衝突（まれ）
+    let row = cells.get(ix); const i = row?.get(iy); if (i != null) return i
     if (!make) return -1
-    i = acc.length / 5; acc.push(0, 0, 0, ix, iy); if (!cells.has(k)) cells.set(k, i); return i
+    if (!row) { row = new Map(); cells.set(ix, row) }
+    const n = acc.length / 5; acc.push(0, 0, 0, ix, iy); row.set(iy, n); return n
   }
+  // 11-30: 標本の数に上限。粗い層のリボン（長い辺）を深い拡大のマスで刻むと、1 本で数百万マスになった。
+  //   全体の予算を超えるときは、辺ごとの標本を長さに比例して間引く（画面の外の長い辺が大半なので、見えている所の向きはほぼ変わらない）
+  const BUDGET = 400_000; let want = 0
+  for (let q = 0; q + 3 < segs.length; q += 4) want += Math.max(1, Math.ceil(Math.hypot(segs[q + 2] - segs[q], segs[q + 3] - segs[q + 1]) / S))
+  const thin = want > BUDGET ? BUDGET / want : 1
   for (let q = 0; q + 3 < segs.length; q += 4) {
     const x1 = segs[q], y1 = segs[q + 1], x2 = segs[q + 2], y2 = segs[q + 3]; const dx = x2 - x1, dy = y2 - y1; const L = Math.hypot(dx, dy); if (L < 1e-15) continue
     const c = (dx * dx - dy * dy) / L, sn = 2 * dx * dy / L   // 角度を 2 倍した向き × 長さ
-    const m = Math.max(1, Math.ceil(L / S)); for (let t = 0; t < m; t++) {   // 長い辺はマスごとに標本
+    const m = Math.max(1, Math.ceil(Math.ceil(L / S) * thin)); for (let t = 0; t < m; t++) {   // 長い辺はマスごとに標本（予算を超えたら間引く）
       const f = (t + 0.5) / m; const i = cellOf(Math.floor((x1 + dx * f) / S), Math.floor((y1 + dy * f) / S), true); acc[5 * i] += c / m; acc[5 * i + 1] += sn / m; acc[5 * i + 2] += L / m }
   }
   const n = acc.length / 5; const dir = new Float64Array(2 * n); const done = new Uint8Array(n)
