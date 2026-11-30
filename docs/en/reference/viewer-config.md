@@ -70,7 +70,7 @@ These keep one heavy request from blocking everything. A response that hits a li
 
 ## Base alignment
 
-The alignment in the base row of Linear is computed by resident Python processes.
+The alignment at the Bases level of Linear is computed by resident Python processes.
 
 | Variable | Default | Meaning |
 |---|---|---|

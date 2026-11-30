@@ -115,7 +115,7 @@ Streams the per-strain GFFs (GFF3/GTF) and maps lines whose seqid is a contig of
 
 Stage: `ann`
 
-Keeps the RepeatMasker table and the samples' VCF and BED files in reference coordinates (`<db>.ann`). The viewer matches them against the reference position of each column in the base row of Linear. Lines on contigs not on the reference path are not read.
+Keeps the RepeatMasker table and the samples' VCF and BED files in reference coordinates (`<db>.ann`). The viewer matches them against the reference position of each column in the Bases level of Linear. Lines on contigs not on the reference path are not read.
 
 ## Classifying strain-side insertions
 

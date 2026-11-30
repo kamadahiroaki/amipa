@@ -71,17 +71,17 @@ Viewing is dominated by small random reads, so seek count and IOPS set the perce
 
 ### Prewarming at startup
 
-Right after startup, before anyone is looking, the viewer can read the DB sequentially to load it into the OS page cache. On network filesystems, reading everything in order is much cheaper than fetching scattered pages one by one (on the shared filesystem used in development, a 230 GB whole-genome DB was read in 88 seconds).
+Right after startup, before anyone is looking, the viewer can scan the DB sequentially to load it into the OS page cache. On network filesystems, loading everything in order is much cheaper than fetching scattered pages one by one (on the shared filesystem used in development, a 230 GB whole-genome DB was loaded in 88 seconds).
 
 - By default (`AMIPA_PREWARM` unset) it prewarms only when the DB directory is on a network filesystem (Lustre, NFS, GPFS, CIFS, FUSE, ...). On local disks it does not.
 - `AMIPA_PREWARM=<DB name,...>` prewarms only those DBs; `off` disables it.
-- Sidecars (`.tiled`, `.reads`, `.annot`) are read as well as the main DB.
+- Sidecars (`.tiled`, `.reads`, `.annot`) are loaded as well as the main DB.
 - DBs under 4 GiB are skipped (they warm up on their own).
-- It gives up if sequential reading is slower than `AMIPA_PREWARM_MIN_MBPS` (default 300 MB/s).
+- It gives up if the sequential scan is slower than `AMIPA_PREWARM_MIN_MBPS` (default 300 MB/s).
 - Progress: `GET /api/prewarm?db=<name>`.
-- `AMIPA_PREWARM_ON_OPEN=1` also prewarms when switching DBs. It is off by default because starting a sequential read the moment a user wants to see something competes with the first view and makes it slower.
+- `AMIPA_PREWARM_ON_OPEN=1` also prewarms when switching DBs. It is off by default because starting a sequential scan the moment a user wants to see something competes with the first view and makes it slower.
 
-For a DB larger than memory on a local disk, do not prewarm: the sequential read takes disk bandwidth from users. Instead, open the frequently viewed regions a few times.
+For a DB larger than memory on a local disk, do not prewarm: the sequential scan takes disk bandwidth from users. Instead, open the frequently viewed regions a few times.
 
 ### Several users at once
 
@@ -94,10 +94,10 @@ docker run --rm -p 3001:3001 -e AMIPA_PROFILE=demo-8c32g -e AMIPA_READONLY=1 \
 
 | Setting | `demo-8c32g` (8 cores, 32 GB) | `demo-16c64g` (16 cores, 64 GB) |
 |---|---|---|
-| Workers reading graph tiles (`AMIPA_DB_WORKERS`) | 3 | 6 |
+| Workers fetching graph tiles (`AMIPA_DB_WORKERS`) | 3 | 6 |
 | Linear compute workers (`AMIPA_TRAV_WORKERS`), of which kept free for light requests (`AMIPA_TRAV_LIGHT_RESERVE`) | 3, 1 | 6, 2 |
-| Workers for the other API requests that read the DB (`AMIPA_ROUTE_WORKERS`) | 2 | 3 |
-| Python for the base row (`AMIPA_PY_RUNNERS`), read-lookup Python processes at once (`AMIPA_PY_EXEC_MAX`) | 2, 3 | 3, 4 |
+| Workers for the other API requests that query the DB (`AMIPA_ROUTE_WORKERS`) | 2 | 3 |
+| Python for the Bases level (`AMIPA_PY_RUNNERS`), read-lookup Python processes at once (`AMIPA_PY_EXEC_MAX`) | 2, 3 | 3, 4 |
 | minimap2 comparisons at once (`AMIPA_CMP_MAX_RUNNING`) | 2 | 3 |
 | SQLite page cache per connection (`AMIPA_CACHE_MB`) | 64 MB | 128 MB |
 | Upper bound of the arrays shared between workers (`AMIPA_SHARED_MB`) | 10 GB | 16 GB |
@@ -107,9 +107,9 @@ docker run --rm -p 3001:3001 -e AMIPA_PROFILE=demo-8c32g -e AMIPA_READONLY=1 \
 
 The profile works as follows.
 
-- Work is split over workers by kind: graph tiles, Linear computation, the other API requests that read the DB (inspector, gene lists, node search and similar), and ribbons and routes. The main thread only hands requests over. SQLite reads are synchronous, so a read on the main thread stops every request of every user while it runs.
+- Work is split over workers by kind: graph tiles, Linear computation, the other API requests that query the DB (inspector, gene lists, node search and similar), and ribbons and routes. The main thread only hands requests over. SQLite reads are synchronous, so a read on the main thread stops every request of every user while it runs.
 - The Linear workers share one copy of the large per-DB arrays (5.6 GB for the HPRC v2 whole genome, 2.7 GB for v1). More workers do not add copies. Above `AMIPA_SHARED_MB`, the arrays of the DB used least recently are dropped.
-- Some Linear workers are kept free for light requests (range rows, going to a location, following the graph), so that heavy computations such as the gene lane or the base row cannot occupy every worker.
+- Some Linear workers are kept free for light requests (range rows, going to a location, following the graph), so that heavy computations such as the gene lane or the Bases level cannot occupy every worker.
 - Waiting requests are handed to the workers taking turns between people. Requests that the page cancelled by moving the view are not computed.
 - The number of requests one person has in progress and the length of each worker queue are capped. A request over a cap gets 503 with `X-Amipa-Busy: 1` and `Retry-After`; the page waits and retries it by itself.
 
@@ -120,9 +120,9 @@ Memory for the six demo DBs (chrY, ecoli50, fly16, chr20–22, and the HPRC v1 a
 | Shared arrays (after all six DBs were opened) | about 8.8 GB (5.6 GB of it HPRC v2) |
 | SQLite page cache (bounded by threads (main and workers) × open DBs × `AMIPA_CACHE_MB`) | up to about 3.8 GB with the 8-core profile (10 threads × 6 DBs × 64 MB) |
 | JavaScript heap (all workers) | under 1 GB |
-| The rest | OS page cache, which sets how fast the DB is read |
+| The rest | OS page cache, which sets how fast the DB is accessed |
 
-If the DB is served from a network filesystem (NFS, Lustre and similar), keep `AMIPA_SIDECAR_MEM_MAX` and `AMIPA_DISTILL_MEM_MAX` at their defaults (copy into memory). Without the copies, Linear reads become random reads over the network; on the shared filesystem used in development, Linear on chrY became more than ten times slower.
+If the DB is served from a network filesystem (NFS, Lustre and similar), keep `AMIPA_SIDECAR_MEM_MAX` and `AMIPA_DISTILL_MEM_MAX` at their defaults (copy into memory). Without the copies, Linear's disk access becomes random access over the network; on the shared filesystem used in development, Linear on chrY became more than ten times slower.
 
 Requests imitating users (zooming and panning the graph, zooming through the Linear tiers, gene search, inspector, comparison, reads) were sent to the six demo DBs by 2 to 20 simulated users at once. The four small DBs were on a local NVMe disk and the two whole genomes on the shared filesystem used in development; without and with the profile ran side by side on the same machine at the same time on separate cores. The machine was shared with other work, so treat the absolute values as indicative. 95th-percentile response time (seconds, without → with the profile):
 

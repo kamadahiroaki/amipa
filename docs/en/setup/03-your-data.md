@@ -260,7 +260,7 @@ amipa prep add-read-labels --out graph.amipa --read-labels HG002=HG002.labels.ts
 
 The table has one read per line: `read name<TAB>label`. Further columns and lines starting with `#` are ignored. Write read names as in column 1 of the GAF.
 
-Labels are decided outside this step, for example from trio binning (columns 1 and 2 of `yak triobin`) or by converting the output of `whatshap haplotag --output-haplotag-list`. The result goes to `<db>.rlabel`; alignments and the tile index are not rebuilt (to replace labels, rerun only this step). In the base row of Linear, reads within a sample are grouped by label ("HG002 · pat", "HG002 · mat", ...). Passing `--read-labels` to `run` runs the same step.
+Labels are decided outside this step, for example from trio binning (columns 1 and 2 of `yak triobin`) or by converting the output of `whatshap haplotag --output-haplotag-list`. The result goes to `<db>.rlabel`; alignments and the tile index are not rebuilt (to replace labels, rerun only this step). In the Bases level of Linear, reads within a sample are grouped by label ("HG002 · pat", "HG002 · mat", ...). Passing `--read-labels` to `run` runs the same step.
 
 After rebuilding the reads, run the labels again (the viewer ignores labels made for an older read index).
 

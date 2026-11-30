@@ -30,7 +30,7 @@ Messages from preprocessing are currently in Japanese; the quoted text below is 
 | The DB is not listed | Wrong `DB_DIR` (the `/data` mount in a container). Check with `amipa check` |
 | Cannot open: spatial index (`.tiled` sidecar) missing or outdated | The tile index for drawing is missing, outdated or empty. Rebuild with `amipa prep add-tiled --out <DB directory>` (the main DB is not rebuilt) |
 | Node names and node search show internal names like `n123` | A graph with non-integer ids lacks `<db>.segnames`. Rebuild with `amipa prep run --out <DB directory> --only distill` |
-| Only the base row in Linear is missing | `<db>.distill` is missing, or was moved to another machine as a symbolic link. `check` warns. Keep it as a real directory |
+| Only the Bases level in Linear is missing | `<db>.distill` is missing, or was moved to another machine as a symbolic link. `check` warns. Keep it as a real directory |
 | Only reads are missing | The read records in `reads/` are not in the DB; the index alone cannot show reads. `check` reports it |
 | Read labels do not appear | Labels were not rerun after the reads were rebuilt. Run `amipa prep add-read-labels` again |
 | No node-name search or sample filtering | The DB was built without that index. `check` reports it |

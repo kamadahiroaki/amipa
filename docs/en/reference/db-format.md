@@ -13,7 +13,7 @@ graph.amipa/
   graph.db.tiled       required: tile index for drawing (the viewer's only spatial index)
   graph.db.ncov        coverage: which haplotypes and contigs pass each node (DBs with cov_format=hapcov1; below)
   graph.db.ecov        coverage: haplotypes passing edges that cannot be derived from the end nodes (same)
-  graph.db.distill/    optional: path walks and sequences (input for the base row of Linear)
+  graph.db.distill/    optional: path walks and sequences (input for the Bases level of Linear)
   graph.db.annot       optional: reference annotations mapped onto nodes (bands, genes, regions)
   graph.db.reads       optional: read alignment index (append-only chunks; samples can be added later)
   graph.db.trav        optional: Linear index (anchors, consensus coordinates, traversals, boundaries); built by default when there are paths
@@ -216,7 +216,7 @@ A projection is compared with the same transcript of the source gene. Transcript
 
 ## Linear index
 
-`graph.db.trav`. Data for the Linear panel (block, anchor column, node and base rows), built from `.distill` (path walks).
+`graph.db.trav`. Data for the Linear panel (the Blocks, Anchors, Nodes and Bases levels), built from `.distill` (path walks).
 
 - Anchor: a node that a haplotype passes exactly once and that most haplotypes pass in the same order. The order of anchors is the consensus coordinate (horizontal axis).
 - Traversal: a contig passing a monotonic stretch of the consensus coordinate. Passing the same stretch twice gives two traversals (a duplication).
