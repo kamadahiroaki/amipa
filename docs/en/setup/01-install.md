@@ -13,7 +13,7 @@ AMIPA ships as two container images: `amipa-prep` builds a DB from a GFA, and `a
 | Build DBs on an HPC cluster without Docker | `amipa-prep` with Apptainer (below) |
 | Run without containers | From source (see "Running preprocessing without containers" below) |
 
-Pin a version with a tag (`:0.1.0` or `:0.1`). `:latest` is the latest release; `:main` follows the development branch.
+Pin a version with a tag (`:0.2.0` or `:0.2`). `:latest` is the latest release; `:main` follows the development branch.
 
 ## Docker
 
