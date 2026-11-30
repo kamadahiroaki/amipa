@@ -3029,10 +3029,23 @@ const lanesRedraw = () => { requestAnimationFrame(() => draw()) }
 const setLanesOpen = (on: boolean) => { $('lanes').classList.toggle('is-open', on); $('lanesarrow').textContent = on ? '›' : '‹'; try { localStorage.setItem('amipa.trav.lanesOpen', on ? '1' : '0') } catch { /* */ } }
 $('lanesbtn').addEventListener('click', () => setLanesOpen(!$('lanes').classList.contains('is-open')))
 try { setLanesOpen(localStorage.getItem('amipa.trav.lanesOpen') === '1' || localStorage.getItem('amipa.trav.lanesPinned') === '1') } catch { /* */ }
-window.addEventListener('resize', draw)
 // 11-11: Tracks の開け閉めなどで描画の枠の幅が変わったら描き直す（以前は窓の resize だけで、閉じても狭いまま空きが残った）
-let lastWrapW = -1, wrapRaf = 0
-const wrapRO = new ResizeObserver(() => { if (wrapRaf) return; wrapRaf = requestAnimationFrame(() => { wrapRaf = 0; const w = $('wrap').clientWidth; if (w !== lastWrapW) { lastWrapW = w; draw(); if (summ && Math.abs(wPx() - summ.pxw) > 2) scheduleRange(300) } }) }); wrapRO.observe($('wrap'))   // 11-25: 要約は画素の列なので幅が変わったら取り直す
+// 11-30: 窓の resize と枠の ResizeObserver の描き直しを 1 つにまとめる。以前は resize のたびに同期で draw し、同じフレームで RO からもう 1 回描いていた。
+//   大きさが変わり続けている間は 120 ms に 1 回だけ描き、止まって 200 ms たったら最後に 1 回描く（窓の端のドラッグが重くならないように）
+let lastWrapW = -1, lastWrapH = -1, sizeRaf = 0, sizeLastDraw = 0, sizeTail = 0
+const sizeDraw = () => {
+  sizeRaf = 0; sizeLastDraw = performance.now()
+  const w = $('wrap').clientWidth, h = $('wrap').clientHeight
+  const wChanged = w !== lastWrapW; lastWrapW = w; lastWrapH = h   // 同じ大きさでも描く（画面の倍率が変わったときなど）
+  draw(); if (wChanged && summ && Math.abs(wPx() - summ.pxw) > 2) scheduleRange(300)   // 11-25: 要約は画素の列なので幅が変わったら取り直す
+}
+const onSizeChange = () => {
+  clearTimeout(sizeTail); sizeTail = window.setTimeout(() => { if (!sizeRaf) sizeRaf = requestAnimationFrame(sizeDraw) }, 200)
+  if (sizeRaf || performance.now() - sizeLastDraw < 120) return
+  sizeRaf = requestAnimationFrame(sizeDraw)
+}
+window.addEventListener('resize', onSizeChange)
+const wrapRO = new ResizeObserver(onSizeChange); wrapRO.observe($('wrap'))
 // 11-27: ラベル欄の幅のつまみ（ラベル欄と本体の境目の細い縦帯）。ドラッグで幅を変え、ダブルクリックで見えている名前の最長に合わせる。
 //   ドラッグ中は描き直すだけ（rAF、取り直さない）。離したら幅を覚え、要約（画素の列）は窓の幅が変わったときと同じく取り直す
 const labGrip = document.createElement('div'); labGrip.title = 'ドラッグでラベル欄の幅を変える。ダブルクリックで見えている名前の長さに合わせる'

@@ -3999,9 +3999,18 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       onViewportChanged()
     }
 
-    function onResize() {
+    // 11-30: 窓の端をドラッグしている間は ResizeObserver が毎フレーム来る。renderer.resize と描き直しは 100 ms に 1 回までにし、
+    //   止まって 150 ms たったら最後の大きさで 1 回やる（以前は毎フレーム WebGL の描画面を作り直していた）
+    let rsLast = 0, rsTimer: ReturnType<typeof setTimeout> | null = null
+    function applyResize() {
+      rsLast = performance.now()
       app.renderer.resize(el.clientWidth, el.clientHeight)
       onViewportChanged()
+    }
+    function onResize() {
+      if (rsTimer) clearTimeout(rsTimer)
+      rsTimer = setTimeout(() => { rsTimer = null; applyResize() }, 150)
+      if (performance.now() - rsLast >= 100) applyResize()
     }
 
     onModeChangeRef.current = (m: boolean) => {
@@ -4190,7 +4199,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       window.removeEventListener('mouseup', onMouseUp)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('keyup', onKeyUp)
-      resizeObserver.disconnect()
+      resizeObserver.disconnect(); if (rsTimer) clearTimeout(rsTimer)
       // ★破棄した app を掴んだクロージャを ref に残さない。React は DB 切替時に
       //   「全 cleanup → 全 mount(宣言順)」の順で走らせるので、ここを消さないと
       //   先に宣言された effect が destroy 済みの app を触ってクラッシュする。

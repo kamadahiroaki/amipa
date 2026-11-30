@@ -683,9 +683,17 @@ export default function App() {
   // パスパネル
   const [showPaths, setShowPaths] = useState(true)   // 左のパス選択パネル（主要な操作面なので既定 ON）
   const [leftW, setLeftW] = useState(260)
-  const [winW, setWinW] = useState(() => window.innerWidth)   // 11-28: 窓を狭めたら左の Paths も縮める（窓の 3 割まで、120 px 以上）
-  useEffect(() => { const f = () => setWinW(window.innerWidth); window.addEventListener('resize', f); return () => window.removeEventListener('resize', f) }, [])
-  const leftWEff = Math.min(leftW, Math.max(120, Math.round(winW * 0.3)))
+  // 11-28: 窓を狭めたら左の Paths も縮める（窓の 3 割まで、120 px 以上）。
+  // 11-30: 窓の大きさを変えている間は App 全体を描き直さない（resize のたびに setState していたので、窓の端をドラッグすると重かった）。
+  //   止まってから 150 ms 後に 1 回だけ反映する
+  const leftCapOf = () => Math.max(120, Math.round(window.innerWidth * 0.3))
+  const [leftCap, setLeftCap] = useState(leftCapOf)
+  useEffect(() => {
+    let t = 0
+    const f = () => { clearTimeout(t); t = window.setTimeout(() => setLeftCap(leftCapOf()), 150) }
+    window.addEventListener('resize', f); return () => { window.removeEventListener('resize', f); clearTimeout(t) }
+  }, [])
+  const leftWEff = Math.min(leftW, leftCap)
   // CTG パスの折れ線描画。現行スキーマでは `ctg_paths` を埋める処理が無いので**常に空**
   // （GraphCanvas 側の renderPaths も同じ理由で何も描かない）。
   const [selectedPaths, setSelectedPaths] = useState<Map<string, number>>(new Map())
