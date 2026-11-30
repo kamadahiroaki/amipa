@@ -380,8 +380,12 @@ class Bundle:
 # ───────────────────────────── 段の定義 ─────────────────────────────
 
 class Stage:
-    def __init__(self, name, cmds, inputs, outputs, env=None, note="", mkdirs=(), key_exclude=(), cleanup=(), scratch=None):
+    def __init__(self, name, cmds, inputs, outputs, env=None, note="", mkdirs=(), key_exclude=(), cleanup=(), scratch=None, watch=None):
         self.name = name
+        # 鍵に混ぜずに見張る入力 {札: パス}（11-30）。署名は記録の "watch" に別に残し、変わったらやり直す。
+        #   鍵に足すと、既存の記録の鍵が一斉に変わって（中身は同じなのに）重い段が 1 回やり直しになるので分けた。
+        #   前回の記録に札が無ければ「変更なし」とみなし、そのとき今の署名を書き足す
+        self.watch = dict(watch or {})
         # genes-v3 G1: (ファイル, 要る空き) … 段の途中のこのファイルを --tmp（別のファイルシステムで空きがあるとき）に置いて読み書きし、
         #   ["mv", "-f", ファイル, 行き先] の直前に 1 回だけ写し戻す。鍵は元のコマンドで計算する（置き場は出力を変えない）
         self.scratch = scratch
@@ -435,6 +439,9 @@ class Stage:
             if p.is_file() and p.stat().st_size == 0:
                 return False
         return True
+
+    def watch_sigs(self) -> dict:
+        return {k: sig(Path(p)) for k, p in self.watch.items()}
 
     def missing_inputs(self) -> list[str]:
         return [str(p) for p in self.inputs if sig(Path(p)) == "missing"]
@@ -909,6 +916,9 @@ def build_stages(b: Bundle, a) -> dict:
             "tiled",
             [[py, str(PKG / "tile_index.py"), str(b.db), "--force"]] + txcmd,
             inputs=[b.db] + ([b.reads_dir] if a.reads else []) + ([b.trav] if "trav" in st else []), outputs=[b.tiled] + ([b.tiledx] if "trav" in st else []), env=thread_env(1),
+            # 11-30: 辺のリード数（edges_t.rs）は <db>.reads から焼き込む。--reads なしの run でもリード索引の変化を見る
+            #   （add-reads が tiled の前で止まり、そのあと run で仕上げると .tiled が古いリードのまま残っていた）
+            watch={"reads": Path(str(b.db) + ".reads")},
             note="描画用タイル索引（Z-order clustered サイドカー。空間索引・hap マスク・辺の hb/rs）",
         )
 
@@ -1164,10 +1174,12 @@ def execute(b: Bundle, a, want: list[str]) -> None:
         rec = state["stages"].get(name, {})
         if not (rec.get("status") == "done" and s.outputs_ok() and not a.force and name != "bundle"):
             return False
-        if rec.get("key") == s.key():
-            return True
-        # 名前を付け替えた出力一式: 付け替える前の書き方で計算した鍵と比べる（prep rename。どの段もやり直しにならない）
-        return any(rec.get("key") == s.key(pr, al) for pr, al in aliases)
+        if not (rec.get("key") == s.key()
+                # 名前を付け替えた出力一式: 付け替える前の書き方で計算した鍵と比べる（prep rename。どの段もやり直しにならない）
+                or any(rec.get("key") == s.key(pr, al) for pr, al in aliases)):
+            return False
+        old = rec.get("watch") or {}
+        return all(old.get(k, v) == v for k, v in s.watch_sigs().items())
 
     # 計画表示（★あくまで「今の時点での見込み」。前段が出力を書き換えれば後段は run に変わる）
     log(f"バンドル: {b.root}  (name={b.name})")
@@ -1194,6 +1206,12 @@ def execute(b: Bundle, a, want: list[str]) -> None:
         s = stages[name]
         if is_fresh(name, s):
             log(f"[{name}] 変更なし → 飛ばす")
+            rec = state["stages"][name]
+            old = rec.get("watch") or {}
+            new = {k: v for k, v in s.watch_sigs().items() if k not in old}
+            if new and not a.dry_run:
+                rec["watch"] = {**old, **new}   # 札の無い古い記録に今の署名を書き足す（次からはこれと比べる）
+                b.save_state(state)
             continue
         miss = s.missing_inputs()
         if miss:
@@ -1235,6 +1253,7 @@ def execute(b: Bundle, a, want: list[str]) -> None:
             die(f"[{name}] 出力が揃っていない: {[str(o) for o in s.outputs]}")
         state["stages"][name] = {
             "status": "done", "key": s.key(), "secs": round(time.time() - t0, 1), "usage": usage,   # 資源の実測（run_cmd の注記）
+            **({"watch": s.watch_sigs()} if s.watch else {}),
             "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
             "prep_rev": PREP_REV,
             "outputs": [str(o) for o in s.outputs],
