@@ -5,7 +5,7 @@
 | Part | License | Reason |
 |---|---|---|
 | `prep/` (preprocessing) | GPL-3.0-or-later | Loads Infomap (GPL-3.0-or-later) in the same process |
-| `prep/amipa_prep/cs_ops.py` and `prep/amipa_prep/zstd_seek.py` | MIT | Copied into the viewer so that it reads the same formats; unrelated to Infomap (below) |
+| `prep/amipa_prep/cs_ops.py` and `prep/amipa_prep/zstd_seek.py` | MIT | Copied into the viewer so that it handles the same formats; unrelated to Infomap (below) |
 | `viewer/` (viewer) | MIT | No copyleft dependencies; easy to embed in other software |
 | Documentation | CC BY 4.0 | |
 
@@ -13,7 +13,7 @@
 
 ## Two files shared by preprocessing and viewer
 
-The read container (seekable zstd) and `cs:Z` slicing must match between the writer (preprocessing) and the reader (viewer), so the implementation lives in one place and is shared. It sits on the preprocessing side and is copied into the viewer when the viewer image is built.
+The read container (seekable zstd) and `cs:Z` slicing must match between the side that writes them (preprocessing) and the side that decodes them (viewer), so the implementation lives in one place and is shared. It sits on the preprocessing side and is copied into the viewer when the viewer image is built.
 
 These two files do not use Infomap, so there is no reason for GPL; they are provided under MIT (each starts with `SPDX-License-Identifier: MIT`). As a result, all AMIPA code in the distributed viewer image is MIT.
 
