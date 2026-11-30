@@ -88,3 +88,27 @@ jobs:
           IMG=$(printf '%s\n' '${{ steps.meta.outputs.tags }}' | head -1)
           docker run --rm "$IMG" version
           docker run --rm "$IMG" licenses | head -20
+
+  # v タグのときだけ、両方のイメージができた後に GitHub Release を作る。
+  #   タイトルは "AMIPA X.Y.Z"、本文は .github/release-notes/vX.Y.Z.md（scripts/release.sh が下書きを作る）。
+  #   本文のファイルが無ければコミットの一覧から作る。既にあれば何もしない（手で作った Release を上書きしない）
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Release を作る
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then echo "$TAG の Release は既にある"; exit 0; fi
+          N=".github/release-notes/$TAG.md"
+          if [ -f "$N" ]; then
+            gh release create "$TAG" --title "AMIPA ${TAG#v}" --notes-file "$N" --verify-tag
+          else
+            gh release create "$TAG" --title "AMIPA ${TAG#v}" --generate-notes --verify-tag
+          fi
