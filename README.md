@@ -2,9 +2,20 @@
 
 [日本語](README.ja.md)
 
-AMIPA is a browser-based viewer for pangenome graphs. A GFA with tens of millions of nodes cannot be drawn as is, so AMIPA first converts the graph into a multi-resolution database, then lets you move continuously from a whole-genome overview down to single bases.
+AMIPA is a tool for viewing pangenome graphs in a web browser. You can check which haplotypes carry a structural variant, whether it disrupts genes, and whether sequencing reads support it, in one view that goes from the whole genome down to single bases.
 
-Demo: <https://amipa-demo.japaneast.cloudapp.azure.com> (the HPRC release 2 human graph, and graphs of 17 soybean strains, 16 Drosophila strains, T2T primates and 50 E. coli strains).
+## Try the demo
+
+Demo: <https://amipa-demo.japaneast.cloudapp.azure.com> (nothing to install; the HPRC release 2 human graph with 464 haplotypes, 17 soybean strains, 16 Drosophila strains and 50 E. coli strains)
+
+![The 8p23.1 inversion: the graph with the ribbons of two haplotypes (top), Linear with one row per haplotype in its own order (bottom left) and a dot plot (bottom right)](docs/images/guide/tour-8p23-inversion.png)
+
+The [demo tour](docs/en/guide/01-first-look.md) walks through:
+
+- Looking over the whole graph, zooming in and jumping to a gene or a position
+- The 8p23.1 inversion (about 4 Mb) as graph ribbons, as rows in Linear and as a dot plot
+- The gene models of ACTN3 across all haplotypes, and the ones predicted to lose function (R577X)
+- A single-base difference in the haplotype sequences, checked against the sequencing reads of the same sample
 
 ## Features
 
@@ -17,7 +28,7 @@ Demo: <https://amipa-demo.japaneast.cloudapp.azure.com> (the HPRC release 2 huma
 - Lists of sites (BED, VCF, gene names) to visit one by one with marks and notes
 - Figures (SVG, PNG) and data (GFA, BED, TSV, Newick, FASTA) for papers, with a list of external resources to cite
 
-## Quick start
+## Use your own data
 
 View a database (Docker):
 
