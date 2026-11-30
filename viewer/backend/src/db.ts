@@ -83,10 +83,18 @@ export function getDb(filename: string): Database.Database {
 // 無ければ何もしない（= 主 DB の node_annot にフォールバック、graceful）。
 export const ANNOT_SUFFIX = '.annot'
 export function annotPath(dbPath: string): string { return dbPath + ANNOT_SUFFIX }
+// <db><suffix> を symlink 側と実体側の両方で探す（11-30）。DB_DIR の <名前>.db が出力一式の中の DB への
+//   リンクのとき（公開デモの置き方）、サイドカーはリンクの隣には無い。以前は .annot・.reads・.nametri だけ
+//   リンクの隣しか見ておらず、デモで Reads の辺の太さ・Read depth・グラフ上の注釈が黙って消えていた
+function sidecarOf(dbPath: string, suffix: string): string | null {
+  const cands = [dbPath + suffix]
+  try { const rp = fs.realpathSync(dbPath); if (rp !== dbPath) cands.push(rp + suffix) } catch { /* */ }
+  return cands.find(c => { try { return fs.existsSync(c) } catch { return false } }) ?? null
+}
 function attachAnnot(db: Database.Database, dbPath: string): void {
-  const p = annotPath(dbPath)
+  const p = sidecarOf(dbPath, ANNOT_SUFFIX)
   try {
-    if (!fs.existsSync(p)) return
+    if (!p) return
     db.prepare('ATTACH DATABASE ? AS an').run(p)
   } catch (e) {
     console.warn('annot sidecar attach failed (主 DB の node_annot で続行):', p, String(e))
@@ -181,9 +189,9 @@ function attachHomol(db: Database.Database, dbPath: string): void {
 export const READS_SUFFIX = '.reads'
 export function readsPath(dbPath: string): string { return dbPath + READS_SUFFIX }
 function attachReads(db: Database.Database, dbPath: string): void {
-  const p = readsPath(dbPath)
+  const p = sidecarOf(dbPath, READS_SUFFIX)
   try {
-    if (!fs.existsSync(p)) return
+    if (!p) return
     db.prepare('ATTACH DATABASE ? AS rd').run(p)
   } catch (e) {
     console.warn('reads sidecar attach failed (リード機能は無効で続行):', p, String(e))
@@ -216,9 +224,9 @@ export function readsSchema(db: Database.Database): string | null {
 export const NAMETRI_SUFFIX = '.nametri'
 export function nameTriPath(dbPath: string): string { return dbPath + NAMETRI_SUFFIX }
 function attachNameTri(db: Database.Database, dbPath: string): void {
-  const p = nameTriPath(dbPath)
+  const p = sidecarOf(dbPath, NAMETRI_SUFFIX)
   try {
-    if (!fs.existsSync(p)) return
+    if (!p) return
     db.prepare('ATTACH DATABASE ? AS tri').run(p)
   } catch (e) {
     console.warn('nametri attach failed (部分一致は全走査で続行):', p, String(e))
