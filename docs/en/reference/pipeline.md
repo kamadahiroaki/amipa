@@ -1,8 +1,8 @@
-# Preprocessing stages
+# Preprocessing steps
 
 [日本語](../../ja/reference/pipeline.md)
 
-`amipa prep run` turns a GFA into a multi-resolution DB through a series of stages. Each stage's output stays in the DB directory (intermediate files in `work/`), so a run can be resumed ([Resuming](../setup/04-large-graphs.md#resuming)). Stage names are the ones passed to `--from` and `--only` ([Commands and options](cli.md#stage-control)).
+`amipa prep run` turns a GFA into a multi-resolution DB through a series of steps. Each step's output stays in the DB directory (intermediate files in `work/`), so a run can be resumed ([Resuming](../setup/04-large-graphs.md#resuming)). Step names are the ones passed to `--from` and `--only` ([Commands and options](cli.md#step-control)).
 
 ```
 GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
@@ -16,16 +16,16 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
                                                          tiled (tile index) ─ bundle (inventory)
 ```
 
-| Stage | What it does | When it runs |
+| Step | What it does | When it runs |
 |---|---|---|
-| `distill` | Read the GFA | always |
+| `distill` | Load the GFA | always |
 | `collapse` | Collapse trivial bubbles | `--collapse` |
 | `decompose` | Find bubbles | always |
 | `lod` | Build the resolution hierarchy | always |
 | `layout` | Lay out in 2D | always |
 | `emit` | Write the multi-layer DB | always |
 | `trav` | Build the Linear index | when the graph has paths (off with `--no-trav`) |
-| `genes` | Map per-strain genes | `--gff-dir` |
+| `genes` | Map per-strain genes onto the nodes each strain traverses | `--gff-dir` |
 | `ann` | Store reference annotations | `--ann-rmsk`, `--ann-vcf`, `--ann-bed` |
 | `annot` | Map reference annotations onto nodes | `--band`, `--gene`, `--region` (graphs with paths) |
 | `reads` | Import reads | `--reads` |
@@ -35,11 +35,11 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
 | `homol` | Find homologous pairs near each other in the layout | `--homol` (or `prep upgrade --only homol` on an existing DB) |
 | `bundle` | Write the inventory | always (rebuilt last) |
 
-## Reading the GFA
+## Loading the GFA
 
-Stage: `distill`
+Step: `distill`
 
-Reads the GFA once and turns nodes, edges, paths and sequences into arrays indexed by dense integer numbers. Later stages never read the GFA again; at whole-genome scale this is the only full pass over it.
+Reads the GFA once and turns nodes, edges, paths and sequences into arrays indexed by dense integer numbers. Later steps never open the GFA again; at whole-genome scale this is the only full pass over it.
 
 - Reads `.gz` and `.zst` directly.
 - Stops with an example if any L line overlaps (CIGAR other than `0M` or `*`).
@@ -48,22 +48,22 @@ Reads the GFA once and turns nodes, edges, paths and sequences into arrays index
 
 ## Collapsing trivial bubbles
 
-Stage: `collapse` (only with `--collapse`)
+Step: `collapse` (only with `--collapse`)
 
-Writes a GFA in which runs of single-base branches such as SNPs (chains of trivial bubbles) are collapsed into single nodes, and reads it again. Later stages see only the collapsed graph. Allele differences and the mapping to the original nodes go to `<db>.collapse`.
+Writes a GFA in which runs of single-base branches such as SNPs (chains of trivial bubbles) are collapsed into single nodes, and loads it again. Later steps see only the collapsed graph. Allele differences and the mapping to the original nodes go to `<db>.collapse`.
 
 ## Finding bubbles
 
-Stage: `decompose`
+Step: `decompose`
 
 Finds the nested bubbles of the graph (regions that branch and merge again) and writes them as a tree, using one external tool (`--decomposer`).
 
 | Decomposer | Characteristics |
 |---|---|
-| `bubblefinder` (default) | Ultrabubbles from [BubbleFinder](https://github.com/algbio/BubbleFinder). Fastest and lightest (minutes and tens of GB at whole-genome scale). By definition it does not report bubbles containing cycles (tandem repeats, parts of circular genomes), so those regions become a fragmented hierarchy in the next stage |
+| `bubblefinder` (default) | Ultrabubbles from [BubbleFinder](https://github.com/algbio/BubbleFinder). Fastest and lightest (minutes and tens of GB at whole-genome scale). By definition it does not report bubbles containing cycles (tandem repeats, parts of circular genomes), so those regions become a fragmented hierarchy in the next step |
 | `billi` | Panbubbles from [Billi](https://github.com/at-cg/billi). Also finds bubbles with cycles and reports nesting more accurately. Several times slower and heavier than BubbleFinder; single-threaded |
 
-Both outputs are converted to the same format, which is all the next stage reads. Paths (P and W lines) are removed before decomposition. The decomposers stop on connected components without ends (pure cycles); only then each such component is opened at one unbranched node, the run is repeated, and the result is mapped back to the original nodes.
+Both outputs are converted to the same format, which is all the next step uses. Paths (P and W lines) are removed before decomposition. The decomposers stop on connected components without ends (pure cycles); only then each such component is opened at one unbranched node, the run is repeated, and the result is mapped back to the original nodes.
 
 The distributed image does not include Billi (its repository has no license statement, so it cannot be redistributed). To use Billi, obtain and build it yourself and pass its location with `--billi` (or the environment variable `AMIPA_BILLI`).
 
@@ -71,51 +71,51 @@ The tools name bubbles differently (BubbleFinder: ultrabubble; Billi: panbubble)
 
 ## Building the resolution hierarchy
 
-Stage: `lod`
+Step: `lod`
 
 Merges the bubble tree and the graph's community structure (Infomap) into one tree that decides which nodes are shown at which resolution. Each level of this tree is called a layer. In coarser layers, one node on screen stands for more of the original nodes.
 
 Each node is assigned to the deepest bubble that contains it (bubbles are processed from the deepest, walking the interior from entrance to exit; when walking an outer bubble, parts already assigned to inner bubbles are passed through). Bubble nesting alone gives uneven granularity, and communities alone do not follow biological structure, so both are combined.
 
-This stage is fixed to one thread for reproducibility (running it in parallel changes the result).
+This step is fixed to one thread for reproducibility (running it in parallel changes the result).
 
 ## Laying out in 2D
 
-Stage: `layout`
+Step: `layout`
 
-Computes 2D coordinates from the graph's connectivity alone (stochastic gradient descent initialised with PivotMDS). The layout is not forced into the genome's one-dimensional order, so the nesting of bubbles stays visible. This stage and bubble decomposition are the only ones that use many cores. Tuning options: [Layout tuning](cli.md#layout-tuning).
+Computes 2D coordinates from the graph's connectivity alone (stochastic gradient descent initialised with PivotMDS). The layout is not forced into the genome's one-dimensional order, so the nesting of bubbles stays visible. This step and bubble decomposition are the only ones that use many cores. Tuning options: [Layout tuning](cli.md#layout-tuning).
 
 ## Writing the multi-layer DB
 
-Stage: `emit`
+Step: `emit`
 
-Writes the nodes and edges of each layer to SQLite, together with search indexes, reference coordinates, sequences, and haplotype coverage (which haplotypes pass which nodes). The spatial index is not stored in the main DB; the later `tiled` stage writes it to a separate file.
+Writes the nodes and edges of each layer to SQLite, together with search indexes, reference coordinates, sequences, and haplotype coverage (which haplotypes pass which nodes). The spatial index is not stored in the main DB; the later `tiled` step writes it to a separate file.
 
-This stage is dominated by random writes, so pointing `--tmp` to a fast local disk speeds it up considerably (building directly on a shared filesystem waits on the network).
+This step is dominated by random writes, so pointing `--tmp` to a fast local disk speeds it up considerably (building directly on a shared filesystem waits on the network).
 
 ## Building the Linear index
 
-Stage: `trav`
+Step: `trav`
 
 Builds the data for the Linear panel at the bottom of the page, which compares order, orientation, deletions and duplications across haplotypes row by row.
 
 - Anchor: a node that a haplotype passes exactly once and that most haplotypes pass in the same order. Anchors are the landmarks that align the haplotypes.
-- Consensus coordinate: the shared horizontal axis obtained by ordering anchors as most haplotypes pass them. The horizontal axis of Linear is this coordinate.
-- Traversal: a stretch where one contig moves monotonically along the consensus coordinate. A contig passing the same stretch twice has two traversals (a duplication).
+- Shared axis: the horizontal axis shared by all haplotypes, obtained by ordering anchors as most haplotypes pass them. The horizontal axis of Linear is this axis. On-screen texts also call it 合意座標 (consensus coordinate).
+- Traversal: a stretch where one contig moves monotonically along the shared axis. A contig passing the same stretch twice has two traversals (a duplication).
 
-The reference path's order determines the orientation of the consensus coordinate and the order of chromosomes. Along with `<db>.trav`, range indexes (`.travx`, `.xtiles`, `.anc`, `.refx`) and a level-of-detail pyramid (`.linlod`, so that wide Linear windows are drawn from reads proportional to the number of screen columns) are built ([DB format](db-format.md)).
+The reference path's order determines the orientation of the shared axis and the order of chromosomes. Along with `<db>.trav`, range indexes (`.travx`, `.xtiles`, `.anc`, `.refx`) and a level-of-detail pyramid (`.linlod`, so that wide Linear windows are drawn with disk access proportional to the number of screen columns) are built ([DB format](db-format.md)).
 
-## Mapping per-strain genes
+## Mapping per-strain genes onto nodes
 
-Stage: `genes`
+Step: `genes`
 
-Streams the per-strain GFFs (GFF3/GTF) and maps lines whose seqid is a contig of a graph path onto ranges of that path (memory depends on the number of lines in the graph, not on the GFF size). When there are several annotation files, `--threads` processes read one file each in parallel and a single writer writes `<db>.genes` once. Memory is needed for each file read at the same time (about 10 GB per file for HPRC whole-genome per-haplotype annotations); lower `--threads` if it does not fit. Paths without annotation receive genes from annotated paths through shared nodes. Then the gene search index and, for each projected gene, a loss-of-function indication (from assembling and translating the CDS) are precomputed ([DB format](db-format.md#genes)). This precomputation also uses `--threads`: CDS assembly and alignment to the reference run in parallel per path.
+Streams the per-strain GFFs (GFF3/GTF) and maps lines whose seqid is a contig of a graph path onto the nodes that path traverses (memory depends on the number of lines in the graph, not on the GFF size). When there are several annotation files, `--threads` processes load one file each in parallel and a single writer writes `<db>.genes` once. Memory is needed for each file loaded at the same time (about 10 GB per file for HPRC whole-genome per-haplotype annotations); lower `--threads` if it does not fit. For paths without annotation, genes of annotated paths are mapped onto the nodes those paths traverse, using shared nodes (projection). Then the gene search index and, for each projected gene, a loss-of-function indication (from assembling and translating the CDS) are precomputed ([DB format](db-format.md#genes)). This precomputation also uses `--threads`: CDS assembly and alignment to the reference run in parallel per path.
 
 ## Storing reference annotations
 
-Stage: `ann`
+Step: `ann`
 
-Keeps the RepeatMasker table and the samples' VCF and BED files in reference coordinates (`<db>.ann`). The viewer matches them against the reference position of each column in the Bases level of Linear. Lines on contigs not on the reference path are not read.
+Keeps the RepeatMasker table and the samples' VCF and BED files in reference coordinates (`<db>.ann`). The viewer matches them against the reference position of each column in the Bases level of Linear. Lines on contigs not on the reference path are skipped.
 
 ## Classifying strain-side insertions
 
@@ -123,53 +123,53 @@ Only with `--insann-lib`. Spells out the sequence that Linear passes have and th
 
 ## Mapping reference annotations onto nodes
 
-Stage: `annot`
+Step: `annot`
 
-Reads chromosome band tables, GTF/GFF3 and BED, and maps them onto nodes by following the reference path (not built for graphs without paths). No external tools are used. The main DB is not modified; the result goes to `<db>.annot`.
+Loads chromosome band tables, GTF/GFF3 and BED, and maps them onto nodes by following the reference path (not built for graphs without paths). No external tools are used. The main DB is not modified; the result goes to `<db>.annot`.
 
 ## Importing reads
 
-Stage: `reads`
+Step: `reads`
 
 Repacks the GAF as seekable zstd (independent compressed blocks of 256 KiB plus a table of their positions) and stores only the index in `<db>.reads`. For display, only the needed block is decompressed to extract a line. Tags not used for display (`bq:Z` by default) are not stored, so the same content fits in 1/8 of BGZF. Before importing, the match rate between GAF node names and the DB is checked.
 
-Samples (GAF files) are processed in parallel within `--threads`. Within a sample, gzip decompression, parsing and zstd compression also run side by side. The number of samples processed at the same time is chosen from the available memory (about 4 GB per sample for a human whole-genome graph). The temporary directory (`--tmp`) holds intermediate files about the size of the index (if they do not fit, they are placed next to the output). When the Linear index exists, the material for the read depth (`xdepth`) is produced in the same pass, so the `xdepth` stage reads neither the GAF nor the index again.
+Samples (GAF files) are processed in parallel within `--threads`. Within a sample, gzip decompression, parsing and zstd compression also run side by side. The number of samples processed at the same time is chosen from the available memory (about 4 GB per sample for a human whole-genome graph). The temporary directory (`--tmp`) holds intermediate files about the size of the index (if they do not fit, they are placed next to the output). When the Linear index exists, the material for the read depth (`xdepth`) is produced in the same pass, so the `xdepth` step opens neither the GAF nor the index again.
 
 ## Labelling reads
 
-Stage: `rlabel`
+Step: `rlabel`
 
 Maps a `read name<TAB>label` table onto the alignment numbers of the read index and writes `<db>.rlabel`. Alignments and the tile index are not rebuilt.
 
 ## Counting read depth
 
-Stage: `xdepth`
+Step: `xdepth`
 
-For each consensus coordinate, counts the alignments spanning it per sample, and stores coarse levels (averages over 1, 64 and 4,096 coordinates). Read coverage over wide ranges can then be drawn by reading these values.
+For each position on the shared axis, counts the alignments spanning it per sample, and stores coarse levels (averages over 1, 64 and 4,096 positions). Read coverage over wide ranges can then be drawn from these values alone.
 
 ## Building the tile index
 
-Stage: `tiled`
+Step: `tiled`
 
 Writes a separate file (`<db>.tiled`) in which nodes and edges of each layer are reordered by tile (Z-order). Fetching the visible range, estimating counts, haplotype filtering and edge widths (haplotype and read counts) all come from here. A rectangle on screen becomes a contiguous range of the file, so fetching the visible range stays fast even for large DBs on network filesystems. It is the viewer's only spatial index; without it the DB cannot be opened. It is rebuilt when reads are added.
 
 ## Finding homologous pairs
 
-Stage: `homol`
+Step: `homol`
 
 Only with `--homol`. Finds pairs of nodes that share sequence and lie near each other in the layout, layer by layer, and writes them to `<db>.homol` for the viewer's Homology lines. It uses only the graph: node sequences from `.distill`, the resolution hierarchy and the layout coordinates (`<db>.ncol`), and the tile grid of `<db>.tiled`. Annotations and paths are not used, so it also works on graphs without paths, and its cost depends on the amount of node sequence, not on the number of strains.
 
 1. k is chosen from the graph (11 to 31): the k that maximises the fraction of node sequence covered by k-mers that are not expected to occur elsewhere by chance. k-mers are taken within single nodes only.
 2. For each k-mer, d is the number of distinct nodes containing it. k-mers with d from 2 to 32 are used, each with weight 1/(d−1); more frequent k-mers (high-copy repeats) are ignored.
 3. In each layer, nodes are mapped to the layer's node, and each k-mer counts once for each pair of distinct nodes containing it. Pairs farther apart in the layout than R = 300 × the typical node spacing of that layer (median nearest-neighbour distance) are not formed at all (`--homol-rmult`).
-4. The summed weight of a pair is compared with the value expected by chance from the sizes of the two nodes (Poisson upper tail, as −log10 p). A pair is kept if it shares at least 4 k-mers and its score is at least 10, or if a pair of nodes below it in a finer layer has a score of at least 100 (evidence is carried up the hierarchy, column `best`) (`--homol-min-score`). Only pairs within the distance limit are used: the stage looks for homology between routes that are relatively close in the layout.
+4. The summed weight of a pair is compared with the value expected by chance from the sizes of the two nodes (Poisson upper tail, as −log10 p). A pair is kept if it shares at least 4 k-mers and its score is at least 10, or if a pair of nodes below it in a finer layer has a score of at least 100 (evidence is carried up the hierarchy, column `best`) (`--homol-min-score`). Only pairs within the distance limit are used: the step looks for homology between routes that are relatively close in the layout.
 
-The stage is not run by default. Built-in Rust code does the counting in parallel (`--threads`); without it, an equivalent Python implementation gives the same output, more slowly. The prep container always uses the Rust code.
+The step is not run by default. Built-in Rust code does the counting in parallel (`--threads`); without it, an equivalent Python implementation gives the same output, more slowly. The prep container always uses the Rust code.
 
 Measured on HPRC v1.0 Minigraph-Cactus (GRCh38): chr20–22 (4.8 million nodes) took 61 s and 9.5 GB of memory with 16 threads; the whole genome (81 million nodes) took 7 to 12 minutes (depending on the node) and 18 GB. Compared with the known segmental duplications of GRCh38 (used for evaluation only), with the default settings 95% of the duplicated pairs less than 1 Mb apart and 97% of those farther apart on the same chromosome were linked in some layer. Pairs on different chromosomes are laid out far apart and are mostly not linked (32%), as intended.
 
 ## Writing the inventory
 
-Stage: `bundle`
+Step: `bundle`
 
-Writes `manifest.json` (version, contents, size and sha256 of each file). It is rebuilt last whichever stages ran.
+Writes `manifest.json` (version, contents, size and sha256 of each file). It is rebuilt last whichever steps ran.
