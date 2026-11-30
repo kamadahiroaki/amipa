@@ -39,7 +39,7 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
 
 Step: `distill`
 
-Reads the GFA once and turns nodes, edges, paths and sequences into arrays indexed by dense integer numbers. Later steps never open the GFA again; at whole-genome scale this is the only full pass over it.
+Parses the GFA once and turns nodes, edges, paths and sequences into arrays indexed by dense integer numbers. Later steps never open the GFA again; at whole-genome scale this is the only full pass over it.
 
 - Reads `.gz` and `.zst` directly.
 - Stops with an example if any L line overlaps (CIGAR other than `0M` or `*`).

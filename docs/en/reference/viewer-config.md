@@ -23,7 +23,7 @@ The viewer server (`amipa serve`) is configured with environment variables: `-e 
 | `AMIPA_PREWARM_MIN_BYTES` | 4 GiB | DBs smaller than this are not prewarmed |
 | `AMIPA_TRAV_PREWARM` | `1` | Load a large Linear index (`.trav`) in the background before opening it. `0` disables |
 | `AMIPA_CACHE_MB` | 64 (512 for DBs of 20 GB or more) | SQLite page cache per connection (MB). Lower it on small-memory machines |
-| `AMIPA_DB_WORKERS` | 2 | Number of DB reader workers. More allow parallel reads, but each has its own page cache |
+| `AMIPA_DB_WORKERS` | 2 | Number of DB access workers. More allow parallel queries, but each has its own page cache |
 | `AMIPA_MMAP_BYTES` | 0 (off) | SQLite mmap size (bytes) |
 | `AMIPA_GZIP_LEVEL` | 1 | gzip level for responses (0 disables compression) |
 
@@ -38,8 +38,8 @@ These decide how work is spread over threads when several people use one server.
 | `AMIPA_ROUTE_WORKERS` | 0 | Number of workers for the API requests that otherwise query the DB on the main thread (inspector, gene lists, node search and similar). 0 runs them on the main thread as before |
 | `AMIPA_SHARED_MB` | 0 (no limit) | Upper bound (MB) for the per-DB arrays that the workers share. When it is exceeded, the arrays of the DB used least recently are dropped and loaded again when that DB is next opened |
 | `AMIPA_WORKER_HEAP_MB` | unset | V8 heap limit per worker (MB). A worker that exceeds it stops and is recreated; the server keeps running, and the requests that were waiting on that worker get 503 |
-| `AMIPA_SIDECAR_MEM_MAX` | 1,000,000,000 | Sidecars (`.trav`, `.genes`, `.refx`) up to this size (bytes) are copied into memory, once per worker. 0 reads them from disk through the shared OS page cache. Use 0 on a local SSD with several workers |
-| `AMIPA_DISTILL_MEM_MAX` | 2,000,000,000 | Same for the path token arrays of the distill directory (bytes). 0 reads them from disk |
+| `AMIPA_SIDECAR_MEM_MAX` | 1,000,000,000 | Sidecars (`.trav`, `.genes`, `.refx`) up to this size (bytes) are copied into memory, once per worker. 0 keeps them on disk, accessed through the shared OS page cache. Use 0 on a local SSD with several workers |
+| `AMIPA_DISTILL_MEM_MAX` | 2,000,000,000 | Same for the path token arrays of the distill directory (bytes). 0 keeps them on disk |
 | `AMIPA_XTILES_CACHE_MB` | 64 | Decoded Linear tiles kept per DB and per worker (MB) |
 | `AMIPA_PY_EXEC_MAX` | 4 | Number of read-lookup Python processes (`reads_query.py`) that may run at once; further requests wait their turn |
 | `AMIPA_CMP_MAX_RUNNING` | 2 | Number of minimap2 comparisons that may run at once; further requests are answered "busy" |

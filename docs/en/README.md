@@ -2,7 +2,7 @@
 
 [日本語](../ja/README.md)
 
-Split into three parts by reader. If you only want to try the demo, the user guide is enough.
+Split into three parts by audience. If you only want to try the demo, the user guide is enough.
 
 ## User guide (demo and on-screen operation)
 

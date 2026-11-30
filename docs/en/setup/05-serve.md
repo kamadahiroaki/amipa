@@ -2,7 +2,7 @@
 
 [日本語](../../ja/setup/05-serve.md)
 
-How to open a DB locally, and settings for serving it from a lab server or the cloud. The viewer reads the SQLite files directly; no database server is needed.
+How to open a DB locally, and settings for serving it from a lab server or the cloud. The viewer opens the SQLite files directly; no database server is needed.
 
 ## Opening locally
 

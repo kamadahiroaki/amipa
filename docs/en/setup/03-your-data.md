@@ -28,7 +28,7 @@ The `SN`/`SO` tags of minigraph rGFA (reference coordinates) are not used yet. A
 
 ### Path names
 
-AMIPA reads the sample (strain), haplotype and contig from each path name. The sample is used to choose the reference, to find `--gff-dir` files and to label haplotype rows; the contig is matched against GFF seqids and shown in coordinates.
+AMIPA takes the sample (strain), haplotype and contig from each path name. The sample is used to choose the reference, to find `--gff-dir` files and to label haplotype rows; the contig is matched against GFF seqids and shown in coordinates.
 
 | Example path name | Interpretation |
 |---|---|

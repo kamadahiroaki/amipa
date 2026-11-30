@@ -141,7 +141,7 @@ Used by ribbons, filtering, the list of paths through a node, and copy-number di
 - `hapcov1` (default from 2026-11): two sidecars.
   - `graph.db.ncov`: `ncov(node_rowid, hb, hs, q, x)` holds, per node, the set of passing haplotypes `hs` (the shortest of: ascending array, its complement, a bitset, or "all"; the first byte gives the form), its size `hb`, and the per-haplotype coverage fraction `q` (NULL if all are 255; otherwise the most common value plus the haplotypes that differ). The passing contigs are looked up from `nctg(hap, lo, contig)` (for each haplotype, where its contig changes along the node row order) and the row's `x` (the second and later contigs of the same haplotype, as 4-byte ids).
   - `graph.db.ecov`: `ecov(edge_rowid, hs)` holds only edges whose haplotype set differs from the intersection of the two end nodes' sets. For all other edges the set is that intersection.
-- `f0` (older DBs): `node_contig_cov` and `edge_contig_cov` in the main DB, one row per node or edge listing the passing contig ids and coverage fractions. The viewer still reads these.
+- `f0` (older DBs): `node_contig_cov` and `edge_contig_cov` in the main DB, one row per node or edge listing the passing contig ids and coverage fractions. The viewer still supports these.
 
 The viewer offers only the features that `features` and the files present allow. Missing parts do not break the whole; only that feature is disabled.
 
@@ -237,7 +237,7 @@ The orientation and order of the shared axis follow the reference path ([How the
 
 `graph.db.linlod`. When a Linear window is so wide that most traversals are narrower than a screen pixel, the viewer draws a per-haplotype summary per screen column instead of every traversal. This file holds that summary precomputed at several resolutions, so a wide window reads data in proportion to (haplotypes × screen columns) rather than to the number of traversals in the window. It is built at the end of `.travx` (and again whenever `.trav` is rebuilt); for existing DBs, `amipa prep upgrade --only linlod` adds it.
 
-The horizontal axis is the shared axis in bp (the same as the screen axis). Level 0 cuts it into bins of `W0` bp (a power of two giving about 200,000 bins, at least 1,024 bp); each next level doubles the bin width, up to a single bin. The viewer reads the level with 4–8 bins per screen column (`--sub 2`) and only the bins inside the window. Pieces narrower than 3 screen pixels are folded into the column summary exactly as in the on-the-fly summary, so the same pieces are drawn individually.
+The horizontal axis is the shared axis in bp (the same as the screen axis). Level 0 cuts it into bins of `W0` bp (a power of two giving about 200,000 bins, at least 1,024 bp); each next level doubles the bin width, up to a single bin. The viewer uses the level with 4–8 bins per screen column (`--sub 2`) and only the bins inside the window. Pieces narrower than 3 screen pixels are folded into the column summary exactly as in the on-the-fly summary, so the same pieces are drawn individually.
 
 | Table | Content |
 |---|---|
@@ -275,7 +275,7 @@ With a different Min anchors setting, the hidden-copies overlay, or a window nar
 
 ## Segment names
 
-`graph.db.segnames`. SQLite. `segs(id, name)` maps the internal number (the digits of the leaf name `n<id>`) to the original segment name, with an index on `name`. Not built when all segment ids are integers (then the original id is the internal name `n<id>` without the `n`). The viewer reads it only for display, search and export.
+`graph.db.segnames`. SQLite. `segs(id, name)` maps the internal number (the digits of the leaf name `n<id>`) to the original segment name, with an index on `name`. Not built when all segment ids are integers (then the original id is the internal name `n<id>` without the `n`). The viewer uses it only for display, search and export.
 
 ## Read labels
 
@@ -293,7 +293,7 @@ Format (version 1):
 - An 11-byte magic `AMIPA-NCOL\n`, the header length (u32, little-endian) and the header as JSON (UTF-8), zero-padded to a multiple of 4096 bytes.
 - Then each column starting at a 4096-byte boundary, one value per row (little-endian). Row i (from 0) is rowid i + 1.
 - Header: `nrows`, `layers` (`[layer, first rowid, row count]` per layer), `columns` (`name`, `dtype`, `offset`, `null` per column), `source` (what wrote it).
-  With numpy, `np.fromfile(path, dtype, count=nrows, offset=offset)` reads one column.
+  With numpy, `np.fromfile(path, dtype, count=nrows, offset=offset)` loads one column.
 
 | Column | Type | Content |
 |---|---|---|
