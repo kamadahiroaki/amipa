@@ -1,0 +1,5 @@
+# AMIPA demo: gene names for hprc-v2.0-mc-grch38, one per line. Load with Linear > List > Load... or paste into the List box
+ACTN3
+MAPT
+CYP2D6
+APOBEC3B

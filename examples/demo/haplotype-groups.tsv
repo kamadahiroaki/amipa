@@ -1,0 +1,12 @@
+## AMIPA demo: attribute table for hprc-v2.0-mc-grch38 (load with Linear > Haplotypes > Load...)
+## group: hifi_reads = samples in the graph whose HiFi reads are on the demo; reference = reference assemblies
+## This is a neutral grouping for trying the feature. It does not contain population labels.
+sample	group	used_in_tour
+GRCh38	reference	A
+CHM13	reference	-
+HG002	hifi_reads	-
+HG005	hifi_reads	-
+HG00235	hifi_reads	A
+HG01167	hifi_reads	-
+HG03369	hifi_reads	B, C
+HG04187	hifi_reads	-

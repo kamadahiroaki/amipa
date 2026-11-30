@@ -1,0 +1,5 @@
+# AMIPA demo: sites for hprc-v2.0-mc-grch38 (GRCh38, BED: 0-based start, end exclusive). Load with Linear > List > Load...
+chr8	6900000	12700000	8p23.1 inversion (between REPD and REPP)
+chr11	66560560	66560680	ACTN3 R577X (rs1815739)
+chr17	45300000	46700000	17q21.31 (MAPT)
+chr22	42120000	42140000	CYP2D6
