@@ -63,7 +63,7 @@ apptainer exec --cleanenv -B "$PWD:/work" amipa-prep.sif \
 
 ### Expected output
 
-Each stage (a step of preprocessing) prints what it does, then its time and memory when it finishes.
+Each preprocessing step prints what it does, then its time and memory when it finishes.
 
 ```
 [amipa ..:..:..] build用の一時領域: /tmp（...）
@@ -75,17 +75,17 @@ Each stage (a step of preprocessing) prints what it does, then its time and memo
 [amipa ..:..:..] 完了。viewer で開く例:
 ```
 
-The log messages are currently in Japanese. If a run fails, fix the cause and run the same command again: finished stages are skipped. The stages are described in [Preprocessing stages](../reference/pipeline.md).
+The log messages are currently in Japanese. If a run fails, fix the cause and run the same command again: finished steps are skipped. The steps are described in [Preprocessing steps](../reference/pipeline.md).
 
 ## Check
 
-See which stages have finished:
+See which steps have finished:
 
 ```bash
 docker run --rm -v "$PWD:/work" ghcr.io/kamadahiroaki/amipa-prep prep status --out /work/chrY.amipa
 ```
 
-Stages that ran should be `done` (stages not needed for this input show `-`), and the last line should say `manifest.json: あり` (present).
+Steps that ran should be `done` (steps not needed for this input show `-`), and the last line should say `manifest.json: あり` (present).
 
 What you should have:
 
@@ -102,7 +102,7 @@ chrY.amipa/
   chrY.db.xdepth     likewise (read depth per coordinate)
   reads/HG002.gaf.zst  likewise (read records)
   work/              intermediate files and logs; can be removed before distribution
-  state.json         which stages have finished
+  state.json         which steps have finished
 ```
 
 Each file is described in [DB format](../reference/db-format.md).

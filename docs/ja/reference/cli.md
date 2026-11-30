@@ -34,7 +34,7 @@
 | `rename --out DIR --name NEW` | DB の名前を付け替える（下記） | — |
 | `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲の詳細度の段 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、以前の `analyze` で `.genes` の大きさが変わり `.genex`・`.gsearch` が使われなくなった出力一式の目印を直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数。既定の組には入らない）。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 段。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す | homol（`--only homol` のとき） |
 
-`status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる段に関係しない選択肢は効かない。段の中身は [前処理の各段](pipeline.md) にある。
+`status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる段に関係しない選択肢は効かない。段の中身は [前処理の各工程](pipeline.md) にある。
 
 ## 選択肢
 
@@ -101,7 +101,7 @@
 | `--homol-rmult X` | `homol` の距離の上限。各層のノードの典型的な間隔の何倍か（既定 300） |
 | `--homol-min-score X` | `homol` で残す組の値（−log10 p）の下限（既定 10） |
 
-`STAGE` に書ける段: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`homol`、`bundle`（[前処理の各段](pipeline.md)）。
+`STAGE` に書ける段: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`homol`、`bundle`（[前処理の各工程](pipeline.md)）。
 
 ### 表示名と出所
 
@@ -154,7 +154,7 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 
 | 選択肢 | 既定 | 意味 |
 |---|---|---|
-| `--decomposer {bubblefinder,billi}` | 環境変数 `AMIPA_DECOMPOSER`、無ければ `bubblefinder` | バブル（分岐して再び合流する部分）を見つけるツール。違いは [前処理の各段](pipeline.md#バブルを見つける) |
+| `--decomposer {bubblefinder,billi}` | 環境変数 `AMIPA_DECOMPOSER`、無ければ `bubblefinder` | バブル（分岐して再び合流する部分）を見つけるツール。違いは [前処理の各工程](pipeline.md#バブルを見つける) |
 | `--bubblefinder PATH` | 環境変数 `AMIPA_BUBBLEFINDER`、無ければ PATH 上の `BubbleFinder` | BubbleFinder の実行ファイル |
 | `--billi PATH` | 環境変数 `AMIPA_BILLI`、無ければ PATH 上の `billi` | Billi の実行ファイル（配布イメージには入っていない） |
 | `--flood {through,legacy}` | `through` | 階層を組む段で、バブルの内部のノードを割り当てる方法。`legacy` は以前の動作（内側のバブルより先にある外側のバブルの内部を割り当て損ねる）で、以前の DB を再現するときだけ使う |

@@ -9,11 +9,11 @@ AMIPA は、パンゲノムグラフをブラウザで見るためのツール�
 ## できること
 
 - グラフを染色体全体から 1 つずつのノード・塩基まで連続して拡大する
-- Linear: 全株を共通の座標に 1 行ずつ並べ、並び・向き・欠失・重複・逆位を比べる。塩基の整列まで降りられる
-- コンティグの道筋を、参照・合意座標・ほかの株と比べる（ドットプロットと区間の表、区間ごとの差分）
+- Linear: 全株を、グラフから作った全ハプロタイプ共通の横軸に 1 行ずつ並べ、並び・向き・欠失・重複・逆位を比べる。株の間の違いがグラフと結び付いて見え、塩基のアラインメントまで降りられる
+- コンティグの道筋を、参照・共通の横軸・ほかの株と比べる（ドットプロットと区間の表、区間ごとの差分）
 - 株ごとの遺伝子と、機能喪失の目安、遺伝子の有無・コピー数の違い
 - 株の側の挿入配列の分類（反復の家族、参照の写し、直列重複）と、ブラウザから直接送る Dfam・Ensembl VEP・BLAST・BLAT での問い合わせ
-- 整列したリード（GAF）を株の行の下に、サンプルとラベルごとに並べる
+- アラインメントしたリード（GAF）を株の行の下に、サンプルとラベルごとに並べる
 - 地点の一覧（BED・VCF・遺伝子名）を 1 か所ずつ見て、印とメモを付ける
 - 論文向けの図（SVG・PNG）とデータ（GFA・BED・TSV・Newick・FASTA）、引用すべき外部資源の一覧の書き出し
 
@@ -52,7 +52,7 @@ apptainer exec --cleanenv -B /path/to/graph.amipa:/data:ro amipa-viewer.sif amip
 - [使い方ガイド](docs/ja/guide/01-first-look.md): デモを開いたところから、画面の使い方
 - [導入](docs/ja/setup/01-install.md)と[最初の DB を作る](docs/ja/setup/02-first-db.md)
 - [自分のデータを準備する](docs/ja/setup/03-your-data.md)、[大きなグラフ](docs/ja/setup/04-large-graphs.md)、[サーバとして公開する](docs/ja/setup/05-serve.md)、[うまくいかないとき](docs/ja/setup/troubleshooting.md)
-- 技術資料: [コマンド](docs/ja/reference/cli.md)、[閲覧サーバの設定](docs/ja/reference/viewer-config.md)、[DB の形式](docs/ja/reference/db-format.md)、[前処理の各段](docs/ja/reference/pipeline.md)
+- 技術資料: [コマンド](docs/ja/reference/cli.md)、[閲覧サーバの設定](docs/ja/reference/viewer-config.md)、[DB の形式](docs/ja/reference/db-format.md)、[前処理の各工程](docs/ja/reference/pipeline.md)
 
 ## 構成
 

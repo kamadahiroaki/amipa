@@ -9,8 +9,8 @@ Demo: <https://amipa-demo.japaneast.cloudapp.azure.com> (the HPRC release 2 huma
 ## Features
 
 - Continuous zoom on the graph, from whole chromosomes to individual nodes and bases
-- Linear: all haplotypes on one shared coordinate, one row each, to compare order, orientation, deletions, duplications and inversions; down to a base-level alignment
-- A contig's route against the reference, the consensus or another haplotype, as a dot plot and a segment table with per-segment differences
+- Linear: all haplotypes, one row each, on a horizontal axis built from the graph and shared by all haplotypes, to compare order, orientation, deletions, duplications and inversions; differences between haplotypes are linked to the graph, down to a base-level alignment
+- A contig's route against the reference, the shared axis or another haplotype, as a dot plot and a segment table with per-segment differences
 - Per-haplotype genes, with loss-of-function flags and differences in gene presence and copy number
 - Classes of haplotype-side insertions (repeat family, copy of the reference, tandem duplication), and lookups in Dfam, Ensembl VEP, BLAST and BLAT sent directly from your browser
 - Aligned reads (GAF) under each haplotype, grouped by sample and label
@@ -52,7 +52,7 @@ English: [docs/en/](docs/en/README.md) / 日本語: [docs/ja/](docs/ja/README.md
 - [User guide](docs/en/guide/01-first-look.md): using the viewer, starting from the demo
 - [Install](docs/en/setup/01-install.md) and [your first database](docs/en/setup/02-first-db.md)
 - [Preparing your data](docs/en/setup/03-your-data.md), [large graphs](docs/en/setup/04-large-graphs.md), [serving](docs/en/setup/05-serve.md), [troubleshooting](docs/en/setup/troubleshooting.md)
-- Reference: [commands](docs/en/reference/cli.md), [viewer settings](docs/en/reference/viewer-config.md), [database format](docs/en/reference/db-format.md), [preprocessing stages](docs/en/reference/pipeline.md)
+- Reference: [commands](docs/en/reference/cli.md), [viewer settings](docs/en/reference/viewer-config.md), [database format](docs/en/reference/db-format.md), [preprocessing steps](docs/en/reference/pipeline.md)
 
 ## Repository layout
 

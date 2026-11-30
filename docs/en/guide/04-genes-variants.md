@@ -64,7 +64,7 @@ Projections onto annotated haplotypes exist only when the database was built wit
 
 ## See variants at the Bases level
 
-Narrow the range and open the Bases level to see the base-level alignment. Bases in the bar zooms in until letters are readable.
+Narrow the range and open the Bases level to see the base-level alignment. Bases in the bar zooms in until letters are legible.
 
 ![The Bases level](../../images/guide/linear-bases.png)
 

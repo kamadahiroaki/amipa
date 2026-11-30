@@ -116,7 +116,7 @@ The panel shows, as a dot plot and a table, how two sequences (X and Y) correspo
 - Merge gaps ≤: insertions and deletions up to this length stay inside one segment (500 bp, 2 kb, 10 kb, 100 kb).
 - Show copies: draw duplicate copies in the plot.
 
-Reading the plot:
+How to interpret the plot:
 
 - Blue (同じ向き): same orientation. Red (逆向き): opposite. Contigs on both axes are oriented to the shared axis (contigs drawn as reverse complements for this are listed above the plot).
 - Faint lines (重複の写し): duplicate copies, i.e. other correspondences overlapping the main one horizontally or vertically (segmental duplications and the like). Not counted as inversions.

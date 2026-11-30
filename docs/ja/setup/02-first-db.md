@@ -24,7 +24,7 @@ ls chrY.gfa
 
 # 任意: 染色体バンド（UCSC）
 wget -q https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/cytoBand.txt.gz -O cytoBand.hg38.txt.gz
-# 任意: リード整列（vg giraffe --named-coordinates で同じグラフに整列した GAF）
+# 任意: リードのアラインメント（vg giraffe --named-coordinates で同じグラフにアラインメントした GAF）
 ls HG002.gaf.gz
 ```
 
@@ -39,7 +39,7 @@ vg convert -f -W chrY.vg > chrY.gfa     # -W: ハプロタイプも W 行でな�
 
 全ゲノムのグラフから 1 染色体を取り出すときは、その染色体のパスに乗るセグメントとリンクだけを残す（例 `vg chunk -x <graph>.gbz -p GRCh38#0#chrY -c 0 | vg view - > chrY.gfa`）。
 
-リードも表示したいときは、GAF の中のノード ID がこの GFA のものと一致している必要がある。切り出しで ID を振り直すと合わなくなるので、整列も同じ GFA（同じ ID）に対して行う。
+リードも表示したいときは、GAF の中のノード ID がこの GFA のものと一致している必要がある。切り出しで ID を振り直すと合わなくなるので、アラインメントも同じ GFA（同じ ID）に対して行う。
 
 ## 作る
 
@@ -63,11 +63,11 @@ apptainer exec --cleanenv -B "$PWD:/work" amipa-prep.sif \
 
 ### 期待される出力
 
-段（前処理の工程）ごとに、何をするかと、終わったときの所要時間・メモリが 1 行ずつ出る。
+工程ごとに、何をするかと、終わったときの所要時間・メモリが 1 行ずつ出る。
 
 ```
 [amipa ..:..:..] build用の一時領域: /tmp（...）
-[amipa ..:..:..] [distill] GFA → dense-id numpy 中間（以降の段は GFA を読まない）
+[amipa ..:..:..] [distill] GFA → dense-id numpy 中間（以降の工程は GFA を読まない）
 [amipa ..:..:..]   ok (..s, 最大 RSS .. GB, ...)
 [amipa ..:..:..] 参照: GRCh38（既定の参照 GRCh38）
 [amipa ..:..:..] [decompose] バブル分解（bubblefinder）...
@@ -75,17 +75,17 @@ apptainer exec --cleanenv -B "$PWD:/work" amipa-prep.sif \
 [amipa ..:..:..] 完了。viewer で開く例:
 ```
 
-途中で失敗しても、原因を直してから同じコマンドをもう一度打てば、終わった段は飛ばして続きから走る。段の一覧と意味は [前処理の各段](../reference/pipeline.md) にある。
+途中で失敗しても、原因を直してから同じコマンドをもう一度打てば、終わった工程は飛ばして続きから走る。工程の一覧と意味は [前処理の各工程](../reference/pipeline.md) にある。
 
 ## 確かめる
 
-どの段まで終わったかを見る。
+どの工程まで終わったかを見る。
 
 ```bash
 docker run --rm -v "$PWD:/work" ghcr.io/kamadahiroaki/amipa-prep prep status --out /work/chrY.amipa
 ```
 
-走った段が `done`（この入力では作らない段は `-`）で、最後に `manifest.json: あり` と出ればよい。
+走った工程が `done`（この入力では作らない工程は `-`）で、最後に `manifest.json: あり` と出ればよい。
 
 出来ているはずのもの:
 
@@ -102,7 +102,7 @@ chrY.amipa/
   chrY.db.xdepth     同上（座標ごとのリードの深さ）
   reads/HG002.gaf.zst  同上（リードの実体）
   work/              中間物とログ。配布するときは削ってよい
-  state.json         どの段まで終わったかの記録
+  state.json         どの工程まで終わったかの記録
 ```
 
 それぞれのファイルの中身は [DB の形式](../reference/db-format.md) にある。

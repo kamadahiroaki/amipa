@@ -10,18 +10,18 @@ Messages from preprocessing are currently in Japanese; the quoted text below is 
 
 | Symptom | Cause and fix |
 |---|---|
-| Killed with `Killed` | Memory limit. Raise `--memory` for a container or the memory request for a job. Per-stage estimates come from `amipa prep plan` ([Large graphs](04-large-graphs.md#estimating-plan)) |
+| Killed with `Killed` | Memory limit. Raise `--memory` for a container or the memory request for a job. Per-step estimates come from `amipa prep plan` ([Large graphs](04-large-graphs.md#estimating-plan)) |
 | Temporary space runs out | Give `--tmp` (where the main DB is assembled) and `--spill` (intermediate spill files) separately |
 | Extremely slow | `--tmp` points to a shared filesystem. The startup log shows the chosen location and filesystem type |
 | Output owned by root | Add `-u "$(id -u):$(id -g)"` to `docker run` |
 | Stops with "重なりのある L 行が … 本ある" (overlapping L lines) | The GFA is not blunt. Convert de Bruijn graphs (Bifrost, Cuttlefish, ...) to a GFA without overlaps |
 | No reference coordinates or coordinate jumps on screen | No reference path was chosen. Check the "参照: …" line in the log; if wrong, set the sample with `--ref-key` ([How the reference is chosen](03-your-data.md#how-the-reference-is-chosen)) |
 | Stops with "--gff-dir … に、どのパスの GFF も無い" (no GFF for any path) | File names do not match the path samples. Rename to the expected names shown (`<sample>.gff3.gz`, ...) |
-| No genes, or some strains have no genes | GFF seqids (column 1) differ from the path contigs (e.g. GFF `NC_001133.9`, path `S288C#0#chrI`). The gene stage logs "グラフの seqid の行が 1 行も無い" |
+| No genes, or some strains have no genes | GFF seqids (column 1) differ from the path contigs (e.g. GFF `NC_001133.9`, path `S288C#0#chrI`). The gene step logs "グラフの seqid の行が 1 行も無い" |
 | `--gene` stops saying no gene line matches the seqids | Seqids differ from the reference contig names, or the GTF has no gene lines (UCSC `ncbiRefSeq.gtf`, ...). Pass the latter with `--gff-dir` |
 | `--band` / `--gene` given but no annotation appears | They cannot be mapped on graphs without paths (rGFA, de Bruijn) and are skipped (logged). With paths, check that seqids match the reference contig names |
 | Read import stops with "GAF のノード名が DB の葉と一致しない" (GAF node names do not match the DB) | The alignment and the DB use different node IDs. Check you aligned with `vg giraffe --named-coordinates` to the same GFA the DB was built from. To continue anyway, `--reads-force-mismatch`. For graphs with non-integer ids, give the GAF with the original names ([Segment names](03-your-data.md#segment-names)) |
-| A stage reruns although nothing changed | An input file's size or modification time changed (copied again, ...). Stage keys include input signatures |
+| A step reruns although nothing changed | An input file's size or modification time changed (copied again, ...). Step keys include input signatures |
 
 ## Viewing
 

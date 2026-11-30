@@ -97,7 +97,7 @@ docker run --rm -p 3001:3001 -e AMIPA_PROFILE=demo-8c32g -e AMIPA_READONLY=1 \
 | グラフのタイルを読む worker（`AMIPA_DB_WORKERS`） | 3 | 6 |
 | Linear の計算の worker（`AMIPA_TRAV_WORKERS`）、うち軽い要求のために空けておく数（`AMIPA_TRAV_LIGHT_RESERVE`） | 3、1 | 6、2 |
 | そのほかの DB を読む API の worker（`AMIPA_ROUTE_WORKERS`） | 2 | 3 |
-| 塩基の段の Python（`AMIPA_PY_RUNNERS`）、リードを引く Python の同時数（`AMIPA_PY_EXEC_MAX`） | 2、3 | 3、4 |
+| Bases レベルの Python（`AMIPA_PY_RUNNERS`）、リードを引く Python の同時数（`AMIPA_PY_EXEC_MAX`） | 2、3 | 3、4 |
 | minimap2 の比較の同時数（`AMIPA_CMP_MAX_RUNNING`） | 2 | 3 |
 | SQLite のページキャッシュ（接続 1 本あたり、`AMIPA_CACHE_MB`） | 64 MB | 128 MB |
 | worker の間で共有する配列の上限（`AMIPA_SHARED_MB`） | 10 GB | 16 GB |
@@ -109,7 +109,7 @@ docker run --rm -p 3001:3001 -e AMIPA_PROFILE=demo-8c32g -e AMIPA_READONLY=1 \
 
 - 仕事を種類ごとの worker に分ける。グラフのタイル、Linear の計算、そのほかの DB を読む API（inspector、遺伝子の一覧、ノードの検索など）、リボンと道筋。メインスレッドは要求の受け渡しだけをする。SQLite の読み出しは同期なので、メインスレッドで読むと、その間は全員のすべての要求が止まる。
 - Linear の worker は、DB ごとの大きな配列を 1 つだけ持って共有する（ヒトの全ゲノム HPRC v2 で 5.6 GB、v1 で 2.7 GB）。worker を増やしても配列の写しは増えない。上限（`AMIPA_SHARED_MB`）を超えたら、いちばん長く使われていない DB の配列を捨てる。
-- Linear の worker のうち何本かは、軽い要求（範囲の行、地点への移動、グラフ連動）のために空けておく。遺伝子のレーンや塩基の段のような重い計算が全部の worker をふさがないようにするため。
+- Linear の worker のうち何本かは、軽い要求（範囲の行、地点への移動、グラフ連動）のために空けておく。遺伝子のレーンや Bases レベルのような重い計算が全部の worker をふさがないようにするため。
 - 待っている要求は、人ごとに順番に worker へ渡す。画面が範囲を変えて取り消した要求は計算しない。
 - 1 人が同時に投げる要求の数と、worker の待ち行列の長さに上限を置く。超えた要求には 503（`X-Amipa-Busy: 1` と `Retry-After`）を返し、画面は少し待って自分でやり直す。
 
@@ -124,7 +124,7 @@ docker run --rm -p 3001:3001 -e AMIPA_PROFILE=demo-8c32g -e AMIPA_READONLY=1 \
 
 DB をネットワークのファイルシステム（NFS、Lustre など）に置いて配信するときは、`AMIPA_SIDECAR_MEM_MAX` と `AMIPA_DISTILL_MEM_MAX` を既定のまま（メモリへ写す）にする。写さないと Linear の読み出しがネットワーク越しのランダム読みになり、開発に使った共有のファイルシステムでは chrY の Linear が 10 倍以上遅くなった。
 
-利用者を模した要求（グラフの拡大・パン、Linear の各段の拡大、遺伝子の検索、inspector、比較、リード）を、デモの 6 DB に対して 2〜20 人ぶん同時に流して確かめた。小さい DB 4 つはローカルの NVMe、全ゲノム 2 つは開発に使った共有のファイルシステムに置き、一式なし（以前の既定）と一式ありを同じ計算機・同じ時刻に別々のコアで並べた。計算機は他の仕事と共有だったので、絶対値は目安。95 パーセンタイルの応答時間（秒、一式なし → 一式あり）:
+利用者を模した要求（グラフの拡大・パン、Linear の各レベルの拡大、遺伝子の検索、inspector、比較、リード）を、デモの 6 DB に対して 2〜20 人ぶん同時に流して確かめた。小さい DB 4 つはローカルの NVMe、全ゲノム 2 つは開発に使った共有のファイルシステムに置き、一式なし（以前の既定）と一式ありを同じ計算機・同じ時刻に別々のコアで並べた。計算機は他の仕事と共有だったので、絶対値は目安。95 パーセンタイルの応答時間（秒、一式なし → 一式あり）:
 
 | 機械と人数 | グラフのタイル | Linear の窓 | inspector | リード |
 |---|---|---|---|---|

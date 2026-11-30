@@ -2,7 +2,7 @@
 
 [日本語](../ja/README.md)
 
-Split into three parts by reader. If you only want to try the demo, read the user guide.
+Split into three parts by reader. If you only want to try the demo, the user guide is enough.
 
 ## User guide (demo and on-screen operation)
 
@@ -30,5 +30,5 @@ Split into three parts by reader. If you only want to try the demo, read the use
 - [Commands and options](reference/cli.md)
 - [Viewer server settings](reference/viewer-config.md)
 - [DB format](reference/db-format.md)
-- [Preprocessing stages](reference/pipeline.md)
+- [Preprocessing steps](reference/pipeline.md)
 - [Citation](reference/citation.md) / [Licensing](reference/licensing.md) / [Third-party software](reference/third-party.md)

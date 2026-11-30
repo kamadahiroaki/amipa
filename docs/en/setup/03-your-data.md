@@ -18,8 +18,8 @@ From a container, use `docker run ... ghcr.io/kamadahiroaki/amipa-prep prep run 
 |---|---|
 | GFA 1.0 / 1.1 (S, L, P, W lines) | Other lines are ignored |
 | `.gz` or `.zst` compressed is fine | No need to decompress |
-| Blunt graph (no overlaps): L-line CIGAR is `0M` or `*` | A single overlapping L line stops the first stage with "重なりのある L 行が N 本ある" (N overlapping L lines) and an example |
-| Paths (P, W lines) are optional | Without paths, the Linear (the bottom panel that compares haplotypes row by row), gene and reference-annotation stages are skipped; the DB shows the graph only |
+| Blunt graph (no overlaps): L-line CIGAR is `0M` or `*` | A single overlapping L line stops the first step with "重なりのある L 行が N 本ある" (N overlapping L lines) and an example |
+| Paths (P, W lines) are optional | Without paths, the Linear (the bottom panel that compares haplotypes row by row), gene and reference-annotation steps are skipped; the DB shows the graph only |
 | Segment ids need not be integers | See "Segment names" below |
 
 Overlaps are rejected because ignoring them would duplicate the overlapping bases at every junction of a path sequence. Convert de Bruijn graphs (Bifrost, Cuttlefish, BCALM, ...) to a GFA without overlaps first.
@@ -32,7 +32,7 @@ AMIPA reads the sample (strain), haplotype and contig from each path name. The s
 
 | Example path name | Interpretation |
 |---|---|
-| `HG002#1#chr20` | PanSN (`sample#hap#contig`). W lines are read in this form |
+| `HG002#1#chr20` | PanSN (`sample#hap#contig`). W lines are interpreted in this form |
 | `HG00438#2#MT#0` | Fourth PanSN field (phase block number); dropped, same as `HG00438#2#MT` |
 | `GRCh38#chr20` | Two fields (`sample#contig`), no haplotype |
 | `GRCh38.chr1` | Reference shorthand without `#` (whole-genome Minigraph-Cactus graphs). Split at `.` only when the part after it starts with `chr`; versioned names such as `NC_000913.3` are not split |
@@ -60,7 +60,7 @@ The chosen reference and the reason are logged once:
 [amipa ..:..:..] 参照: GRCh38（GFA ヘッダの RS:Z（CHM13 GRCh38）のうち GRCh38）
 ```
 
-If no path matches `--ref-key`, the rule above is applied instead and the log says so. If reference coordinates or coordinate jumps are missing on screen, check this line first; if it is wrong, run the same `run` again with `--ref-key <sample>`. Only the stages that use the reference and those after them are rerun ([Resuming](04-large-graphs.md#resuming)).
+If no path matches `--ref-key`, the rule above is applied instead and the log says so. If reference coordinates or coordinate jumps are missing on screen, check this line first; if it is wrong, run the same `run` again with `--ref-key <sample>`. Only the steps that use the reference and those after them are rerun ([Resuming](04-large-graphs.md#resuming)).
 
 ## Genes (GFF/GTF)
 
@@ -98,11 +98,11 @@ The GFF seqid (column 1) must equal the contig of the path name (`chr20` for `GR
 |---|---|
 | No file found for any sample | Stops and prints the expected file names. Rename to match |
 | Files missing for some samples or haplotypes | Logs their names and continues. Those haplotypes get genes projected through shared nodes from the reference (from all annotated paths if the reference has no annotation) |
-| Seqids differ from the path contigs (e.g. GFF `NC_001133.9`, path `S288C#0#chrI`) | Put `<sample>.chromAlias.txt` next to the GFF (one line per sequence, its names separated by tabs; a UCSC `*.chromAlias.txt` or an NCBI `*_assembly_report.txt` can be used as is). When a line contains a path contig, the other names on that line are read as that contig; the GFF is not rewritten. Names that differ from a path contig only by a `chr` prefix or leading zeros (`1` in the table, `chr01` in the path) also match if they occur on a single line of the table. Without a table that strain gets no genes and the log says "グラフの seqid の行が 1 行も無い" (no lines for the graph's seqids) |
+| Seqids differ from the path contigs (e.g. GFF `NC_001133.9`, path `S288C#0#chrI`) | Put `<sample>.chromAlias.txt` next to the GFF (one line per sequence, its names separated by tabs; a UCSC `*.chromAlias.txt` or an NCBI `*_assembly_report.txt` can be used as is). When a line contains a path contig, the other names on that line are treated as that contig; the GFF is not rewritten. Names that differ from a path contig only by a `chr` prefix or leading zeros (`1` in the table, `chr01` in the path) also match if they occur on a single line of the table. Without a table that strain gets no genes and the log says "グラフの seqid の行が 1 行も無い" (no lines for the graph's seqids) |
 | A path covers only part of a contig (clipped minigraph-cactus graphs drop contig ends) | Lines starting outside the covered range are dropped (the log gives the count) |
 | GFF has seqids not in the graph | Those lines are skipped. You can pass a whole-genome annotation to a one-chromosome graph; memory follows only the lines that are used |
 | GTF without gene lines (UCSC `ncbiRefSeq.gtf`, `refGene.gtf`: only transcript, exon, CDS) | Genes are reconstructed from the transcripts sharing a gene_id |
-| Graph without paths, or `--no-trav` | The gene stage is skipped (the log says why) |
+| Graph without paths, or `--no-trav` | The gene step is skipped (the log says why) |
 
 Every line of the input GFF for the graph's seqids, and every `#` line, is kept in the DB ([DB format](../reference/db-format.md#genes)).
 
@@ -137,7 +137,7 @@ Annotations transferred to many haplotypes repeat the transcript attributes on e
 | Option | Effect |
 |---|---|
 | `--gff-attrs compact` | On lines with a parent, drop attributes equal to the parent's (the attributes used for transcript choice, such as `tag` and `transcript_type`, are kept). HPRC CAT, chr20–22: 190 MB to 45 MB of attributes per haplotype. The GFF written back from the DB then differs from the input on those lines |
-| `--gff-skip-types intron,start_codon,stop_codon` | Do not read these feature types |
+| `--gff-skip-types intron,start_codon,stop_codon` | Skip these feature types |
 
 ### Reference genes (`--gene`)
 
@@ -169,7 +169,7 @@ amipa prep run --gfa graph.gfa --out graph.amipa --threads 16 \
 | `--ann-vcf SAMPLE=VCF` | VCF (e.g. GIAB benchmarks); repeatable | reference | the sample's variants in the Linear header |
 | `--ann-bed SAMPLE=BED` | BED (benchmark regions; variants outside were not assessed); repeatable | reference | Linear header |
 
-All may stay `.gz` or `.zst`. If the reference is not GRCh38, `--band` is read in that reference's coordinates too. Lines of `--ann-*` on contigs that are not on the graph's reference path are skipped.
+All may stay `.gz` or `.zst`. If the reference is not GRCh38, `--band` is interpreted in that reference's coordinates too. Lines of `--ann-*` on contigs that are not on the graph's reference path are skipped.
 
 If `--band`, `--gene` or `--region` seems to have no effect, check that the graph has paths and that the seqids match the reference contig names.
 

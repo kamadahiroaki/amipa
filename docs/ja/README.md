@@ -30,5 +30,5 @@
 - [コマンドと選択肢](reference/cli.md)
 - [閲覧サーバの設定](reference/viewer-config.md)
 - [DB の形式](reference/db-format.md)
-- [前処理の各段](reference/pipeline.md)
+- [前処理の各工程](reference/pipeline.md)
 - [引用](reference/citation.md) / [ライセンス](reference/licensing.md) / [依存ソフトウェア](reference/third-party.md)

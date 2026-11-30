@@ -2,7 +2,7 @@
 
 [English](../../en/reference/db-format.md)
 
-AMIPA の DB は 1 つのディレクトリで、本体（多層の SQLite）と、その横に置く付属ファイル（サイドカー）からなる。丸ごとコピーすれば、別のマシンでそのまま開ける。各ファイルを作る段は [前処理の各段](pipeline.md) にある。
+AMIPA の DB は 1 つのディレクトリで、本体（多層の SQLite）と、その横に置く付属ファイル（サイドカー）からなる。丸ごとコピーすれば、別のマシンでそのまま開ける。各ファイルを作る段は [前処理の各工程](pipeline.md) にある。
 
 ## ディレクトリの中身
 
@@ -13,7 +13,7 @@ graph.amipa/
   graph.db.tiled       必須: 描画用のタイル索引（閲覧側の唯一の空間の索引）
   graph.db.ncov        被覆: どのハプロタイプ・コンティグがノードを通るか（cov_format=hapcov1 の DB。下記）
   graph.db.ecov        被覆: 辺を通るハプロタイプのうち、両端のノードから導けないもの（同上）
-  graph.db.distill/    任意: パスの通り道と塩基配列の中間データ（Linear の塩基の段の材料）
+  graph.db.distill/    任意: パスの通り道と塩基配列の中間データ（Linear の Bases レベルの材料）
   graph.db.annot       任意: 参照の注釈をノードに写したもの（染色体バンド・遺伝子・領域）
   graph.db.reads       任意: リードの整列の索引（チャンク追記型。サンプルを後から足せる）
   graph.db.trav        任意: Linear の索引（錨・合意座標・通過・境界）。パスがあれば既定で作る
@@ -45,7 +45,7 @@ graph.amipa/
 用語:
 
 - 層: 解像度の段階。粗い層ほど、1 つのノードが多くの元のノードを代表する。最も細かい層のノード（葉）が元のグラフのセグメントにあたる。
-- 錨・合意座標・通過: Linear の横軸を作るための概念（[前処理の各段](pipeline.md#linear-の索引を作る)）。
+- 錨・合意座標・通過: Linear の横軸を作るための概念（[前処理の各工程](pipeline.md#linear-の索引を作る)）。
 
 ## 決まりごと
 
@@ -216,7 +216,7 @@ format 6（2026-12〜の既定）は format 5 と同じ値を小さな形で持�
 
 ## Linear の索引
 
-`graph.db.trav`。Linear パネル（ブロック・錨の列・ノード・塩基の段）の材料。`.distill`（パスの通り道）から作る。
+`graph.db.trav`。Linear パネル（ブロック・錨の列・ノード・Bases レベル）の材料。`.distill`（パスの通り道）から作る。
 
 - 錨: ハプロタイプの中で 1 回だけ通り、多くのハプロタイプが同じ順で通るノード。錨の並びが合意座標（横軸）になる。
 - 通過: 1 本のコンティグが合意座標の単調な区間を通ること。同じ区間を 2 回通れば通過も 2 つ（重複）。
@@ -264,7 +264,7 @@ Min anchors を既定から変えたとき、Hidden copies を出すとき、段
 
 ## 相同な組
 
-`graph.db.homol`。SQLite。prep の `homol` 段（`homol.py`。[前処理の各段](pipeline.md#相同な組を探す)）が作る。`meta` の `format` は `homol-v4`（`meta` の値は JSON）。`meta.tiled_size` は作ったときの `graph.db.tiled` の大きさで、閲覧側は合わなければこのファイルを使わない。
+`graph.db.homol`。SQLite。prep の `homol` 段（`homol.py`。[前処理の各工程](pipeline.md#相同な組を探す)）が作る。`meta` の `format` は `homol-v4`（`meta` の値は JSON）。`meta.tiled_size` は作ったときの `graph.db.tiled` の大きさで、閲覧側は合わなければこのファイルを使わない。
 
 | 表 | 中身 |
 |---|---|

@@ -146,7 +146,7 @@ curl -s https://$AMIPA_DOMAIN/api/version
 
 `check` が `RESULT: OK` を返さないうちは公開しない。よくある指摘:
 - `空間索引（.tiled サイドカー）が無い` → 開けない。転送漏れか、サイドカーの改名漏れ
-- `.distill が無い/不完全` → Linear の塩基の段が出ない。転送漏れ
+- `.distill が無い/不完全` → Linear の Bases レベルが出ない。転送漏れ
 
 API の総点検も回せる（リポジトリの `tests/run.sh api`。手元から公開先に向けて流す）:
 ```bash

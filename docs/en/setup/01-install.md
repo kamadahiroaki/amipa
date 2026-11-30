@@ -89,7 +89,7 @@ Where containers are not available, call `prep/amipa_prep/cli.py` from the repos
 
 - Python 3.9 or newer (call a newer interpreter explicitly if the system `python3` is older)
 - `pip install -r docker/requirements.txt` (pinned versions)
-- The four Rust extensions `prep/core/{emit_core,reads_core,tiled_core,cds_core}`, built with `maturin build --release` and installed with pip (Rust and maturin 1.14). Without `cds_core`, the genes stage falls back to Python implementations that give the same output but are several times slower. The prep image contains all four and sets `AMIPA_REQUIRE_RUST=1`, so inside the image a missing extension stops the stage instead of falling back
+- The four Rust extensions `prep/core/{emit_core,reads_core,tiled_core,cds_core}`, built with `maturin build --release` and installed with pip (Rust and maturin 1.14). Without `cds_core`, the genes step falls back to Python implementations that give the same output but are several times slower. The prep image contains all four and sets `AMIPA_REQUIRE_RUST=1`, so inside the image a missing extension stops the step instead of falling back
 - BubbleFinder (for example `conda install -c bioconda bubblefinder`), passed with `--bubblefinder` or the environment variable `AMIPA_BUBBLEFINDER`
 
 ```bash
@@ -106,6 +106,6 @@ If you have a DB, run the viewer's check on it.
 docker run --rm -v /path/to/graph.amipa:/data:ro ghcr.io/kamadahiroaki/amipa-viewer check
 ```
 
-`RESULT: OK` on the last line means the DB can be opened. The check does not read the whole DB, so it takes seconds even for large ones. If you do not have a DB yet, build one in [Your first DB (chrY)](02-first-db.md).
+`RESULT: OK` on the last line means the DB can be opened. The check does not scan the whole DB, so it takes seconds even for large ones. If you do not have a DB yet, build one in [Your first DB (chrY)](02-first-db.md).
 
 Both images print their licenses and bundled components with `amipa licenses` ([Licensing](../reference/licensing.md)).

@@ -2,7 +2,7 @@
 
 [日本語](../../ja/setup/04-large-graphs.md)
 
-Up to a single chromosome, the one command from [Your first DB (chrY)](02-first-db.md) works on an ordinary machine. At whole-genome scale, estimate resources, choose temporary space, and run the stages through a job scheduler.
+Up to a single chromosome, the one command from [Your first DB (chrY)](02-first-db.md) works on an ordinary machine. At whole-genome scale, estimate resources, choose temporary space, and run the steps through a job scheduler.
 
 ## Scale
 
@@ -10,13 +10,13 @@ Up to a single chromosome, the one command from [Your first DB (chrY)](02-first-
 |---|---|---|---|
 | One chromosome (small, 166K nodes) | about 3 min | 4–8 GB | about 0.3 GB |
 | One chromosome (large, 0.8 GB GFA) | about 25 min | 16 GB | about 9 GB |
-| Whole genome (48 GB GFA) | about 11 h | 96–320 GB depending on stage | about 260 GB |
+| Whole genome (48 GB GFA) | about 11 h | 96–320 GB depending on step | about 260 GB |
 
-Resource needs differ widely between stages (steps of preprocessing). Only layout (computing the 2D positions of nodes) and bubble decomposition use many cores; the other stages run on one thread.
+Resource needs differ widely between preprocessing steps. Only layout (computing the 2D positions of nodes) and bubble decomposition use many cores; the other steps run on one thread.
 
 ## Estimating (plan)
 
-`amipa prep plan` estimates slots, memory and time per stage from the input size. It writes nothing.
+`amipa prep plan` estimates slots, memory and time per step from the input size. It writes nothing.
 
 ```bash
 amipa prep plan --gfa graph.gfa --out graph.amipa --threads 8
@@ -37,19 +37,19 @@ Output for chrY (79 MB GFA):
   bundle           1         8G        8G       0.1h
 ```
 
-(Columns: stage, slots, total memory, memory per slot, estimated time.)
+(Columns: step, slots, total memory, memory per slot, estimated time.)
 
-- The numbers are measurements on a whole-genome graph plus a margin; treat them as a starting point. After one run, tighten them to what was actually used (`amipa prep status` shows peak memory per stage).
+- The numbers are measurements on a whole-genome graph plus a margin; treat them as a starting point. After one run, tighten them to what was actually used (`amipa prep status` shows peak memory per step).
 - For schedulers that take memory per slot (such as AGE `s_vmem`), use the per-slot column.
-- Pass the same options you will give `run` to include their stages: `--reads` adds the read stage (driven by the amount of GAF), `--gff-dir` adds the gene stage (driven by the GFF size: only lines for the graph's seqids are read, about 9 GB per 1 GB of decompressed lines).
-- For a GFA without paths, the Linear, gene and annotation stages do not appear.
+- Pass the same options you will give `run` to include their steps: `--reads` adds the read step (driven by the amount of GAF), `--gff-dir` adds the gene step (driven by the GFF size: only lines for the graph's seqids are read, about 9 GB per 1 GB of decompressed lines).
+- For a GFA without paths, the Linear, gene and annotation steps do not appear.
 - The first estimate uses the GFA size (a compressed GFA is taken as 4.5 times larger when decompressed). GFA size follows bases and paths, not node count, so graphs with many short nodes (crop minigraph-cactus graphs, for example) can need more (soybean, 17 genomes, 33.86 M nodes: lod and emit used 2 to 4 times the estimate). Run `run --only distill` first and then `plan` again; it then also estimates from the node count and reports the larger value.
 
 ## Temporary space and memory
 
 | Option | Meaning | Default |
 |---|---|---|
-| `--threads` | Parallelism; affects bubble decomposition and layout (the hierarchy stage always uses one thread for reproducibility) | visible CPUs |
+| `--threads` | Parallelism; affects bubble decomposition and layout (the hierarchy step always uses one thread for reproducibility) | visible CPUs |
 | `--tmp` | Where the main DB is assembled. Random writes, so it needs a fast node-local disk. Needs roughly the size of the finished DB | the first of `$TMPDIR` → `/tmp` → `<out>/work/tmp` with enough free space |
 | `--spill` | Intermediate spill files. Sequential writes, so a shared filesystem does little harm, but it can need far more space than the DB | same as `--tmp` |
 | `--mem-gib` | Memory budget for layout | 60% of available memory (cgroup and job limits included) |
@@ -70,21 +70,21 @@ AMIPA has no scheduler-specific syntax (it differs per site). Write the job scri
 
 | File | Content |
 |---|---|
-| `age-per-stage.sh` | Job that runs one stage (AGE/SGE) |
-| `age-submit.sh` | Submits the per-stage jobs chained by dependencies (AGE/SGE). Stages and resources come from `amipa prep plan --json` |
-| `slurm-per-stage.sbatch` | Job that runs one stage (Slurm) |
+| `age-per-stage.sh` | Job that runs one step (AGE/SGE) |
+| `age-submit.sh` | Submits the per-step jobs chained by dependencies (AGE/SGE). Steps and resources come from `amipa prep plan --json` |
+| `slurm-per-stage.sbatch` | Job that runs one step (Slurm) |
 
-### One job or one job per stage
+### One job or one job per step
 
-Running `amipa prep run` to the end in a single job is simplest and fine up to medium sizes. But only the layout stage uses many cores, so the job holds its slots idle during the other stages. At whole-genome scale (about 11 hours) this wastes about 200 core-hours.
+Running `amipa prep run` to the end in a single job is simplest and fine up to medium sizes. But only the layout step uses many cores, so the job holds its slots idle during the other steps. At whole-genome scale (about 11 hours) this wastes about 200 core-hours.
 
-With one job per stage, each stage requests only what it needs. Each job calls `amipa prep run --only <stage>`, in this order:
+With one job per step, each step requests only what it needs. Each job calls `amipa prep run --only <step>`, in this order:
 
 ```
 distill → decompose → lod → layout → emit → trav → (genes, ann, annot, reads, rlabel, xdepth) → tiled → bundle
 ```
 
-Stages in parentheses are needed only when you pass the corresponding inputs. Always run `tiled` (the tile index for drawing); without it the viewer cannot open the DB. `age-submit.sh` submits, in this order, the stages returned by `amipa prep plan --json` (only those your inputs need). Put annotation and read options in the environment variable `AMIPA_EXTRA`; they are passed to both plan and each stage.
+Steps in parentheses are needed only when you pass the corresponding inputs. Always run `tiled` (the tile index for drawing); without it the viewer cannot open the DB. `age-submit.sh` submits, in this order, the steps returned by `amipa prep plan --json` (only those your inputs need). Put annotation and read options in the environment variable `AMIPA_EXTRA`; they are passed to both plan and each step.
 
 Chain the jobs with your scheduler (`-hold_jid` for AGE, `--dependency=afterok:` for Slurm). Dependencies often mean "the previous job ended", not "succeeded", so later jobs may start after a failure. AMIPA stops at once when its inputs are missing, so no broken output is produced.
 
@@ -119,14 +119,14 @@ After a run, check actual usage with `qacct -j <job ID>` (AGE), `sacct -j <job I
 ## Resuming
 
 ```bash
-amipa prep status --out graph.amipa             # which stages have finished
+amipa prep status --out graph.amipa             # which steps have finished
 amipa prep run --out graph.amipa --from layout  # redo layout and everything after
 amipa prep run --out graph.amipa --only emit    # emit only
 amipa prep run --out graph.amipa --force        # redo everything
 ```
 
-Running the same `run` again skips finished stages and continues. For each stage a key is built from the command line and the signatures (size and modification time) of its input files and recorded in `state.json`; a stage is skipped when the key matches and its outputs exist. Later stages include the signatures of their own inputs, so they rerun only when an earlier stage actually rewrote its output.
+Running the same `run` again skips finished steps and continues. For each step a key is built from the command line and the signatures (size and modification time) of its input files and recorded in `state.json`; a step is skipped when the key matches and its outputs exist. Later steps include the signatures of their own inputs, so they rerun only when an earlier step actually rewrote its output.
 
-Values that do not change the output, such as the temporary directory, thread count and memory budget, are not part of the key. The layout stage is the exception: its result depends on the thread count, so `--threads` is part of its key. When you resubmit with different resources after a failure (out of memory, for example), keep `--threads` the same, or a finished layout is redone. Resuming on another node (with a different `$TMPDIR`) does not redo finished stages. A failing stage removes its partial files before stopping.
+Values that do not change the output, such as the temporary directory, thread count and memory budget, are not part of the key. The layout step is the exception: its result depends on the thread count, so `--threads` is part of its key. When you resubmit with different resources after a failure (out of memory, for example), keep `--threads` the same, or a finished layout is redone. Resuming on another node (with a different `$TMPDIR`) does not redo finished steps. A failing step removes its partial files before stopping.
 
-`status` shows the state, seconds and finish time of each stage, and the peak memory (RSS and virtual) of the stages that ran.
+`status` shows the state, seconds and finish time of each step, and the peak memory (RSS and virtual) of the steps that ran.
