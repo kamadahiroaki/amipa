@@ -21,20 +21,20 @@
 
 ## amipa prep のサブコマンド
 
-| サブコマンド | 内容 | 走る段 |
+| サブコマンド | 内容 | 走る工程 |
 |---|---|---|
-| `run` | GFA から DB を作る。終わった段は飛ばす | 全段（`--from`・`--only` で一部） |
-| `status --out DIR` | 段ごとの状態・秒数・終了時刻・最大メモリを表示する | — |
-| `plan` | 段ごとのスロット数・メモリ・時間の目安を出す。何も書き込まない。`--gfa` が必須。`--json` で JSON（標準出力は JSON だけ、ログは標準エラー） | — |
+| `run` | GFA から DB を作る。終わった工程は飛ばす | 全工程（`--from`・`--only` で一部） |
+| `status --out DIR` | 工程ごとの状態・秒数・終了時刻・最大メモリを表示する | — |
+| `plan` | 工程ごとのスロット数・メモリ・時間の目安を出す。何も書き込まない。`--gfa` が必須。`--json` で JSON（標準出力は JSON だけ、ログは標準エラー） | — |
 | `add-annot` | 既存の DB に `--band`・`--gene`・`--region` を足す（どれか 1 つは必須） | annot, bundle |
 | `add-reads` | 既存の DB にリードを足す（`--reads` 必須）。線の太さに使うので、タイル索引も作り直す | reads, tiled, bundle |
-| `add-read-labels` | リードにラベルを付ける（`--read-labels` 必須）。整列は作り直さない | rlabel, bundle |
+| `add-read-labels` | リードにラベルを付ける（`--read-labels` 必須）。アラインメントは作り直さない | rlabel, bundle |
 | `add-tiled` | 描画用のタイル索引を作り直す（本体は作り直さない） | tiled, bundle |
 | `relabel --out DIR` | 表示名と出所（`manifest.json` の `label`・`provenance`）だけを書き換える。DB とサイドカーには触らない。`--show` で今の値を表示する | — |
 | `rename --out DIR --name NEW` | DB の名前を付け替える（下記） | — |
-| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲の詳細度の段 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、以前の `analyze` で `.genes` の大きさが変わり `.genex`・`.gsearch` が使われなくなった出力一式の目印を直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数。既定の組には入らない）。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 段。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す | homol（`--only homol` のとき） |
+| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲を描くための粗い詳細度の表 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、以前の `analyze` で `.genes` の大きさが変わり `.genex`・`.gsearch` が使われなくなった出力一式の目印を直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数。既定の組には入らない）。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 工程。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す | homol（`--only homol` のとき） |
 
-`status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる段に関係しない選択肢は効かない。段の中身は [前処理の各工程](pipeline.md) にある。
+`status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる工程に関係しない選択肢は効かない。工程の中身は [前処理の各工程](pipeline.md) にある。
 
 ## 選択肢
 
@@ -57,12 +57,12 @@
 | `--gff-index-ref NAME` | — | 索引の reference の列がこれの行だけ使う。`--gff-dir` で同じハプロタイプに複数のファイルがあるときは、ファイル名の語で選ぶ |
 | `--gff-attrs {full,compact}` | `full` | `compact`: 親のある行から親と同じ属性を落とす（DB が小さくなる。書き出す GFF は入力と同じにならない） |
 | `--gff-skip-types LIST` | — | 読まない GFF の型（カンマ区切り。例 `intron,start_codon,stop_codon`） |
-| `--gene-sets {annot,annot,proj}` | `annot` | `annot`: 株の注釈、注釈の無い株には参照の注釈を写す。`annot,proj`: 注釈のある株にも参照の注釈を写す（viewer の Genes の Source で Annotation・Projection・Both を切り替えられ、株の注釈と写しを比べられる） |
+| `--gene-sets {annot,annot,proj}` | `annot` | `annot`: 株の注釈、注釈の無い株には参照の注釈を、その株が通るノードに対応付けたもの（写し）。`annot,proj`: 注釈のある株にも写しを作る（viewer の Genes の Source で Annotation・Projection・Both を切り替えられ、株の注釈と写しを比べられる） |
 | `--genes-format {5,6}` | 6 | `<db>.genes` の形。6 は GFF の行ごとの数値を遺伝子の順の圧縮した列の塊で持つ（5 の約 6 分の 1）。5 は以前の SQLite の表。中身と画面の結果は同じ。既存の 5 は `upgrade --only genes6` で変換できる |
-| `--genes-keep-gcol` | なし | genes 段の作業ファイル `work/genes.gcol`（遺伝子の列。段の中でだけ読む）を、段の終わりに消さずに残す（調べもの用） |
+| `--genes-keep-gcol` | なし | genes 工程の作業ファイル `work/genes.gcol`（遺伝子の列。工程の中でだけ読む）を、工程の終わりに消さずに残す（調べもの用） |
 | `--band FILE` | — | 染色体バンド（UCSC の cytoBand 形式、参照の座標） |
 | `--gene FILE` | — | 参照の遺伝子（GTF・GFF3、参照の座標。gene 行が要る） |
-| `--gene-ref-path SAMPLE` | 参照 | `--gene` を写すときにたどるパスのサンプル |
+| `--gene-ref-path SAMPLE` | 参照 | `--gene` をノードに対応付けるときにたどるパスのサンプル |
 | `--region FILE` | — | 領域の BED（セントロメアなど） |
 | `--region-ref SAMPLE` | `chm13` | `--region` の座標のサンプル |
 | `--ann-rmsk FILE` | — | RepeatMasker の表（UCSC の `rmsk.txt`、参照の座標）。`<db>.ann` に入る |
@@ -77,7 +77,7 @@
 
 | 選択肢 | 既定 | 意味 |
 |---|---|---|
-| `--reads SAMPLE=GAF[,GAF…]` | — | リードの整列。複数可。同じサンプルの GAF が複数あれば、カンマでつなぐか同じサンプル名で繰り返す（1 つのサンプルにまとまる） |
+| `--reads SAMPLE=GAF[,GAF…]` | — | リードのアラインメント。複数可。同じサンプルの GAF が複数あれば、カンマでつなぐか同じサンプル名で繰り返す（1 つのサンプルにまとまる） |
 | `--reads-append` | off | `add-reads` で、既存の索引にサンプルを追記する（`--reads` には新しいサンプルだけを書く）。付けない `add-reads` は列挙したサンプルで作り直す。`run` では使えない |
 | `--reads-level N` | 9 | リードの実体の zstd 圧縮レベル。上げると容量は減り、構築は遅くなる（閲覧の速さは変わらない） |
 | `--reads-keep-tags` | off | GAF のタグを全部残す（既定は表示に使わない `bq:Z` を捨てる） |
@@ -86,26 +86,26 @@
 | `--reads-force-mismatch` | off | 取り込み前の検査（GAF のノード名と DB の一致率）が低くても続ける |
 | `--read-labels SAMPLE=TSV` | — | リードのラベル（「リード名<TAB>ラベル」の表）。複数可 |
 
-### 段の制御
+### 工程の制御
 
 | 選択肢 | 意味 |
 |---|---|
-| `--from STAGE` | その段から後を作り直す（その段以降の記録を消してから走る） |
-| `--redo STAGE` | その段の記録だけを消してから走る（繰り返し可）。段の鍵に出ない変更（コードの既定値など）で作り直すとき。その段の出力が変われば、それに依る段だけが続けて走り直す |
-| `--only STAGE` | その段だけを走らせる（続けて `bundle` も走る） |
-| `--force` | 全段をやり直す |
+| `--from STEP` | その工程から後を作り直す（その工程以降の記録を消してから走る） |
+| `--redo STEP` | その工程の記録だけを消してから走る（繰り返し可）。工程の鍵に出ない変更（コードの既定値など）で作り直すとき。その工程の出力が変われば、それに依る工程だけが続けて走り直す |
+| `--only STEP` | その工程だけを走らせる（続けて `bundle` も走る） |
+| `--force` | 全工程をやり直す |
 | `--dry-run` | 走らせるコマンドを表示するだけ |
-| `--no-trav` | Linear の索引（`<db>.trav` など）を作らない。遺伝子の段も作らない |
+| `--no-trav` | Linear の索引（`<db>.trav` など）を作らない。遺伝子の工程も作らない |
 | `--no-tiled` | 描画用のタイル索引を作らない。無いと閲覧で開けないので、試験の目的以外では付けない |
 | `--homol` | レイアウトで近い相同なノードの組 `<db>.homol`（閲覧の Homology の線）を作る。既定は作らない |
 | `--homol-rmult X` | `homol` の距離の上限。各層のノードの典型的な間隔の何倍か（既定 300） |
 | `--homol-min-score X` | `homol` で残す組の値（−log10 p）の下限（既定 10） |
 
-`STAGE` に書ける段: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`homol`、`bundle`（[前処理の各工程](pipeline.md)）。
+`STEP` に書ける工程の名前: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`homol`、`bundle`（[前処理の各工程](pipeline.md)）。
 
 ### 表示名と出所
 
-`run`・`add-*`・`relabel` が受け取る。値は `state.json` に残り、`manifest.json` の `label` と `provenance` に入る。段の鍵には入らないので、変えてもどの段もやり直しにならない。値に `""` を渡すと消える。
+`run`・`add-*`・`relabel` が受け取る。値は `state.json` に残り、`manifest.json` の `label` と `provenance` に入る。工程の鍵には入らないので、変えてもどの工程もやり直しにならない。値に `""` を渡すと消える。
 
 | 選択肢 | 意味 |
 |---|---|
@@ -130,10 +130,10 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 `<旧名>.db*`（`.distill` などのディレクトリも）を `<新名>.db*` に、DB のディレクトリを `--new-out`（既定は、今のディレクトリ名が `<旧名>.amipa` なら `<新名>.amipa`、そうでなければ同じ）に付け替え、名前や絶対パスを記録している場所をすべて書き直す。
 
 - 本体の `db_meta`（作ったときのコマンド行と入力）、`.reads` の `read_src.path`（リードの実体の場所）と `read_meta`、`.tiled`・`.trav` などのメタ表
-- `state.json`（段の出力とコマンド行）と `manifest.json`（名前・ファイル名、書き直したファイルの大きさと sha256）
+- `state.json`（工程の出力とコマンド行）と `manifest.json`（名前・ファイル名、書き直したファイルの大きさと sha256）
 - `.reads` の大きさが変わったときは `.rlabel` の組の確認（`reads_size`）
 
-付け替えた後の `run`・`add-*` は、どの段もやり直さない（付け替える前の鍵と照合する。付け替えの記録は `state.json` の `renames`）。別の場所へ丸ごとコピーした DB に `rename` を掛けると、記録の中の古い場所も新しい場所に揃う（同じ名前のままなら `--new-out` に今の場所を渡す）。
+付け替えた後の `run`・`add-*` は、どの工程もやり直さない（付け替える前の鍵と照合する。付け替えの記録は `state.json` の `renames`）。別の場所へ丸ごとコピーした DB に `rename` を掛けると、記録の中の古い場所も新しい場所に揃う（同じ名前のままなら `--new-out` に今の場所を渡す）。
 
 閲覧サーバが開いている間は使わない。付け替えた後は URL の `db=` が新しいファイル名になるので、配信用のディレクトリにリンクを並べているなら張り直す。`--dry-run` で書き直す表とファイルの一覧だけを表示する。
 
@@ -141,13 +141,13 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 
 | 選択肢 | 既定 | 意味 |
 |---|---|---|
-| `--threads N` | 見えている CPU 数 | 並列度。バブル分解とレイアウトに効く。階層を組む段は再現性のため常に 1 |
-| `--par-workers N` | 0 | lod の hap 重みと emit の帯の走査の子の数をまとめて（0 = lod は min(--threads, 4)、emit は min(--threads, 8)） |
-| `--hapw-workers N`・`--ribbon-workers N`・`--cascade-workers N`・`--trav-workers N`・`--genes-readers N`・`--insann-rm-procs N` | 0（各段の既定） | 段ごとの子・スレッドの数。出力は変わらず、段の鍵にも入らない。1 本のジョブで全段を流すとき、いちばん大きい段の仮想メモリがジョブの上限（AGE の s_vmem×スロット）に収まるよう、短い段の並列を絞る。genes 段の注釈ファイルを読む子の既定は `--threads` で、ジョブの仮想メモリの上限の 6 割（1 本 15 GB、`AMIPA_GENES_READER_VMEM_GB`）、上限が無ければ使えるメモリの 8 割（1 本 10 GB、`AMIPA_GENES_READER_RSS_GB`）に収まる本数まで減らす |
-| `--tmp DIR` | 環境変数 `AMIPA_TMP`、無ければ `$TMPDIR` → `/tmp` → `<out>/work/tmp` のうち空きが足りる最初のもの | DB の本体を組む一時領域。ノードローカルの速いディスクが望ましい。出力と別のファイルシステムで空きが足りれば、genes 段は `.genes` もここで作って読み、最後に 1 回だけ出力へ写す |
-| `--spill DIR` | 環境変数 `AMIPA_SPILL`、無ければ `--tmp` と同じ | ハプロタイプの帯などをディスクに逃がす場所。順次書きなので共有ファイルシステムでもよいが、必要量が DB より桁違いに大きいことがある |
+| `--threads N` | 見えている CPU 数 | 並列度。バブル分解とレイアウトに効く。階層を組む工程は再現性のため常に 1 |
+| `--par-workers N` | 0 | lod の hap 重みと emit のリボンの走査の子の数をまとめて（0 = lod は min(--threads, 4)、emit は min(--threads, 8)） |
+| `--hapw-workers N`・`--ribbon-workers N`・`--cascade-workers N`・`--trav-workers N`・`--genes-readers N`・`--insann-rm-procs N` | 0（各工程の既定） | 工程ごとの子・スレッドの数。出力は変わらず、工程の鍵にも入らない。1 本のジョブで全工程を流すとき、いちばん大きい工程の仮想メモリがジョブの上限（AGE の s_vmem×スロット）に収まるよう、短い工程の並列を絞る。genes 工程の注釈ファイルを読む子の既定は `--threads` で、ジョブの仮想メモリの上限の 6 割（1 本 15 GB、`AMIPA_GENES_READER_VMEM_GB`）、上限が無ければ使えるメモリの 8 割（1 本 10 GB、`AMIPA_GENES_READER_RSS_GB`）に収まる本数まで減らす |
+| `--tmp DIR` | 環境変数 `AMIPA_TMP`、無ければ `$TMPDIR` → `/tmp` → `<out>/work/tmp` のうち空きが足りる最初のもの | DB の本体を組む一時領域。ノードローカルの速いディスクが望ましい。出力と別のファイルシステムで空きが足りれば、genes 工程は `.genes` もここで作って読み、最後に 1 回だけ出力へコピーする |
+| `--spill DIR` | 環境変数 `AMIPA_SPILL`、無ければ `--tmp` と同じ | リボンなどをディスクに逃がす場所。順次書きなので共有ファイルシステムでもよいが、必要量が DB より桁違いに大きいことがある |
 | `--mem-gib N` | 使えるメモリの 60% | レイアウトのメモリ予算 |
-| `--ribbon-disk` | off | ハプロタイプの帯の計算をディスクに逃がし、メモリをノード数に比例する程度に抑える（大きいグラフ向け） |
+| `--ribbon-disk` | off | リボンの計算をディスクに逃がし、メモリをノード数に比例する程度に抑える（大きいグラフ向け） |
 | `--hash-limit-gb N` | 2 | `manifest.json` に sha256 を記録するファイルの大きさの上限。これより大きいファイルは省く |
 
 ### バブル分解と階層
@@ -157,10 +157,10 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 | `--decomposer {bubblefinder,billi}` | 環境変数 `AMIPA_DECOMPOSER`、無ければ `bubblefinder` | バブル（分岐して再び合流する部分）を見つけるツール。違いは [前処理の各工程](pipeline.md#バブルを見つける) |
 | `--bubblefinder PATH` | 環境変数 `AMIPA_BUBBLEFINDER`、無ければ PATH 上の `BubbleFinder` | BubbleFinder の実行ファイル |
 | `--billi PATH` | 環境変数 `AMIPA_BILLI`、無ければ PATH 上の `billi` | Billi の実行ファイル（配布イメージには入っていない） |
-| `--flood {through,legacy}` | `through` | 階層を組む段で、バブルの内部のノードを割り当てる方法。`legacy` は以前の動作（内側のバブルより先にある外側のバブルの内部を割り当て損ねる）で、以前の DB を再現するときだけ使う |
+| `--flood {through,legacy}` | `through` | 階層を組む工程で、バブルの内部のノードを割り当てる方法。`legacy` は以前の動作（内側のバブルより先にある外側のバブルの内部を割り当て損ねる）で、以前の DB を再現するときだけ使う |
 | `--min-comp N` | 1000 | これよりノードの少ない連結成分は、階層とレイアウトで小片としてまとめて扱う |
 
-分解器を変えると、バブル分解の段から後が作り直しになる。どの分解器で作ったかは `manifest.json` の `lod` に記録される。
+分解器を変えると、バブル分解の工程から後が作り直しになる。どの分解器で作ったかは `manifest.json` の `lod` に記録される。
 
 ### レイアウトの調整
 
@@ -187,6 +187,6 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 
 | 選択肢 | 既定 | 意味 |
 |---|---|---|
-| `--python PATH` | `amipa prep` を起動した Python | 各段を走らせる Python |
+| `--python PATH` | `amipa prep` を起動した Python | 各工程を走らせる Python |
 | `--template FILE` | 同梱の空のテンプレート（環境変数 `AMIPA_TEMPLATE_DB` で変更可） | DB の表の定義を供給する空の DB |
 | `--json` | off | `plan` の出力を JSON にする |

@@ -12,7 +12,7 @@ Both images use `amipa` as the entry point. With Docker call `docker run ... <im
 |---|---|---|
 | `amipa prep ...` | amipa-prep | Preprocessing (GFA → DB), below |
 | `amipa serve` | amipa-viewer | Start the viewer (the viewer image's default). Settings in [Viewer server settings](viewer-config.md) |
-| `amipa check [DB]` | amipa-viewer | Check DBs: all DBs in `DB_DIR`, or the one given (a name, or a path containing `/`). Does not read whole files, so it takes seconds even for large DBs. Prints `RESULT: OK` and exits 0, or `RESULT: FAIL` and exits 1 |
+| `amipa check [DB]` | amipa-viewer | Check DBs: all DBs in `DB_DIR`, or the one given (a name, or a path containing `/`). Does not scan whole files, so it takes seconds even for large DBs. Prints `RESULT: OK` and exits 0, or `RESULT: FAIL` and exits 1 |
 | `amipa version` | both | Version stamp (`version`, `commit`, `runtime`) as JSON |
 | `amipa licenses` | both | The list of bundled components (NOTICE) and the full AMIPA license text |
 | `amipa help` | both | List of subcommands |
@@ -21,20 +21,20 @@ Without containers, call `python3 prep/amipa_prep/cli.py` instead of `amipa prep
 
 ## amipa prep subcommands
 
-| Subcommand | Purpose | Stages run |
+| Subcommand | Purpose | Steps run |
 |---|---|---|
-| `run` | Build a DB from a GFA; finished stages are skipped | all (a subset with `--from` / `--only`) |
-| `status --out DIR` | Show state, seconds, finish time and peak memory per stage | — |
-| `plan` | Estimate slots, memory and time per stage. Writes nothing. Requires `--gfa`; `--json` for JSON (stdout carries only the JSON; logs go to stderr) | — |
+| `run` | Build a DB from a GFA; finished steps are skipped | all (a subset with `--from` / `--only`) |
+| `status --out DIR` | Show state, seconds, finish time and peak memory per step | — |
+| `plan` | Estimate slots, memory and time per step. Writes nothing. Requires `--gfa`; `--json` for JSON (stdout carries only the JSON; logs go to stderr) | — |
 | `add-annot` | Add `--band`, `--gene` or `--region` to an existing DB (at least one required) | annot, bundle |
 | `add-reads` | Add reads to an existing DB (`--reads` required). Rebuilds the tile index, which uses read counts for edge widths | reads, tiled, bundle |
 | `add-read-labels` | Label reads (`--read-labels` required). Alignments are not rebuilt | rlabel, bundle |
 | `add-tiled` | Rebuild the tile index for drawing (the main DB is not rebuilt) | tiled, bundle |
 | `relabel --out DIR` | Change only the display name and provenance (`label` and `provenance` in `manifest.json`). The DB and sidecars are not touched. `--show` prints the current values | — |
 | `rename --out DIR --name NEW` | Rename a DB (see below) | — |
-| `upgrade --out DIR` | Add only the precomputations that make the viewer faster to an existing DB: the per-atom counts in `.travx` (used when Linear opens), index statistics for `.genes` (`ANALYZE`), the level-of-detail pyramid `.linlod` for wide Linear windows, and the gene density pyramid `.gdens`. `--only atoms,analyze,linlod,gdens` runs the listed ones, `--force` redoes them. `.linlod` is rebuilt if it no longer matches `.trav` and `.travx`. `--only restamp` fixes bundles where an earlier `analyze` changed the size of `.genes` so that `.genex` and `.gsearch` were no longer used. `--only genes6` converts a format 5 `.genes` to format 6 (same content, about a sixth of the size; `--tmp DIR` is a fast work area, `--threads N` the compression threads; not part of the default set). The viewer works without any of them (it computes them on the fly). `--only homol` builds `<db>.homol` (the `homol` stage; not part of the default set) with `--threads`, `--homol-rmult` and `--homol-min-score`, records it in `state.json` and rewrites `manifest.json` | homol (with `--only homol`) |
+| `upgrade --out DIR` | Add only the precomputations that make the viewer faster to an existing DB: the per-atom counts in `.travx` (used when Linear opens), index statistics for `.genes` (`ANALYZE`), the level-of-detail pyramid `.linlod` for wide Linear windows, and the gene density pyramid `.gdens`. `--only atoms,analyze,linlod,gdens` runs the listed ones, `--force` redoes them. `.linlod` is rebuilt if it no longer matches `.trav` and `.travx`. `--only restamp` fixes bundles where an earlier `analyze` changed the size of `.genes` so that `.genex` and `.gsearch` were no longer used. `--only genes6` converts a format 5 `.genes` to format 6 (same content, about a sixth of the size; `--tmp DIR` is a fast work area, `--threads N` the compression threads; not part of the default set). The viewer works without any of them (it computes them on the fly). `--only homol` builds `<db>.homol` (the `homol` step; not part of the default set) with `--threads`, `--homol-rmult` and `--homol-min-score`, records it in `state.json` and rewrites `manifest.json` | homol (with `--only homol`) |
 
-All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the same set of options; options unrelated to the stages a subcommand runs have no effect. The stages are described in [Preprocessing stages](pipeline.md).
+All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the same set of options; options unrelated to the steps a subcommand runs have no effect. The steps are described in [Preprocessing steps](pipeline.md).
 
 ## Options
 
@@ -56,10 +56,10 @@ All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the sa
 | `--gff-index FILE` | — | Index of annotation files (HPRC index as distributed; columns sample, haplotype, reference, file_location, ...). Files are looked up by name in `--gff-dir`, then next to the index |
 | `--gff-index-ref NAME` | — | Use only index rows whose reference column is NAME. With several files for one haplotype in `--gff-dir`, choose by this word in the file name |
 | `--gff-attrs {full,compact}` | `full` | `compact`: drop attributes equal to the parent's on child lines (smaller DB; the GFF written back differs from the input) |
-| `--gff-skip-types LIST` | — | GFF feature types not to read (comma-separated, e.g. `intron,start_codon,stop_codon`) |
-| `--gene-sets {annot,annot,proj}` | `annot` | `annot`: each haplotype's own annotation; haplotypes without one get the reference annotation projected. `annot,proj`: also project the reference onto annotated haplotypes (the viewer's Genes Source can then show Annotation, Projection or Both, so the two can be compared) |
+| `--gff-skip-types LIST` | — | GFF feature types to skip (comma-separated, e.g. `intron,start_codon,stop_codon`) |
+| `--gene-sets {annot,annot,proj}` | `annot` | `annot`: each haplotype's own annotation; haplotypes without one get the reference annotation mapped onto the nodes they traverse (projection). `annot,proj`: also make projections for annotated haplotypes (the viewer's Genes Source can then show Annotation, Projection or Both, so the two can be compared) |
 | `--genes-format {5,6}` | 6 | Layout of `<db>.genes`. 6 stores the per-line numbers of the GFF in compressed column blocks ordered by gene (about a sixth of the size of 5); 5 is the earlier SQLite tables. The content and the viewer's results are the same. An existing 5 can be converted with `upgrade --only genes6` |
-| `--genes-keep-gcol` | off | Keep the genes-stage working file `work/genes.gcol` (gene columns, read only within the stage) instead of deleting it at the end of the stage (for debugging) |
+| `--genes-keep-gcol` | off | Keep the genes-step working file `work/genes.gcol` (gene columns, used only within the step) instead of deleting it at the end of the step (for debugging) |
 | `--band FILE` | — | Chromosome bands (UCSC cytoBand, reference coordinates) |
 | `--gene FILE` | — | Reference genes (GTF/GFF3, reference coordinates; gene lines required) |
 | `--gene-ref-path SAMPLE` | the reference | Sample of the path followed when mapping `--gene` |
@@ -86,26 +86,26 @@ All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the sa
 | `--reads-force-mismatch` | off | Continue even if the pre-import check (match rate between GAF node names and the DB) is low |
 | `--read-labels SAMPLE=TSV` | — | Read labels (`read name<TAB>label`). Repeatable |
 
-### Stage control
+### Step control
 
 | Option | Meaning |
 |---|---|
-| `--from STAGE` | Redo that stage and everything after it (their records are cleared first) |
-| `--redo STAGE` | Clear only that stage's record, then run (repeatable). Use it when a change does not show in the stage key (a changed default in the code, for example). If the stage's output changes, only the stages that depend on it run again |
-| `--only STAGE` | Run only that stage (followed by `bundle`) |
-| `--force` | Redo all stages |
+| `--from STEP` | Redo that step and everything after it (their records are cleared first) |
+| `--redo STEP` | Clear only that step's record, then run (repeatable). Use it when a change does not show in the step key (a changed default in the code, for example). If the step's output changes, only the steps that depend on it run again |
+| `--only STEP` | Run only that step (followed by `bundle`) |
+| `--force` | Redo all steps |
 | `--dry-run` | Print the commands only |
-| `--no-trav` | Do not build the Linear index (`<db>.trav` and related files); the gene stage is skipped too |
+| `--no-trav` | Do not build the Linear index (`<db>.trav` and related files); the gene step is skipped too |
 | `--no-tiled` | Do not build the tile index. The viewer cannot open the DB without it; use only for testing |
 | `--homol` | Build `<db>.homol`, the pairs of homologous nodes near each other in the layout (the viewer's Homology lines). Off by default |
 | `--homol-rmult X` | Distance limit for `homol`, as a multiple of each layer's typical node spacing (default 300) |
 | `--homol-min-score X` | Minimum score (−log10 p) for `homol` (default 10) |
 
-Valid `STAGE` names: `distill`, `collapse`, `decompose`, `lod`, `layout`, `emit`, `trav`, `genes`, `ann`, `annot`, `reads`, `rlabel`, `xdepth`, `tiled`, `homol`, `bundle` ([Preprocessing stages](pipeline.md)).
+Valid `STEP` names: `distill`, `collapse`, `decompose`, `lod`, `layout`, `emit`, `trav`, `genes`, `ann`, `annot`, `reads`, `rlabel`, `xdepth`, `tiled`, `homol`, `bundle` ([Preprocessing steps](pipeline.md)).
 
 ### Display name and provenance
 
-Accepted by `run`, `add-*` and `relabel`. The values are kept in `state.json` and written to `label` and `provenance` in `manifest.json`. They are not part of the stage keys, so changing them never reruns a stage. Pass `""` to remove a value.
+Accepted by `run`, `add-*` and `relabel`. The values are kept in `state.json` and written to `label` and `provenance` in `manifest.json`. They are not part of the step keys, so changing them never reruns a step. Pass `""` to remove a value.
 
 | Option | Meaning |
 |---|---|
@@ -130,10 +130,10 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 Renames `<old>.db*` (including directories such as `.distill`) to `<new>.db*`, moves the DB directory to `--new-out` (default: `<new>.amipa` if the current directory is named `<old>.amipa`, otherwise unchanged), and rewrites every place that records the name or absolute paths:
 
 - `db_meta` of the main DB (the build command line and inputs), `read_src.path` (location of the read files) and `read_meta` in `.reads`, and the meta tables of `.tiled`, `.trav` and other sidecars
-- `state.json` (stage outputs and command lines) and `manifest.json` (name, file names, size and sha256 of rewritten files)
+- `state.json` (step outputs and command lines) and `manifest.json` (name, file names, size and sha256 of rewritten files)
 - the pairing check of `.rlabel` (`reads_size`) when the size of `.reads` changed
 
-After renaming, `run` and `add-*` do not rerun any stage (keys are matched against the keys from before the rename; the record is `renames` in `state.json`). Applying `rename` to a DB copied as a whole to another place also updates the old location in these records (to keep the name, pass the current location to `--new-out`).
+After renaming, `run` and `add-*` do not rerun any step (keys are matched against the keys from before the rename; the record is `renames` in `state.json`). Applying `rename` to a DB copied as a whole to another place also updates the old location in these records (to keep the name, pass the current location to `--new-out`).
 
 Do not use it while a viewer has the DB open. After renaming, the URL parameter `db=` uses the new file name; if a serving directory holds links to the DB files, recreate them. `--dry-run` lists the tables and files that would change.
 
@@ -141,10 +141,10 @@ Do not use it while a viewer has the DB open. After renaming, the URL parameter 
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--threads N` | visible CPUs | Parallelism; affects bubble decomposition and layout. The hierarchy stage always uses one thread for reproducibility |
+| `--threads N` | visible CPUs | Parallelism; affects bubble decomposition and layout. The hierarchy step always uses one thread for reproducibility |
 | `--par-workers N` | 0 | Child processes for lod hap weights and the emit ribbon scan together (0 = lod min(--threads, 4), emit min(--threads, 8)) |
-| `--hapw-workers N`, `--ribbon-workers N`, `--cascade-workers N`, `--trav-workers N`, `--genes-readers N`, `--insann-rm-procs N` | 0 (stage default) | Per-stage child processes or threads. They do not change the output and are not part of the stage keys. When one job runs every stage, lower the parallelism of short stages so that the largest stage's virtual memory fits the job limit (s_vmem × slots on AGE). The genes stage's default number of annotation readers is `--threads`, reduced to fit 60% of the job's virtual memory limit (15 GB per reader, `AMIPA_GENES_READER_VMEM_GB`) or, without such a limit, 80% of the available memory (10 GB per reader, `AMIPA_GENES_READER_RSS_GB`) |
-| `--tmp DIR` | env `AMIPA_TMP`, else the first of `$TMPDIR` → `/tmp` → `<out>/work/tmp` with enough space | Where the main DB is assembled. A fast node-local disk is best. The genes stage also builds and reads `.genes` here and copies it to the output once at the end, when this directory is on a different filesystem from the output and has room for it |
+| `--hapw-workers N`, `--ribbon-workers N`, `--cascade-workers N`, `--trav-workers N`, `--genes-readers N`, `--insann-rm-procs N` | 0 (step default) | Per-step child processes or threads. They do not change the output and are not part of the step keys. When one job runs every step, lower the parallelism of short steps so that the largest step's virtual memory fits the job limit (s_vmem × slots on AGE). The genes step's default number of annotation readers is `--threads`, reduced to fit 60% of the job's virtual memory limit (15 GB per reader, `AMIPA_GENES_READER_VMEM_GB`) or, without such a limit, 80% of the available memory (10 GB per reader, `AMIPA_GENES_READER_RSS_GB`) |
+| `--tmp DIR` | env `AMIPA_TMP`, else the first of `$TMPDIR` → `/tmp` → `<out>/work/tmp` with enough space | Where the main DB is assembled. A fast node-local disk is best. The genes step also builds and uses `.genes` here and copies it to the output once at the end, when this directory is on a different filesystem from the output and has room for it |
 | `--spill DIR` | env `AMIPA_SPILL`, else same as `--tmp` | Where haplotype ribbons and similar data spill to disk. Sequential writes, so a shared filesystem is fine, but it can need far more space than the DB |
 | `--mem-gib N` | 60% of available memory | Memory budget for layout |
 | `--ribbon-disk` | off | Compute haplotype ribbons on disk, keeping memory roughly proportional to the node count (large graphs) |
@@ -154,7 +154,7 @@ Do not use it while a viewer has the DB open. After renaming, the URL parameter 
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--decomposer {bubblefinder,billi}` | env `AMIPA_DECOMPOSER`, else `bubblefinder` | Tool that finds bubbles (regions that branch and merge again). See [Preprocessing stages](pipeline.md#finding-bubbles) |
+| `--decomposer {bubblefinder,billi}` | env `AMIPA_DECOMPOSER`, else `bubblefinder` | Tool that finds bubbles (regions that branch and merge again). See [Preprocessing steps](pipeline.md#finding-bubbles) |
 | `--bubblefinder PATH` | env `AMIPA_BUBBLEFINDER`, else `BubbleFinder` on PATH | BubbleFinder executable |
 | `--billi PATH` | env `AMIPA_BILLI`, else `billi` on PATH | Billi executable (not in the distributed image) |
 | `--flood {through,legacy}` | `through` | How nodes inside bubbles are assigned when building the hierarchy. `legacy` is the old behaviour (misses the interior of an outer bubble beyond an inner one); use it only to reproduce old DBs |
@@ -187,6 +187,6 @@ Normally leave these at their defaults.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--python PATH` | the Python running `amipa prep` | Python used to run the stages |
+| `--python PATH` | the Python running `amipa prep` | Python used to run the steps |
 | `--template FILE` | the bundled empty template (env `AMIPA_TEMPLATE_DB`) | Empty DB that supplies the table definitions |
 | `--json` | off | JSON output for `plan` |
