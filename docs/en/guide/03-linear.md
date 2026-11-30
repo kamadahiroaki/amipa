@@ -82,7 +82,7 @@ In Per row, a brown double line (コンティグ内の不連続, contig disconti
 
 ### Example: the 8p23.1 inversion
 
-Open hprc-v1.0-mc-grch38 and go to 8p23.1 by adding `go=chr8:6,000,000-12,500,000` to the URL, or by pasting `chr8:6,000,000-12,500,000` into the box in List ▾. At the Blocks level, the middle of the rows of CHM13 and several haplotypes gets purple frames and arrows (an inversion of about 4 Mb relative to GRCh38).
+Open hprc-v2.0-mc-grch38 (on the demo) and go to 8p23.1 by adding `trav=1&go=chr8:6,000,000-12,500,000` to the URL, or by pasting `chr8:6,000,000-12,500,000` into the box in List ▾. At the Blocks level, the middle of the rows of CHM13 and several haplotypes gets purple frames and arrows (an inversion of about 4 Mb relative to GRCh38). The two figures below were taken on an HPRC release 1 database. For the same inversion on the demo, together with the graph ribbons and the dot plot, see [A tour of the demo › Example A](01-first-look.md#6-example-a-the-8p231-inversion).
 
 ![8p23.1 at the Blocks level](../../images/guide/wg-8p23-blocks.png)
 
@@ -214,7 +214,7 @@ Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 
 - Click a row name (right-click does the same) to select or clear one haplotype; click a tree branch (vertical line) to select or clear everything below it. This is the same set as the [selected haplotypes](02-graph.md#selected-haplotypes) in the top bar. Clear removes all.
 - 選んだ株だけ (selected only): limit the Linear rows to the selected haplotypes. Off by default, so Linear shows all haplotypes. While it is on, the bar button reads Haplotypes: 選んだ株だけ.
-- 選んだ株を上に写す (copy selected haplotypes to the top): put a copy of each selected haplotype's row just below the header (the row also stays in place). On by default.
+- 選んだ株を上に写す (copy selected haplotypes to the top): put a copy of each selected haplotype's row just below the header (the row also stays in place). Off by default.
 - 参照の株を上に写す (copy reference haplotypes to the top): always copy the reference haplotypes (GRCh38, CHM13 and the haplotype used as the seed of the shared axis) just below the header, whether selected or not. On by default.
 - Find haplotype: search by part of a name. Enter jumps to the next match; Select selects all matches.
 - Load…: load an attribute table (TSV or CSV; first column is the sample or haplotype name). The file is not sent to the server. Its columns then appear under Group by to group rows. Only haplotypes in table shows only haplotypes listed in the table.

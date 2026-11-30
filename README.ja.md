@@ -16,6 +16,7 @@ AMIPA は、パンゲノムグラフをウェブブラウザで見るための�
 - 8p23.1 の約 4 Mb の逆位を、グラフのリボン、Linear の各行の並び、ドットプロットで見る
 - ACTN3 の遺伝子モデルを全ハプロタイプで並べ、機能喪失が予測されるもの（R577X）を見つける
 - 1 塩基の違いを、ハプロタイプの配列とそのサンプルのリードで確かめる
+- 自分の地点の一覧（BED・VCF・遺伝子名）や株の属性表を読み込み、見たいサンプルと場所に絞って順に見る
 
 ## できること
 
@@ -60,7 +61,7 @@ apptainer exec --cleanenv -B /path/to/graph.amipa:/data:ro amipa-viewer.sif amip
 
 日本語: [docs/ja/](docs/ja/README.md) / English: [docs/en/](docs/en/README.md)
 
-- [使い方ガイド](docs/ja/guide/01-first-look.md): デモを開いたところから、画面の使い方
+- [使い方ガイド](docs/ja/guide/01-first-look.md): デモで見る例から始め、画面の使い方を順に
 - [導入](docs/ja/setup/01-install.md)と[最初の DB を作る](docs/ja/setup/02-first-db.md)
 - [自分のデータを準備する](docs/ja/setup/03-your-data.md)、[大きなグラフ](docs/ja/setup/04-large-graphs.md)、[サーバとして公開する](docs/ja/setup/05-serve.md)、[うまくいかないとき](docs/ja/setup/troubleshooting.md)
 - 技術資料: [コマンド](docs/ja/reference/cli.md)、[閲覧サーバの設定](docs/ja/reference/viewer-config.md)、[DB の形式](docs/ja/reference/db-format.md)、[前処理の各工程](docs/ja/reference/pipeline.md)

@@ -6,7 +6,7 @@ Split into three parts by audience. If you only want to try the demo, the user g
 
 ## User guide (demo and on-screen operation)
 
-- [The first five minutes](guide/01-first-look.md)
+- [A tour of the demo](guide/01-first-look.md)
 - [Viewing the graph](guide/02-graph.md)
 - [Viewing Linear](guide/03-linear.md)
 - [Genes and variants](guide/04-genes-variants.md)

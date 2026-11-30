@@ -121,6 +121,6 @@ docker run --rm -v "$PWD/chrY.amipa:/data:ro" ghcr.io/kamadahiroaki/amipa-viewer
 docker run --rm -p 3001:3001 -v "$PWD/chrY.amipa:/data:ro" ghcr.io/kamadahiroaki/amipa-viewer serve
 ```
 
-ブラウザで <http://localhost:3001> を開く。画面の使い方は [はじめの 5 分](../guide/01-first-look.md) から。
+ブラウザで <http://localhost:3001> を開く。画面の使い方は [デモで見る例](../guide/01-first-look.md) から。
 
 自分のデータで作るときは [自分のデータを準備する](03-your-data.md) へ進む。

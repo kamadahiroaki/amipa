@@ -121,6 +121,6 @@ It lists the required tables, the number of layers (resolution levels), the tile
 docker run --rm -p 3001:3001 -v "$PWD/chrY.amipa:/data:ro" ghcr.io/kamadahiroaki/amipa-viewer serve
 ```
 
-Open <http://localhost:3001>. For the screen, start with [The first five minutes](../guide/01-first-look.md).
+Open <http://localhost:3001>. For the screen, start with [A tour of the demo](../guide/01-first-look.md).
 
 To build from your own data, continue with [Preparing your data](03-your-data.md).

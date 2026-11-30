@@ -6,7 +6,7 @@
 
 ## 使い方ガイド（デモ・画面の操作）
 
-- [はじめの 5 分](guide/01-first-look.md)
+- [デモで見る例](guide/01-first-look.md)
 - [グラフを見る](guide/02-graph.md)
 - [Linear を見る](guide/03-linear.md)
 - [遺伝子と変異](guide/04-genes-variants.md)

@@ -16,6 +16,7 @@ The [demo tour](docs/en/guide/01-first-look.md) walks through:
 - The 8p23.1 inversion (about 4 Mb) as graph ribbons, as rows in Linear and as a dot plot
 - The gene models of ACTN3 across all haplotypes, and the ones predicted to lose function (R577X)
 - A single-base difference in the haplotype sequences, checked against the sequencing reads of the same sample
+- Loading your own list of sites (BED, VCF, gene names) or a table of haplotype attributes, to focus on the samples and places you care about
 
 ## Features
 
@@ -60,7 +61,7 @@ A complete small example with human chrY (a few minutes) is in [examples/chrY/](
 
 English: [docs/en/](docs/en/README.md) / 日本語: [docs/ja/](docs/ja/README.md)
 
-- [User guide](docs/en/guide/01-first-look.md): using the viewer, starting from the demo
+- [User guide](docs/en/guide/01-first-look.md): starting with a tour of the demo, then each part of the viewer
 - [Install](docs/en/setup/01-install.md) and [your first database](docs/en/setup/02-first-db.md)
 - [Preparing your data](docs/en/setup/03-your-data.md), [large graphs](docs/en/setup/04-large-graphs.md), [serving](docs/en/setup/05-serve.md), [troubleshooting](docs/en/setup/troubleshooting.md)
 - Reference: [commands](docs/en/reference/cli.md), [viewer settings](docs/en/reference/viewer-config.md), [database format](docs/en/reference/db-format.md), [preprocessing steps](docs/en/reference/pipeline.md)

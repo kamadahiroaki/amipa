@@ -25,12 +25,12 @@ T2T で組み立てた霊長類のグラフも、準備ができ次第この一�
 
 ## 2. 画面の部分
 
-![画面の各部分。ACTN3 の周りを開き、HG03369 の 2 本のハプロタイプを選んだところ](../../images/guide/tour-screen-parts.png)
+![画面の各部分。ACTN3 の周りを開き、Paths の Filter に HG03369 と入れたところ](../../images/guide/tour-screen-parts.png)
 
 1. DB の選択と ⓘ（DB の情報）
 2. 検索（Find）。左の選択欄で、何を探すか（Node・Locus・Gene・Read）を選ぶ
 3. 上部のメニュー。Graph（グラフの描き方）、Annotations（注釈の塗りと名前）、Export（図とデータの書き出し）
-4. 選んだ株（ハプロタイプ）。色の付いたチップで並ぶ。× で 1 つ外し、「すべて解除」で全部外す
+4. 選んだ株（ハプロタイプ）。選ぶと、ここに色の付いたチップで並ぶ。× で 1 つ外し、「すべて解除」で全部外す
 5. パネルの切り替え。Paths（左の株の一覧）、Inspector（右の調べる窓）、Linear（下の Linear パネル）、Edit（ノードを動かす）。右端は設定（歯車）と、このドキュメントへのリンク（?）
 6. Paths のパネル。株を選ぶと、グラフにその通り道が色の帯（[リボン](glossary.md#リボン)）で重なる
 7. グラフ。パンゲノムグラフを 2 次元に描いたもの。青の目盛り（66.55 Mb など）は参照（GRCh38）の位置。ノードをクリックすると Inspector にその情報が出る
@@ -40,7 +40,7 @@ T2T で組み立てた霊長類のグラフも、準備ができ次第この一�
 
 ## 3. グラフを見渡す
 
-DB を開いた直後は、全ゲノムのグラフが見える。
+DB を開いた直後は、全ゲノムのグラフが見える。染色体がそれぞれ 1 本の線として並び、端の青い札が染色体の名前と参照の位置を示す。
 
 ![hprc-v2.0-mc-grch38 を開いた直後のグラフ](../../images/guide/tour-overview.png)
 
@@ -51,31 +51,32 @@ DB を開いた直後は、全ゲノムのグラフが見える。
 
 ## 4. 場所へ移動する
 
-上部の Find で種類を選び、語を入れて Enter を押す。
+上部の Find で種類を選び、語を入れて Enter を押す。この DB で選べる種類は次の 3 つ。
 
 | 種類 | 入れるもの | 例 |
 |---|---|---|
-| Gene | 遺伝子名 | `ACTN3` |
-| Locus | 参照（GRCh38）の位置 | `chr8:6,900,000-12,700,000` |
+| Locus | 参照（GRCh38）の位置 | `chr11:66,560,624` |
 | Node | 元の GFA のセグメント名 | |
 | Read | リード名 | |
 
-![上部の Find で Gene を選び ACTN3 を入れたところ](../../images/guide/tour-find-gene.png)
+![上部の Find で Locus を選び chr11:66,560,624（ACTN3 の R577X の位置）を入れたところ。右の Inspector にそのノードの情報が出る](../../images/guide/tour-find-locus.png)
 
-グラフがその場所へ寄る。Gene では遺伝子の範囲が囲まれる（左下の凡例が exon・intron の色。× で外す）。
+グラフがその場所へ寄り、そのノードに橙の丸の印が付く。右の Inspector には、そのノードの長さと配列、そこを通る株の一覧、そこに掛かるリードの数がサンプルごとに出る。上の図は R577X（rs1815739）の位置で、この 1 bp のノードは参照と同じ C を持ち、271 本の株が通る。T を持つ株は別のノードを通る。
 
-Linear のバーの Gene の欄に遺伝子名を入れて Enter を押しても移動できる。この場合は Linear とグラフが一緒に移る。URL に `go=` を付けても同じ所を開ける（例 `go=ACTN3`、`go=chr8:6,900,000-12,700,000`）。`trav=1` を足すと Linear も開く。
+遺伝子名で移動するには、Linear のバーの Gene の欄に遺伝子名を入れて Enter を押す（入力の途中から候補が出る）。Linear とグラフが一緒にその遺伝子へ移る。グラフに遺伝子の注釈が入っている DB では、上部の Find にも Gene が出る。
+
+URL に `trav=1&go=…` を付けると、Linear を開いてその場所へ移る（グラフも一緒に移る。例 `go=ACTN3`、`go=chr8:6,900,000-12,700,000`）。
 
 ## 5. 株を絞る
 
 全 464 本を並べると、Linear の行の取得と描画に時間がかかり、見たいサンプルも探しにくい。見たい株だけに絞ると、表示が軽くなり、細かいレベル（Nodes・Bases）もより広い範囲で開ける。絞り込みは Linear のバーの Haplotypes ▾ で行う。
 
-![Haplotypes メニュー](../../images/guide/menu-haplotypes.png)
+![examples/demo/haplotype-groups.tsv を読み、Only haplotypes in table をオンにし、Group by で group を選んだところ。行が 14 本（表にある株）に減り、group ごとにまとまる](../../images/guide/tour-haplotypes-table.png)
 
 選んだ株に絞る:
 
 1. 株を選ぶ。Paths の一覧で選ぶ、Linear の行の名前をクリックする、UPGMA 樹形図の枝（縦線）をクリックしてその下の株をまとめて選ぶ、のいずれでもよい。選んだ株は上部にチップで並ぶ。
-2. Haplotypes ▾ で「選んだ株だけ」をオンにする。Linear には選んだ株の行だけが出る。オフにすると全株に戻る。
+2. Haplotypes ▾ で「選んだ株だけ」をオンにする。Linear には選んだ株の行だけが出る。リードも、その株のサンプルのものだけになる。オフにすると全株に戻る。
 
 表で絞る・群に分ける:
 
@@ -97,7 +98,7 @@ Linear のバーの Gene の欄に遺伝子名を入れて Enter を押しても
 
 操作:
 
-1. Find で Locus を選び `chr8:6,900,000-12,700,000` を入れる。上部の Linear を押して Linear を開く。
+1. 上部の Linear を押して Linear を開き、List ▾ の貼り付けの欄に `chr8:6,900,000-12,700,000` を入れて Use を押す（または上の「デモで開く」のリンクを使う）。
 2. Paths で GRCh38#0 と HG00235#2 を選ぶ（上の Filter に名前の一部を入れると探しやすい）。
 3. Linear のバーで Per row を押す。
 4. HG00235#2 の行の片をクリックし、右の Inspector の「道筋を見る」を押す。Linear の右にドットプロットが開く。Y axis で Reference (GRCh38#0) を選ぶ。
@@ -116,14 +117,15 @@ Linear のバーの Gene の欄に遺伝子名を入れて Enter を押しても
 
 ACTN3 の R577X（p.Arg577Ter、rs1815739、C>T）は、途中に終止コドンを作る変化である。
 
-[デモで開く](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=ACTN3&trav=1&haps=HG03369%231,HG03369%232)（ACTN3 の範囲、HG03369 の 2 本を選んだ状態。下の図にするにはバーの Per row を押す）
+[デモで開く](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=ACTN3&trav=1)（ACTN3 の範囲。下の図にするには、次の操作の 2・3 とバーの Per row を行う）
 
 ![ACTN3 を Anchors レベルで見たところ。各行の下が遺伝子モデル。上の 2 行が HG03369 の 2 本](../../images/guide/tour-actn3-anchors.png)
 
 操作:
 
 1. Linear のバーの Gene の欄に `ACTN3` を入れて Enter。範囲が約 30 kb になり、Anchors レベルで開く。
-2. Paths で HG03369#1 と HG03369#2 を選ぶ。選んだ株の行は、Linear の見出しのすぐ下に写される（本来の位置にも残る）。
+2. Paths の Filter に `HG03369` と入れ、HG03369#1 と HG03369#2 を選ぶ。
+3. Linear のバーの Haplotypes ▾ で「選んだ株を上に写す」をオンにする。選んだ株の行が、見出しのすぐ下に写される（本来の位置にも残る）。
 
 見えるもの:
 
@@ -138,19 +140,21 @@ ACTN3 の R577X（p.Arg577Ter、rs1815739、C>T）は、途中に終止コドン
 
 R577X の 14 コドン手前には、同義の変化 T563T（p.Thr563=、A>G）がある。2 つを、ハプロタイプの配列と HG03369 のリードで見る。
 
-[デモで開く](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=chr11:66,560,560-66,560,680&trav=1&haps=HG03369%231,HG03369%232&base=1)（R577X の周り約 120 bp を Bases レベルで）
+[デモで開く](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=chr11:66,560,560-66,560,680&trav=1&base=1)（R577X を含む約 13 kb を Nodes レベルで開く。バーの Bases を押すと塩基が読める大きさになる）
 
 ![Bases レベル。上の 2 行が HG03369 の 2 本、その下が全ハプロタイプの行、さらに下が HG03369 のリード](../../images/guide/tour-actn3-bases.png)
 
 操作:
 
 1. 例 B の画面で、Linear のスケール（上段）を R577X の周りでドラッグして範囲を狭める。Nodes レベルに降りたら、バーの Bases を押す。
-2. Bases レベルのバーで Diff only・Effects・Reads がオンになっていることを確かめる。行の下に HG03369 のリードが並ぶ。
+2. Bases レベルのバーで Diff only・Effects・Reads がオンになっていることを確かめる。
+3. 例 B と同じように HG03369 の 2 本を選び、Tracks › Reads の Samples で HG03369 を選ぶ（Haplotypes ▾ の「選んだ株だけ」をオンにしても、リードは選んだ株のサンプルのものだけになる）。行の下に HG03369 のリードが並ぶ。
+4. 名前の左に赤い `!` の印がある行は、機能喪失が予測される行。印をクリックすると、その原因の変化の所へ寄る。
 
 見えるもの:
 
 - Diff only: 基準（Ref の Majority＝列ごとに最も多い塩基）と同じ塩基を `·` で省き、違う塩基だけを色で出す。
-- HG03369#1 は G（T563T）、HG03369#2 は T（R577X）を持つ。Effects は CDS の中の違いを読み枠で読み、終止獲得のセルの上辺を赤にする。機能喪失が予測される行には、名前の左に赤い `!` の印が付く（クリックで原因の所へ寄る）。
+- HG03369#1 は G（T563T）、HG03369#2 は T（R577X）を持つ。Effects は CDS の中の違いを読み枠で読み、終止獲得のセルの上辺を赤にする。HG03369#2 の名前の左には赤い `!` の印が付く。
 - HG03369 のリードは、1 本ずつ G か T のどちらか一方を持ち、両方を持つものは無い。2 つの変化が別々のハプロタイプにあることを、リードが支持している。
 
 Bases レベルを開ける範囲は、表示する株の数 × 範囲の bp で決まる。464 本すべてなら約 26 kb までだが、[5. 株を絞る](#5-株を絞る) で 50 本に絞れば約 240 kb まで開ける（範囲のノードが 3,000 個以下であることも必要）。ACTN3 の全体を Bases レベルで見たいときは、先に株を絞る。灰色のレベル名にカーソルを載せると、今の株の数での上限が出る。手順の詳細は [Linear を見る › Nodes・Bases をより広い範囲で開く](03-linear.md#nodesbases-をより広い範囲で開く)。

@@ -25,12 +25,12 @@ The ⓘ next to the selector shows which graph the database was built from (inpu
 
 ## 2. Parts of the screen
 
-![Parts of the screen, with the ACTN3 region open and the two haplotypes of HG03369 selected](../../images/guide/tour-screen-parts.png)
+![Parts of the screen, with the ACTN3 region open and HG03369 typed in the Filter of Paths](../../images/guide/tour-screen-parts.png)
 
 1. Database selector and ⓘ (information on the database)
 2. Search (Find). The selector on the left chooses what to search for (Node, Locus, Gene, Read)
 3. Menus: Graph (how the graph is drawn), Annotations (coloring and labels from annotations), Export (figures and data)
-4. Selected haplotypes, shown as colored chips. × removes one; すべて解除 (clear all) removes all
+4. Selected haplotypes. When you select haplotypes, they appear here as colored chips. × removes one; すべて解除 (clear all) removes all
 5. Panel switches: Paths (haplotype list on the left), Inspector (the panel on the right), Linear (the Linear panel at the bottom), Edit (move nodes). At the right end: settings (gear) and a link to this documentation (?)
 6. The Paths panel. Selecting haplotypes overlays their routes on the graph as colored bands ([ribbons](glossary.md#ribbon))
 7. The graph: the pangenome graph laid out in 2D. The blue tick labels (such as 66.55 Mb) are positions on the reference (GRCh38). Click a node to inspect it in the Inspector
@@ -40,7 +40,7 @@ The ⓘ next to the selector shows which graph the database was built from (inpu
 
 ## 3. Look over the graph
 
-Right after the database opens, you see the graph of the whole genome.
+Right after the database opens, you see the graph of the whole genome. Each chromosome is laid out as one line; the blue labels give the chromosome name and the reference position.
 
 ![The graph right after opening hprc-v2.0-mc-grch38](../../images/guide/tour-overview.png)
 
@@ -51,31 +51,32 @@ Right after the database opens, you see the graph of the whole genome.
 
 ## 4. Go to a place
 
-Choose a kind in the top Find, type the term and press Enter.
+Choose a kind in the top Find, type the term and press Enter. In this database the kinds are:
 
 | Kind | What to type | Example |
 |---|---|---|
-| Gene | gene name | `ACTN3` |
-| Locus | position on the reference (GRCh38) | `chr8:6,900,000-12,700,000` |
+| Locus | position on the reference (GRCh38) | `chr11:66,560,624` |
 | Node | segment name in the input GFA | |
 | Read | read name | |
 
-![Top Find with Gene selected and ACTN3 entered](../../images/guide/tour-find-gene.png)
+![Top Find with Locus selected and chr11:66,560,624 (the position of R577X in ACTN3) entered. The Inspector on the right shows that node](../../images/guide/tour-find-locus.png)
 
-The graph moves to the place. For a gene, its extent is outlined (the legend at the bottom left gives the exon and intron colors; × removes it).
+The graph moves to the place and the node gets an orange ring. The Inspector on the right shows the node's length and sequence, the haplotypes that pass through it, and the number of reads on it per sample. The figure is at the position of R577X (rs1815739): this 1 bp node carries C, as the reference does, and 271 haplotypes pass through it. Haplotypes carrying T pass through another node.
 
-You can also type a gene name in the Gene box of the Linear bar and press Enter; then Linear and the graph move together. Adding `go=` to the URL opens the same place (for example `go=ACTN3` or `go=chr8:6,900,000-12,700,000`); add `trav=1` to open Linear as well.
+To go to a gene, type its name in the Gene box of the Linear bar and press Enter (suggestions appear as you type). Linear and the graph move to the gene together. In databases whose graph carries gene annotations, the top Find also offers Gene.
+
+Adding `trav=1&go=…` to the URL opens Linear at that place, and the graph moves with it (for example `go=ACTN3` or `go=chr8:6,900,000-12,700,000`).
 
 ## 5. Narrow the haplotypes
 
 With all 464 haplotypes, Linear takes time to fetch and draw the rows, and the samples you want are hard to find. Narrowing to the haplotypes you care about makes the view lighter and lets the finer levels (Nodes, Bases) open over wider ranges. Narrowing is done from Haplotypes ▾ in the Linear bar.
 
-![The Haplotypes menu](../../images/guide/menu-haplotypes.png)
+![After loading examples/demo/haplotype-groups.tsv, with Only haplotypes in table on and group chosen in Group by. The rows drop to 14 (the haplotypes in the table) and are grouped by the group column](../../images/guide/tour-haplotypes-table.png)
 
 Narrow to selected haplotypes:
 
 1. Select haplotypes: in the Paths list, by clicking row names in Linear, or by clicking a branch (vertical line) of the UPGMA tree to select all haplotypes under it. Selected haplotypes appear as chips in the top bar.
-2. Turn on 選んだ株だけ (selected haplotypes only) in Haplotypes ▾. Linear shows only the rows of the selected haplotypes. Turn it off to see all haplotypes again.
+2. Turn on 選んだ株だけ (selected haplotypes only) in Haplotypes ▾. Linear shows only the rows of the selected haplotypes, and the reads only of their samples. Turn it off to see all haplotypes again.
 
 Narrow or group with a table:
 
@@ -97,7 +98,7 @@ Find haplotype (search by part of the name) and Collapse similar (merge haplotyp
 
 Steps:
 
-1. Choose Locus in Find and type `chr8:6,900,000-12,700,000`. Press Linear in the top bar to open Linear.
+1. Press Linear in the top bar to open Linear, type `chr8:6,900,000-12,700,000` in the paste box of List ▾ and press Use (or use the "Open in the demo" link above).
 2. In Paths, select GRCh38#0 and HG00235#2 (typing part of the name in Filter at the top helps).
 3. Press Per row in the Linear bar.
 4. Click a piece in the HG00235#2 row and press 道筋を見る (show route) in the Inspector on the right. The dot plot opens to the right of Linear. Choose Reference (GRCh38#0) as the Y axis.
@@ -116,14 +117,15 @@ More: [Viewing Linear › One row at a time (Per row)](03-linear.md#one-row-at-a
 
 R577X in ACTN3 (p.Arg577Ter, rs1815739, C>T) creates a premature stop codon.
 
-[Open in the demo](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=ACTN3&trav=1&haps=HG03369%231,HG03369%232) (the ACTN3 range with the two haplotypes of HG03369 selected; press Per row in the bar to get the view below)
+[Open in the demo](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=ACTN3&trav=1) (the ACTN3 range; to get the view below, do steps 2 and 3 and press Per row in the bar)
 
 ![ACTN3 at the Anchors level. Gene models under each row; the top two rows are the two haplotypes of HG03369](../../images/guide/tour-actn3-anchors.png)
 
 Steps:
 
 1. Type `ACTN3` in the Gene box of the Linear bar and press Enter. The range becomes about 30 kb and opens at the Anchors level.
-2. In Paths, select HG03369#1 and HG03369#2. The rows of selected haplotypes are copied right below the header of Linear (they also stay in their own places).
+2. Type `HG03369` in the Filter of Paths and select HG03369#1 and HG03369#2.
+3. Turn on 選んだ株を上に写す (copy selected haplotypes to the top) in Haplotypes ▾ of the Linear bar. The rows of the selected haplotypes are copied right below the header (they also stay in their own places).
 
 What you see:
 
@@ -138,19 +140,21 @@ More: [Genes and variants](04-genes-variants.md) ([What the frames mean](04-gene
 
 Fourteen codons before R577X there is a synonymous change, T563T (p.Thr563=, A>G). Here you look at both in the haplotype sequences and in the sequencing reads of HG03369.
 
-[Open in the demo](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=chr11:66,560,560-66,560,680&trav=1&haps=HG03369%231,HG03369%232&base=1) (about 120 bp around R577X at the Bases level)
+[Open in the demo](https://amipa-demo.japaneast.cloudapp.azure.com/?db=hprc-v2.0-mc-grch38.db&go=chr11:66,560,560-66,560,680&trav=1&base=1) (opens about 13 kb including R577X at the Nodes level; press Bases in the bar to make the bases readable)
 
 ![The Bases level. The top two rows are the two haplotypes of HG03369, then the rows of all haplotypes, and below them the reads of HG03369](../../images/guide/tour-actn3-bases.png)
 
 Steps:
 
 1. In the view of Example B, drag along the Linear scale (top) around R577X to narrow the range. When Linear goes down to the Nodes level, press Bases in the bar.
-2. In the Bases bar, check that Diff only, Effects and Reads are on. The reads of HG03369 appear under the rows.
+2. In the Bases bar, check that Diff only, Effects and Reads are on.
+3. Select the two haplotypes of HG03369 as in Example B, and choose HG03369 in Samples under Tracks › Reads (turning on 選んだ株だけ in Haplotypes ▾ also limits the reads to the samples of the selected haplotypes). The reads of HG03369 appear under the rows.
+4. A red `!` mark left of a row name marks a row with a predicted loss of function. Click the mark to move to the change that causes it.
 
 What you see:
 
 - Diff only: bases equal to the baseline (Ref: Majority, the most common base in each column) are shown as `·`, and only differing bases are colored.
-- HG03369#1 carries G (T563T) and HG03369#2 carries T (R577X). Effects translates differences inside the CDS in the reading frame and draws the top edge of a stop-gain cell in red. Rows with a predicted loss of function get a red `!` mark left of the name (click it to move to the cause).
+- HG03369#1 carries G (T563T) and HG03369#2 carries T (R577X). Effects translates differences inside the CDS in the reading frame and draws the top edge of a stop-gain cell in red. HG03369#2 has a red `!` mark left of its name.
 - Each read of HG03369 carries either G or T, and none carries both. The reads support that the two changes are on different haplotypes.
 
 The range in which Bases can open depends on the number of haplotypes shown times the length of the range. With all 464 haplotypes the limit is about 26 kb; narrowed to 50 haplotypes ([5. Narrow the haplotypes](#5-narrow-the-haplotypes)) it is about 240 kb (the range must also contain no more than 3,000 nodes). To see the whole of ACTN3 at the Bases level, narrow the haplotypes first. Hovering over a greyed-out level name shows the limit for the current number of haplotypes. Details: [Viewing Linear › Open Nodes or Bases over a wider range](03-linear.md#open-nodes-or-bases-over-a-wider-range).
