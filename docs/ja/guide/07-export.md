@@ -34,7 +34,7 @@ Session（状態の受け渡し）:
 |---|---|---|
 | Figure | SVG (vector, all rows) | 今のレベル・範囲・並び・固定のまま、スクロールで見えていない行も含めた全行 |
 | Figure | PNG (3×, all rows) | SVG と同じ内容を 3 倍の解像度で |
-| Tree | Newick (.nwk) | 今の範囲・レベルで作った系統樹（まとめる前の全株）。FigTree・iTOL・ape などで開ける |
+| Tree | Newick (.nwk) | 今の範囲・レベルで作った樹形図（まとめる前の全株）。FigTree・iTOL・ape などで開ける |
 | Data | Row order + groups (TSV) | 今の行の並び。株・サンプル・群・固定・まとめ・属性表の列 |
 | Data | Traversals (BED, contig coords) | 範囲に掛かる[通過](glossary.md#通過)を、各株のコンティグの座標で（0 始まり）。共通の横軸の上の範囲・向き・何回目の写しかの列つき |
 | Data | Blocks × haplotypes (TSV) | ブロック × 株の表。`+` 順向き、`-` 逆向き、`±` 両方、`.` 無し、数字は通過の回数 |
