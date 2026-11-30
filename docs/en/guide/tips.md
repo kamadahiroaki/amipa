@@ -30,13 +30,13 @@ Linear:
 | Double-click elsewhere | show everything |
 | Click a piece | inspect that pass (a haplotype interval) in the Inspector; the route panel opens from 道筋を見る there |
 | Click an insertion box | inspect that insertion as a haplotype interval (save the sequence, look it up externally) |
-| Shift+drag over a haplotype's row (any stage) | inspect that range as a haplotype interval |
+| Shift+drag over a haplotype's row (any level) | inspect that range as a haplotype interval |
 | Click (or right-click) a row name | select or clear that haplotype (same as the selected haplotypes in the top bar) |
 | Click a tree branch | select everything below it |
 | Ctrl+C (⌘C) | copy the hover text |
-| Ctrl+wheel at the Bases stage | zoom |
-| Shift+wheel or drag the grid at the Bases stage | scroll sideways |
-| Click a column header at the Bases stage | sort rows by the base in that column |
+| Ctrl+wheel at the Bases level | zoom |
+| Shift+wheel or drag the grid at the Bases level | scroll sideways |
+| Click a column header at the Bases level | sort rows by the base in that column |
 | Click empty space below the rows | stop inspecting and clear the read highlight |
 | Esc | close open menus and windows; otherwise stop inspecting and clear the read highlight |
 
@@ -47,7 +47,7 @@ List of sites: N next, P previous, L later, S skip, D done, E other end ([Workin
 - Lower settings (gear) › Graph › 表示予算 (display budget). Fewer nodes are drawn per screen.
 - Graph › Node labels › Length (bp) is slow on deep zooms of large graphs. If Slow view appears in the top bar, press Off.
 - A slow first view is mostly random disk reads. Opening the same place a second time is faster.
-- With many Linear rows, reduce them with Collapse similar or Selected only in Haplotypes ▾.
+- With many Linear rows, reduce them with Collapse similar or 選んだ株だけ (selected only) in Haplotypes ▾.
 
 ## Use more of the screen
 

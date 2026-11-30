@@ -10,7 +10,7 @@ Open List ▾ in the Linear bar.
 
 ![The List menu](../../images/guide/menu-list.png)
 
-- Load… reads a file. The file is read inside the browser and not sent to the server.
+- Load… loads a file. The file is processed inside the browser and not sent to the server.
 - Or paste one item per line into the box and press Use.
 
 Accepted formats:
@@ -20,9 +20,9 @@ Accepted formats:
 | BED | 0-based intervals |
 | VCF (.gz allowed) | Positions. Reads `END`, `SVLEN` and BND (the other end). With genotypes, also builds the group of carrier haplotypes |
 | JSON Lines | A list written by this menu's Export (with marks and notes) |
-| One item per line | gene name (`BRCA2`), reference coordinates (`chr22:36,253,964-36,266,033`), haplotype coordinates (`CHM13#chr22:…`), nodes (`node:123,456`), consensus coordinates (`x:1000-2000`) |
+| One item per line | gene name (`BRCA2`), reference coordinates (`chr22:36,253,964-36,266,033`), haplotype coordinates (`CHM13#chr22:…`), nodes (`node:123,456`), positions on the shared axis (`x:1000-2000`) |
 
-- Open: the stage to open at each site (Auto, Nodes, Bases). Auto opens Nodes when the range has few nodes.
+- Open: the level to open at each site (Auto, Nodes, Bases). Auto opens Nodes when the range has few nodes.
 - Show: which items the list shows (To do, Later, Skipped, Done, All).
 
 ## Visit sites one by one
@@ -49,4 +49,4 @@ URL parameters `?go=chr22:1-2000` and `?list=CYP2D6;APOBEC3B` (separated by `;`)
 
 ## Export
 
-Export in List ▾ saves the list with marks and notes as JSON Lines, which Load can read back. Unload removes the list (its marks and notes are also removed from this browser, so Export first if you want to keep them).
+Export in List ▾ saves the list with marks and notes as JSON Lines, which Load can load again. Unload removes the list (its marks and notes are also removed from this browser, so Export first if you want to keep them).

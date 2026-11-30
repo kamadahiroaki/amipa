@@ -31,7 +31,7 @@ Press Paths to show the list of haplotypes on the left. Samples with two or more
 ![Three haplotypes selected](../../images/guide/ribbons.png)
 
 - Selected haplotypes are pinned at the top of the list. All, Invert and Clear select all, invert, and clear. Filter narrows by name.
-- Hide ribbons hides the bands but keeps the selection.
+- Hide ribbons hides the ribbons but keeps the selection.
 - Selected only draws only the nodes used by the selected haplotypes. This lets you reach deeper layers where the display budget would otherwise be exceeded.
 - Arrows on ribbons mark only stretches traversed opposite to the reference (inversions).
 - Where several ribbons share a node, they are drawn side by side.
@@ -45,7 +45,7 @@ Whether you select in the Paths list, on a Linear row name, or in the Inspector'
 - × on a chip removes that haplotype. すべて解除 (clear all) removes all.
 - Click a chip's name to jump to that haplotype's row in Linear.
 - When the bar is narrow, only the first few chips are shown; +k opens the full list.
-- The selected haplotypes drive the ribbons in the graph, the colored dots before Linear row names, Linear's Selected only and Selected first, and Copy number.
+- The selected haplotypes drive the ribbons in the graph, the colored dots before Linear row names, Linear's 選んだ株だけ (selected only) and Selected first, and Copy number.
 - They are stored in the URL as `haps=`, so a shared link selects the same haplotypes.
 
 ## Color by annotations (Annotations ▾)
@@ -86,7 +86,7 @@ Click a node to show its details in the Inspector on the right. What the Inspect
 
 | Section | Contents |
 |---|---|
-| 概要 (overview) | Length, type, position on the reference (reference name and exact, inferred or multiple), annotations (bands, regions, genes; click a gene name to outline that gene). グラフで寄せる (center the graph) and Linear で見る (move Linear to this node, keeping the Nodes or Bases stage if you are in one) |
+| 概要 (overview) | Length, type, position on the reference (reference name and exact, inferred or multiple), annotations (bands, regions, genes; click a gene name to outline that gene). グラフで寄せる (center the graph) and Linear で見る (move Linear to this node, keeping the Nodes or Bases level if you are in one) |
 | 通る株 (haplotypes through the node) | Each haplotype through the node, how many times it passes, and the direction of each pass (→ forward, ← reverse). ⚠ marks haplotypes that pass twice or more, or in both directions. A checkbox adds or removes the haplotype from the selected haplotypes. すべて選ぶ (select all) adds every haplotype in the list; Paths で表示 makes the list the selection and opens Paths; Linear で表示 moves Linear to this node and outlines the rows of the listed haplotypes in orange, without changing the selected haplotypes, the ribbons or the Linear rows |
 | リード (reads) | Number of reads aligned to the node, per sample (databases with reads only) |
 | 配列 (sequence) | The bases (long nodes show the first 100 kb, Load all loads the rest). Copy, save FASTA, 外部で調べる ▾ ([Look things up in external services](03-linear.md#look-things-up-in-external-services)) |
@@ -111,7 +111,7 @@ Click an edge (a line joining nodes) where there is no node, and the Inspector s
 | 通る株 (haplotypes through the edge) | The haplotypes that pass through this edge (exact; haplotypes that reach the two ends from elsewhere are excluded). For leaf edges, per-haplotype counts and directions (→ from the first end to the second, ← the reverse). A checkbox adds the haplotype to the selected haplotypes. 座標を見る (show coordinates) fetches the contig position of each pass only when pressed (up to 200 passes or 3 seconds) |
 | リード (reads) | The number of reads spanning the edge, per sample (leaf edges in databases with reads) |
 
-- Counts and directions cover the passes near the edge's consensus position. Passes through distant copies are not counted, so a haplotype may show "? 回" or a smaller count (the set of haplotypes is exact).
+- Counts and directions cover the passes near the edge's position on the shared axis. Passes through distant copies are not counted, so a haplotype may show "? 回" or a smaller count (the set of haplotypes is exact).
 - The edge being inspected is stored in the URL as `focus=e:<end 1>,<end 2>@<layer>`.
 
 ## Link with Linear

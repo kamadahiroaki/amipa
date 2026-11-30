@@ -28,7 +28,7 @@ Databases in the demo:
 3. Menus: Graph (how the graph is drawn), Homology (lines between nodes that share sequence, see [Viewing the graph](02-graph.md#show-related-sequence-nearby-homology)), Annotations (coloring and labels from annotations), Export
 4. Selected haplotypes (選んだ株). Haplotypes selected in Paths, Linear or the panel on the right appear here as colored chips. × removes one; すべて解除 (clear all) removes all
 5. Panel switches: Paths (haplotype list on the left), Inspector (the panel on the right), Linear (the Linear panel at the bottom), Edit (move nodes). At the right end: settings (gear) and a link to this documentation (?)
-6. The Paths panel. Selecting haplotypes overlays their routes on the graph as bands (ribbons)
+6. The Paths panel. Selecting haplotypes overlays their routes on the graph as ribbons
 7. The graph: the pangenome graph laid out in 2D. Click a node to inspect it in the Inspector on the right
 8. The Inspector: details of what you clicked (a node, a piece in Linear, or a read)
 9. The Linear panel: all haplotypes on one shared horizontal axis, one row each, to compare order and orientation
@@ -41,7 +41,7 @@ Databases in the demo:
 
 ## Open Linear
 
-Press Linear in the top bar to open the Linear panel at the bottom. Each haplotype is one row, and the horizontal axis is the [consensus coordinate](glossary.md#consensus-coordinate) shared by all haplotypes. Drag the border between the graph and the panel to resize it.
+Press Linear in the top bar to open the Linear panel at the bottom. Each haplotype is one row, on [the horizontal axis shared by all haplotypes](glossary.md#shared-axis). The axis is built from the graph, so differences between haplotypes are seen together with the graph. Drag the border between the graph and the panel to resize it.
 
 ## Go to a gene
 
@@ -49,7 +49,7 @@ Type a gene name in the Gene box of the Linear bar and press Enter. Suggestions 
 
 ![Going to CYP2D6 from the Gene box in Linear](../../images/guide/find-gene.png)
 
-Linear and the graph move to the gene together. Below each row, that haplotype's genes are drawn as bands.
+Linear and the graph move to the gene together. Below each row, that haplotype's genes are drawn as gene models (boxes are CDS, lines are introns).
 
 - To go to a position, choose Locus in the top Find and type e.g. `chr22:42,126,000`.
 
@@ -57,7 +57,7 @@ In databases whose graph carries gene annotations (hprc-v2.0-mc-grch38 and other
 
 ![Top Find › Gene with MAPT on hprc-v1.0-mc-grch38](../../images/guide/find-gene-graph.png)
 
-## What to read next
+## Where to go next
 
 - Drawing options, ribbons, annotations, node details: [Viewing the graph](02-graph.md)
 - Comparing order, orientation and duplications across haplotypes: [Viewing Linear](03-linear.md)

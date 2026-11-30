@@ -32,20 +32,20 @@ The view position and settings are also kept in the URL.
 
 | Group | Item | Contents |
 |---|---|---|
-| Figure | SVG (vector, all rows) | Current stage, range, layout and pins, including rows scrolled out of view |
+| Figure | SVG (vector, all rows) | Current level, range, layout and pins, including rows scrolled out of view |
 | Figure | PNG (3×, all rows) | The same as the SVG at 3× resolution |
-| Tree | Newick (.nwk) | The tree for the current range and stage (all haplotypes, before collapsing). Readable by FigTree, iTOL, ape and others |
+| Tree | Newick (.nwk) | The tree for the current range and level (all haplotypes, before collapsing). Opens in FigTree, iTOL, ape and others |
 | Data | Row order + groups (TSV) | The current row order: haplotype, sample, group, pin, collapse, attribute-table columns |
-| Data | Traversals (BED, contig coords) | [Traversals](glossary.md#traversal) in range, in each haplotype's contig coordinates (0-based), with consensus coordinates, orientation and copy number |
+| Data | Traversals (BED, contig coords) | [Traversals](glossary.md#traversal) in range, in each haplotype's contig coordinates (0-based), with the range on the shared axis, orientation and copy number |
 | Data | Blocks × haplotypes (TSV) | Block × haplotype table: `+` forward, `-` reverse, `±` both, `.` absent, a number = times traversed |
 | Data | External resources + citations (text) | External resources used in this view and how to cite them (below) |
-| Data | Alignment (FASTA, bases stage) | At the Bases stage, the visible alignment as FASTA |
+| Data | Alignment (FASTA, bases stage) | At the Bases level, the visible alignment as FASTA |
 
 The overview strip and hover highlights are not included in figures.
 
-### Sequences at the Bases stage
+### Sequences at the Bases level
 
-Export… in the Bases-stage bar saves sequences as FASTA.
+Export… in the Bases-level bar saves sequences as FASTA.
 
 - Alignment (as shown): the alignment as displayed
 - Alignment (own strand): each haplotype on its own strand

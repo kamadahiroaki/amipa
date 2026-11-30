@@ -2,12 +2,12 @@
 
 [日本語](../../ja/guide/03-linear.md)
 
-Linear lays all haplotypes on one shared horizontal axis (the [consensus coordinate](glossary.md#consensus-coordinate)) and lets you compare order, orientation, deletions, duplications and insertions row by row. Open it with Linear in the top bar.
+Linear lays all haplotypes, one row each, on [the horizontal axis shared by all haplotypes](glossary.md#shared-axis) and lets you compare order, orientation, deletions, duplications and insertions. The axis is built from the graph, so differences between haplotypes are seen together with the graph nodes they involve. Open it with Linear in the top bar.
 
-![The whole of chrY at the Blocks stage](../../images/guide/linear-blocks.png)
+![The whole of chrY at the Blocks level](../../images/guide/linear-blocks.png)
 
 - Left: tree and row names. `(n)` after a name is the number of [traversals](glossary.md#traversal) in range. A small purple mark after a name means that the current range overlaps a contig of that haplotype that is not shown as a row, because it follows nearly the same path as another contig of the same haplotype. Hover over the mark to see the contig names and positions. Turn on Hidden copies under Tracks to draw those spans as purple dashed lines under the row. Drag the border between the name column and the body to change the column width; double-click it to fit the names in view. The width is saved in the browser.
-- Top: the consensus scale and the strip of blocks (the overview). The strip's height is the fraction of haplotypes passing; red marks show where some haplotype passes twice or more. The label at the top left of the strip gives the reference position and length of the whole view and the number of blocks; hover over a block for its length and the number of haplotypes passing.
+- Top: the scale of the shared axis and the strip of blocks (the overview). The strip's height is the fraction of haplotypes passing; red marks show where some haplotype passes twice or more. The label at the top left of the strip gives the reference position and length of the whole view and the number of blocks; hover over a block for its length and the number of haplotypes passing.
 - Tracks at the right edge chooses the bands drawn under each row (genes, reads, insertion classes and so on).
 - ? at the right end of the bar shows or hides the full legend.
 - The line below the bar is the color key. ▾ at its right end hides it; Legend ▸, at the same right end, brings it back.
@@ -16,22 +16,22 @@ Linear lays all haplotypes on one shared horizontal axis (the [consensus coordin
 
 - Drag along the scale (top) to zoom to that range.
 - Double-click a block in the top strip to go to it; double-click elsewhere to see everything.
-- Fit shows everything, Back returns to the previous range and stage, Zoom out widens 3× around the center.
+- Fit shows everything, Back returns to the previous range and level, Zoom out widens 3× around the center.
 - Type a gene name in the Gene box and press Enter to go to it.
-- From graph marks, as peaks on the overview, where the nodes currently visible in the graph fall on the consensus coordinate. With a single peak it moves there.
+- From graph marks, as peaks on the overview, where the nodes currently visible in the graph fall on the shared axis. With a single peak it moves there.
 
-## Stages (Blocks › Anchors › Nodes › Bases)
+## Levels (Blocks › Anchors › Nodes › Bases)
 
-The narrower the range, the finer the stage you can open. Click a stage name in the bar, or use ↑ and ↓. Stages that cannot be opened for the current range are grey; hover to see how far to narrow. When you narrow below about 25 kb (600 nodes), Linear steps down to Nodes automatically.
+The narrower the range, the finer the level you can open. Click a level name in the bar, or use ↑ and ↓. Levels that cannot be opened for the current range are grey; hover to see how far to narrow. When you narrow below about 25 kb (600 nodes), Linear steps down to Nodes automatically.
 
-| Stage | What you see |
+| Level | What you see |
 |---|---|
 | Blocks | The range cut into [blocks](glossary.md#block); which blocks each haplotype passes, in what order and orientation |
 | Anchors | Columns of [anchors](glossary.md#anchor) cut to screen width; the [allele](glossary.md#allele) of each column (majority or minority), deletions and insertions |
 | Nodes | The nodes in range as columns |
 | Bases | Base-level alignment. Opens when haplotypes × bp is at most 12 million (about 100 kb for 90 haplotypes) |
 
-The line above the panel explains the colors and marks of the current stage. The labels there are in Japanese; this page gives their meaning.
+The line above the panel explains the colors and marks of the current level. The labels there are in Japanese; this page gives their meaning.
 
 ### Blocks: colors and marks
 
@@ -39,49 +39,49 @@ The line above the panel explains the colors and marks of the current stage. The
 - Purple frame with a left arrow (逆向き（逆位）): a piece traversed opposite to the contig's main direction, i.e. an inversion. Only reversed pieces get arrows.
 - White gap: deletion. Black dashed frame (転座): translocation.
 - Hatching with `×k` (同じ場所を複数回): the same place is traversed k times (duplication).
-- Pale fill with an orange top edge (位置の定まらない片): a piece without a settled position (shared by few haplotypes; its anchors scatter over a wide stretch of the consensus). Not counted as a translocation.
-- Grey dotted frame (置き違い（全株共通）): a consensus misplacement. At least 80% of the haplotypes through the range carry the same piece displaced to the same place. On their own contigs it is continuous with its neighbors, so it is not counted as a translocation. Hover to see how many haplotypes out of how many.
+- Pale fill with an orange top edge (位置の定まらない片): a piece without a settled position (shared by few haplotypes; its anchors scatter over a wide stretch of the shared axis). Not counted as a translocation.
+- Grey dotted frame (置き違い（全株共通）): a misplacement on the shared axis. At least 80% of the haplotypes through the range carry the same piece displaced to the same place. On their own contigs it is continuous with its neighbors, so it is not counted as a translocation. Hover to see how many haplotypes out of how many.
 
 ![Blocks for ecoli50. Purple frames and arrows are inversions](../../images/guide/linear-inversion.png)
 
 ### Anchors: colors and marks
 
-![CYP2D6 at the Anchors stage](../../images/guide/linear-anchors.png)
+![CYP2D6 at the Anchors level](../../images/guide/linear-anchors.png)
 
 - An allele is the sequence of nodes a haplotype passes in a column. The one carried by most haplotypes is the majority allele (pale block color); the rest are minority alleles.
 - In narrow ranges minority alleles are colored orange, blue, green, purple and so on (same color = same sequence). In wide ranges, alleles unique to one haplotype are grey and shared ones run from orange to red (redder = shared by more haplotypes).
 - White: no anchor (deletion). Black top edge: insertion (non-anchor sequence longer than the majority allele).
 
-### Read the hover text
+### The hover text
 
-Hover over a piece to see an explanation. The first line says what happens in that haplotype at that place (inversion, deletion, insertion, minority allele, or SNPs at the Bases stage). Ctrl+C (⌘C on a Mac) copies the text.
+Hover over a piece to see an explanation. The first line says what happens in that haplotype at that place (inversion, deletion, insertion, minority allele, or SNPs at the Bases level). Ctrl+C (⌘C on a Mac) copies the text.
 
 ## One row at a time (Per row)
 
 Consensus and Per row in the bar switch how rows are laid out.
 
-- Consensus: all haplotypes aligned on the consensus coordinate, so the same place lines up vertically.
-- Per row: each haplotype in its own order (the order along its contigs). Lines join the same place in neighboring rows, so rearrangements and inversions appear as crossings.
+- Consensus: all haplotypes lined up on the shared axis, so the same place lines up vertically.
+- Per row: each haplotype in its own order (the order along its contigs). Colored bands ([bands between rows](glossary.md#bands-between-rows)) join the same place in neighboring rows, so rearrangements and inversions appear as crossings.
 
 ![ecoli50 in Per row](../../images/guide/linear-perrow.png)
 
-In Per row, a brown double line (コンティグ内の不連続, contig discontinuity) marks where stretches lying far apart on the reference are placed next to each other within the same contig: a different stretch placed next to it on the consensus, not a translocation. Hover to see the contig name and the positions on either side.
+In Per row, a brown double line (コンティグ内の不連続, contig discontinuity) marks where stretches lying far apart on the reference are placed next to each other within the same contig: a different stretch placed next to it on the shared axis, not a translocation. Hover to see the contig name and the positions on either side.
 
 ![chr15:20–30 Mb of hprc-v1.0-mc-grch38 in Per row. Under the cursor is a brown double line (contig discontinuity)](../../images/guide/wg-chr15-jump.png)
 
 ### Example: the 8p23.1 inversion
 
-Open hprc-v1.0-mc-grch38 and go to 8p23.1 by adding `go=chr8:6,000,000-12,500,000` to the URL, or by pasting `chr8:6,000,000-12,500,000` into the box in List ▾. At the Blocks stage, the middle of the rows of CHM13 and several haplotypes gets purple frames and arrows (an inversion of about 4 Mb relative to GRCh38).
+Open hprc-v1.0-mc-grch38 and go to 8p23.1 by adding `go=chr8:6,000,000-12,500,000` to the URL, or by pasting `chr8:6,000,000-12,500,000` into the box in List ▾. At the Blocks level, the middle of the rows of CHM13 and several haplotypes gets purple frames and arrows (an inversion of about 4 Mb relative to GRCh38).
 
-![8p23.1 at the Blocks stage](../../images/guide/wg-8p23-blocks.png)
+![8p23.1 at the Blocks level](../../images/guide/wg-8p23-blocks.png)
 
-In Per row, the lines joining neighboring rows cross at the haplotypes carrying the inversion.
+In Per row, the bands joining neighboring rows cross at the haplotypes carrying the inversion.
 
 ![8p23.1 in Per row](../../images/guide/wg-8p23-perrow.png)
 
 ### Example: MAPT (17q21.31)
 
-Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. It contains segmental duplications, and most haplotypes carry the same short piece at a distant place on the consensus. Such pieces get a grey dotted frame (置き違い（全株共通）, consensus misplacement) and are not counted as translocations. Hovering shows, for example, that 86 of the 89 haplotypes through the range carry the same piece displaced to the same place.
+Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. It contains segmental duplications, and most haplotypes carry the same short piece at a distant place on the shared axis. Such pieces get a grey dotted frame (置き違い（全株共通）, misplacement on the shared axis) and are not counted as translocations. Hovering shows, for example, that 86 of the 89 haplotypes through the range carry the same piece displaced to the same place.
 
 ![Around MAPT in Per row. Under the cursor is a misplaced piece](../../images/guide/wg-mapt-perrow.png)
 
@@ -89,36 +89,36 @@ Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. It contains s
 
 A haplotype interval is a range on one contig ([glossary](glossary.md#haplotype-interval)). There are three ways to make one, and they all give the same Inspector contents.
 
-- Shift+drag over a haplotype's row in Linear. The same gesture works at every stage (Blocks, Anchors, Nodes, Bases). An orange band marks the row while you drag. A plain drag keeps its usual meaning at each stage (at the Bases stage it scrolls sideways). At the Blocks and Anchors stages the interval comes from the range of consensus coordinates; at the Nodes and Bases stages from the nodes at the two end columns.
+- Shift+drag over a haplotype's row in Linear. The same gesture works at every level (Blocks, Anchors, Nodes, Bases). An orange band marks the row while you drag. A plain drag keeps its usual meaning at each level (at the Bases level it scrolls sideways). At the Blocks and Anchors levels the interval comes from the range on the shared axis; at the Nodes and Bases levels from the nodes at the two end columns.
 - While inspecting node P in the graph, Shift+click another node Q. The Inspector lists the haplotypes that pass through both P and Q on the same contig; pick one (haplotypes that pass both but on different contigs are listed under 除いた株 (excluded) with the reason). If the haplotype passes through both in two or more places, pick which pass. Esc cancels and returns to P.
-- 区間を入力… (enter an interval) in the Inspector. Choose a haplotype and enter contig coordinates (for example `JAHKSE010000012.1:1,203,401-1,251,880`) or reference coordinates (for example `chr8:8.21M-8.26M`). Reference coordinates are first mapped onto the haplotype, and the result (end positions and length) is shown; press この区間にする (use this interval) to confirm. Coordinates are 1-based with both ends included.
+- 区間を入力… (enter an interval) in the Inspector. Choose a haplotype and enter contig coordinates (for example `JAHKSE010000012.1:1,203,401-1,251,880`) or reference coordinates (for example `chr8:8.21M-8.26M`). Reference coordinates are first mapped onto the nodes the haplotype traverses, and the result (end positions and length) is shown; press この区間にする (use this interval) to confirm. Coordinates are 1-based with both ends included.
 
 The Inspector for an interval:
 
 | Section | Contents |
 |---|---|
-| 概要 (overview) | How it was made, haplotype, contig, range, length, consensus coordinates, position on the reference (the same consensus range on the reference haplotype), genes (this haplotype's annotation). Linear で見る and 道筋を見る |
+| 概要 (overview) | How it was made, haplotype, contig, range, length, range on the shared axis, position on the reference (the same range of the shared axis on the reference haplotype), genes (this haplotype's annotation). Linear で見る and 道筋を見る |
 | 配列 (sequence) | The interval's sequence (up to 1 Mb; fetched on opening up to 100 kb, longer ones with 配列を取る). Copy, save FASTA, 外部で調べる ▾ |
 
 The interval is stored in the URL as `focus=i:<path name>:<start>-<end>` (0-based, end excluded).
 
 ## A contig's route (pairwise correspondence)
 
-Click a piece in a row to inspect that pass (a haplotype interval) in the Inspector on the right: haplotype, contig, range (1-based, both ends included) and consensus coordinates. Black lines mark the piece above and below. 道筋を見る (show route) in the Inspector opens the route panel to the right of Linear.
+Click a piece in a row to inspect that pass (a haplotype interval) in the Inspector on the right: haplotype, contig, range (1-based, both ends included) and range on the shared axis. Black lines mark the piece above and below. 道筋を見る (show route) in the Inspector opens the route panel to the right of Linear.
 
 ![The route panel](../../images/guide/route-panel.png)
 
 The panel shows, as a dot plot and a table, how two sequences (X and Y) correspond through the nodes they share, at bp resolution.
 
-- X axis: the haplotype laid out horizontally. Consensus uses the consensus columns of the window themselves.
-- Y axis: what to compare against: Reference, Consensus, or another haplotype.
+- X axis: the haplotype laid out horizontally. Consensus uses the columns of the shared axis in the window themselves.
+- Y axis: what to compare against: Reference, Consensus (the shared axis), or another haplotype.
 - Range: In window uses only the part through the nodes of the Linear range; Whole contigs uses the whole contigs.
 - Merge gaps ≤: insertions and deletions up to this length stay inside one segment (500 bp, 2 kb, 10 kb, 100 kb).
 - Show copies: draw duplicate copies in the plot.
 
 Reading the plot:
 
-- Blue (同じ向き): same orientation. Red (逆向き): opposite. Contigs on both axes are oriented to the consensus (contigs drawn as reverse complements for this are listed above the plot).
+- Blue (同じ向き): same orientation. Red (逆向き): opposite. Contigs on both axes are oriented to the shared axis (contigs drawn as reverse complements for this are listed above the plot).
 - Faint lines (重複の写し): duplicate copies, i.e. other correspondences overlapping the main one horizontally or vertically (segmental duplications and the like). Not counted as inversions.
 - Axis labels: the row next to the frame holds tick values and the row outside it holds contig names. Tick values mark both ends of each segment; the ends of the plot and every break always get a value (values that collide move to a second row, and any that still do not fit appear on hover). Each axis uses one unit, given in its title. Segments drawn as reverse complements run from the larger value.
 - Grey solid lines mark a change to another contig. ≈ on an axis marks where the same contig leaves the window and comes back (the range in between does not pass through the window's nodes, so it is not on the axis). // on an axis marks a change to another fragment of the same contig (the sequence in between is not in the graph; it was removed at construction).
@@ -186,10 +186,10 @@ Queries go directly from your browser; the AMIPA server does not relay them. Eac
 | Item | Destination | What is sent | Limit |
 |---|---|---|---|
 | Dfam | dfam.org sequence search | the sequence | 50,000 bp |
-| VEP（GRCh38） | rest.ensembl.org (Ensembl VEP) | variant lines: for an interval made from an insertion box, the reference position and inserted sequence; for an interval made by Shift+drag at the Bases stage, the differences from the reference as VCF lines (offered only in these two cases) | 200 per request, 5,000 bp each |
+| VEP（GRCh38） | rest.ensembl.org (Ensembl VEP) | variant lines: for an interval made from an insertion box, the reference position and inserted sequence; for an interval made by Shift+drag at the Bases level, the differences from the reference as VCF lines (offered only in these two cases) | 200 per request, 5,000 bp each |
 | BLAST（新しいタブ） | blast.ncbi.nlm.nih.gov in a new tab | the sequence (filled into the form; you press run in that tab) | 100,000 bp |
 | BLAT（新しいタブ） | genome.ucsc.edu in a new tab (hg38, dm6) | the sequence | 25,000 bp |
-| BLAST の結果を読む (load BLAST result) | none | reads a local file (tabular `-outfmt 6` or `7`, or NCBI JSON) | none |
+| BLAST の結果を読む (load BLAST result) | none | loads a local file (tabular `-outfmt 6` or `7`, or NCBI JSON) | none |
 
 - BLAST and BLAT results do not come back to this page. Save the BLAST result to a file and load it with "BLAST の結果を読む" to add it to the label.
 - Dfam can take a long time when busy (the window gives up after 30 minutes).
@@ -204,9 +204,9 @@ Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 - Click a row name (right-click does the same) to select or clear one haplotype; click a tree branch (vertical line) to select or clear everything below it. This is the same set as the [selected haplotypes](02-graph.md#selected-haplotypes) in the top bar. Clear removes all.
 - 選んだ株だけ (selected only): limit the Linear rows to the selected haplotypes. Off by default, so Linear shows all haplotypes. While it is on, the bar button reads Haplotypes: 選んだ株だけ.
 - 選んだ株を上に写す (copy selected haplotypes to the top): put a copy of each selected haplotype's row just below the header (the row also stays in place). On by default.
-- 参照の株を上に写す (copy reference haplotypes to the top): always copy the reference haplotypes (GRCh38, CHM13 and the seed of the consensus coordinates) just below the header, whether selected or not. On by default.
+- 参照の株を上に写す (copy reference haplotypes to the top): always copy the reference haplotypes (GRCh38, CHM13 and the haplotype used as the seed of the shared axis) just below the header, whether selected or not. On by default.
 - Find haplotype: search by part of a name. Enter jumps to the next match; Select selects all matches.
-- Load…: read an attribute table (TSV or CSV; first column is the sample or haplotype name). The file is not sent to the server. Its columns then appear under Group by to group rows. Only haplotypes in table shows only haplotypes listed in the table.
+- Load…: load an attribute table (TSV or CSV; first column is the sample or haplotype name). The file is not sent to the server. Its columns then appear under Group by to group rows. Only haplotypes in table shows only haplotypes listed in the table.
 - Group by: Selected first (selected haplotypes first), Emphasized first (haplotypes outlined by the Inspector's Linear で表示), a column of the attribute table, or gene presence.
 - Order: Tree or Name.
 - Collapse similar: merge close branches of the tree and show one representative (`+n` before the name). Useful with many rows.
@@ -233,7 +233,7 @@ Press Tracks at the right edge to open the list of bands drawn under the rows.
 |---|---|
 | Genes | Genes of each haplotype. Source chooses annotation or projection ([Genes and variants](04-genes-variants.md)) |
 | Reads | Aligned reads. Samples chooses which samples ([Viewing reads](05-reads.md)) |
-| Links | Lines joining the same place in neighboring rows |
+| Links | Bands between rows (colored bands joining the same place in neighboring rows in Per row) |
 | Contigs | Contig ends (black vertical lines), names, and arcs joining continuations |
 | Clips | Where contigs were cut during graph construction (grey dashed lines) |
 | Insertions | Insertion classes (above) |

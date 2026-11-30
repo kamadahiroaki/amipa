@@ -2,15 +2,15 @@
 
 [日本語](../../ja/guide/04-genes-variants.md)
 
-In Linear, see each haplotype's genes, loss-of-function frames, differences in gene presence, and variants with their effects at the Bases stage.
+In Linear, see each haplotype's gene models, loss-of-function frames, differences in gene presence, and variants with their effects at the Bases level.
 
 ## Genes per haplotype
 
-When the database has genes, each haplotype's genes are drawn as bands below its row. The band in the header (gene groups, 遺伝子群) summarizes the genes in range.
+When the database has genes, each haplotype's genes are drawn as [gene models](glossary.md#gene-model) below its row. The band in the header (gene groups, 遺伝子群) summarizes the genes in range.
 
 ![APOBEC3B. Two haplotypes have red frames](../../images/guide/genes-lof.png)
 
-- Thick parts are CDS, exons and UTRs; thin lines are introns. Green is + relative to the consensus direction, orange is −, purple is RNA, grey is a pseudogene.
+- Tall boxes are CDS and lines are introns; non-coding exon parts and UTRs are lower boxes. Green is + relative to the direction of the shared axis, orange is −, purple is RNA, grey is a pseudogene.
 - The reference shows all isoforms; other haplotypes show one.
 - Header gene groups: dark teal = carried by 90% or more of haplotypes, purple = RNA, grey = pseudogene.
 - Hover to see the name and product, and how many haplotypes carry it (counts and names of haplotypes lacking it, with two or more copies, or with only part of it).
@@ -26,7 +26,7 @@ When the database has genes, each haplotype's genes are drawn as bands below its
 
 The loss-of-function flag uses two measures.
 
-- Sequence difference: the reference transcript (MANE Select and the like) is projected onto the haplotype and aligned with the reference CDS codon by codon (synonymous, missense, stop gained, stop lost, start lost, in-frame insertion or deletion, frameshift). Start lost, a stop gained that shortens the protein below 90% of the reference, and a frameshift that does not recover within 20 codons count as loss of function.
+- Sequence difference: the reference transcript (MANE Select and the like) is mapped onto the nodes the haplotype traverses and aligned with the reference CDS codon by codon (synonymous, missense, stop gained, stop lost, start lost, in-frame insertion or deletion, frameshift). Start lost, a stop gained that shortens the protein below 90% of the reference, and a frameshift that does not recover within 20 codons count as loss of function.
 - The haplotype's own annotation (when per-haplotype annotation such as HPRC CAT is present): its transcript is translated and checked for start, stop, premature stops, and length.
 
 Vertical ticks inside a gene mark the differences.
@@ -47,7 +47,7 @@ Press Gene PAV in the bar to list genes in range whose presence or copy number d
 
 ![The Gene PAV table](../../images/guide/gene-pav.png)
 
-This list always counts the reference annotation projected onto each haplotype.
+This list always counts the reference annotation mapped onto the nodes each haplotype traverses (the projection).
 
 ## Switch between annotation and projection
 
@@ -57,22 +57,22 @@ Tracks › Genes › Source chooses which gene set to show.
 |---|---|
 | Annotation | Each haplotype's own annotation; haplotypes without one get the projected reference annotation |
 | GFF only | Only haplotypes' own annotations (no projection) |
-| Projection | The reference annotation projected onto every haplotype |
+| Projection | The reference annotation mapped onto the nodes of every haplotype |
 | Both | Two lines per row: annotation (top) and projection (bottom). The projection line appears only for annotated haplotypes |
 
 Projections onto annotated haplotypes exist only when the database was built with `--gene-sets annot,proj` ([Preparing your data](../setup/03-your-data.md#genes-gffgtf)).
 
-## See variants at the Bases stage
+## See variants at the Bases level
 
-Narrow the range and open the Bases stage to see the base-level alignment. Bases in the bar zooms in until letters are readable.
+Narrow the range and open the Bases level to see the base-level alignment. Bases in the bar zooms in until letters are readable.
 
-![The Bases stage](../../images/guide/linear-bases.png)
+![The Bases level](../../images/guide/linear-bases.png)
 
 - Ref: the baseline for comparison, Majority (most common base per column) or Reference (the reference row).
 - Diff only: replace bases equal to the baseline with `·` and color only the differences.
-- Effects: read CDS differences in every row as codons in the locus's reading frame and compare with the baseline. Top edge of each cell: grey synonymous, orange non-synonymous, red stop gained, stop lost, start lost or frameshift, yellow in-frame insertion or deletion, pale red a frame-shifted stretch. Hover for the `p.Ala123Thr` form and a per-gene summary.
+- Effects: translate CDS differences in every row into codons in the locus's reading frame and compare with the baseline. Top edge of each cell: grey synonymous, orange non-synonymous, red stop gained, stop lost, start lost or frameshift, yellow in-frame insertion or deletion, pale red a frame-shifted stretch. Hover for the `p.Ala123Thr` form and a per-gene summary.
 - Repeats · GIAB: when the database has reference annotations, RepeatMasker repeats and GIAB benchmark variants (HG002, HG003, HG004) appear under the header.
 - Click a column header to sort rows by the base in that column.
 - Drag the grid or use Shift+wheel to scroll sideways; Ctrl+wheel zooms.
 
-Shift+drag over a row at the Bases stage to make a haplotype interval; 外部で調べる ▾ in the Inspector's sequence section can then send its differences from the reference to VEP ([Look things up in external services](03-linear.md#look-things-up-in-external-services)).
+Shift+drag over a row at the Bases level to make a haplotype interval; 外部で調べる ▾ in the Inspector's sequence section can then send its differences from the reference to VEP ([Look things up in external services](03-linear.md#look-things-up-in-external-services)).

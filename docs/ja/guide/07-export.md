@@ -32,22 +32,22 @@ Session（状態の受け渡し）:
 
 | 区分 | 項目 | 中身 |
 |---|---|---|
-| Figure | SVG (vector, all rows) | 今の段・範囲・並び・固定のまま、スクロールで見えていない行も含めた全行 |
+| Figure | SVG (vector, all rows) | 今のレベル・範囲・並び・固定のまま、スクロールで見えていない行も含めた全行 |
 | Figure | PNG (3×, all rows) | SVG と同じ内容を 3 倍の解像度で |
-| Tree | Newick (.nwk) | 今の範囲・段で作った系統樹（まとめる前の全株）。FigTree・iTOL・ape などで読める |
+| Tree | Newick (.nwk) | 今の範囲・レベルで作った系統樹（まとめる前の全株）。FigTree・iTOL・ape などで開ける |
 | Data | Row order + groups (TSV) | 今の行の並び。株・サンプル・群・固定・まとめ・属性表の列 |
-| Data | Traversals (BED, contig coords) | 範囲に掛かる[通過](glossary.md#通過)を、各株のコンティグの座標で（0 始まり）。合意座標・向き・何回目の写しかの列つき |
+| Data | Traversals (BED, contig coords) | 範囲に掛かる[通過](glossary.md#通過)を、各株のコンティグの座標で（0 始まり）。共通の横軸の上の範囲・向き・何回目の写しかの列つき |
 | Data | Blocks × haplotypes (TSV) | ブロック × 株の表。`+` 順向き、`-` 逆向き、`±` 両方、`.` 無し、数字は通過の回数 |
 | Data | External resources + citations (text) | この表示で使った外部資源と引用（下記） |
-| Data | Alignment (FASTA, bases stage) | Bases の段のとき、見えている整列を FASTA で |
+| Data | Alignment (FASTA, bases stage) | Bases レベルのとき、見えているアラインメントを FASTA で |
 
 全体図（上段の帯）とカーソルで出る強調は、図に入らない。
 
-### Bases の段の配列
+### Bases レベルの配列
 
-Bases の段のバーの Export… で、配列を FASTA で保存する。
+Bases レベルのバーの Export… で、配列を FASTA で保存する。
 
-- Alignment (as shown): 見えている整列のまま（表示の向き）
+- Alignment (as shown): 見えているアラインメントのまま（表示の向き）
 - Alignment (own strand): 各株の自分の向きで
 - Sequences (unaligned): ギャップを除いた配列
 
