@@ -32,7 +32,7 @@
 | `add-tiled` | 描画用のタイル索引を作り直す（本体は作り直さない） | tiled, bundle |
 | `relabel --out DIR` | 表示名と出所（`manifest.json` の `label`・`provenance`）だけを書き換える。DB とサイドカーには触らない。`--show` で今の値を表示する | — |
 | `rename --out DIR --name NEW` | DB の名前を付け替える（下記） | — |
-| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲を描くための粗い詳細度の表 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、以前の `analyze` で `.genes` の大きさが変わり `.genex`・`.gsearch` が使われなくなった出力一式の目印を直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数。既定の組には入らない）。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 工程。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す | homol（`--only homol` のとき） |
+| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲を描くための粗い詳細度の表 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、`.genex`・`.gsearch` が `.genes` と合わないと判定されて使われていないときに、その目印を付け直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数。既定の組には入らない）。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 工程。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す | homol（`--only homol` のとき） |
 
 `status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる工程に関係しない選択肢は効かない。工程の中身は [前処理の各工程](pipeline.md) にある。
 
@@ -91,7 +91,7 @@
 | 選択肢 | 意味 |
 |---|---|
 | `--from STEP` | その工程から後を作り直す（その工程以降の記録を消してから走る） |
-| `--redo STEP` | その工程の記録だけを消してから走る（繰り返し可）。工程の鍵に出ない変更（コードの既定値など）で作り直すとき。その工程の出力が変われば、それに依る工程だけが続けて走り直す |
+| `--redo STEP` | その工程の記録だけを消してから走る（繰り返し可）。工程の鍵に出ない理由で作り直したいとき。その工程の出力が変われば、それに依る工程だけが続けて走り直す |
 | `--only STEP` | その工程だけを走らせる（続けて `bundle` も走る） |
 | `--force` | 全工程をやり直す |
 | `--dry-run` | 走らせるコマンドを表示するだけ |
@@ -175,7 +175,7 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 | `--layout-edge-len {off,pathmed,framemed,both}` | `off` | 辺の目標の長さの決め方。`pathmed` は辺の両端の間の、パスに沿った距離の中央値にする（近道の辺で遠い領域が重なるのを防ぐ）。`framemed` は一意に通るノードの対の間で同じことをする。`both` は両方 |
 | `--layout-edge-len-cap X` | 1000 | `pathmed` の目標の長さの上限 |
 | `--layout-edge-len-frame-cap X` | 100000 | `framemed`・`both` の目標の長さの上限 |
-| `--layout-path-only` | off | パスに沿った距離だけで配置する（表示用に変換したグラフ向け） |
+| `--layout-path-only` | off | パスに沿った距離だけで配置する |
 | `--layout-path-term {hop,bp}` | `hop` | `--layout-path-only` の距離の尺度（ステップ数か塩基数） |
 | `--layout-path-pairs N` | 0 | `--layout-path-only` で 1 回の反復あたりに使う対の数（0 で成分内のステップ数） |
 | `--layout-node-coord TSV` | — | ノードごとの座標（bp）の表。配置の距離をこの座標の差にする（実験的） |

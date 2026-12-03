@@ -81,7 +81,7 @@ env -u APPTAINER_BINDPATH apptainer build --fakeroot amipa-viewer.sif docker/ami
 
 バブル分解器（グラフの中の「分岐して再び合流する部分」を見つけるツール）の既定は BubbleFinder。`docker/amipa-prep.def` は手元で使うイメージ用で、選択肢として Billi も入れられる（`AMIPA_WITH_BILLI=1`）。Billi は再配布できないので、この方法で作ったイメージは配らないこと。`Dockerfile.prep` は配布用で、Billi を入れない。
 
-ビルド手順の実体は `docker/build-prep.sh` と `docker/build-viewer.sh` の 2 本で、Docker と Apptainer の両方がこれを呼ぶ。イメージに入れるものを変えたら、両方で焼き直して確かめる。
+ビルド手順の実体は `docker/build-prep.sh` と `docker/build-viewer.sh` の 2 本で、Docker と Apptainer の両方がこれを呼ぶ。
 
 ### コンテナを使わずに前処理を回す
 

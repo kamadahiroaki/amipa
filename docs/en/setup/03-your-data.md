@@ -24,7 +24,7 @@ From a container, use `docker run ... ghcr.io/kamadahiroaki/amipa-prep prep run 
 
 Overlaps are rejected because ignoring them would duplicate the overlapping bases at every junction of a path sequence. Convert de Bruijn graphs (Bifrost, Cuttlefish, BCALM, ...) to a GFA without overlaps first.
 
-The `SN`/`SO` tags of minigraph rGFA (reference coordinates) are not used yet. A path-less rGFA gets no reference coordinates or annotations.
+The `SN`/`SO` tags of minigraph rGFA (reference coordinates) are not used. A path-less rGFA gets no reference coordinates or annotations.
 
 ### Path names
 
@@ -43,7 +43,7 @@ AMIPA takes the sample (strain), haplotype and contig from each path name. The s
 
 Segment ids need not be integers (minigraph `s1`, hifiasm or verkko `utg000001l`, ...). If any id is not an integer, preprocessing numbers the segments internally in S-line order and keeps the original names in `<db>.segnames`. Node names on screen, node search and GFA/BED export always use the original names. Give read GAFs with the original names as well; they are translated on import.
 
-Collapsing trivial bubbles (`--collapse`, below) is not supported together with non-integer ids.
+Collapsing trivial bubbles (`--collapse`, below) cannot be used on graphs with non-integer ids.
 
 ## How the reference is chosen
 

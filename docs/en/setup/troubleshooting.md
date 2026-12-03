@@ -4,7 +4,7 @@
 
 Look up by symptom. Running the viewer's `amipa check` first tells you whether the problem is in the DB ([Your first DB](02-first-db.md#check)).
 
-Messages from preprocessing are currently in Japanese; the quoted text below is what to look for in the log.
+Messages from preprocessing are in Japanese; the quoted text below is what to look for in the log.
 
 ## Preprocessing
 

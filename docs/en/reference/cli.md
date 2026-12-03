@@ -32,7 +32,7 @@ Without containers, call `python3 prep/amipa_prep/cli.py` instead of `amipa prep
 | `add-tiled` | Rebuild the tile index for drawing (the main DB is not rebuilt) | tiled, bundle |
 | `relabel --out DIR` | Change only the display name and provenance (`label` and `provenance` in `manifest.json`). The DB and sidecars are not touched. `--show` prints the current values | — |
 | `rename --out DIR --name NEW` | Rename a DB (see below) | — |
-| `upgrade --out DIR` | Add only the precomputations that make the viewer faster to an existing DB: the per-atom counts in `.travx` (used when Linear opens), index statistics for `.genes` (`ANALYZE`), the level-of-detail pyramid `.linlod` for wide Linear windows, and the gene density pyramid `.gdens`. `--only atoms,analyze,linlod,gdens` runs the listed ones, `--force` redoes them. `.linlod` is rebuilt if it no longer matches `.trav` and `.travx`. `--only restamp` fixes bundles where an earlier `analyze` changed the size of `.genes` so that `.genex` and `.gsearch` were no longer used. `--only genes6` converts a format 5 `.genes` to format 6 (same content, about a sixth of the size; `--tmp DIR` is a fast work area, `--threads N` the compression threads; not part of the default set). The viewer works without any of them (it computes them on the fly). `--only homol` builds `<db>.homol` (the `homol` step; not part of the default set) with `--threads`, `--homol-rmult` and `--homol-min-score`, records it in `state.json` and rewrites `manifest.json` | homol (with `--only homol`) |
+| `upgrade --out DIR` | Add only the precomputations that make the viewer faster to an existing DB: the per-atom counts in `.travx` (used when Linear opens), index statistics for `.genes` (`ANALYZE`), the level-of-detail pyramid `.linlod` for wide Linear windows, and the gene density pyramid `.gdens`. `--only atoms,analyze,linlod,gdens` runs the listed ones, `--force` redoes them. `.linlod` is rebuilt if it no longer matches `.trav` and `.travx`. `--only restamp` re-stamps `.genex` and `.gsearch` when they are reported as not matching `.genes` and are therefore not used. `--only genes6` converts a format 5 `.genes` to format 6 (same content, about a sixth of the size; `--tmp DIR` is a fast work area, `--threads N` the compression threads; not part of the default set). The viewer works without any of them (it computes them on the fly). `--only homol` builds `<db>.homol` (the `homol` step; not part of the default set) with `--threads`, `--homol-rmult` and `--homol-min-score`, records it in `state.json` and rewrites `manifest.json` | homol (with `--only homol`) |
 
 All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the same set of options; options unrelated to the steps a subcommand runs have no effect. The steps are described in [Preprocessing steps](pipeline.md).
 
@@ -91,7 +91,7 @@ All subcommands except `status`, `relabel`, `rename` and `upgrade` accept the sa
 | Option | Meaning |
 |---|---|
 | `--from STEP` | Redo that step and everything after it (their records are cleared first) |
-| `--redo STEP` | Clear only that step's record, then run (repeatable). Use it when a change does not show in the step key (a changed default in the code, for example). If the step's output changes, only the steps that depend on it run again |
+| `--redo STEP` | Clear only that step's record, then run (repeatable). Use it to rebuild for a reason the step key does not capture. If the step's output changes, only the steps that depend on it run again |
 | `--only STEP` | Run only that step (followed by `bundle`) |
 | `--force` | Redo all steps |
 | `--dry-run` | Print the commands only |
@@ -175,7 +175,7 @@ Normally leave these at their defaults.
 | `--layout-edge-len {off,pathmed,framemed,both}` | `off` | How target edge lengths are set. `pathmed` uses the median distance along the paths between the edge's ends (keeps shortcut edges from overlapping distant regions). `framemed` does the same between pairs of nodes that each path passes only once. `both` combines them |
 | `--layout-edge-len-cap X` | 1000 | Upper bound of `pathmed` target lengths |
 | `--layout-edge-len-frame-cap X` | 100000 | Upper bound of `framemed` / `both` target lengths |
-| `--layout-path-only` | off | Lay out using distances along paths only (for graphs transformed for display) |
+| `--layout-path-only` | off | Lay out using distances along paths only |
 | `--layout-path-term {hop,bp}` | `hop` | Distance unit for `--layout-path-only` (steps or bases) |
 | `--layout-path-pairs N` | 0 | Pairs per iteration with `--layout-path-only` (0: steps within the component) |
 | `--layout-node-coord TSV` | — | Table of a coordinate (bp) per node; layout distances become coordinate differences (experimental) |

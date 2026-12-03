@@ -40,4 +40,4 @@ The full license texts are inside the images too (`/opt/amipa/LICENSE`: GPL-3.0 
 - Viewer only (embedding DB display in your software) → MIT, free to use. The two shared files are MIT as well, so the whole viewer can be taken as is
 - Including preprocessing → follow GPL-3.0-or-later (derivatives are published under GPL)
 
-To make preprocessing permissively licensed, Infomap could be called as a separate process (it currently uses the Python API in the same process). Open an issue if you need this.
+Preprocessing loads Infomap in the same process through its Python API and is therefore under the GPL terms. If you need other terms, open an issue.

@@ -81,7 +81,7 @@ env -u APPTAINER_BINDPATH apptainer build --fakeroot amipa-viewer.sif docker/ami
 
 The default bubble decomposer (the tool that finds regions where the graph branches and merges again) is BubbleFinder. `docker/amipa-prep.def` is meant for local images and can also include Billi as an alternative (`AMIPA_WITH_BILLI=1`). Billi cannot be redistributed, so do not distribute images built this way. `Dockerfile.prep` is the distribution build and does not include Billi.
 
-The actual build steps live in `docker/build-prep.sh` and `docker/build-viewer.sh`; both Docker and Apptainer call them. If you change what goes into an image, rebuild and check with both.
+The actual build steps live in `docker/build-prep.sh` and `docker/build-viewer.sh`; both Docker and Apptainer call them.
 
 ### Running preprocessing without containers
 

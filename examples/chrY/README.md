@@ -6,7 +6,7 @@
 | | |
 |---|---|
 | 入力 GFA | 83 MB（HPRC MC-GRCh38 v1.1 の染色体別グラフ chrY.vg を GFA にしたもの） |
-| 所要 | 2〜4 分（8 スレッド。コンテナ内で 2.6 分の実測） |
+| 所要 | 2〜4 分（8 スレッド） |
 | 出力 | 約 250 MB の DB |
 | メモリ | 8 GB あれば足りる |
 
@@ -29,7 +29,7 @@ ls HG002.gaf.gz
 ## 2. DB を作る
 
 ```bash
-docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work amipa-prep \
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/kamadahiroaki/amipa-prep \
   prep run --gfa /work/chrY.gfa --out /work/chrY.amipa --threads 8 \
       --band  /work/cytoBand.hg38.txt.gz \
       --reads HG002=/work/HG002.gaf.gz
@@ -48,8 +48,8 @@ apptainer exec --cleanenv -B "$PWD:/work" amipa-prep.sif \
 ## 3. 点検して開く
 
 ```bash
-docker run --rm -v "$PWD/chrY.amipa:/data:ro" amipa-viewer check      # → RESULT: OK
-docker run --rm -p 3001:3001 -v "$PWD/chrY.amipa:/data:ro" amipa-viewer serve
+docker run --rm -v "$PWD/chrY.amipa:/data:ro" ghcr.io/kamadahiroaki/amipa-viewer check      # → RESULT: OK
+docker run --rm -p 3001:3001 -v "$PWD/chrY.amipa:/data:ro" ghcr.io/kamadahiroaki/amipa-viewer serve
 ```
 
 ブラウザで <http://localhost:3001>。
@@ -60,8 +60,8 @@ docker run --rm -p 3001:3001 -v "$PWD/chrY.amipa:/data:ro" amipa-viewer serve
 chrY.amipa/
   manifest.json
   chrY.db            本体（多層 SQLite）
-  chrY.db.distill/   パスのウォーク（通過と Bases レベルの材料）
-  chrY.db.trav       通過（Traversals パネル）
+  chrY.db.distill/   パスの通り道（Linear と Bases レベルの材料）
+  chrY.db.trav       Linear の索引
   chrY.db.tiled      描画用のタイル索引
   chrY.db.annot      --band/--gene を渡したとき
   chrY.db.reads      --reads を渡したとき
@@ -86,4 +86,4 @@ vg convert -f -W chrY.vg > chrY.gfa     # -W: ハプロタイプも W 行でな�
 
 リードも表示したい場合は、GAF の path のノード ID がこの GFA のものと一致している
 必要がある。切り出した GFA で ID を振り直すと合わなくなるので、アラインメントも同じ GFA
-（同じ ID 空間）に対して行うこと。ずれていると `skip` の割合が高いと報告される。
+（同じ ID 空間）に対して行うこと。ずれていると、取り込みの最初の検査で止まる（`--reads-force-mismatch` で続けられる）。

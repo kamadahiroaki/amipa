@@ -166,7 +166,7 @@ Only with `--homol`. Finds pairs of nodes that share sequence and lie near each 
 
 The step is not run by default. Built-in Rust code does the counting in parallel (`--threads`); without it, an equivalent Python implementation gives the same output, more slowly. The prep container always uses the Rust code.
 
-Measured on HPRC v1.0 Minigraph-Cactus (GRCh38): chr20–22 (4.8 million nodes) took 61 s and 9.5 GB of memory with 16 threads; the whole genome (81 million nodes) took 7 to 12 minutes (depending on the node) and 18 GB. Compared with the known segmental duplications of GRCh38 (used for evaluation only), with the default settings 95% of the duplicated pairs less than 1 Mb apart and 97% of those farther apart on the same chromosome were linked in some layer. Pairs on different chromosomes are laid out far apart and are mostly not linked (32%), as intended.
+Measured on HPRC v1.0 Minigraph-Cactus (GRCh38): chr20–22 (4.8 million nodes) took 61 s and 9.5 GB of memory with 16 threads; the whole genome (81 million nodes) took 7 to 12 minutes and 18 GB. Compared with the known segmental duplications of GRCh38 (used for evaluation only), with the default settings 95% of the duplicated pairs less than 1 Mb apart and 97% of those farther apart on the same chromosome were linked in some layer. Pairs on different chromosomes are laid out far apart and are mostly not linked (32%).
 
 ## Writing the inventory
 

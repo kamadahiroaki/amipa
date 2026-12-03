@@ -6,7 +6,7 @@ AMIPA is a tool for viewing pangenome graphs in a web browser. You can check whi
 
 ## Try the demo
 
-Demo: <https://amipa-demo.japaneast.cloudapp.azure.com> (nothing to install; the HPRC release 2 human graph with 464 haplotypes, 17 soybean strains, 16 Drosophila strains and 50 E. coli strains)
+Demo: <https://amipa-demo.japaneast.cloudapp.azure.com> (nothing to install; the HPRC release 2 human graph with 464 haplotypes, 17 soybean strains, 16 Drosophila strains, 10 telomere-to-telomere ape assemblies and 50 E. coli strains)
 
 ![The 8p23.1 inversion: the graph with the ribbons of two haplotypes (top), Linear with one row per haplotype in its own order (bottom left) and a dot plot (bottom right)](docs/images/guide/tour-8p23-inversion.png)
 

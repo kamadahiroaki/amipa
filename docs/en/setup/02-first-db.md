@@ -75,7 +75,7 @@ Each preprocessing step prints what it does, then its time and memory when it fi
 [amipa ..:..:..] 完了。viewer で開く例:
 ```
 
-The log messages are currently in Japanese. If a run fails, fix the cause and run the same command again: finished steps are skipped. The steps are described in [Preprocessing steps](../reference/pipeline.md).
+The log messages are in Japanese. If a run fails, fix the cause and run the same command again: finished steps are skipped. The steps are described in [Preprocessing steps](../reference/pipeline.md).
 
 ## Check
 

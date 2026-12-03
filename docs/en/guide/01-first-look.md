@@ -17,9 +17,8 @@ Databases in the demo:
 | hprc-v2.0-mc-grch38 | Human whole genome: the HPRC release 2 Minigraph-Cactus graph (GRCh38-based, 464 haplotypes), with per-haplotype gene annotation (CAT), repeats, and HiFi reads of 10 samples (including HG002, HG003, HG004, HG00235 and HG03369) |
 | 17-soybean-mc-2022-09-26 | 17 soybean strains |
 | fly16 | 16 Drosophila strains |
+| 10-t2t-apes-mc-2023v2 | Minigraph-Cactus graph of 10 telomere-to-telomere ape assemblies (human CHM13, GRCh38 and both HG002 haplotypes; chimpanzee, bonobo and gorilla, two haplotypes each), based on CHM13, with CHM13 gene (RefSeq) and repeat annotation |
 | ecoli50 | 50 E. coli strains, with many inversions and rearrangements, and reads of MG1655 |
-
-A graph of primate genomes assembled telomere to telomere will be added to this list when it is ready.
 
 The ⓘ next to the selector shows which graph the database was built from (input GFA, builder, reference, number of haplotypes, annotations and reads), and where the data came from, their terms and how to cite them.
 

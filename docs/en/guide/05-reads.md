@@ -40,4 +40,4 @@ Choose Read in the top Find, type the read name, and press Enter. The read's rou
 
 ## Graphs without paths
 
-In graphs without paths (no P or W lines) the usual Linear view is unavailable. Select a node in the graph and open Linear: it builds a local walk from the reads through that node and shows them at the Bases level. The older Alignment view (nodes laid out as columns with reads) is also available from Alignment in the top bar. In graphs with paths, the same older view opens from Graph ▾ › Alignment board (legacy).
+In graphs without paths (no P or W lines) the usual Linear view is unavailable. Select a node in the graph and open Linear: it builds a local walk from the reads through that node and shows them at the Bases level. Alignment in the top bar opens a separate view with nodes laid out as columns and the reads below. In graphs with paths, the same view opens from Graph ▾ › Alignment board (legacy).

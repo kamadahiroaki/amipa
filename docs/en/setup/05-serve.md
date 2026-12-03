@@ -71,7 +71,7 @@ Viewing is dominated by small random reads, so seek count and IOPS set the perce
 
 ### Prewarming at startup
 
-Right after startup, before anyone is looking, the viewer can scan the DB sequentially to load it into the OS page cache. On network filesystems, loading everything in order is much cheaper than fetching scattered pages one by one (on the shared filesystem used in development, a 230 GB whole-genome DB was loaded in 88 seconds).
+Right after startup, before anyone is looking, the viewer can scan the DB sequentially to load it into the OS page cache. On network filesystems, loading everything in order is much cheaper than fetching scattered pages one by one (for example, a 230 GB whole-genome DB on Lustre was loaded in 88 seconds).
 
 - By default (`AMIPA_PREWARM` unset) it prewarms only when the DB directory is on a network filesystem (Lustre, NFS, GPFS, CIFS, FUSE, ...). On local disks it does not.
 - `AMIPA_PREWARM=<DB name,...>` prewarms only those DBs; `off` disables it.
@@ -113,7 +113,7 @@ The profile works as follows.
 - Waiting requests are handed to the workers taking turns between people. Requests that the page cancelled by moving the view are not computed.
 - The number of requests one person has in progress and the length of each worker queue are capped. A request over a cap gets 503 with `X-Amipa-Busy: 1` and `Retry-After`; the page waits and retries it by itself.
 
-Memory for the six demo DBs (chrY, ecoli50, fly16, chr20–22, and the HPRC v1 and v2 whole genomes):
+Memory example (six DBs: chrY, ecoli50, fly16, human chr20–22, and the HPRC release 1 and 2 whole genomes):
 
 | Item | Size |
 |---|---|
@@ -122,9 +122,9 @@ Memory for the six demo DBs (chrY, ecoli50, fly16, chr20–22, and the HPRC v1 a
 | JavaScript heap (all workers) | under 1 GB |
 | The rest | OS page cache, which sets how fast the DB is accessed |
 
-If the DB is served from a network filesystem (NFS, Lustre and similar), keep `AMIPA_SIDECAR_MEM_MAX` and `AMIPA_DISTILL_MEM_MAX` at their defaults (copy into memory). Without the copies, Linear's disk access becomes random access over the network; on the shared filesystem used in development, Linear on chrY became more than ten times slower.
+If the DB is served from a network filesystem (NFS, Lustre and similar), keep `AMIPA_SIDECAR_MEM_MAX` and `AMIPA_DISTILL_MEM_MAX` at their defaults (copy into memory). Without the copies, Linear's disk access becomes random access over the network; on Lustre, Linear on chrY became more than ten times slower.
 
-Requests imitating users (zooming and panning the graph, zooming through the Linear tiers, gene search, inspector, comparison, reads) were sent to the six demo DBs by 2 to 20 simulated users at once. The four small DBs were on a local NVMe disk and the two whole genomes on the shared filesystem used in development; without and with the profile ran side by side on the same machine at the same time on separate cores. The machine was shared with other work, so treat the absolute values as indicative. 95th-percentile response time (seconds, without → with the profile):
+Requests imitating users (zooming and panning the graph, zooming through the Linear tiers, gene search, inspector, comparison, reads) were sent to the six DBs above by 2 to 20 simulated users at once. The four small DBs were on a local NVMe disk and the two whole genomes on Lustre; without the profile (the default) and with it ran side by side on the same machine at the same time on separate cores. Absolute values depend on the machine, so treat them as indicative. 95th-percentile response time (seconds, without → with the profile):
 
 | Machine and users | Graph tiles | Linear window | Inspector | Reads |
 |---|---|---|---|---|
@@ -135,7 +135,7 @@ Requests imitating users (zooming and panning the graph, zooming through the Lin
 
 The process peaked at 12 GB with the 8-core profile and 17 GB with the 16-core profile. With 8 cores and 32 GB, Linear waits grow once more than about ten people use Linear at the same time (p95 15 seconds with 20). If you expect more, use 16 cores and 64 GB.
 
-`AMIPA_MAX_ROWS` and `AMIPA_FETCH_MS` cap a single request; a capped view is returned partially. While the audience size is unknown, also put a CDN or reverse-proxy rate limit in front.
+`AMIPA_MAX_ROWS` and `AMIPA_FETCH_MS` cap a single request; a capped view is returned partially. If you cannot predict the number of users, also put a CDN or reverse-proxy rate limit in front.
 
 ## Deploying on Azure
 
@@ -183,7 +183,7 @@ When renaming a DB, rename its sidecars to match (they are associated by name, a
 Updating means changing the image tag; the DB is not touched.
 
 ```bash
-ssh <host> /opt/amipa/update.sh ghcr.io/kamadahiroaki/amipa-viewer:0.2.0
+ssh <host> /opt/amipa/update.sh ghcr.io/kamadahiroaki/amipa-viewer:<tag>
 ```
 
 It pulls, restarts and checks `/healthz`. If it fails, the old tag is in `.env.bak`: `cp -f .env.bak .env && docker compose up -d`.

@@ -145,7 +145,7 @@ Used by ribbons, filtering, the list of paths through a node, and copy-number di
 
 The viewer offers only the features that `features` and the files present allow. Missing parts do not break the whole; only that feature is disabled.
 
-The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are no longer used. If an old DB still has them, the viewer ignores them; the spatial index is in `.tiled`.
+The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are not used. If an older DB has them, the viewer ignores them; the spatial index is in `.tiled`.
 
 ## Tile index
 
@@ -198,7 +198,7 @@ Projected genes have `gene_qc(gid, unanch)` (number of CDS ends that could not b
 
 ### Gene model index and loss-of-function indications
 
-`graph.db.genex`. Each row of `g_b` is one gene (including projections). `lof_st` is the loss-of-function indication; its values follow `meta.lof_states` (`ok,fs,trunc,nostart,nocds,partial,refdiff`; the last two were added later, so older indexes have only 0–4).
+`graph.db.genex`. Each row of `g_b` is one gene (including projections). `lof_st` is the loss-of-function indication; its values follow `meta.lof_states` (`ok,fs,trunc,nostart,nocds,partial,refdiff`; older indexes have only 0–4).
 
 Newer indexes also have these columns. `gs` holds gene-set bits (1 = Annotation, 2 = Projection). `va` is the sequence-effect call against the reference transcript (low 4 bits: 1 no loss of function, 2 loss of function, 3 not judged, 4 loss of function shared by most haplotypes, 5 not aligned, 6 not judged because the annotation transcript was projected from a transcript absent from the reference annotation (events are still stored); high bits: type of the loss-of-function event). `vb` is the check of the haplotype's own annotation (1 ok, 2 CDS boundaries differ from the projection, 3 internal stop, 4 no start, 5 no stop, 6 length not a multiple of 3, 8 not judged). `vcnt` counts events per type (synonymous, missense, stop gained, stop lost, start lost, insertion, deletion, frameshift). `vev` lists the events (zlib-compressed int32, 6 columns: type, reference amino-acid position, reference, alternative, token on the haplotype path, flag). `pair` links a haplotype's own gene to the projection on the same path.
 
@@ -243,11 +243,11 @@ The horizontal axis is the shared axis in bp (the same as the screen axis). Leve
 |---|---|
 | `lod` | Per level and bin: cumulative counts of traversals and copies before the bin (window counts are the difference of two values) and, for haplotypes with narrow traversals in the bin, the fill opacity, marks (inversion, unplaced, translocation, common misplacement, copy, repeat), the layer drawn before wider pieces, and the position and width of sub-pixel pieces |
 | `det` / `detc` / `detr` | Traversals, copies and repeats that are drawn individually at a level (at least `det` bins wide, and repeat runs), keyed by the coarsest such level. Translocation and common-misplacement judgements are computed once over all traversals |
-| `root` | A copy of the small `.trav` tables the viewer loads when opening Linear (haplotypes, paths, atoms, boundaries), stored as one compressed block so a cold open loads it in one go. Used only while the size and build stamp of `.trav` match |
+| `root` | A copy of the small `.trav` tables the viewer loads when opening Linear (haplotypes, paths, atoms, boundaries), stored as one compressed block so it loads in one read even when not cached. Used only while the size and build stamp of `.trav` match |
 | `bst` | Per-haplotype orientation state between the 2^k most persistent boundaries, for ordering haplotypes by block |
 | `meta` | `W0`, number of levels, anchor floor (50, the viewer default), and the size of `.trav` and build time of `.travx` it was built from. The viewer ignores the file if these do not match |
 
-With a different Min anchors setting, the hidden-copies overlay, or a window narrower than level 0, the viewer computes the summary on the fly as before.
+With a different Min anchors setting, the hidden-copies overlay, or a window narrower than level 0, the viewer computes the summary on the fly.
 
 ## Insertion classification
 
@@ -315,4 +315,4 @@ amipa check graph.db
 
 Checks required tables, layers, the tile index, and the annotation, read and segment-name sidecars without scanning whole files (seconds even for large DBs).
 
-Releases that change the DB format describe the change on this page.
+Changes to the DB format are described in the release notes of each release.

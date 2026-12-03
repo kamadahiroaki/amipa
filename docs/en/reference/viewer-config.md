@@ -35,7 +35,7 @@ These decide how work is spread over threads when several people use one server.
 |---|---|---|
 | `AMIPA_PROFILE` | unset | `demo-8c32g` (8 cores, 32 GB) or `demo-16c64g` (16 cores, 64 GB) fills in the variables of this section with the values in the table of [Serving publicly](../setup/05-serve.md#several-users-at-once). `local` (or unset) keeps the single-user defaults |
 | `AMIPA_TRAV_WORKERS` | 1 | Number of Linear compute workers. The large per-DB arrays are shared between them, so more workers add little memory |
-| `AMIPA_ROUTE_WORKERS` | 0 | Number of workers for the API requests that otherwise query the DB on the main thread (inspector, gene lists, node search and similar). 0 runs them on the main thread as before |
+| `AMIPA_ROUTE_WORKERS` | 0 | Number of workers for the API requests that query the DB (inspector, gene lists, node search and similar). 0 runs them on the main thread |
 | `AMIPA_SHARED_MB` | 0 (no limit) | Upper bound (MB) for the per-DB arrays that the workers share. When it is exceeded, the arrays of the DB used least recently are dropped and loaded again when that DB is next opened |
 | `AMIPA_WORKER_HEAP_MB` | unset | V8 heap limit per worker (MB). A worker that exceeds it stops and is recreated; the server keeps running, and the requests that were waiting on that worker get 503 |
 | `AMIPA_SIDECAR_MEM_MAX` | 1,000,000,000 | Sidecars (`.trav`, `.genes`, `.refx`) up to this size (bytes) are copied into memory, once per worker. 0 keeps them on disk, accessed through the shared OS page cache. Use 0 on a local SSD with several workers |

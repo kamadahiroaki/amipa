@@ -6,7 +6,7 @@ AMIPA は、パンゲノムグラフをウェブブラウザで見るための�
 
 ## まずデモで試す
 
-デモ: <https://amipa-demo.japaneast.cloudapp.azure.com>（インストール不要。HPRC 第 2 版のヒトのグラフ 464 ハプロタイプ、ダイズ 17 系統、ショウジョウバエ 16 系統、大腸菌 50 株）
+デモ: <https://amipa-demo.japaneast.cloudapp.azure.com>（インストール不要。HPRC 第 2 版のヒトのグラフ 464 ハプロタイプ、ダイズ 17 系統、ショウジョウバエ 16 系統、類人猿の T2T アセンブリ 10 本、大腸菌 50 株）
 
 ![8p23.1 の逆位。上がグラフと 2 本のハプロタイプのリボン、左下が Linear の各行の並び、右下がドットプロット](docs/images/guide/tour-8p23-inversion.png)
 

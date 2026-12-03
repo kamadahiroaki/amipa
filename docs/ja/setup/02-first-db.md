@@ -67,7 +67,7 @@ apptainer exec --cleanenv -B "$PWD:/work" amipa-prep.sif \
 
 ```
 [amipa ..:..:..] build用の一時領域: /tmp（...）
-[amipa ..:..:..] [distill] GFA → dense-id numpy 中間（以降の工程は GFA を読まない）
+[amipa ..:..:..] [distill] GFA → dense-id numpy 中間（以降の段は GFA を読まない）
 [amipa ..:..:..]   ok (..s, 最大 RSS .. GB, ...)
 [amipa ..:..:..] 参照: GRCh38（既定の参照 GRCh38）
 [amipa ..:..:..] [decompose] バブル分解（bubblefinder）...
