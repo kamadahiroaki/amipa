@@ -20,6 +20,14 @@ Databases in the demo:
 | 10-t2t-apes-mc-2023v2 | Minigraph-Cactus graph of 10 telomere-to-telomere ape assemblies (human CHM13, GRCh38 and both HG002 haplotypes; chimpanzee, bonobo and gorilla, two haplotypes each), based on CHM13, with CHM13 gene (RefSeq) and repeat annotation |
 | ecoli50 | 50 E. coli strains, with many inversions and rearrangements, and reads of MG1655 |
 
+Notes on each database:
+
+- hprc-v2.0-mc-grch38: with 464 haplotypes, laying out all of them in Linear takes time to fetch and draw. Narrow down to the haplotypes you want before going to finer levels ([5. Narrow the haplotypes](#5-narrow-the-haplotypes)). Minigraph-Cactus graphs leave out long stretches that align nowhere (roughly over 10 kb) from the contigs (clipping), so near centromeres and segmental duplications a haplotype's route can appear interrupted (see also the note on `//` in example A). Reads are HiFi from 10 samples (HG002 to HG007, HG00235, HG01167, HG03369, HG04187). HPRC release 2 data are released before publication and follow the HPRC publication policy.
+- 17-soybean-mc-2022-09-26: about 34 million nodes, each with short sequence. Per-haplotype gene annotation is available only for the 8 strains that NCBI has annotated. There is no repeat annotation of the reference (Glycine_max_v4.0) and no reads.
+- fly16: the reference is dm6. A contig that follows nearly the same route as another contig of the same haplotype ([redundant](glossary.md#redundant-contig-冗長)) is not shown as a Linear row, so a duplication that appears as two routes in the graph becomes one row in Linear. The small purple mark after the row name and Tracks › Hidden copies show it. No reads.
+- 10-t2t-apes-mc-2023v2: the reference is CHM13 (hs1). Because the haplotypes include different species, differences between them are large and more stretches are clipped (centromeres, satellites and similar). Genes are RefSeq on CHM13 and GENCODE on the GRCh38 haplotype. No reads.
+- ecoli50: a PGGB graph. The genomes are circular, with many inversions and rearrangements between strains. PGGB also merges repeats and similar sequences from different places into the same nodes, so the graph has many edges joining distant places and the layout is crowded. Rather than exploring in the graph alone, first narrow the range in Linear (gene name, reference coordinates or dragging the scale), then turn on Filter under Link ▾ in the Linear bar so the graph draws only the nodes of that range ([Linear › Link with the graph](03-linear.md#link-with-the-graph)). Reads are MG1655 HiFi (the first 30,000 reads).
+
 The ⓘ next to the selector shows which graph the database was built from (input GFA, builder, reference, number of haplotypes, annotations and reads), and where the data came from, their terms and how to cite them.
 
 ## 2. Parts of the screen
