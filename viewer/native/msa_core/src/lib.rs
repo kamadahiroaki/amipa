@@ -804,6 +804,11 @@ pub fn msa_compute(meta: String, gid: Float64Array, ordv: Float64Array, ors: Uin
 }
 
 /// zstd の 1 フレームを展開する（msaReads.ts の SeekableZstd。fzstd と同じ結果）
+// 列の並べ方の版（12-11）。msaNative.ts の MSA_ALGO と合わない .node（古いビルド）は使わず JS 版で計算する（黙って古い並べ方に戻らないように）
+//   1 = 枝ごとに続けて置く（linear-mapt）。列・行の出力を変えたら両方を上げる
+#[napi]
+pub fn algo_version() -> u32 { 1 }
+
 #[napi]
 pub fn zstd_decompress(src: Buffer, cap: u32) -> Result<Buffer> {
   zstd::bulk::decompress(&src, cap as usize).map(Buffer::from).map_err(|e| Error::from_reason(e.to_string()))
