@@ -52,9 +52,9 @@ def main():
             old_aux = q.execute("SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('edge_read_support','read_cov')").fetchone()[0]
         except sqlite3.Error: m = {}; nch_now = -1; old_aux = 0
         q.close()
-        if m.get("node_reads_order") == "gfa" and m.get("compacted_chunks") == str(nch_now) and (a.keep_aux or not old_aux):
+        if m.get("node_reads_order") in ("gfa", "blk") and m.get("compacted_chunks") == str(nch_now) and (a.keep_aux or not old_aux):
             log(t0, f"詰め直し済み（チャンク {nch_now}、追記なし）→ 何もしない"); return
-        if m.get("node_reads_order") == "gfa" and a.min_new_samples > 1:
+        if m.get("node_reads_order") in ("gfa", "blk") and a.min_new_samples > 1:
             q = sqlite3.connect(f"file:{src}?mode=ro", uri=True)
             nnew = q.execute("SELECT count(DISTINCT sample_no) FROM read_chunk WHERE chunk_no >= ?", (int(m.get("compacted_chunks") or 0),)).fetchone()[0]; q.close()
             if nnew < a.min_new_samples:
@@ -94,17 +94,19 @@ def main():
             loc = os.path.abspath(src)   # 速い経路は run ごとの順読みなので写さない
         s = sqlite3.connect(f"file:{loc}?mode=ro", uri=True)
         objs = s.execute("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%' ORDER BY rowid").fetchall()
-        if not any(t == "table" and n == "node_reads" for t, n, _, _ in objs): sys.exit("node_reads が無い")
-        cols = [r[1] for r in s.execute("PRAGMA table_info(node_reads)")]
-        has_chunk = "chunk_no" in cols
-        n_rows = s.execute("SELECT count(*) FROM node_reads").fetchone()[0]
+        # 形式 3（node_reads_blk、12-11）は rowid（塊, チャンク）の表なので、ほかの表と同じく rowid の順に写せば詰め直しになる（追記した行は B 木の途中に入る）
+        blk = any(t == "table" and n == "node_reads_blk" for t, n, _, _ in objs)
+        if not blk and not any(t == "table" and n == "node_reads" for t, n, _, _ in objs): sys.exit("node_reads が無い")
+        cols = [r[1] for r in s.execute("PRAGMA table_info(node_reads)")] if not blk else []
+        has_chunk = blk or "chunk_no" in cols
+        n_rows = s.execute("SELECT count(*) FROM " + ("node_reads_blk" if blk else "node_reads")).fetchone()[0]
         nch = s.execute("SELECT count(*) FROM read_chunk").fetchone()[0] if has_chunk else 1
         tabs = {n for t, n, _, _ in objs if t == "table"}
         # 集計の表を形式 2 に直す（scale, 11-21）: edge_read_support(名前・両向き 2 行＋idx_ers) → edge_reads(a<b の葉 id、1 辺 1 行、WITHOUT ROWID)、
         # read_cov(node_name PK＋自動索引) → leaf_cov(gfa_id INTEGER PRIMARY KEY)。中身（支持・深さ・分子）は同じ
         conv = set() if a.keep_aux else ({"edge_read_support", "read_cov"} & tabs) - {"edge_reads", "leaf_cov"}
         s.close()
-        log(t0, f"node_reads {n_rows:,} 行、チャンク {nch}" + (f"、形式 2 に直す: {', '.join(sorted(conv))}" if conv else ""))
+        log(t0, f"{'node_reads_blk' if blk else 'node_reads'} {n_rows:,} 行、チャンク {nch}" + (f"、形式 2 に直す: {', '.join(sorted(conv))}" if conv else ""))
         c = sqlite3.connect(f"file:{new}", uri=True, isolation_level=None)   # uri=True でないと ATTACH の file:…?mode=ro が開けない
         c.execute("PRAGMA journal_mode=OFF"); c.execute("PRAGMA synchronous=OFF"); c.execute(f"PRAGMA cache_size=-{a.cache_mb * 1024}")
         c.execute(f"ATTACH 'file:{loc}?mode=ro' AS s")
@@ -139,7 +141,7 @@ def main():
                       "WHERE g IS NOT NULL ORDER BY g")
             log(t0, f"  read_cov → leaf_cov {time.time() - t1:.1f} s")
         if any(n == "read_meta" for t, n, _, _ in objs if t == "table"):
-            kv = [("node_reads_order", "gfa"), ("compacted", time.strftime("%Y-%m-%d %H:%M:%S")), ("compacted_chunks", str(nch))]
+            kv = [("node_reads_order", "blk" if blk else "gfa"), ("compacted", time.strftime("%Y-%m-%d %H:%M:%S")), ("compacted_chunks", str(nch))]
             if conv or {"edge_reads", "leaf_cov"} & tabs: kv.append(("aux_format", "2"))
             c.executemany("INSERT OR REPLACE INTO read_meta(key, value) VALUES (?, ?)", kv)
         c.execute("COMMIT")

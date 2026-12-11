@@ -3,7 +3,7 @@
 
 使い方: reads_xdepth.py --db <db> [--out <db>.xdepth] [--tmp DIR]
 
-入力は <db>.trav（座標 x → 錨のノード）と <db>.reads（転置索引 node_reads: ノード → 整列 id、チャンク＝サンプルの区切り）。GAF は読まない。
+入力は <db>.trav（座標 x → 錨のノード）と <db>.reads（転置索引 node_reads か形式 3 の node_reads_blk: ノード → 整列 id、チャンク＝サンプルの区切り）。GAF は読まない。
 各サンプルについて、座標 x の深さ = その座標をまたぐ整列の数。整列ごとに通る錨の座標を集め、座標が GAP（既定 200）を超えて飛ぶ所で片に切り（反復で遠くの錨に
 触れる所を分ける）、片 [最小, 最大] がまたぐ座標を数える。錨はハプロタイプのアレルごとにあるので、「錨を通る整列の数」だとサンプルが持たないアレルの錨で 0 になり、
 1 座標ずつ見ると株の型どおりの縞になった（10-30）。またぐ数はリードの棒の表示と一致する。
@@ -101,21 +101,47 @@ def read_cache(cache, sn, sid, key):
 def log(t0, m): print(f"[{time.time() - t0:7.1f}s] {m}", flush=True)
 
 
+def _varint(b, i):
+    v = 0; sh = 0
+    while True:
+        x = b[i]; i += 1; v |= (x & 0x7f) << sh
+        if not x & 0x80:
+            return v, i
+        sh += 7
+
+
+def nr_rows(rc):
+    """転置索引の行を (gfa_id, chunk_no, postings) で返す（物理の順）。形式 3（node_reads_blk、12-11）は塊の行をほどく
+    （行 k = 塊 << 20 | チャンク、中身は葉 id の昇順に [varint(gfa_id − 塊×B), varint(長さ), postings]）"""
+    if rc.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_reads_blk'").fetchone():
+        B = int(dict(rc.execute("SELECT key, value FROM read_meta")).get("node_blk") or 0)
+        if B <= 0: sys.exit("node_reads_blk があるのに read_meta.node_blk が無い")
+        for k, d in rc.execute("SELECT k, data FROM node_reads_blk"):
+            base = (k >> 20) * B; cn = k & 0xFFFFF; i = 0; n = len(d)
+            while i < n:
+                o, i = _varint(d, i); ln, i = _varint(d, i)
+                yield base + o, cn, d[i:i + ln]; i += ln
+        return
+    yield from rc.execute("SELECT gfa_id, chunk_no, postings FROM node_reads")
+
+
 def _rows_chunk_major(rc, tmp, logf, need=None):
     """node_reads の行を (チャンク, gfa_id) の順に返す。追記したままの索引は rowid の順がそれ（チャンクの中は gfa_id の順）。
     reads_compact.py で詰め直した索引（read_meta の node_reads_order=gfa）は rowid の順が (gfa_id, chunk_no) なので、1 回順に読んで
     チャンクごとの一時ファイルに分け、チャンクの番号の順に読み戻す（scale, 11-21）。一時ファイルの大きさは node_reads の中身とほぼ同じ"""
     try: order = dict(rc.execute("SELECT key, value FROM read_meta")).get("node_reads_order")
     except sqlite3.Error: order = None
+    if rc.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_reads_blk'").fetchone():
+        order = "gfa"   # 形式 3 は (塊, チャンク) の順＝チャンクをまたいで葉の順。チャンクごとに分け直す
     if order != "gfa":
-        if need is None: yield from rc.execute("SELECT gfa_id, chunk_no, postings FROM node_reads"); return
-        for r in rc.execute("SELECT gfa_id, chunk_no, postings FROM node_reads"):
+        if need is None: yield from nr_rows(rc); return
+        for r in nr_rows(rc):
             if r[1] in need: yield r
         return
     import struct
     d = tempfile.mkdtemp(prefix="xdepth_split.", dir=tmp); fs = {}; nb = 0
     try:
-        for gid, cn, blob in rc.execute("SELECT gfa_id, chunk_no, postings FROM node_reads"):
+        for gid, cn, blob in nr_rows(rc):
             if need is not None and cn not in need: continue
             f = fs.get(cn)
             if f is None: f = fs[cn] = open(os.path.join(d, f"c{cn}"), "wb", buffering=1 << 20)
@@ -147,7 +173,7 @@ def main():
     samples = {s: n for s, n in rc.execute("SELECT sample_no, sample_id FROM read_src")}
     S = max(samples) + 1; last_chunk = {}
     for cn, sn in ch_s.items(): last_chunk[sn] = max(last_chunk.get(sn, -1), cn)
-    n_rows = rc.execute("SELECT count(*) FROM node_reads").fetchone()[0]
+    n_rows = rc.execute("SELECT count(*) FROM " + ("node_reads_blk" if rc.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_reads_blk'").fetchone() else "node_reads")).fetchone()[0]
     log(t0, f"座標 {R:,}  サンプル {S}  索引の行 {n_rows:,}")
     cached = {}   # sample_no → 控えの行
     if a.cache and os.path.isdir(a.cache):

@@ -197,6 +197,21 @@ with tempfile.TemporaryDirectory() as td:
         if rc1 == 0 and r.returncode == 0:
             check(node_sets(w) == S0, f"{tag}/追記: ノード → リードの集合が一度に作ったものと同じ")
             T = tables(w); check(T["er"] == T0["er"] and T["lc"] == T0["lc"], f"{tag}/追記: 辺の支持・葉の深さが同じ")
+            # 追記した形式 3 を詰め直す（rcompact 段）: 集合は同じ、read_meta は詰め直し済み
+            r = subprocess.run([sys.executable, os.path.join(PREP, "reads_compact.py"), db + ".reads", "--tmp", w], capture_output=True, text=True)
+            if r.returncode: print(r.stdout[-2000:], r.stderr[-2000:])
+            T2 = tables(w)
+            check(r.returncode == 0 and node_sets(w) == S0 and T2["meta"].get("node_reads_order") == "blk"
+                  and T2["meta"].get("compacted_chunks") == str(len(T2["chunk"])), f"{tag}/追記: 詰め直し（reads_compact）の後も同じ", T2["meta"].get("compacted_chunks"))
+
+    # 座標ごとの深さ（reads_xdepth.py）: 形式 2・入力の順と、形式 3・位置の順で depth の表が同じ
+    def xdepth(w):
+        r = subprocess.run([sys.executable, os.path.join(PREP, "reads_xdepth.py"), "--db", os.path.join(w, "base.db"), "--tmp", w], capture_output=True, text=True)
+        if r.returncode: print(r.stdout[-2000:], r.stderr[-2000:]); return None
+        c = sqlite3.connect(os.path.join(w, "base.db.xdepth")); d = c.execute("SELECT * FROM depth ORDER BY level, b, s").fetchall(); c.close(); return d
+    if ("rust" if have_rust else "python", "既定") in res:
+        d0 = xdepth(old); d1 = xdepth(res[("rust" if have_rust else "python", "既定")][0])
+        check(d0 is not None and d0 == d1, "reads_xdepth: 形式 3・位置の順でも depth の表が以前と同じ")
 
     # 既存の実体（.gaf.zst）を入力にした作り直し（upgrade の道）: 以前の形の実体から形式 3・位置の順へ
     for rust in RUST:

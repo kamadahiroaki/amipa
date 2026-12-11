@@ -206,7 +206,8 @@ export function readsSchema(db: Database.Database): string | null {
     v = null
     for (const s of ['rd', 'main']) {
       try {
-        if (db.prepare(`SELECT 1 FROM ${s}.sqlite_master WHERE type='table' AND name='node_reads'`).get()) {
+        // 12-11: 形式 3 の転置索引は node_reads_blk（nodeReads.ts）
+        if (db.prepare(`SELECT 1 FROM ${s}.sqlite_master WHERE type='table' AND name IN ('node_reads', 'node_reads_blk')`).get()) {
           v = s
           break
         }

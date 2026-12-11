@@ -18,6 +18,7 @@ import { openGeneX, genexCount, genexRows, genexChildren } from './genex'
 import { bubbleMsaRanges } from './msa'
 import { isRawObj } from './msaNative'
 import { readsSourceFor } from './msaReads'
+import { openNodeReads, type NodeReadsIdx } from './nodeReads'
 import { GffStore } from './gffStore'
 import { FeatStore } from './featStore'
 import { summarize, SUM_MIN, bpOfXAtoms } from './travSummary'
@@ -1432,7 +1433,7 @@ function travGeneDensityOld(t: Trav, x0: number, x1: number, nbin: number, minAn
 // 範囲 [x0, x1] を ncol 列に切り、列ごとに錨のノードを 1 個標本して <db>.reads の転置索引（node_reads: ノード → 整列 id、サンプルごとのチャンク）を引く。
 // 返すもの: サンプルごとの列の深さ（そのノードを通る整列の数）と、整列ごとの「掛かる列の片」（標本の列が GAP 列以上抜けたら次の片）。GAF は読まない。
 // 整列が maxReads を超えたら片は返さず深さだけ（overflow）。画面は詰めた段が多すぎるときも深さだけにする
-interface ReadsDb { db: Database.Database; chunk: Map<number, { sn: number; base: number }>; samples: string[]; stmt: Database.Statement; range: Database.Statement }
+interface ReadsDb { db: Database.Database; chunk: Map<number, { sn: number; base: number }>; samples: string[]; nr: NodeReadsIdx }
 const readsCache = new Map<string, ReadsDb | null>()
 function readsDbOf(t: Trav): ReadsDb | null {
   if (readsCache.has(t.file)) return readsCache.get(t.file)!
@@ -1443,7 +1444,8 @@ function readsDbOf(t: Trav): ReadsDb | null {
     const db = new Database(p, { readonly: true })
     const chunk = new Map<number, { sn: number; base: number }>(); for (const c of db.prepare('SELECT chunk_no, sample_no, base_aln_id FROM read_chunk').all() as any[]) chunk.set(c.chunk_no, { sn: c.sample_no, base: c.base_aln_id })
     const samples: string[] = []; for (const s of db.prepare('SELECT sample_no, sample_id FROM read_src ORDER BY sample_no').all() as any[]) samples[s.sample_no] = s.sample_id
-    r = { db, chunk, samples, stmt: db.prepare('SELECT chunk_no, postings FROM node_reads WHERE gfa_id=?'), range: db.prepare('SELECT gfa_id, chunk_no, postings FROM node_reads WHERE gfa_id BETWEEN ? AND ?') }
+    const nr = openNodeReads(db)   // 12-11: 形式 2（node_reads）と形式 3（node_reads_blk）の両方（nodeReads.ts）
+    if (nr) r = { db, chunk, samples, nr }; else db.close()
   }
   readsCache.set(t.file, r); return r
 }
@@ -1507,16 +1509,14 @@ export function travReads(t: Trav, x0: number, x1: number, ncol: number, maxRead
     if (d >= 1 && d < NX) colNode[c] = idf(d)
   }
   const wantG = new Set<number>(); for (const g of colNode) if (g >= 0) wantG.add(g)
-  const post = new Map<number, { chunk_no: number; postings: Buffer }[]>()
+  const post = new Map<number, { chunk_no: number; postings: Buffer }[]>()   // 形式 3 では postings は塊の行の一部
   if (wantG.size) {
     // 11-28（ui-fix）: 使う id だけを索引 (gfa_id, chunk_no) の等号で引く（id を昇順に 500 個ずつ IN）。以前は id の最小〜最大（隣との差 65,536 以下を 1 塊）を範囲で読み、
     //   ヒト v2 の SMN1 では 576 id のために 8.3 万 id・168 万行・30 MB を読んで使うのは 0.2%（warm 4 s、cold 74 s）。塩基の段（msa.ts）は 11-22 に塊の差を 256 に詰めて直していたが、ここが残っていた。
     //   サンプルを絞る（samples=）ときは chunk_no も SQL で絞る（以前は読んでから捨てていた）。返す内容は同じ
     const ids = [...wantG].sort((a, b) => a - b)
     const chunkF = want ? [...R.chunk].filter(([, c]) => keep(c.sn)).map(([k]) => k).sort((a, b) => a - b) : null
-    if (!chunkF || chunkF.length) for (let i = 0; i < ids.length; i += 500) { const part = ids.slice(i, i + 500)
-      const sql = `SELECT gfa_id, chunk_no, postings FROM node_reads WHERE gfa_id IN (${part.map(() => '?').join(',')})${chunkF ? ` AND chunk_no IN (${chunkF.join(',')})` : ''} ORDER BY gfa_id, chunk_no`
-      for (const r of R.db.prepare(sql).all(...part) as { gfa_id: number; chunk_no: number; postings: Buffer }[]) { const a = post.get(r.gfa_id); if (a) a.push(r); else post.set(r.gfa_id, [r]) } }
+    if (!chunkF || chunkF.length) for (const r0 of R.nr.rowsIn(ids, chunkF)) { const r = { chunk_no: r0.chunk_no as number, postings: r0.postings }; const a = post.get(r0.gfa_id); if (a) a.push(r); else post.set(r0.gfa_id, [r]) }
   }
   for (let c = 0; c < ncol && !wide; c++) {
     checkCancel()
