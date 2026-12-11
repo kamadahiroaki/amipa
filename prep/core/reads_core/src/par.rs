@@ -514,14 +514,18 @@ pub fn process_sample(cfg: &Cfg, sh: &Shared, si: usize, sample_id: &str, gpaths
                                         sl.binary_search(&hi).ok()
                                     };
                                     if let Some(k) = k {
-                                        sh.ecnt[s0 + k].fetch_add(1, Relaxed);
+                                        // 12-11（reads-robust）: u32 で頭打ちにする（以前は 2^32 回目で 0 に戻った。集めた繰り返しの辺は
+                                        //   ショートリード 100 サンプルで届きうる）。fetch_add の後で溢れを見たときだけ書き戻す（普段は 1 命令のまま）
+                                        if sh.ecnt[s0 + k].fetch_add(1, Relaxed) == u32::MAX {
+                                            sh.ecnt[s0 + k].store(u32::MAX, Relaxed);
+                                        }
                                         hit = true;
                                     }
                                 }
                                 if !hit {
                                     let key = ((lo as u64) << 32) | hi as u64;
                                     let c = extras.entry(key).or_insert(0);
-                                    *c = c.wrapping_add(1);
+                                    *c = c.saturating_add(1);
                                 }
                             }
                             prev_ord = o;
@@ -569,7 +573,7 @@ pub fn process_sample(cfg: &Cfg, sh: &Shared, si: usize, sample_id: &str, gpaths
                 let mut g = sh.extras.lock().unwrap();
                 for (k, c) in extras {
                     let e = g.entry(k).or_insert(0);
-                    *e = e.wrapping_add(c);
+                    *e = e.saturating_add(c);
                 }
             }
             if cfg.xd_x.is_some() {
@@ -960,12 +964,12 @@ pub fn make_shared(conn: &Connection, cfg: &Cfg, append: bool) -> Res<Shared> {
             if lo < hi {
                 let (s0, e0) = (off[lo as usize] as usize, off[lo as usize + 1] as usize);
                 if let Ok(k) = tgt[s0..e0].binary_search(&hi) {
-                    sh.ecnt[s0 + k].store(sup as u32, Relaxed);
+                    sh.ecnt[s0 + k].store(sup.clamp(0, u32::MAX as i64) as u32, Relaxed);
                     return;
                 }
             }
         }
-        sh.extras.lock().unwrap().insert(((lo as u64) << 32) | hi as u64, sup as u32);
+        sh.extras.lock().unwrap().insert(((lo as u64) << 32) | hi as u64, sup.clamp(0, u32::MAX as i64) as u32);
     };
     if has("edge_reads")? {
         let mut st = conn.prepare("SELECT a, b, support FROM edge_reads").map_err(e2s("edge_reads"))?;

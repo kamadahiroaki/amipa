@@ -22,30 +22,44 @@ ABSENT = np.uint64(0xFFFFFFFFFFFFFFFF)
 
 
 def build(reads: str, out: str, log=print) -> dict:
+    # 12-11（reads-robust）: 配列を丸ごとメモリに作らず、整列 id の順に流して書く（以前は 8 バイト × 整列数を確保した。
+    #   ショートリード 30x は 1 サンプル 6 億整列 = 4.8 GB、10 サンプルで 48 GB になり、prep の仮想メモリの上限を超えた）。
+    #   出力はバイト単位で以前と同じ（見出しの built を除く）。見出しは最後に先頭へ書く
     t0 = time.time(); size = os.path.getsize(reads)
     c = sqlite3.connect(f"file:{reads}?mode=ro", uri=True); c.execute("PRAGMA cache_size=-262144")
     n = int(c.execute("SELECT COALESCE(MAX(aln_id), 0) FROM read_aln").fetchone()[0])
-    arr = np.full(n + 1, ABSENT, dtype="<u8")
     mx_s, mx_v = 0, 0; cnt = 0; B = 1 << 20
-    cur = c.execute("SELECT aln_id, sample_no, voff FROM read_aln ORDER BY aln_id")   # rowid の順（表を前から順に読む）
-    while True:
-        rows = cur.fetchmany(B)
-        if not rows: break
-        a = np.asarray(rows, dtype=np.int64)
-        ids, sn, vo = a[:, 0], a[:, 1], a[:, 2]
-        if sn.min() < 0 or vo.min() < 0: raise SystemExit("負の sample_no / voff がある")
-        mx_s = max(mx_s, int(sn.max())); mx_v = max(mx_v, int(vo.max()))
-        if mx_s >= 1 << 16 or mx_v >= 1 << 48: raise SystemExit(f"sample_no {mx_s} か voff {mx_v} が 16 / 48 ビットに収まらない")
-        arr[ids] = (sn.astype(np.uint64) << np.uint64(48)) | vo.astype(np.uint64); cnt += len(rows)
-    c.close()
-    if os.path.getsize(reads) != size: raise SystemExit(".reads が読んでいる間に変わった")
-    hdr = dict(format=1, n=n, rows=cnt, reads_size=size, pack="sample<<48|voff", absent=int(ABSENT), built=time.strftime("%Y-%m-%d %H:%M:%S"))
-    hb = json.dumps(hdr).encode(); assert len(hb) < HEAD
     tmp = out + ".tmp"
     with open(tmp, "wb") as f:
-        f.write(hb + b" " * (HEAD - len(hb))); arr.tofile(f)
+        f.write(b" " * HEAD)
+        nxt = 0   # 次に書く添字
+        def gap(upto):   # [nxt, upto) を 2^64-1 で埋める（大きな穴も一定のメモリで）
+            nonlocal nxt
+            while nxt < upto:
+                k = min(upto - nxt, B); np.full(k, ABSENT, dtype="<u8").tofile(f); nxt += k
+        cur = c.execute("SELECT aln_id, sample_no, voff FROM read_aln ORDER BY aln_id")   # rowid の順（表を前から順に読む）
+        while True:
+            rows = cur.fetchmany(B)
+            if not rows: break
+            a = np.asarray(rows, dtype=np.int64)
+            ids, sn, vo = a[:, 0], a[:, 1], a[:, 2]
+            if sn.min() < 0 or vo.min() < 0: raise SystemExit("負の sample_no / voff がある")
+            if ids[0] < nxt or (ids.size > 1 and (np.diff(ids) <= 0).any()): raise SystemExit("read_aln の aln_id が昇順でない")
+            mx_s = max(mx_s, int(sn.max())); mx_v = max(mx_v, int(vo.max()))
+            if mx_s >= 1 << 16 or mx_v >= 1 << 48: raise SystemExit(f"sample_no {mx_s} か voff {mx_v} が 16 / 48 ビットに収まらない")
+            gap(int(ids[0]))
+            seg = np.full(int(ids[-1]) - nxt + 1, ABSENT, dtype="<u8")
+            seg[ids - nxt] = (sn.astype(np.uint64) << np.uint64(48)) | vo.astype(np.uint64)
+            seg.tofile(f); nxt = int(ids[-1]) + 1; cnt += len(rows)
+        gap(n + 1)
+        c.close()
+        if os.path.getsize(reads) != size: raise SystemExit(".reads が読んでいる間に変わった")
+        hdr = dict(format=1, n=n, rows=cnt, reads_size=size, pack="sample<<48|voff", absent=int(ABSENT), built=time.strftime("%Y-%m-%d %H:%M:%S"))
+        hb = json.dumps(hdr).encode(); assert len(hb) < HEAD
+        f.seek(0); f.write(hb + b" " * (HEAD - len(hb)))
+    if os.path.getsize(tmp) != HEAD + 8 * (n + 1): raise SystemExit(f"{tmp}: 大きさが合わない")
     os.replace(tmp, out)
-    log(f"reads.aln: {os.path.basename(out)} 整列 {cnt:,}（最大 id {n:,}）{(HEAD + arr.nbytes) / 1e6:.1f} MB {time.time() - t0:.1f} s")
+    log(f"reads.aln: {os.path.basename(out)} 整列 {cnt:,}（最大 id {n:,}）{(HEAD + 8 * (n + 1)) / 1e6:.1f} MB {time.time() - t0:.1f} s")
     return hdr
 
 

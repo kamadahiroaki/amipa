@@ -74,6 +74,13 @@ DEFAULT_DROP_TAGS = ("bq",)
 # ショートリード(1 リード 3-4 通過)でも同じメモリで 1.3 億リード/チャンク になる
 # （チャンク数が read 長に依らずメモリで決まる）。
 DEFAULT_CHUNK_VISITS = 500_000_000
+# 新しいサイドカーのページの大きさ（12-11、reads-robust）。SQLite 3.45 より前（prep イメージの python 3.9＝bookworm の 3.40 も）は
+# 1 ファイルのページ数の上限が 2^30 で、4 KiB のページでは 4 TiB を超えて書けない（"database or disk is full"。読むのはできる）。
+# Rust（rusqlite 3.45）が node_reads を書いた後に python が read_meta などを書くので、そこで止まる。ショートリード 30x は 1 サンプルの
+# サイドカーが数十 GB になり、数十〜100 サンプルで 4 TiB に届く。入力が大きいときだけページを大きくする（上限 16 KiB で 16 TiB）。
+# 小さい入力は 4 KiB のまま（cold の Lustre の 1 回の読みの量を増やさない）
+AUTO_BIG_INPUT = 1 << 40      # GAF の入力の合計（gzip のまま）がこれを超えたら大きなページ
+BIG_PAGE_SIZE = 16384
 # チャンク内 aln 数の上限（delta を 32bit に収める保険。visits 予算が先に効くのが普通）。
 CHUNK_ALN_CAP = (1 << 32) - 2
 
@@ -336,6 +343,9 @@ def main():
     ap.add_argument("--xdepth-cache", metavar="DIR",
                     help="座標の深さ（xdepth 段）の材料をサンプルごとに置く場所。<db>.trav があるときだけ作る")
     ap.add_argument("--trav", help="座標の割り当て（既定 <db>.trav）。--xdepth-cache のときに読む")
+    ap.add_argument("--page-size", type=int, default=0,
+                    help="新しく作るサイドカーの SQLite のページの大きさ（バイト）。既定 0 は自動: GAF の入力の合計が "
+                         f"{AUTO_BIG_INPUT / 2**40:.0f} TiB を超えたら {BIG_PAGE_SIZE}、ほかは 4096。既存のサイドカー（--append・作り直し）は変えない")
     ap.add_argument("--mem-gib", type=float, default=0, help="使ってよいメモリ（GiB、既定は s_vmem とノードの空きから）")
     args = ap.parse_args()
 
@@ -448,8 +458,19 @@ def main():
             precheck_match(gaf, lmap, label, min_match=args.min_match, force=args.force_mismatch)
 
     # --- サイドカー DB のスキーマ(base は触らない) ---
+    fresh = not os.path.exists(sidecar) or os.path.getsize(sidecar) == 0
     con = sqlite3.connect(sidecar)
     cur = con.cursor()
+    if not args.append:
+        gz_in = sum(os.path.getsize(g) for _, gs in samples for g in gs)
+        psz = args.page_size or (BIG_PAGE_SIZE if gz_in > AUTO_BIG_INPUT else 4096)
+        if psz not in (512, 1024, 2048, 4096, 8192, 16384, 32768, 65536):
+            raise SystemExit(f"--page-size は 512〜65536 の 2 のべき: {psz}")
+        if fresh:
+            cur.execute(f"PRAGMA page_size={psz}")
+        elif int(cur.execute("PRAGMA page_size").fetchone()[0]) != psz:
+            print(f"  ★既存のサイドカーのページは {cur.execute('PRAGMA page_size').fetchone()[0]} バイト（{psz} にするにはファイルを消してから作る）",
+                  file=sys.stderr)
     cur.execute("PRAGMA synchronous=OFF")
     cur.execute("PRAGMA temp_store=MEMORY")
     cur.execute("PRAGMA cache_size=-2000000")
