@@ -157,7 +157,17 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     //   混じると、最小〜最大の 1 範囲では数百万行を読み、全ゲノム v1 の 52 kb の窓で 31〜113 秒かかっていた。読む行は 標本数 × PROBE_GAP 以下に収まる
     // 11-28（ui-fix）: 標本の id だけを索引の等号で引く（塊の範囲だと、塊の中の標本でない id の行も読んでいた）。出力は同じ
     const pmap = RS.nodeAlnIdsMany(probe)
-    for (const gid of probe) { const al_ = (pmap.get(gid) ?? []).slice(0, 2000); plist.push(al_); for (const aid of al_) cand.set(aid, (cand.get(aid) ?? 0) + 1) }
+    // 12-11（reads-robust）: 1 標本あたり 2,000 本に絞る方法を「先頭 2,000 本」から「選んだサンプルに絞ってから、整列 id のハッシュで一様に間引く」に変えた。
+    //   整列 id はサンプルごとに連続（チャンクはサンプルの中で閉じる）なので、先頭で切ると深い所（反復・多サンプル・ショートリード）では
+    //   後ろのサンプルが 1 本も出ず、サンプルを選んでいても 0 本になりえた。ハッシュは標本をまたいで同じリードを残す（長く掛かるリードの数え方が揃う）。
+    //   2,000 本以下の標本は以前と同じ
+    const PROBE_CAP = 2000
+    const okS = (aid: number) => { const sn = RS.sampleOf(aid); return sn >= 0 && (!want.size || want.has(RS.sampleName.get(sn) as string)) }
+    const thin = (al: number[]) => { const thr = Math.floor(PROBE_CAP / al.length * 4294967296)
+      return al.filter(a => { let h = (a % 4294967296) ^ Math.floor(a / 4294967296); h = Math.imul(h ^ (h >>> 16), 0x45d9f3b); h = Math.imul(h ^ (h >>> 16), 0x45d9f3b); return ((h ^ (h >>> 16)) >>> 0) < thr }) }
+    for (const gid of probe) { let al_ = pmap.get(gid) ?? []
+      if (al_.length > PROBE_CAP) { if (want.size) al_ = al_.filter(okS); if (al_.length > PROBE_CAP) al_ = thin(al_) }
+      plist.push(al_); for (const aid of al_) cand.set(aid, (cand.get(aid) ?? 0) + 1) }
     const snOf = new Map<number, number>()
     for (const aid of cand.keys()) { const sn = RS.sampleOf(aid); if (sn < 0) continue; if (want.size && !want.has(RS.sampleName.get(sn) as string)) continue; snOf.set(aid, sn) }
     plist = plist.map(al_ => al_.filter(a => snOf.has(a)).sort((a, b) => cand.get(b)! - cand.get(a)!))

@@ -18,7 +18,7 @@ cs スライス等のロジックは前処理側と共有(二重実装回避)。
 
 出力は stdout に JSON 1 行。
 """
-import sys, os, re, json, sqlite3, argparse
+import sys, os, re, json, sqlite3, argparse, bisect
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # 共有モジュール(cs_ops / zstd_seek)は前処理側が正。イメージではビルド時に隣へ複製されるが、
 # リポジトリ直実行（開発時）では prep/amipa_prep にしか無いので両方見る。
@@ -244,6 +244,25 @@ def main():
         gid = int(m.group(1))
         # ★node→reads: node_reads(gfa_id)の posting blob を復号→aln_id 群→read_aln で (sample_no,voff)。
         aln_ids = _node_aln_ids(con, gid)
+        # 12-11（reads-robust）: 本数の上限（--max）とサンプルの絞り込みを read_aln を引く前に掛ける。以前は通る整列を全部
+        #   read_aln から 1 件ずつ引いてから切っていたので、深いノード（数万〜数十万本）では cold の Lustre で分単位かかった。
+        #   サンプルは read_chunk の整列 id の範囲から分かる（チャンクはサンプルの中で閉じる）。返す行と totals は以前と同じ
+        #   （node_reads に載る整列は必ず read_aln に行がある）。read_chunk の無い古い索引は以前のやり方
+        has_chunk = con.execute("SELECT 1 FROM rd.sqlite_master WHERE type='table' AND name='read_chunk'").fetchone() is not None
+        if has_chunk:
+            if sample_no is not None:
+                rng = sorted((int(b) + 1, int(b) + int(n)) for b, n in con.execute(
+                    "SELECT base_aln_id, n_aln FROM rd.read_chunk WHERE sample_no=?", (sample_no,)))
+                los = [r[0] for r in rng]
+                keep = []
+                for a in aln_ids:
+                    k = bisect.bisect_right(los, a) - 1
+                    if k >= 0 and a <= rng[k][1]:
+                        keep.append(a)
+                aln_ids = keep
+            aln_ids = sorted(aln_ids)
+            pre_total = len(aln_ids)
+            aln_ids = aln_ids[:args.max]
         rows = []
         for i in range(0, len(aln_ids), 900):
             chunk = aln_ids[i:i+900]
@@ -253,7 +272,7 @@ def main():
                 if sample_no is None or sn == sample_no:
                     rows.append((sn, aid, vo))
         rows.sort(key=lambda r: r[1])   # aln_id 順(決定的)
-        total = len(rows)
+        total = pre_total if has_chunk else len(rows)
         rows = rows[:args.max]
         lines = fetch_lines(get_reader, rows)
         parsed = [(sn, aid, parse_gaf_line(l)) for sn, aid, l in lines]

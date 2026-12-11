@@ -298,7 +298,7 @@ fn build_reads(
                     let sup: i64 = r.get::<_, Option<i64>>(2)?.unwrap_or(0);
                     let (oa, ob) = (lmap.ord_of(a), lmap.ord_of(b));
                     if oa >= 0 && ob >= 0 {
-                        edge_sup.insert((oa as u32, ob as u32), sup as u32);
+                        edge_sup.insert((oa as u32, ob as u32), sup.clamp(0, u32::MAX as i64) as u32);
                     }
                 }
             } else if has("edge_read_support")? {
@@ -313,7 +313,7 @@ fn build_reads(
                             // 両向き 2 行のうち片側だけ拾う
                             let (oa, ob) = (lmap.ord_of(a), lmap.ord_of(b));
                             if oa >= 0 && ob >= 0 {
-                                edge_sup.insert((oa as u32, ob as u32), sup as u32);
+                                edge_sup.insert((oa as u32, ob as u32), sup.clamp(0, u32::MAX as i64) as u32);
                             }
                         }
                     }
@@ -520,7 +520,8 @@ fn build_reads(
                             if prev_ord >= 0 && prev_ord != o {
                                 let (pa, pb2) = (prev_ord as u32, o as u32);
                                 let key = if pa < pb2 { (pa, pb2) } else { (pb2, pa) };
-                                *edge_sup.entry(key).or_insert(0) += 1;
+                                let c = edge_sup.entry(key).or_insert(0);
+                                *c = c.saturating_add(1); // 12-11: u32 で頭打ち（release の += は 2^32 回目で 0 に戻った）
                             }
                             prev_ord = o;
                             offset += seg;
