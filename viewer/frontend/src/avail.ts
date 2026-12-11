@@ -5,7 +5,7 @@ export interface Avail { ok: boolean; why?: AvailWhy; file: string; stage: strin
 export type AvailMap = Record<string, Avail>
 
 const WHAT: Record<string, { name: string; how: string }> = {
-  reads: { name: 'リードの整列', how: 'DB を作るときに --reads を渡すか、あとから amipa prep add-reads で足せる' },
+  reads: { name: 'リードのアラインメント', how: 'DB を作るときに --reads を渡すか、あとから amipa prep add-reads で足せる' },
   trav: { name: 'Linear（錨と通過）', how: 'パスのある GFA から --no-trav を付けずに作ると入る' },
   genes: { name: '株ごとの遺伝子', how: 'DB を作るときに --gff-dir を渡すと入る' },
   ann: { name: '参照の注釈（反復配列・変異）', how: 'DB を作るときに --ann-rmsk / --ann-vcf を渡すと入る' },

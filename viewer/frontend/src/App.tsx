@@ -1831,7 +1831,7 @@ export default function App() {
                   <button className="ui-menu-item" disabled={!selectedDb} onClick={() => exportRegion('bed')}>
                     <span>Node coordinates (BED)<span className="ui-sub">参照（{refKey ?? 'ref'}）の座標で</span></span></button>
                 )}
-                <div className="ui-menu-note">塩基の整列（FASTA）は Linear の Bases レベルの Export から</div>
+                <div className="ui-menu-note">塩基のアラインメント（FASTA）は Linear の Bases レベルの Export から</div>
                 <div className="ui-menu-sep" />
                 <div className="ui-menu-title">Session</div>
                 <button className="ui-menu-item" disabled={!selectedDb} onClick={() => { saveCurrentState(); setShowExportMenu(false) }}>
@@ -2298,7 +2298,7 @@ export default function App() {
                     //   セグメント id で、クラスタには対応する実体が無い）。以前はクラスタでも
                     //   そのまま列に足していたので、空のまま列幅が潰れ、塩基表示で落ちていた。
                     if (!/^n\d+$/.test(node.node_name)) {
-                      showHint(`${segName(node.node_name)} はクラスタなので、リードの整列はありません。`
+                      showHint(`${segName(node.node_name)} はクラスタなので、リードのアラインメントはありません。`
                         + 'ズームして葉ノード（n…）を選んでください。')
                       return
                     }
@@ -2630,7 +2630,7 @@ export default function App() {
               : <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '4px 10px 0' }}><button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => setShowIvForm(true)} title="株と、コンティグか参照の座標を入れて株の区間を作る">区間を入力…</button></div>)}
             {focus?.kind === 'read' && readResults && readResults.length > 1 && (
               <div style={{ padding: '6px 14px 8px', borderBottom: '1px solid var(--ui-border)', maxHeight: 110, overflowY: 'auto' }}>
-                <div style={{ fontSize: 11, color: 'var(--ui-muted)', marginBottom: 2 }}>当たった整列 {readResults.length} 件</div>
+                <div style={{ fontSize: 11, color: 'var(--ui-muted)', marginBottom: 2 }}>当たったアラインメント {readResults.length} 件</div>
                 {readResults.map(r => (
                   <div key={r.aln_id} onClick={() => void focusRead(r)} title={`aln_id ${r.aln_id}`}
                     style={{ fontSize: 10, fontFamily: 'monospace', padding: '2px 4px', cursor: 'pointer', borderRadius: 2,

@@ -85,7 +85,7 @@ export function EdgeSections({ db, info, strains, label, onNode, onShowPaths, on
         {info.reads.leaf === false ? <div style={{ color: 'var(--ui-muted)' }}>上の層の辺ではリードを数えない</div> : (<div data-testid="edge-reads">
           <div><b>{(info.reads.n ?? 0).toLocaleString()}</b> 本がこの辺をまたぐ（.reads の edge_reads）</div>
           {info.reads.bySample && <div style={{ display: 'flex', flexWrap: 'wrap', gap: '2px 12px', marginTop: 4 }}>{Object.entries(info.reads.bySample).sort((a, b) => b[1] - a[1]).map(([k, v]) => <span key={k}>{k} <b>{v}</b></span>)}</div>}
-          {info.reads.bySample && <div style={{ color: 'var(--ui-muted)', fontSize: 11 }}>サンプル別は両端の葉の両方に整列したリード（{(info.reads.both ?? 0).toLocaleString()} 本）</div>}
+          {info.reads.bySample && <div style={{ color: 'var(--ui-muted)', fontSize: 11 }}>サンプル別は両端の葉の両方にアラインメントしたリード（{(info.reads.both ?? 0).toLocaleString()} 本）</div>}
           {info.reads.note && <div style={{ color: 'var(--ui-muted)', fontSize: 11 }}>{info.reads.note}</div>}
         </div>)}
       </Section>)}

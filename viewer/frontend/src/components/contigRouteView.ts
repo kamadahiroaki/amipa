@@ -218,7 +218,7 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
     if (sub) { tr.style.display = 'none'; tr.style.opacity = '0.75' }
     if (hlT.has(r.ts)) { tr.style.background = '#fff8c5'; if (!firstHl && !sub) firstHl = tr }
     tr.innerHTML = `<td>${sub ? '└' : ''}#${r.k}</td><td style="color:${r.s > 0 ? FWD : REV};font-weight:700;${r.primary ? '' : 'opacity:.5'}" title="${r.s > 0 ? '同じ向き' : '逆向き'}">${r.s > 0 ? '→' : '←'}</td><td class="num">${tName(r.ts)}${fmt(r.tc0)}–${fmt(r.tc1)}</td><td class="num">${multiY ? esc(ys[r.ps].short) + ':' : ''}${fmt(r.pc0)}→${fmt(r.pc1)}</td><td class="num">${kb(len)}</td>` +
-      `<td>${r.flags.map(chip).join('')}${cpBtn}${r.xa != null ? '<button class="cr-go" data-act="go" title="Linear でこの範囲へ">移動</button>' : ''}<button class="cr-go" data-act="diff" ${canDiff ? (useCmp ? 'title="この区間の 2 本の配列を minimap2 で整列して、結果の窓に出す（inspector の比較）"' : '') : `disabled title="${esc(noDiff)}"`}>${useCmp ? '比べる' : '差分'}</button></td>`
+      `<td>${r.flags.map(chip).join('')}${cpBtn}${r.xa != null ? '<button class="cr-go" data-act="go" title="Linear でこの範囲へ">移動</button>' : ''}<button class="cr-go" data-act="diff" ${canDiff ? (useCmp ? 'title="この区間の 2 本の配列を minimap2 でアラインメントして、結果の窓に出す（inspector の比較）"' : '') : `disabled title="${esc(noDiff)}"`}>${useCmp ? '比べる' : '差分'}</button></td>`
     tb.appendChild(tr)
     const tr2 = document.createElement('tr'); tr2.className = 'cr-sub2'; const td = document.createElement('td'); td.colSpan = 6; td.innerHTML = '<div class="cr-diffbox"></div>'; tr2.appendChild(td); tb.appendChild(tr2)
     const subRows: HTMLTableRowElement[] = []

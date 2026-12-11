@@ -94,7 +94,7 @@ function runMm2(a: string, b: string, short: boolean): Promise<{ paf: string; ar
     p.stdout.on('data', d => { if (out.length < PAF_MAX) out += d; else big = true })
     p.stderr.on('data', d => { if (err.length < 4000) err += d })
     p.on('error', e => done({ error: `minimap2 を起動できない（${MM2}）: ${e.message}` }))
-    p.on('close', code => { if (code !== 0 && code !== null) done({ error: `minimap2 が失敗（${code}）: ${err.split('\n').slice(-3).join(' ')}` }); else done(big ? { error: '整列の出力が大きすぎる（10 MB）' } : { paf: out, args }) })
+    p.on('close', code => { if (code !== 0 && code !== null) done({ error: `minimap2 が失敗（${code}）: ${err.split('\n').slice(-3).join(' ')}` }); else done(big ? { error: 'アラインメントの出力が大きすぎる（10 MB）' } : { paf: out, args }) })
   })
 }
 function version(): string { if (mm2Version != null) return mm2Version; try { mm2Version = require('child_process').execFileSync(MM2, ['--version'], { timeout: 5000 }).toString().trim() } catch { mm2Version = '' } return mm2Version! }

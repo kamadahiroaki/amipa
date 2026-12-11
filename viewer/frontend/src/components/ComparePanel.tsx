@@ -82,9 +82,9 @@ export function CompareSection({ db, cur }: { db: string; cur: Extract<Focus, { 
               <button className="ui-btn ui-btn-sm" onClick={() => setPaste(null)}>やめる</button></div>
           </div>)}
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', margin: '4px 0' }}>
-          <label title="自動: B をそのまま整列し、主な当たりが逆向きなら知らせる。順: そのまま。B を逆相補: B を逆相補にしてから整列（A と逆向きの株・逆位の中）">向き <select data-testid="cmp-orient" value={st.orient} onChange={e => sel.setCmpOpt({ orient: e.target.value as 'auto' | 'fwd' | 'rcB' })}>
+          <label title="自動: B をそのままアラインメントし、主な当たりが逆向きなら知らせる。順: そのまま。B を逆相補: B を逆相補にしてからアラインメント（A と逆向きの株・逆位の中）">向き <select data-testid="cmp-orient" value={st.orient} onChange={e => sel.setCmpOpt({ orient: e.target.value as 'auto' | 'fwd' | 'rcB' })}>
             <option value="auto">自動</option><option value="fwd">順</option><option value="rcB">B を逆相補</option></select></label>
-          <label title="同じ DB の株の区間どうしのとき、2 つが共有するノードの区間をドットプロットに薄く重ねる（整列の結果ではなく、グラフの上の対応の注記）"><input type="checkbox" checked={st.shared} onChange={e => sel.setCmpOpt({ shared: e.target.checked })} /> 共有するノードを重ねる</label>
+          <label title="同じ DB の株の区間どうしのとき、2 つが共有するノードの区間をドットプロットに薄く重ねる（アラインメントの結果ではなく、グラフの上の対応の注記）"><input type="checkbox" checked={st.shared} onChange={e => sel.setCmpOpt({ shared: e.target.checked })} /> 共有するノードを重ねる</label>
         </div>
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
           <button className="ui-btn ui-btn-sm" data-testid="cmp-run" disabled={!ready} onClick={() => sel.runCompare()} title={`サーバで minimap2（-x asm20）を走らせる。各 ${kb(CMP_MAX_BP)} まで`}>比べる（minimap2）</button>
@@ -132,7 +132,7 @@ export function CompareWindow({ db, run, a, b, orient, shared, onJump, onClose }
   const tsv = () => {
     const head = ['kind', 'A_pos', 'B_pos', 'len', 'A_base', 'B_base'].join('\t')
     const body = (r?.diffs || []).map(d => [d.kind, d.a >= 0 ? showA(d.a) : '', d.b >= 0 ? showB(bOrig(d.b, d.kind === '挿入' ? 0 : d.len)) : '', d.len, d.kind === 'SNP' ? d.ref : d.kind === '挿入' ? d.alt ?? '' : '', d.kind === 'SNP' ? d.alt : d.kind === '欠失' ? d.ref ?? '' : ''].join('\t'))
-    const meta = `# A\t${slotLabel(a)}\n# B\t${slotLabel(b)}${r?.rcB ? '（逆相補にして整列）' : ''}\n# ${r?.method} ${r?.version} ${r?.args}\n# 位置は 1 始まり（株の区間はコンティグの座標、ほかは配列の中の位置）。B の位置は元の向き\n`
+    const meta = `# A\t${slotLabel(a)}\n# B\t${slotLabel(b)}${r?.rcB ? '（逆相補にしてアラインメント）' : ''}\n# ${r?.method} ${r?.version} ${r?.args}\n# 位置は 1 始まり（株の区間はコンティグの座標、ほかは配列の中の位置）。B の位置は元の向き\n`
     const el = document.createElement('a'); el.href = URL.createObjectURL(new Blob([meta + head + '\n' + body.join('\n') + '\n'], { type: 'text/tab-separated-values' })); el.download = 'amipa_compare.tsv'; document.body.appendChild(el); el.click(); el.remove()
   }
   const onDown = (e: React.MouseEvent) => { const box = (e.currentTarget as HTMLElement).parentElement!.getBoundingClientRect(); drag.current = { dx: e.clientX - box.left, dy: e.clientY - box.top }
@@ -147,7 +147,7 @@ export function CompareWindow({ db, run, a, b, orient, shared, onJump, onClose }
       </div>
       <div style={{ padding: '8px 10px' }}>
         <div><b>A</b> {slotLabel(a)}</div>
-        <div><b>B</b> {slotLabel(b)}{orient === 'rcB' ? '（逆相補にして整列）' : ''}</div>
+        <div><b>B</b> {slotLabel(b)}{orient === 'rcB' ? '（逆相補にしてアラインメント）' : ''}</div>
         {err && <div data-testid="cmp-error" style={{ color: '#b45309', marginTop: 6 }}>比べられない: {err}</div>}
         {!r && !err && <div style={{ color: 'var(--ui-muted)', marginTop: 6 }}>minimap2 を走らせている…</div>}
         {r && (<>
@@ -160,7 +160,7 @@ export function CompareWindow({ db, run, a, b, orient, shared, onJump, onClose }
           <svg ref={svg} data-testid="cmp-dotplot" style={{ width: '100%', maxWidth: 420, display: 'block', margin: '6px 0' }} />
           <div style={{ fontSize: 11, color: 'var(--ui-muted)' }}>
             <span style={{ color: '#1f6feb' }}>━</span> 同じ向き　<span style={{ color: '#d1242f' }}>━</span> 逆向き
-            {r.shared && !r.shared.error && <>　<span style={{ color: '#f0a500', opacity: 0.6 }}>▬</span> 共有するノードの区間（注記。整列ではない、{kb(r.shared.sharedBp || 0)}）</>}
+            {r.shared && !r.shared.error && <>　<span style={{ color: '#f0a500', opacity: 0.6 }}>▬</span> 共有するノードの区間（注記。アラインメントではない、{kb(r.shared.sharedBp || 0)}）</>}
             {r.shared?.error && <>　共有するノード: {r.shared.error}</>}
           </div>
           <div style={{ display: 'flex', gap: 6, alignItems: 'center', margin: '8px 0 4px' }}>
