@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 title: "AMIPA — Annotated Multi-resolution Interactive Pangenome Architecture"
-message: "このソフトウェアを使った場合は以下を引用してください。"
+message: "If you use this software, please cite it as below."
 type: software
 authors:
   - family-names: "Kamada"
@@ -10,8 +10,9 @@ authors:
 license: GPL-3.0-or-later
 repository-code: "https://github.com/kamadahiroaki/amipa"
 abstract: >-
-  パンゲノムグラフ（GFA）を多解像度の DB に前処理し、
-  ハプロタイプ・アノテーション・リード整列を重ねて対話的に閲覧するためのツール。
+  An interactive pangenome graph browser. It preprocesses a pangenome graph (GFA)
+  into a multi-resolution database and shows haplotypes, genes and aligned reads
+  on the graph, from the whole genome down to single bases.
 keywords:
   - pangenome
   - graph genome
@@ -19,5 +20,5 @@ keywords:
   - bioinformatics
 version: "0.2.1"
 date-released: "2026-11-30"
-# ★DOI は GitHub と Zenodo を連携させてリリースを作ると発行される。取れたらここに書く。
+# The DOI is issued by Zenodo when a GitHub release is made with the Zenodo integration on.
 # doi: "10.5281/zenodo.XXXXXXX"
