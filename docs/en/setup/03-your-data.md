@@ -249,7 +249,7 @@ Genes of the reference annotation (the original genes, not projections of a hapl
 
 The counts and rates are kept in `meta.stats` of `<db>.gfunc` and printed in the step log. For HPRC v2.0 (GRCh38 GENCODE annotation plus per-haplotype CAT), 97% of protein-coding reference genes were matched. Genes found only in a haplotype's own annotation (such as `unknown_likely_coding`) are not in NCBI Gene and get neither a name nor a class.
 
-The functional class follows each GO annotation of the gene (annotations with `NOT` are ignored) up the GO relations (is_a, part_of, regulates) and checks which of the terms below it reaches. A gene can fall into several classes; the list shows the first one from the top of the table (for example, a kinase involved in T cell activation shows as Immune / defense). Genes whose GO annotations reach none of them are Other; genes without GO annotations have no class.
+The functional class follows each GO annotation of the gene (annotations with `NOT` are ignored) up the GO relations (is_a, part_of, regulates) and checks which of the terms below it reaches. A gene can fall into several classes. The list shows one: Olfactory receptor if it matches, otherwise the class reached by the most GO terms (ties go to the class higher in the table). Genes whose GO annotations reach none of them are Other; genes without GO annotations have no class.
 
 | Class | GO terms (* = not in GO slim generic) |
 |---|---|
@@ -268,7 +268,7 @@ The functional class follows each GO annotation of the gene (annotations with `N
 | Protein folding / turnover | protein folding, protein catabolic process, protein maturation, protein folding chaperone, autophagy |
 | Other | only GO annotations that reach none of the above |
 
-The terms were picked from GO slim generic (GO's own subset for summarizing annotations) at a size where the classes are distinguishable at a glance, and grouped. Only two terms are not in GO slim generic; they were added so that the several hundred human olfactory receptors and the immunoglobulin and T cell receptor segments each form one class. Narrow, distinctive classes come first and broad ones (Enzyme / metabolism and so on) last.
+The terms were picked from GO slim generic (GO's own subset for summarizing annotations) at a size where the classes are distinguishable at a glance, and grouped. Only two terms are not in GO slim generic; they were added so that the several hundred human olfactory receptors and the immunoglobulin and T cell receptor segments each form one class. The order (used for ties) puts narrow, distinctive classes first and broad ones (Enzyme / metabolism and so on) last. Olfactory receptor wins regardless of counts because these genes have few GO terms and would otherwise lose to other classes.
 
 ## Reads (GAF) and labels
 

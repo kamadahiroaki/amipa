@@ -121,7 +121,7 @@ Only with `--gene-func-taxon` and `--gene-info`. Matches the genes of the refere
 
 The viewer looks genes up by name and locus (lower case, also without the version suffix), so the file stays usable when `.genes` is rebuilt.
 
-Measured on HPRC v2.0 (GRCh38 GENCODE plus per-haplotype CAT, 260,000 reference-annotation genes): about 6 minutes (mostly reading GFF attributes from `.genes`), 0.8 GB of memory, 5 to 6 MB of output.
+Measured on HPRC v2.0 (GRCh38 GENCODE plus per-haplotype CAT, 260,000 reference-annotation genes): about 7 minutes (mostly reading GFF attributes from `.genes`), 0.8 GB of memory, 5 to 6 MB of output.
 
 ## Storing reference annotations
 

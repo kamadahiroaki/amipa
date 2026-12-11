@@ -1928,7 +1928,7 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         # nodescale（12-11 の実測、1 スレッド）: v2 全ゲノム（.tiled 108 GB、冷えたノード）29 s・RSS 0.17 GB、ecoli50 は密な窓（1 億対）で 2.8 GB。
         #   時間の上限 900 s（超えたらそこまでの窓で決める）
         "nodescale": dict(slots=1, total=8, hours=0.3),
-        # gfunc（12-11 の実測、1 スレッド）: v2 全ゲノム（参照の注釈の遺伝子 26 万、.genes 35 GB）約 6 分・RSS 0.8 GB（ほぼ GFF の属性の読み）＋ gene2go の読み
+        # gfunc（12-11 の実測、1 スレッド）: v2 全ゲノム（参照の注釈の遺伝子 26 万、.genes 35 GB）約 7 分・RSS 0.8 GB（ほぼ GFF の属性の読み）＋ gene2go の読み
         "gfunc":     dict(slots=1, total=4, hours=0.3),
         "bundle":    dict(slots=1, total=8, hours=0.1),
     }

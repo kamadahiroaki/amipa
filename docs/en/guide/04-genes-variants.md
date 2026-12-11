@@ -71,7 +71,7 @@ Counts use the haplotypes shown in Linear: narrowing the rows with 選んだ株�
 - Click a row to go to the gene. Moving the range rebuilds the list.
 - TSV saves the table with the current filters and order, with columns naming the haplotypes that lack the gene, carry two or more copies, carry part of it, or have a loss-of-function flag. When the DB has classes, the full name, class, all matching classes and NCBI Gene id are added.
 
-Full names and classes come from local NCBI Gene and GO files during preprocessing ([Gene full names and functional classes](../setup/03-your-data.md#gene-full-names-and-functional-classes-optional)). A class is a coarse grouping of GO annotations into about a dozen groups; when a gene falls into several, the narrower one is shown (the others appear in the tooltip). Genes without GO annotations have no class (No GO annotation in the breakdown).
+Full names and classes come from local NCBI Gene and GO files during preprocessing ([Gene full names and functional classes](../setup/03-your-data.md#gene-full-names-and-functional-classes-optional)). A class is a coarse grouping of GO annotations into about a dozen groups; when a gene falls into several, the one reached by the most GO terms is shown (the others appear in the tooltip and details). Genes without GO annotations have no class (No GO annotation in the breakdown).
 
 ### Gene details
 

@@ -23,10 +23,10 @@ GENCODE・CAT・Liftoff の GFF には遺伝子の説明の欄が無く、Genes 
   一致率（遺伝子全体・蛋白質コード）と方法ごとの数は meta.stats に書き、標準出力にも出す。
 
 分類（CATS）: GO の注釈の項の祖先（is_a・part_of・regulates・positively_regulates・negatively_regulates をたどる）に、下の表の項が
-  あれば、その分類に入る（複数可。cats はビット列）。表示の分類（cat）は表の上から最初に当たった 1 つ。GO の注釈が NOT の行は使わない。
+  あれば、その分類に入る（複数可。cats はビット列）。表示の分類（cat）は、Olfactory receptor に当たればそれ、ほかは当たる GO の項の数が
+  いちばん多い分類（同数なら表の上）。GO の注釈が NOT の行は使わない。
   表の項はほぼ GO slim generic の項。slim に無い項は 2 つだけ足した（olfactory receptor activity・antigen binding。ヒトで数百ある
-  嗅覚受容体・免疫グロブリンの断片を 1 群にするため）。上から順に、より狭く特徴的なもの → 広いもの（例: キナーゼは Signaling と Enzyme の
-  両方に入るが、表示は Signaling）。どれにも当たらない GO の注釈のある遺伝子は Other、GO の注釈が無ければ分類なし（NULL）。
+  嗅覚受容体・免疫グロブリンの断片を 1 群にするため）。表の並びは狭く特徴的なもの → 広いもの（同数のときの優先）。どれにも当たらない GO の注釈のある遺伝子は Other、GO の注釈が無ければ分類なし（NULL）。
 
 出力 <db>.gfunc（SQLite、全ゲノムのヒトで数 MB）:
   info(geneid INTEGER PRIMARY KEY, symbol, full_name, cat, cats, nterm)
@@ -295,7 +295,7 @@ def main():
     log(f"突き合わせ {len(match):,} / {len(genes):,}（{', '.join(f'{k} {v:,}' for k, v in how_n.most_common())}）")
 
     # GO → 分類
-    cats_of = {}; nterm = {}; go_ver = ""; slim_ver = ""; n_ann = 0; not_slim = []
+    cats_of = {}; nterm = {}; prim = {}; go_ver = ""; slim_ver = ""; n_ann = 0; not_slim = []
     if a.gene2go:
         par, gname, obs, alt, go_ver = read_obo(a.go_obo)
         for _, _, gos in CATS:
@@ -311,16 +311,16 @@ def main():
         go, n_ann = read_gene2go(a.gene2go, a.taxon, used)
         other = 1 << (len(CATS) - 1)
         for gid_, terms in go.items():
-            b = 0
-            for t in terms: b |= bits(t)
+            b = 0; votes = [0] * len(CATS)
+            for t in terms:
+                tb = bits(t); b |= tb
+                for i in range(len(CATS)):
+                    if tb >> i & 1: votes[i] += 1
             cats_of[gid_] = b or other; nterm[gid_] = len(terms)
+            # 表示の分類: 嗅覚受容体は当たれば必ず（注釈の項が少なく、他の分類の票に負けやすい）。ほかは当たる GO の項の数がいちばん多い分類、
+            #   同数なら表の上。最初は「表の上から最初に当たったもの」にしたが、MAPT が microglial cell activation の 1 項で Immune になった
+            prim[gid_] = 0 if votes[0] else (max(range(len(CATS) - 1), key=lambda i: (votes[i], -i)) if any(votes[:-1]) else len(CATS) - 1)
         log(f"gene2go（taxon {a.taxon}）注釈 {n_ann:,} 行・遺伝子 {len(go):,}")
-
-    def primary(b):
-        if not b: return None
-        for i in range(len(CATS)):
-            if b & (1 << i): return i
-        return None
 
     # 名前の鍵（小文字）→ geneid。違う geneid に当たる鍵は入れない
     keys = collections.defaultdict(set)
@@ -340,13 +340,13 @@ def main():
       CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
     """)
     c.executemany("INSERT INTO info VALUES (?,?,?,?,?,?)",
-                  [(g, info[g][0], info[g][1], primary(cats_of.get(g, 0)), cats_of.get(g) or None, nterm.get(g)) for g in sorted(used)])
+                  [(g, info[g][0], info[g][1], prim.get(g), cats_of.get(g) or None, nterm.get(g)) for g in sorted(used)])
     c.executemany("INSERT INTO gname VALUES (?,?)", sorted((k, next(iter(s))) for k, s in keys.items() if len(s) == 1))
     # 一致率（全体と蛋白質コード）
     pc = [g for g in genes if g[3].lower() in ("cds", "protein_coding", "mrna")]
     n_pc_m = sum(1 for g in pc if g[0] in match); n_cat = sum(1 for g in genes if g[0] in match and cats_of.get(match[g[0]][0]))
     n_pc_cat = sum(1 for g in pc if g[0] in match and cats_of.get(match[g[0]][0]))
-    cat_n = collections.Counter(primary(cats_of.get(match[g[0]][0], 0)) for g in genes if g[0] in match)
+    cat_n = collections.Counter(prim.get(match[g[0]][0]) for g in genes if g[0] in match)
     by_type = collections.Counter(g[3] for g in genes); by_type_m = collections.Counter(g[3] for g in genes if g[0] in match)
     stats = {"genes": len(genes), "by_type": {t: [by_type_m.get(t, 0), n] for t, n in by_type.most_common(12)}, "matched": len(match), "by": dict(how_n), "protein_coding": len(pc), "protein_coding_matched": n_pc_m,
              "with_category": n_cat, "protein_coding_with_category": n_pc_cat, "ambiguous_keys": amb,

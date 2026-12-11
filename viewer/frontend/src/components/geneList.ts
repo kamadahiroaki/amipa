@@ -43,7 +43,7 @@ const LOFK: Record<string, string> = { fs: 'frameshift', trunc: 'truncated', nos
 export function mountGeneList(el: HTMLElement, ctx: GeneListCtx) {
   el.innerHTML = `<div class="gl-grip" title="ドラッグで一覧の幅を変える（ダブルクリックで既定の幅）"></div><div class="gl-head"><b>Genes</b><span class="gl-cnt"></span><span style="flex:1"></span>` +
     `<button class="ui-btn ui-btn-sm gl-tsv" title="今の絞り込みと並びのまま、表の行を TSV で保存する（株の名前の列つき）">TSV</button><button class="gl-x" title="閉じる" aria-label="閉じる">×</button></div>` +
-    `<div class="gl-filt"><input type="search" class="ui-input ui-select-sm gl-q" placeholder="Filter name / product" title="名前・locus・産物の部分一致（大文字小文字は区別しない）">` +
+    `<div class="gl-filt"><input type="search" class="ui-input ui-select-sm gl-q" placeholder="Filter name / description" title="名前・locus・正式名・産物の部分一致（大文字小文字は区別しない）">` +
     `<select class="ui-select ui-select-sm gl-type" title="種類（GFF の type・biotype）"><option value="">All types</option></select>` +
     `<select class="ui-select ui-select-sm gl-show" title="違いのある遺伝子だけに絞る（数えるのは Linear に出している株）"><option value="all">All</option><option value="diff">With differences</option><option value="lof">Loss of function</option></select>` +
     `<select class="ui-select ui-select-sm gl-cat" style="display:none" title="機能の分類（前処理で NCBI Gene と GO から付けた大まかな分類。表示はいちばん特徴的な 1 つ）"><option value="">All classes</option></select></div>` +

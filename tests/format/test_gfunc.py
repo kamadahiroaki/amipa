@@ -4,7 +4,7 @@
 守るもの:
   ・突き合わせの順（GFF の GeneID → HGNC → 外部 id（版番号を除く）→ locus_tag → 記号 → 別名）と、一意でない記号・別名は使わないこと
   ・GFF3（k=v）と GTF（k "v"）の属性の両方を読む
-  ・分類は GO の祖先（is_a・part_of・regulates）をたどり、表の上から最初に当たったものが表示の分類（cat）。NOT の注釈は使わない。
+  ・分類は GO の祖先（is_a・part_of・regulates）をたどり、表示の分類（cat）は嗅覚受容体を優先し、ほかは当たる項の多い分類（同数なら表の上）。NOT の注釈は使わない。
     GO の注釈があっても表に当たらなければ Other、GO が無ければ NULL
   ・名前の鍵（小文字・locus は版番号なしも）。違う遺伝子に当たる鍵は入れない
   ・参照の注釈でない行（proj・orth のある写し）は数えない
@@ -104,6 +104,8 @@ GENE2GO = [
     ("9606", "103", "GO:0016301", "IEA", "NOT|enables", "kinase activity", "-", "Function"),     # NOT は使わない
     ("9606", "104", "GO:0005488", "IEA", "enables", "binding", "-", "Function"),                 # 表に当たらない → Other
     ("9606", "105", "GO:0016301", "IEA", "enables", "kinase activity", "-", "Function"),
+    ("9606", "105", "GO:0003824", "IEA", "enables", "catalytic activity", "-", "Function"),
+    ("9606", "105", "GO:0042110", "IEA", "involved_in", "T cell activation", "-", "Process"),   # 酵素 2 項・免疫 1 項 → 多い方の Enzyme
     ("10090", "201", "GO:0004984", "IEA", "enables", "x", "-", "Function"),                      # 別の生物
 ]
 
@@ -134,6 +136,7 @@ def main():
         (9, "whatever", "gene-xyz", "cds", "ID=gene-xyz;Name=whatever;Dbxref=GeneID:111,HGNC:HGNC:12", None),                     # GeneID が先
         (10, "KIN1", "ENSG00000000011.5", "cds", "ID=x;gene_id=ENSG00000000011.5", 1),                                            # 写し → 数えない
         (11, "NOVEL1", "NOVEL1", "unknown_likely_coding", "ID=NOVEL1", None),
+        (12, "SYMONLY", "SYMONLY", "cds", "ID=SYMONLY;Name=SYMONLY", None),
     ]
     for gid, name, locus, typ, at, proj in G:
         c.execute("INSERT INTO gene VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", (gid, 1, 1, 10, "+", typ, name, locus, "", 0, gid, None, proj, None, None))
@@ -149,8 +152,8 @@ def main():
     cats = [x["key"] for x in json.loads(meta["categories"])]
     st = json.loads(meta["stats"])
     check(meta["format"] == "gfunc-1" and meta["taxon"] == "9606", "meta の format・taxon")
-    check(st["genes"] == 10 and st["matched"] == 7, "参照の注釈 10（写しを除く）・一致 7", st)
-    check(st["by"] == {"GeneID": 1, "HGNC": 1, "xref": 1, "locus_tag": 1, "symbol": 2, "synonym": 1}, "方法ごとの数", st["by"])
+    check(st["genes"] == 11 and st["matched"] == 8, "参照の注釈 11（写しを除く）・一致 8", st)
+    check(st["by"] == {"GeneID": 1, "HGNC": 1, "xref": 1, "locus_tag": 1, "symbol": 3, "synonym": 1}, "方法ごとの数", st["by"])
     key = lambda k: d.execute("SELECT geneid FROM gname WHERE key=?", (k,)).fetchone()  # noqa: E731
     check(key("kin1") == (101,) and key("ensg00000000011") == (101,) and key("ensg00000000011.5") == (101,), "名前・locus（版つき・なし）の鍵 → 101")
     check(key("or1a1") == (102,), "xref（版番号を除く）→ 102")
@@ -166,6 +169,7 @@ def main():
     check(info[101][2] == ci["immune"] and info[101][3] & (1 << ci["enzyme"]), "免疫（part_of）と酵素の両方 → 表示は Immune", info[101])
     check(info[102][2] == ci["olfactory"] and info[102][3] & (1 << ci["signaling"]), "嗅覚受容体（Signaling より上）", info[102])
     check(info[103][2] == ci["immune"] and not info[103][3] & (1 << ci["enzyme"]), "regulates をたどる・NOT は使わない", info[103])
+    check(info[105][2] == ci["enzyme"] and info[105][3] & (1 << ci["immune"]), "表示の分類は当たる項の多い方（同数なら表の上）", info[105])
     check(info[104][2] == ci["other"], "表に当たらない GO → Other", info[104])
     check(111 in info and info[111][2] is None, "GO の無い遺伝子は cat が NULL", info.get(111))
     d.close()

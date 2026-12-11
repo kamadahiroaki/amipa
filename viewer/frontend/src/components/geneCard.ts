@@ -10,12 +10,13 @@ export type CardOut = { ok: boolean; err?: string; eid?: number; symbol?: string
   go: { BP: string[]; MF: string[]; CC: string[] }; diseases: { name: string; acr?: string; mim?: string }[]; uniprot?: string; uniErr?: string; at: string }
 
 const cache = new Map<string, CardOut>()
+const ROOTS = new Set(['GO:0008150', 'GO:0003674', 'GO:0005575'])   // 根の項（ND の注釈。機能が分からない、の意味）は出さない
 const EXP = new Set(['EXP', 'IDA', 'IPI', 'IMP', 'IGI', 'IEP', 'HTP', 'HDA', 'HMP', 'HGI', 'HEP', 'TAS', 'IC'])   // 実験・著者の記述の証拠（先に並べる）
 
 function goTop(list: any, n: number): string[] {
   const a: any[] = Array.isArray(list) ? list : list ? [list] : []
   const seen = new Map<string, number>()
-  for (const g of a) { if (!g?.term || String(g.qualifier || '').startsWith('NOT')) continue; const s = (EXP.has(g.evidence) ? 2 : 1); seen.set(g.term, Math.max(seen.get(g.term) || 0, s) + 0.001) }
+  for (const g of a) { if (!g?.term || String(g.qualifier || '').startsWith('NOT') || ROOTS.has(g.id)) continue; const s = (EXP.has(g.evidence) ? 2 : 1); seen.set(g.term, Math.max(seen.get(g.term) || 0, s) + 0.001) }
   return [...seen.entries()].sort((p, q) => q[1] - p[1]).slice(0, n).map(e => e[0])
 }
 

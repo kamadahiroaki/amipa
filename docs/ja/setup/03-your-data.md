@@ -249,7 +249,7 @@ amipa prep upgrade --out graph.amipa --only gfunc --gene-func-taxon 9606 \
 
 対応の数と割合は `<db>.gfunc` の `meta.stats` に残り、工程のログにも出る。HPRC v2.0（GENCODE v38 の注釈と、株ごとの CAT の注釈）では、タンパク質をコードする参照の遺伝子の 97% が対応した。株の注釈にだけある新しい遺伝子（`unknown_likely_coding` など）は NCBI Gene に無いので、正式名も分類も付かない。
 
-機能の分類は、遺伝子の GO の注釈（`NOT` の付いたものは使わない）の項から GO の親子関係（is_a・part_of・regulates）をたどり、下の表の項に行き着くかで決める。1 つの遺伝子が複数の分類に入りうるが、一覧に出すのは表の上から最初に当たった 1 つ（例: キナーゼで T 細胞の活性化に関わる遺伝子は Immune / defense）。どれにも当たらない GO の注釈だけの遺伝子は Other、GO の注釈の無い遺伝子は分類なし。
+機能の分類は、遺伝子の GO の注釈（`NOT` の付いたものは使わない）の項から GO の親子関係（is_a・part_of・regulates）をたどり、下の表の項に行き着くかで決める。1 つの遺伝子が複数の分類に入りうる。一覧に出すのは 1 つで、Olfactory receptor に当たればそれ、ほかは当たる GO の項の数がいちばん多い分類（同数なら表の上）。どれにも当たらない GO の注釈だけの遺伝子は Other、GO の注釈の無い遺伝子は分類なし。
 
 | 分類 | GO の項（* は GO slim generic に無い項） |
 |---|---|
@@ -268,7 +268,7 @@ amipa prep upgrade --out graph.amipa --only gfunc --gene-func-taxon 9606 \
 | Protein folding / turnover | protein folding、protein catabolic process、protein maturation、protein folding chaperone、autophagy |
 | Other | 上のどれにも当たらない GO の注釈だけ |
 
-表の項は GO slim generic（GO の注釈を大まかに分けるための GO 自身の部分集合）から、人が見て機能の違いが分かる大きさのものを選んで束ねた。GO slim generic に無い項は 2 つだけで、ヒトで数百ある嗅覚受容体と、免疫グロブリン・T 細胞受容体の断片をそれぞれ 1 群にするために足した。並びは、狭く特徴のはっきりした分類を上に、広い分類（Enzyme / metabolism など）を下にした。
+表の項は GO slim generic（GO の注釈を大まかに分けるための GO 自身の部分集合）から、人が見て機能の違いが分かる大きさのものを選んで束ねた。GO slim generic に無い項は 2 つだけで、ヒトで数百ある嗅覚受容体と、免疫グロブリン・T 細胞受容体の断片をそれぞれ 1 群にするために足した。並び（同数のときの優先）は、狭く特徴のはっきりした分類を上に、広い分類（Enzyme / metabolism など）を下にした。嗅覚受容体を数によらず優先するのは、注釈の項が少なく、他の分類の項に数で負けやすいため。
 
 ## リード（GAF）とラベル
 
