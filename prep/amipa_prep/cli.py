@@ -80,7 +80,7 @@ if DEFAULT_DECOMPOSER not in DECOMPOSERS:
 # insann（株の側の挿入配列を RepeatMasker＋Dfam と minimap2 で手元で分類、Linear の札）は --insann-lib のときだけ（既定は作らない）。
 # tiled は reads の後: 葉層のリード支持(rs)を edges_t に焼き込むため。reads を後から足したら tiled も作り直す
 # homol（レイアウトで近い相同な組、homol.py、11-27）は --homol のときだけ。.tiled の格子を使うので tiled の後
-STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "refxthin", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "readsaln", "tiled", "homol", "bundle"]
+STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "refxthin", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "readsaln", "tiled", "homol", "nodescale", "bundle"]
 
 STATE_VERSION = 1
 PREP_REV = prov.prep_version()   # 段の記録と manifest の provenance に残す（分からなければ None）
@@ -297,6 +297,7 @@ class Bundle:
         self.annot = Path(str(self.db) + ".annot")
         self.tiled = Path(str(self.db) + ".tiled")     # 描画用タイル索引（tile_index.py）
         self.tiledx = Path(str(self.db) + ".tiledx")   # タイルと同じ鍵のノードの合意座標（tiled_x.py、11-12）
+        self.nodescale = self.work / "nodescale.json"  # 既定のノードの長さの倍率の測定（node_scale.py、manifest の display.node_scale へ）
         self.trav = Path(str(self.db) + ".trav")       # Traversals の錨・座標・通過（trav_build.py ほか）
         self.travx = Path(str(self.db) + ".travx")     # 範囲の索引と配列ファイル .travx.arr（trav_xindex.py、11-12）
         self.linlod = Path(str(self.db) + ".linlod")   # Linear の広い窓の詳細度の段（trav_linlod.py、11-26）
@@ -492,6 +493,15 @@ def homol_stage(b: Bundle, a, py: str) -> "Stage":
                  inputs=[b.db, b.distill, b.ncol, b.tiled], outputs=[b.homol],
                  env={**thread_env(1), "NUMBA_NUM_THREADS": "1"}, key_exclude=["--threads"], cleanup=[tmp],
                  note="レイアウトで近い相同な組（葉の中の k-mer の共有、層ごと。viewer の Homology）")
+
+
+def nodescale_stage(b: Bundle, py: str) -> "Stage":
+    """nodescale 段（build_stages と upgrade --only nodescale が共用）。.tiled の窓を層ごとに 12 個読み、棒の重なりから
+    既定のノードの長さの倍率を決めて work/nodescale.json に書く。manifest へは bundle 段が写す（利用者の値は上書きしない）"""
+    tmp = str(b.nodescale) + ".tmp"
+    return Stage("nodescale", [[py, str(PKG / "node_scale.py"), str(b.db), "--out", tmp], ["mv", "-f", tmp, str(b.nodescale)]],
+                 inputs=[b.db, b.tiled], outputs=[b.nodescale], env=thread_env(1), cleanup=[tmp],
+                 note="既定のノードの長さ（画面の窓ごとの棒の重なりから。manifest の display.node_scale）")
 
 
 def build_stages(b: Bundle, a) -> dict:
@@ -927,6 +937,10 @@ def build_stages(b: Bundle, a) -> dict:
     if getattr(a, "homol", False) and ("tiled" in st or b.tiled.exists()):
         st["homol"] = homol_stage(b, a, py)
 
+    # 既定のノードの長さ（12-11）: .tiled の窓から測る。主 DB は stats 1 行だけ読む。全ゲノムでも数分（時間の上限 900 秒）
+    if "tiled" in st or b.tiled.exists():
+        st["nodescale"] = nodescale_stage(b, py)
+
     # manifest（最後に必ず作り直す）
     st["bundle"] = Stage(
         "bundle", [["<internal:manifest>"]], inputs=[b.db], outputs=[b.root / "manifest.json"],
@@ -1051,6 +1065,37 @@ def _old_manifest(b: Bundle) -> dict:
         return {}
 
 
+def manifest_display(b: Bundle, state: dict) -> dict | None:
+    """manifest の display（既定のノードの長さ node_scale）。利用者の値（--node-scale、または manifest に手で書いた値）を優先し、
+    無ければ nodescale 段の測定（work/nodescale.json）。どちらも無ければ前の manifest の値をそのまま"""
+    sys.path.insert(0, str(PKG)); import node_scale
+    measured = None
+    if b.nodescale.exists():
+        try: measured = json.loads(b.nodescale.read_text())
+        except Exception as e: log(f"manifest: {b.nodescale.name} を読めない（{e}）")
+    user = (state.get("display") or {}).get("node_scale")
+    return node_scale.compose_display(_old_manifest(b).get("display"), user, measured)
+
+
+def set_display(state: dict, a) -> bool:
+    """--node-scale を state["display"] に（"" か auto で消す＝測った値に戻す）。変えたら True"""
+    v = getattr(a, "node_scale", None)
+    if v is None:
+        return False
+    d = dict(state.get("display") or {}); old = d.get("node_scale")
+    v = str(v).strip().lower()
+    if v in ("", "auto"):
+        d.pop("node_scale", None)
+    else:
+        try: f = float(v)
+        except ValueError: raise ValueError(f"--node-scale は 0.1〜6 の数か auto: {v}")
+        if not 0.1 <= f <= 6: raise ValueError(f"--node-scale は 0.1〜6（viewer のスライダーの範囲）: {v}")
+        d["node_scale"] = f
+    if d: state["display"] = d
+    else: state.pop("display", None)
+    return d.get("node_scale") != old
+
+
 def write_manifest(b: Bundle, hash_limit_gb: float, a=None) -> None:
     import sqlite3
     con = sqlite3.connect(f"file:{b.db}?mode=ro", uri=True)
@@ -1100,6 +1145,9 @@ def write_manifest(b: Bundle, hash_limit_gb: float, a=None) -> None:
         # どの GFA から・どの注釈とリードで・どの版で作ったか（provenance.collect。段の鍵には入らない）
         "provenance": prov.collect(b.root, b.name, state, meta),
     }
+    disp = manifest_display(b, state)
+    if disp:
+        man["display"] = disp
     if b.homol.exists():   # 11-27: 相同な組の索引の要約（viewer の Homology が使う）
         try:
             ch = sqlite3.connect(f"file:{b.homol}?mode=ro", uri=True)
@@ -1153,6 +1201,7 @@ def execute(b: Bundle, a, want: list[str]) -> None:
             state["source"] = src
     try:
         prov.set_user(state, {k: getattr(a, k, None) for k in prov.USER_KEYS})
+        set_display(state, a)
         _c, warns = prov.set_credits(state, getattr(a, "credits", None))
         for w in warns:
             log(f"--credits: {w}")
@@ -1284,7 +1333,8 @@ def cmd_relabel(a) -> None:
         except (OSError, ValueError):
             pass
         print(json.dumps({"name": b.name, "label": man.get("label", prov.label_of(state)),
-                          "provenance": man.get("provenance") or prov.collect(b.root, b.name, state)}, indent=2, ensure_ascii=False))
+                          "provenance": man.get("provenance") or prov.collect(b.root, b.name, state),
+                          "display": man.get("display")}, indent=2, ensure_ascii=False))
         return
     if a.gfa:
         g = Path(a.gfa).resolve()
@@ -1304,8 +1354,19 @@ def cmd_relabel(a) -> None:
             changed.append("credits")
     except ValueError as e:
         die(str(e))
+    try:
+        if set_display(state, a):
+            changed.append("node_scale")
+    except ValueError as e:
+        die(str(e))
     b.save_state(state)
     if prov.patch_manifest(b.root, b.name, state):
+        if getattr(a, "node_scale", None) is not None:   # display も（--node-scale を渡したときだけ）
+            mp = b.root / "manifest.json"; man = json.loads(mp.read_text()); disp = manifest_display(b, state)
+            if disp: man["display"] = disp
+            else: man.pop("display", None)
+            mp.with_suffix(".json.tmp").write_text(json.dumps(man, indent=2, ensure_ascii=False) + "\n"); mp.with_suffix(".json.tmp").replace(mp)
+            log(f"display: {json.dumps(disp, ensure_ascii=False)}")
         log(f"manifest.json の label・provenance を書き直した（変えた項目: {', '.join(changed + (['source'] if a.gfa else [])) or 'なし'}）")
     else:
         log("manifest.json がまだ無い。state.json にだけ記録した（bundle 段で manifest に入る）")
@@ -1408,6 +1469,8 @@ def cmd_upgrade(a) -> None:
             else: trav_refx_thin.build(str(b.refx), out, log=log)
     if "homol" in want:   # 11-27: 相同な組の索引（段 homol と同じもの。段の鍵を state.json に記録し、manifest を書き直す）
         upgrade_homol(b, a)
+    if "nodescale" in want:   # 12-11: 既定のノードの長さ（段 nodescale と同じもの。段の鍵を記録し、manifest の display を書き直す）
+        upgrade_nodescale(b, a)
     if "linlod" in want:
         if not (b.travx.exists() and b.trav.exists()): log("linlod: .travx か .trav が無いので飛ばす")
         else:
@@ -1453,6 +1516,42 @@ def upgrade_homol(b: Bundle, a) -> None:
     b.save_state(state)
     write_manifest(b, a.hash_limit_gb, None)
     log(f"homol: {b.homol.name}（{b.homol.stat().st_size / 1e6:.1f} MB）{time.time() - t0:.1f} s")
+
+
+def upgrade_nodescale(b: Bundle, a) -> None:
+    """upgrade --only nodescale: 段 nodescale を走らせ（入力が変わっていなければ飛ばす）、manifest の display だけを書き直す
+    （sha256 は計算し直さない。manifest が無ければ state.json にだけ記録し、次の bundle 段で入る）"""
+    b.mkdirs()
+    s = nodescale_stage(b, sys.executable)
+    miss = s.missing_inputs()
+    if miss:
+        log(f"nodescale: 入力が無いので飛ばす（{', '.join(miss)}）。.tiled が無ければ amipa prep add-tiled"); return
+    state = b.load_state()
+    rec = state.setdefault("stages", {}).get("nodescale", {})
+    if rec.get("status") == "done" and rec.get("key") == s.key() and s.outputs_ok() and not a.force:
+        log("nodescale: 既にある（入力が変わっていない）")
+    else:
+        log(f"[nodescale] {s.note}"); t0 = time.time(); usage = {}
+        try:
+            for c in s.cmds:
+                u = run_cmd(c, b.logs / "nodescale.log", s.env, False)
+                for k, v in u.items(): usage[k] = round(usage.get(k, 0) + v, 2) if k.endswith("_s") else max(usage.get(k, 0), v)
+        except SystemExit:
+            for f in s.cleanup: Path(f).unlink(missing_ok=True)
+            raise
+        state["stages"]["nodescale"] = {"status": "done", "key": s.key(), "secs": round(time.time() - t0, 1), "usage": usage,
+                                        "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "prep_rev": PREP_REV,
+                                        "outputs": [str(o) for o in s.outputs], "cmds": [[str(x) for x in c] for c in s.cmds], "via": "upgrade"}
+        b.save_state(state)
+    mp = b.root / "manifest.json"
+    if not mp.exists():
+        log("nodescale: manifest.json がまだ無い（bundle 段で入る）"); return
+    man = json.loads(mp.read_text()); disp = manifest_display(b, state)
+    if disp: man["display"] = disp
+    else: man.pop("display", None)
+    tmp = mp.with_suffix(".json.tmp"); tmp.write_text(json.dumps(man, indent=2, ensure_ascii=False) + "\n"); tmp.replace(mp)
+    m = json.loads(b.nodescale.read_text())
+    log(f"nodescale: 測った倍率 {m.get('node_scale')}（窓 {m.get('windows')}、{m.get('secs')} 秒）→ display {json.dumps(disp, ensure_ascii=False)}")
 
 
 def cmd_rename(a) -> None:
@@ -1774,6 +1873,9 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         # homol（11-27 の実測、Rust core・16 スレッド）: 全ゲノム MC v1（GFA 48GB・葉 8,140 万）403〜742 s（ノードの読みの速さで変わる）・最大 RSS 17.8 GB（--evidence-dmax を付けると +4 GB・+50 s）、
         #   chr20–22 61 s・9.5 GB（1 回の分割が 1.5 億窓までなので、小さいグラフでも分割 1 つ分の約 6 GB は要る）。Python の経路は 1 スレッドで 6 倍ほど
         "homol":     dict(slots=min(16, t), total=clamp(1.3 * (9 + 0.22 * g), 8, 96), hours=0.05 + g / 400),
+        # nodescale（12-11 の実測、1 スレッド）: v2 全ゲノム（.tiled 108 GB、冷えたノード）29 s・RSS 0.17 GB、ecoli50 は密な窓（1 億対）で 2.8 GB。
+        #   時間の上限 900 s（超えたらそこまでの窓で決める）
+        "nodescale": dict(slots=1, total=8, hours=0.3),
         "bundle":    dict(slots=1, total=8, hours=0.1),
     }
 
@@ -1990,6 +2092,9 @@ def add_prov_opts(p):
     g.add_argument("--source-md5", default=None, help="--source-url のファイルの md5（または sha256）。配布物を変換して GFA にした（例 GBZ → vg convert）ときは配布物の値で、変換は --source-note に書く。prep は計算しない")
     g.add_argument("--variant", default=None, help="グラフの種類（例 full・clip・d9）")
     g.add_argument("--builder", default=None, help="グラフを作った方法（例 Minigraph-Cactus・PGGB・Minigraph）。既定はファイル名から推定")
+    g.add_argument("--node-scale", default=None, metavar="X",
+                   help="画面を開いたときのノードの長さの倍率（manifest.json の display.node_scale。0.1〜6）。"
+                        "既定は nodescale 段が密度から決める。auto で測った値に戻す")
     g.add_argument("--credits", default=None, metavar="JSON",
                    help="出典と引用の一覧（JSON。画面の Sources & citation に出す）。グラフ・グラフの作り方・insann の道具は既定で入り、"
                         "同じ key の項目はこのファイルの値で上書きする。前に渡したものは丸ごと置き換わる。\"\" で消す。書式は docs の atlas-format")
@@ -2033,7 +2138,7 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、"
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、"
                       "genes6＝.genes を format 6 に変換（GFF の行の数値の列を遺伝子の順の塊に。中身は同じで小さく、閲覧側は 5・6 のどちらも読める））")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
     p_up.add_argument("--tmp", default=os.environ.get("AMIPA_TMP"), help="genes6 の変換の作業場所（速い手元のディスク。既定は .genes と同じ場所）")
@@ -2135,7 +2240,7 @@ def main():
         # リード支持は edges_t に焼き込んであるので、タイル索引も作り直す（無ければ作る）
         # reads-fast（11-26）: 座標の深さ（xdepth）も作り直す（以前は追記したサンプルが .xdepth に入らなかった）。
         #   前のサンプルは work/xdepth_cache の控えを使うので、数え直すのは足したサンプルだけ
-        execute(b, a, ["reads", "xdepth", "rcompact", "readsaln", "tiled", "bundle"])
+        execute(b, a, ["reads", "xdepth", "rcompact", "readsaln", "tiled", "nodescale", "bundle"])
         return
     if a.cmd == "add-read-labels":
         if not getattr(a, "read_labels", None):
@@ -2143,7 +2248,7 @@ def main():
         execute(b, a, ["rlabel", "bundle"])
         return
     if a.cmd == "add-tiled":
-        execute(b, a, ["tiled", "bundle"])
+        execute(b, a, ["tiled", "nodescale", "bundle"])
         return
 
     # run

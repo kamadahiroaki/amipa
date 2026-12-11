@@ -61,6 +61,10 @@ hprc-v1.0-mc-grch38
 hprc-v2.0-mc-grch38
 ```
 
+### Default node length (`display.node_scale`)
+
+The node length factor used when a DB is opened comes from `display.node_scale` in that DB's `manifest.json` (1 if absent). The `nodescale` preprocessing step writes it, based on how often bars overlap in screen-sized windows. For an existing DB, add it with `amipa prep upgrade --out DIR --only nodescale`; to set it yourself, use `amipa prep relabel --out DIR --node-scale 0.5` (`auto` returns to the measured value). Viewers can change it with "node length" in the settings; clicking the number returns to this default.
+
 ### Disk and memory
 
 Viewing is dominated by small random reads, so seek count and IOPS set the perceived speed.
