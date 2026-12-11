@@ -32,6 +32,8 @@ The narrower the range, the finer the level you can open. Click a level name in 
 | Nodes | The nodes in range as columns. Opens when the range has at most 3,000 nodes and haplotypes × bp is at most 12 million |
 | Bases | Base-level alignment. Same limits as Nodes |
 
+In the Nodes and Bases columns, nodes traversed by many haplotypes form the frame. Where routes split between them, each route's nodes are kept together (the route taken by more haplotypes first). Substitutions of equal length (SNPs and the like) share one column.
+
 ### Open Nodes or Bases over a wider range
 
 The limit on haplotypes × bp counts only the haplotypes shown. With all 464 haplotypes of the HPRC release 2 graph, Bases opens up to about 26 kb; with 50 haplotypes, up to about 240 kb, as long as the range also has at most 3,000 nodes. To see a whole gene at the Bases level, narrow the haplotypes first:
@@ -67,6 +69,8 @@ The line above the panel explains the colors and marks of the current level. The
 ### The hover text
 
 Hover over a piece to see an explanation. The first line says what happens in that haplotype at that place (inversion, deletion, insertion, minority allele, or SNPs at the Bases level). Ctrl+C (⌘C on a Mac) copies the text.
+
+At the Blocks and Anchors levels the text ends with the span length (表示範囲の長さ): how many bp lie between the two ends of the current range on that haplotype's contig, the length of the same range on the reference haplotype, and the difference. Differences in the number of repeat units (the KIV-2 repeat of LPA, the AMY1 duplications) usually do not show up as repeated traversals in a graph; they show up as this difference in length. Divide the difference by the length of the repeat unit to estimate the difference in the number of units (choose the unit length yourself). For a haplotype whose contig ends inside the range, the text says which end it does not reach. Put both ends of the range outside the repeat, where all haplotypes share the sequence.
 
 ## One row at a time (Per row)
 
@@ -109,7 +113,7 @@ The Inspector for an interval:
 
 | Section | Contents |
 |---|---|
-| 概要 (overview) | How it was made, haplotype, contig, range, length, range on the shared axis, position on the reference (the same range of the shared axis on the reference haplotype), genes (this haplotype's annotation). Linear で見る and ドットプロットを見る |
+| 概要 (overview) | How it was made, haplotype, contig, range, length (with the difference from the reference length when the reference position is a single place), range on the shared axis, position on the reference (the same range of the shared axis on the reference haplotype), genes (this haplotype's annotation). Linear で見る and ドットプロットを見る |
 | 配列 (sequence) | The interval's sequence (up to 1 Mb; fetched on opening up to 100 kb, longer ones with 配列を取る). Copy, save FASTA, 外部で調べる ▾ |
 
 The interval is stored in the URL as `focus=i:<path name>:<start>-<end>` (0-based, end excluded).

@@ -1,6 +1,6 @@
 // 株の区間（11-25、段階 2。設計 amipa-lab/plans/selection-inspector.md §7.3・§7.4）。trav の worker で動く（travOps.ts の interval・seqpath）。
 //   区間＝1 本のパス（pid）の上の範囲。start/end はコンティグの座標（0 始まり・終端を含まない。W 行の start を含む。.refx の bp・.trav の cs/ce と同じ）
-import { type Trav, type TravRow, refxOf, txRows, idOf, denseOf, ensureCols, travRefX, travPathBp, travNodeOri, travLocate } from './trav'
+import { type Trav, type TravRow, refxOf, txRows, idOf, denseOf, ensureCols, travRefX, travPathBp, travNodeOri, travLocate, refHidOf } from './trav'
 import { getDb } from './db'
 import { readTiles, rowTokens } from './xtiles'
 
@@ -295,4 +295,75 @@ export function pathPos(t: Trav, q: Record<string, any>): any {
   const d = T.toks[0]; const name = 'n' + idOf(t)(d)
   const r: any = travRefX(t, { path: t.paths[pid].path, start: pos, end: pos + 1 })
   return { node: name, ti: T.ti0, x: r.ok ? r.x0 : null }
+}
+
+/** 範囲の長さ（12-11）: 合意座標の範囲 [x0, x1] の両端を、株ごとに同じコンティグ（パス）の上の位置に直し、その間の bp を返す。
+ *  閉路の無いグラフ（minigraph-cactus）では、反復の回数の違い（LPA の KIV-2、AMY1 など）は通過の回数に出ず、区間の長さに出る。単位の長さでは割らない。
+ *  端の位置は x に最も近い錨のトークン（x から 64 列以内）。参照も同じ錨で測るので、差には端の誤差がほぼ乗らない。
+ *  速い道: 両端が同じ通過の行にあれば、範囲のタイル（.xtiles）を 1 回読み、その行のトークンの bp を足す（読みはタイルだけ。全ゲノム v2 の cold で 0.3 秒前後）。
+ *  それ以外（行が範囲の中で切れる・タイルが多すぎる）は .refx の点から端ごとに位置を出す（travPathBp。cold では 1 端 数 ms）。
+ *  株の行が両端の片方にしか無い、または両端が別のコンティグ → len を出さず why に（コンティグが範囲の途中で切れる）。budget＝遅い道の上限で調べていない。
+ *  GET /api/trav/spanbp?db&x0&x1 → { x0, x1, refHid, haps: [{ hid, len?, path?, exact?, why? }], ms } */
+const SPAN_TILES_MAX = 48
+const SLOW_MAX = 1024, SLOW_MS = 2500
+export function travSpanBp(t: Trav, x0: number, x1: number, slowOnly = false): any {
+  const T0 = Date.now(); const xt = t.xt
+  if (!xt) return { error: '.xtiles が無い（範囲の長さを出せない）', haps: [] }
+  { const a = Math.min(x0, x1), b = Math.max(x0, x1); x0 = Math.max(0, Math.floor(a)); x1 = Math.min(t.R - 1, Math.ceil(b)) }
+  const prof: Record<string, number> = { rows: 0, tiles: 0, fast: 0, slow: 0, nslow: 0, nrow: 0, nfast: 0, nfast2: 0, noEnd: 0, gap: 0 }
+  const rowsAt = (x: number): TravRow[] => t.tx ? txRows(t, x, x) : t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ?').all(x, x) as TravRow[]
+  let tq = Date.now(); const RA = rowsAt(x0), RB = rowsAt(x1); prof.rows = Date.now() - tq
+  const tA = Math.max(0, (x0 - 64) >> xt.S), tB = Math.min(xt.ntile - 1, (x1 + 64) >> xt.S)
+  const fastOk = !slowOnly && tB - tA + 1 <= SPAN_TILES_MAX
+  type End = { pid: number; ti: number; bp?: number; len?: number; exact?: boolean; row: number }
+  const near = (T: ReturnType<typeof rowTokens>, x: number): number => { let best = -1, bd = Infinity; for (let k = 0; k < T.n; k++) if (T.anchor[k]) { const d = Math.abs(T.x[k] - x); if (d < bd) { bd = d; best = k } } return bd <= 64 ? best : -1 }
+  const A = new Map<number, End[]>(), B = new Map<number, End[]>(); const push = (m: Map<number, End[]>, hid: number, e: End) => { const a = m.get(hid); if (a) a.push(e); else m.set(hid, [e]) }
+  const lens = new Map<number, { len: number; pid: number; exact: boolean }[]>()   // 速い道で測れた行（hid ごと）
+  tq = Date.now()
+  if (fastOk) {
+    const tiles = readTiles(xt, tA, tB); prof.tiles = Date.now() - tq; tq = Date.now()
+    const inB = new Set(RB.map(r => r.id))
+    for (const r of RA) { if (!inB.has(r.id)) continue; prof.nrow++
+      const T = rowTokens(xt, tiles, tA, r.id); const ka = near(T, x0), kb = near(T, x1); if (ka < 0 || kb < 0) { prof.noEnd++; continue }
+      const lo = Math.min(T.ti[ka], T.ti[kb]), hi = Math.max(T.ti[ka], T.ti[kb]); let sum = 0, cnt = 0
+      for (let k = 0; k < T.n; k++) { const q = T.ti[k]; if (q >= lo && q <= hi) { sum += T.bp[k]; cnt++ } }
+      if (cnt !== hi - lo + 1) { prof.gap++; continue }   // 行のトークンが範囲のタイルの外に出る（置き違い・逆位の片）→ 遅い道で
+      prof.nfast++; const a = lens.get(r.hid); const v = { len: sum, pid: r.pid, exact: true }; if (a) a.push(v); else lens.set(r.hid, [v]) }
+    // 両端が同じコンティグの別の行（行が範囲の中で切れる。反復の写しの多い株）: 行の始まりの位置 bp0 と行の長さ bp から、端のトークンの位置を出す。
+    //   pos(ti) = bp0 + (i0..ti-1 の bp の和)、または bp0 + bp − (ti..i1 の bp の和)。どちらかの和のトークンが全部範囲のタイルにあるときだけ
+    const posOf = (r: TravRow, T: ReturnType<typeof rowTokens>, k: number): number | null => { const ti = T.ti[k]; let pre = 0, npre = 0, suf = 0, nsuf = 0
+      for (let q = 0; q < T.n; q++) { const v = T.ti[q]; if (v < r.i0 || v > r.i1) continue; if (v < ti) { pre += T.bp[q]; npre++ } else { suf += T.bp[q]; nsuf++ } }
+      if (npre === ti - r.i0) return (r.bp0 ?? 0) + pre; if (nsuf === r.i1 - ti + 1) return (r.bp0 ?? 0) + r.bp - suf; return null }
+    const byHidB = new Map<number, TravRow[]>(); for (const r of RB) { if (lens.has(r.hid)) continue; const a = byHidB.get(r.hid); if (a) a.push(r); else byHidB.set(r.hid, [r]) }
+    for (const ra of RA) { if (lens.has(ra.hid)) continue; const bs = (byHidB.get(ra.hid) || []).filter(rb => rb.pid === ra.pid && rb.id !== ra.id); if (!bs.length) continue
+      const TA = rowTokens(xt, tiles, tA, ra.id); const ka = near(TA, x0); if (ka < 0) continue; const pa = posOf(ra, TA, ka); if (pa == null) { prof.gap++; continue }
+      for (const rb of bs) { const TB = rowTokens(xt, tiles, tA, rb.id); const kb = near(TB, x1); if (kb < 0) continue; const pb = posOf(rb, TB, kb); if (pb == null) { prof.gap++; continue }
+        const len = pb >= pa ? pb + TB.bp[kb] - pa : pa + TA.bp[ka] - pb
+        prof.nfast2 = (prof.nfast2 || 0) + 1; const a = lens.get(ra.hid); const v = { len, pid: ra.pid, exact: true }; if (a) a.push(v); else lens.set(ra.hid, [v]) } }
+    prof.fast = Date.now() - tq }
+  // 遅い道: 速い道で測れなかった株の、両端の行ごとの位置（端の近くのタイルだけ読む）
+  //   両端の両方に行がある株だけ（片方に無ければ測れない）。読みの上限: 端の数 SLOW_MAX まで、時間 SLOW_MS まで（越えた株は why='budget'）
+  tq = Date.now(); const hidA = new Set(RA.map(r => r.hid)), hidB = new Set(RB.map(r => r.hid)); let over = false
+  for (const [x, R, M] of [[x0, RA, A], [x1, RB, B]] as [number, TravRow[], Map<number, End[]>][]) {
+    const rows = R.filter(r => !lens.has(r.hid) && hidA.has(r.hid) && hidB.has(r.hid)); if (!rows.length) continue
+    const tc = Math.max(0, Math.min(xt.ntile - 1, x >> xt.S)); const ta = Math.max(0, tc - 1), tb = Math.min(xt.ntile - 1, tc + 1); const tiles = readTiles(xt, ta, tb)
+    const items: [number, number][] = [], meta: TravRow[] = []
+    for (const r of rows) { const T = rowTokens(xt, tiles, ta, r.id); const k = near(T, x); if (k < 0) continue; items.push([r.pid, T.ti[k]]); meta.push(r) }
+    for (let c = 0; c < items.length; c += 32) {
+      if (prof.nslow >= SLOW_MAX || Date.now() - tq > SLOW_MS) { over = true; break }
+      const part = items.slice(c, c + 32); prof.nslow += part.length
+      const res: any = travPathBp(t, part, x - 64, x + 64); if (!Array.isArray(res)) break
+      res.forEach((p: { bp: number; len: number; exact: boolean }, k: number) => { if (p.bp >= 0) push(M, meta[c + k].hid, { pid: part[k][0], ti: part[k][1], bp: p.bp, len: p.len, exact: p.exact, row: meta[c + k].id }) }) } }
+  prof.slow = Date.now() - tq
+  const refHid = refHidOf(t); const haps: any[] = []
+  const touched = new Set<number>([...RA.map(r => r.hid), ...RB.map(r => r.hid)])
+  for (let hid = 0; hid < t.haps.length; hid++) { if (!touched.has(hid)) continue
+    const cands: { len: number; pid: number; exact: boolean }[] = [...(lens.get(hid) || [])]
+    if (!cands.length) for (const p of A.get(hid) || []) for (const q of B.get(hid) || []) { if (p.pid !== q.pid) continue
+      cands.push({ len: q.bp! >= p.bp! ? q.bp! + q.len! - p.bp! : p.bp! + p.len! - q.bp!, pid: p.pid, exact: !!(p.exact && q.exact) }) }
+    if (cands.length) { cands.sort((u, v) => u.len - v.len); const c = cands[0]; haps.push({ hid, len: c.len, path: t.paths[c.pid].path, exact: c.exact, ...(cands.length > 1 ? { npair: cands.length } : {}) }); continue }
+    const hasA = RA.some(r => r.hid === hid), hasB = RB.some(r => r.hid === hid)
+    haps.push({ hid, why: !hasA ? 'left' : !hasB ? 'right' : over && !A.has(hid) || over && !B.has(hid) ? 'budget' : 'split' })   // left＝左端に届かない、right＝右端に届かない、split＝両端が別のコンティグ（または端の錨が見つからない）
+  }
+  return { x0, x1, refHid, haps, ms: Date.now() - T0, prof, ...(over ? { truncated: true } : {}) }
 }

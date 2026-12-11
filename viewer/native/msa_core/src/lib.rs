@@ -479,27 +479,78 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
     for &ri in &craw { for &n in &rows[ri].seq { if is_inv[n as usize] && seg_pos[n as usize] == i64::MIN { seg_pos[n as usize] = nseg; nseg += 1 } } }
   }
   let _ = ninv;
-  let mut keyof: Vec<Option<(i64, i64)>> = vec![None; nn];
-  { let mut setk = |n: u32, v: (i64, i64)| { if keyof[n as usize].is_none() { keyof[n as usize] = Some(v) } };
-    for &ri in &craw {
+  // 列の鍵 =（骨格の位置, 相, 枝の順位, 骨格からの bp）。相 0 = 最初の骨格より前、1 = 骨格のノード、2 = 骨格の後ろ（12-11）。
+  //   骨格でない連なり（行の中で、隣り合う骨格の間）を、ノードを共有する連なりどうしで 1 つの枝にまとめ、枝ごとに続けて置く
+  //   （以前は鍵が（骨格, bp）だけで、別々の経路のノードが bp で交互に並んだ）。枝の中は以前と同じく bp の順。
+  //   どの行でも同じノード列（＝長さの並びも同じ）の枝どうしは 1 つの組にして列を分け合う（SNP など同じ長さの置き換えが 1 列に揃う）。
+  //   組の順は 通る行の数の多い順 → 最小の行番号 → 組の番号。骨格のノードの相対順は変えない。msa.ts の JS 版と同じ手順
+  let mut keyof: Vec<Option<(i64, i64, i64)>> = vec![None; nn];   // (骨格の位置, 相, bp)
+  let mut krun: Vec<u32> = vec![NONE; nn];                         // 鍵を決めた連なりの番号
+  let mut run_rows: Vec<usize> = Vec::new(); let mut run_seg: Vec<(i64, i64)> = Vec::new(); let mut run_nodes: Vec<Vec<u32>> = Vec::new();
+  { let mut setk = |n: u32, v: (i64, i64, i64), run: u32| { if keyof[n as usize].is_none() { keyof[n as usize] = Some(v); krun[n as usize] = run } };
+    for (ci, &ri) in craw.iter().enumerate() {
       let sq = &rows[ri].seq;
       if m.has_order {
-        if let Some(first) = sq.iter().position(|&n| is_inv[n as usize]) { let mut back = 0i64; for i in (0..first).rev() { back += ln(sq[i]); setk(sq[i], (seg_pos[sq[first] as usize], -1 - back)) } }
+        let mut add_run = |ns: Vec<u32>, seg: (i64, i64)| -> u32 { run_rows.push(ci); run_seg.push(seg); run_nodes.push(ns); (run_nodes.len() - 1) as u32 };
+        if let Some(first) = sq.iter().position(|&n| is_inv[n as usize]) { if first > 0 {
+          let sp = seg_pos[sq[first] as usize]; let ns: Vec<u32> = sq[..first].iter().rev().cloned().collect(); let run = add_run(ns, (sp, 0));
+          let mut back = 0i64; for i in (0..first).rev() { back += ln(sq[i]); setk(sq[i], (sp, 0, -1 - back), run) } } }
         let sidx: Vec<usize> = (0..sq.len()).filter(|&i| is_inv[sq[i] as usize]).collect();
-        for &i in &sidx { setk(sq[i], (seg_pos[sq[i] as usize], -1)) }
+        for &i in &sidx { setk(sq[i], (seg_pos[sq[i] as usize], 1, -1), NONE) }
         for z in 0..sidx.len().saturating_sub(1) { let (a, b) = (sidx[z], sidx[z + 1]); if b <= a + 1 { continue }
           let (aa, bb) = (sq[a], sq[b]); let (base, rev) = if seg_pos[aa as usize] <= seg_pos[bb as usize] { (aa, false) } else { (bb, true) };
-          let mut off2 = ln(base); let sp = seg_pos[base as usize];
-          if !rev { for &n in &sq[a + 1..b] { setk(n, (sp, off2)); off2 += ln(n) } } else { for &n in sq[a + 1..b].iter().rev() { setk(n, (sp, off2)); off2 += ln(n) } } }
-        if let Some(&last) = sidx.last() { let seg = seg_pos[sq[last] as usize]; let mut off2 = ln(sq[last]); for &n in &sq[last + 1..] { setk(n, (seg, off2)); off2 += ln(n) } }
-        else { let mut off2 = 0i64; for &n in sq { setk(n, (-1, off2)); off2 += ln(n) } }
+          let sp = seg_pos[base as usize]; let ns: Vec<u32> = if !rev { sq[a + 1..b].to_vec() } else { sq[a + 1..b].iter().rev().cloned().collect() };
+          let run = add_run(ns.clone(), (sp, 2)); let mut off2 = ln(base);
+          for &n in &ns { setk(n, (sp, 2, off2), run); off2 += ln(n) } }
+        if let Some(&last) = sidx.last() { if last + 1 < sq.len() { let seg = seg_pos[sq[last] as usize]; let ns: Vec<u32> = sq[last + 1..].to_vec(); let run = add_run(ns.clone(), (seg, 2));
+          let mut off2 = ln(sq[last]); for &n in &ns { setk(n, (seg, 2, off2), run); off2 += ln(n) } } }
+        else if sidx.is_empty() && !sq.is_empty() { let run = add_run(sq.clone(), (-1, 2)); let mut off2 = 0i64; for &n in sq { setk(n, (-1, 2, off2), run); off2 += ln(n) } }
         continue;
       }
       let (mut seg, mut off2) = (-1i64, 0i64);
-      for &n in sq { let l = ln(n); if is_inv[n as usize] { seg = seg_pos[n as usize]; off2 = 0; setk(n, (seg, -1)); off2 += l; continue } setk(n, (seg, off2)); off2 += l }
+      for &n in sq { let l = ln(n); if is_inv[n as usize] { seg = seg_pos[n as usize]; off2 = 0; setk(n, (seg, 0, -1), NONE); off2 += l; continue } setk(n, (seg, 0, off2), NONE); off2 += l }
     } }
-  let mut bykey: Vec<((i64, i64), Vec<u32>)> = Vec::new(); { let mut kmap: FxHashMap<(i64, i64), usize> = FxHashMap::default();
-    for &n in &alln { let key = keyof[n as usize].unwrap_or((-2, cx.id[n as usize])); match kmap.get(&key) { Some(&i) => bykey[i].1.push(n), None => { kmap.insert(key, bykey.len()); bykey.push((key, vec![n])) } } } }
+  // 骨格の後ろの連なりのノードの bp は、連なりをつないだ有向グラフの最長路で決め直す（12-11）。行ごとに入り口が違う 1 本の鎖
+  //   （例: 長さの違う単純反復）でも、鎖の順に並ぶ（以前は入った行の bp で決まり、鎖の途中のノードが先頭に来て交互に並んだ）。閉路は (bp, id) の小さいノードで切る
+  { let mut innode = vec![false; nn]; let mut nodes2: Vec<u32> = Vec::new(); let mut outs2: Vec<Vec<u32>> = vec![Vec::new(); nn]; let mut indeg2: Vec<u32> = vec![0; nn]; let mut eset2: FxHashSet<(u32, u32)> = FxHashSet::default();
+    let is2 = |n: u32, keyof: &Vec<Option<(i64, i64, i64)>>, krun: &Vec<u32>| krun[n as usize] != NONE && matches!(keyof[n as usize], Some((_, 2, _)));
+    for (k, ns) in run_nodes.iter().enumerate() { if run_seg[k].1 != 2 { continue }
+      for &n in ns { if is2(n, &keyof, &krun) && !innode[n as usize] { innode[n as usize] = true; nodes2.push(n) } }
+      for w in ns.windows(2) { let (a, b) = (w[0], w[1]); if a != b && innode[a as usize] && innode[b as usize] && eset2.insert((a, b)) { outs2[a as usize].push(b); indeg2[b as usize] += 1 } } }
+    let mut off: Vec<i64> = vec![0; nn]; for &n in &nodes2 { off[n as usize] = keyof[n as usize].unwrap().2 }
+    let mut done = vec![false; nn]; let mut ndone = 0usize; let mut st: Vec<u32> = nodes2.iter().cloned().filter(|&n| indeg2[n as usize] == 0).collect(); st.reverse();
+    while ndone < nodes2.len() {
+      if st.is_empty() { let mut mm = NONE; for &n in &nodes2 { if done[n as usize] { continue } if mm == NONE || (off[n as usize], cx.id[n as usize]) < (off[mm as usize], cx.id[mm as usize]) { mm = n } } st.push(mm) }
+      let u = st.pop().unwrap(); if done[u as usize] { continue } done[u as usize] = true; ndone += 1;
+      let ou = off[u as usize] + ln(u);
+      for &v in &outs2[u as usize] { if done[v as usize] { continue } if ou > off[v as usize] { off[v as usize] = ou } indeg2[v as usize] -= 1; if indeg2[v as usize] == 0 { st.push(v) } }
+    }
+    for &n in &nodes2 { if let Some(k) = keyof[n as usize].as_mut() { k.2 = off[n as usize] } } }
+  // 枝 = ノードを共有する連なりの集まり（union-find）→ 組 → 順位
+  let mut crank: Vec<i64> = vec![0; run_nodes.len()];   // 連なり → その組の順位
+  if !run_nodes.is_empty() {
+    let mut par: Vec<u32> = vec![NONE; nn];
+    fn find(par: &mut [u32], x: u32) -> u32 { let mut r = x; while par[r as usize] != r { r = par[r as usize] } let mut y = x; while par[y as usize] != r { let nx = par[y as usize]; par[y as usize] = r; y = nx } r }
+    for ns in &run_nodes { for &n in ns { if par[n as usize] == NONE { par[n as usize] = n } } }
+    for ns in &run_nodes { for w in ns.windows(2) { let (a, b) = (find(&mut par, w[0]), find(&mut par, w[1])); if a != b { if a < b { par[b as usize] = a } else { par[a as usize] = b } } } }
+    // 枝ごと: 最初の連なり・どの連なりも同じノード列か
+    let mut comp_of_run: Vec<u32> = Vec::with_capacity(run_nodes.len()); let mut cfirst: FxHashMap<u32, usize> = FxHashMap::default(); let mut cuni: FxHashMap<u32, bool> = FxHashMap::default();
+    for (k, ns) in run_nodes.iter().enumerate() { let c = find(&mut par, ns[0]); comp_of_run.push(c)
+      ; match cfirst.get(&c) { None => { cfirst.insert(c, k); cuni.insert(c, true); } Some(&f) => { if run_nodes[f] != *ns { cuni.insert(c, false); } } } }
+    // 組: どの連なりも同じノード列の枝は（骨格の位置, 相, 長さの並び）で、それ以外は枝ごとに 1 つ
+    let mut cls_key: FxHashMap<(i64, i64, Vec<i64>), usize> = FxHashMap::default(); let mut cls_of_comp: FxHashMap<u32, usize> = FxHashMap::default(); let mut ncls = 0usize;
+    for k in 0..run_nodes.len() { let c = comp_of_run[k]; if cls_of_comp.contains_key(&c) { continue } let f = cfirst[&c];
+      let id = if cuni[&c] { let key = (run_seg[f].0, run_seg[f].1, run_nodes[f].iter().map(|&n| ln(n)).collect::<Vec<i64>>()); *cls_key.entry(key).or_insert_with(|| { ncls += 1; ncls - 1 }) } else { ncls += 1; ncls - 1 };
+      cls_of_comp.insert(c, id); }
+    let mut crow: Vec<FxHashSet<usize>> = vec![FxHashSet::default(); ncls]; let mut cmin: Vec<usize> = vec![usize::MAX; ncls];
+    for k in 0..run_nodes.len() { let cl = cls_of_comp[&comp_of_run[k]]; crow[cl].insert(run_rows[k]); cmin[cl] = cmin[cl].min(run_rows[k]) }
+    let mut ord: Vec<usize> = (0..ncls).collect(); ord.sort_by(|&a, &b| crow[b].len().cmp(&crow[a].len()).then(cmin[a].cmp(&cmin[b])).then(a.cmp(&b)));
+    let mut rank = vec![0i64; ncls]; for (r, &cl) in ord.iter().enumerate() { rank[cl] = r as i64 }
+    for k in 0..run_nodes.len() { crank[k] = rank[cls_of_comp[&comp_of_run[k]]] }
+  }
+  let mut bykey: Vec<((i64, i64, i64, i64), Vec<u32>)> = Vec::new(); { let mut kmap: FxHashMap<(i64, i64, i64, i64), usize> = FxHashMap::default();
+    for &n in &alln { let key = match keyof[n as usize] { Some((s, p, o)) => (s, p, if krun[n as usize] == NONE { 0 } else { crank[krun[n as usize] as usize] }, o), None => (-2, 0, 0, cx.id[n as usize]) };
+      match kmap.get(&key) { Some(&i) => bykey[i].1.push(n), None => { kmap.insert(key, bykey.len()); bykey.push((key, vec![n])) } } } }
   bykey.sort_by(|a, b| a.0.cmp(&b.0));
   let mut groups: Vec<Vec<u32>> = Vec::new();
   for (_, ns) in &bykey {
@@ -753,6 +804,11 @@ pub fn msa_compute(meta: String, gid: Float64Array, ordv: Float64Array, ors: Uin
 }
 
 /// zstd の 1 フレームを展開する（msaReads.ts の SeekableZstd。fzstd と同じ結果）
+// 列の並べ方の版（12-11）。msaNative.ts の MSA_ALGO と合わない .node（古いビルド）は使わず JS 版で計算する（黙って古い並べ方に戻らないように）
+//   1 = 枝ごとに続けて置く（linear-mapt）。列・行の出力を変えたら両方を上げる
+#[napi]
+pub fn algo_version() -> u32 { 1 }
+
 #[napi]
 pub fn zstd_decompress(src: Buffer, cap: u32) -> Result<Buffer> {
   zstd::bulk::decompress(&src, cap as usize).map(Buffer::from).map_err(|e| Error::from_reason(e.to_string()))

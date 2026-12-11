@@ -2522,9 +2522,29 @@ function redundTip(hid: number): string {
   out.push(($('showdup') as HTMLInputElement).checked ? 'Tracks › Hidden copies がオン: Consensus の並びで、行の下の紫の破線がその区間' : 'Tracks › Hidden copies をオンにすると、Consensus の並びで行の下に紫の破線で出る')
   return out.join('\n')
 }
+// 12-11: 範囲の長さ（行のツールチップ）。今の表示範囲の両端の間が、その株のコンティグで何 bp か（/api/trav/spanbp）と、参照との差。
+//   閉路の無いグラフでは反復の回数の違い（LPA・AMY1 など）が通過の回数に出ず、区間の長さに出る。単位の長さでは割らない（参照の長さを並べる）。
+//   ホバーで初めて引く（範囲ごとに 1 回）。届くまでは「調べている」と出し、届いたら同じ所のツールチップを出し直す
+let spanC: { key: string; d: any | null } | null = null; let lastMoveEv: MouseEvent | null = null
+function spanLine(hid: number): string | null {
+  if (!root) return null
+  const x0 = Math.floor(view[0]), x1 = Math.ceil(view[1]); const key = `${x0}-${x1}`
+  if (!spanC || spanC.key !== key) { const c = { key, d: null as any }; spanC = c
+    fetchT(`/api/trav/spanbp?db=${encodeURIComponent(db)}&x0=${x0}&x1=${x1}`).then(r => r.ok ? r.json() : { error: String(r.status) }).then(j => { c.d = j; if (spanC === c && lastMoveEv && tip.style.display !== 'none') cv.dispatchEvent(new MouseEvent('mousemove', lastMoveEv)) }).catch(e => { c.d = { error: String(e) } }) }
+  const d = spanC.d; if (!d) return '  表示範囲の長さ: 調べている…'
+  if (d.error || !Array.isArray(d.haps)) return null
+  const h = d.haps.find((q: any) => q.hid === hid); if (!h) return null
+  const ref = d.refHid >= 0 ? d.haps.find((q: any) => q.hid === d.refHid) : null; const refName = d.refHid >= 0 ? root.haps[d.refHid]?.hap.replace(/#0$/, '') : ''
+  if (h.len == null) return `  表示範囲の長さ: 出せない（${h.why === 'left' ? 'コンティグが範囲の左端まで届かない' : h.why === 'right' ? 'コンティグが範囲の右端まで届かない' : h.why === 'budget' ? '調べる上限を越えた。範囲を狭める' : '両端が別のコンティグ'}）`
+  const exact = h.exact ? '' : '（端は近似）'
+  if (hid === d.refHid || !ref || ref.len == null) return `  表示範囲の長さ ${h.len.toLocaleString()} bp${hid === d.refHid ? '（参照）' : ref ? `（参照 ${refName} は${ref.why === 'left' || ref.why === 'right' ? '範囲の端まで届かない' : '測れない'}）` : ''}${exact}`
+  const df = h.len - ref.len; const sg = df > 0 ? '+' : df < 0 ? '−' : '±'
+  return `  表示範囲の長さ ${h.len.toLocaleString()} bp（参照 ${refName} ${ref.len.toLocaleString()} bp、差 ${sg}${fmtbp(Math.abs(df))}）${exact}`
+}
 cv.addEventListener('mousemove', e => {
   if (bDrag && base) { const dx = e.offsetX - bDrag.x; if (Math.abs(dx) > 2) bDrag.moved = true; base.sx = Math.max(0, Math.min(bDrag.sx - dx, Math.max(0, base.fullW - bodyPx() + 4))); draw(); return }
   if (base) { baseHover(e); return }
+  lastMoveEv = e
   if (drag) { drag[1] = e.offsetX; og.clearRect(0, winTop, ov.width, winH); og.fillStyle = 'rgba(52,152,219,.2)'; og.fillRect(Math.min(drag[0], drag[1]), winTop, Math.abs(drag[1] - drag[0]), winH); return }
   if (!root) return
   if (treadsHover(e)) return
@@ -2612,6 +2632,7 @@ cv.addEventListener('mousemove', e => {
       : lf && isLof(lf.st) ? `  ★機能喪失の目安: ${LOF_TEXT[lf.st]}` : lf && lf.st === 'refdiff' ? '  ☆参照と違うが 9 割以上の株が同じ' : ''
     lines.push(`  遺伝子 ${gn.name || gn.locus || ('#' + gn.gid)}${gn.pseudo ? '（擬似）' : geneKind(gn) === 'rna' ? '（RNA）' : ''}${lofTxt}${gn.proj != null ? '  ［参照から写した］' : ''}`)
     if (v && (v.a === 'lof' || v.a === 'refdiff')) for (const l of vfxLines(gn)) lines.push('  ' + l) }   // 機能喪失の候補だけ事象の内訳を添える（varfx）
+  { const sl = spanLine(hid); if (sl) lines.push(sl) }
   { const r0 = hit.find(r => r.pn ?? r.members?.find(m => m.pn)?.pn); if (r0) lines.push('  クリック: この通過を株の区間として右のパネルに') }
   tip.textContent = lines.join('\n')
 })
@@ -3272,6 +3293,7 @@ $('wlnote').addEventListener('change', () => { if (!wl || wl.pos < 0) return; wl
     const r = cv.getBoundingClientRect(); const y = r.top + rowTop[k] - winTop + rowHgt[k] / 2
     const pcs = (lastPieces.get(hid) || []).slice().sort((a, b) => Math.abs(a.px1 - a.px0) > Math.abs(b.px1 - b.px0) ? -1 : 1)
     const pc = pcs[0]; return { label: { x: r.left + TREEW + 20, y }, piece: pc ? { x: r.left + (pc.px0 + pc.px1) / 2, y, pn: pc.tr.pn } : null, below: { x: r.left + LAB + 40, y: r.top + rowsBottom() - winTop + 12 } } },
+  spanBp: () => spanC?.d ?? null,   // 12-11: 試験用（表示範囲の長さの応答）
   state: () => getState(), rung: () => curRung(), emph: () => emph ? emph.hids.size : 0,   // 11-25 改: 試験用
   rowsShown: () => base ? base.lines.filter(l => !l.pin && l.hid >= 0 && !(base!.rows[l.mi] as any)?.read && !l.cov).length : rowHids.length - nPinRows,
   readMode: () => base?.readMode ?? null,

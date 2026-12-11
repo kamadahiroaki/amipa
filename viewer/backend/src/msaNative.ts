@@ -5,7 +5,10 @@
 import fs from 'fs'
 import path from 'path'
 
+// 列の並べ方の版。Rust 版の algoVersion() と合わないとき（古い .node が残っている）は JS 版で計算する（12-11。以前は古い .node を黙って使い、並べ方が JS 版と食い違った）
+const MSA_ALGO = 1
 export interface MsaNative {
+  algoVersion?(): number
   msaCompute(meta: string, gid: Float64Array, ordv: Float64Array, ors: Uint8Array): { head: string; tail: Buffer; refNode?: number | null } | null
   zstdDecompress(src: Buffer, cap: number): Buffer
 }
@@ -17,7 +20,9 @@ export function msaNative(): MsaNative | null {
   const cands = [process.env.AMIPA_MSA_NATIVE_PATH, path.join(__dirname, '../native/msa_core.node')].filter((f): f is string => !!f)
   for (const f of cands) {
     if (!fs.existsSync(f)) continue
-    try { mod = require(f) as MsaNative; console.log(`[msa] Rust 版を使う（${f}）`); return mod } catch (e) { console.warn(`[msa] ${f} を読めない（JS 版で計算する）: ${(e as Error).message}`) }
+    try { const m = require(f) as MsaNative; const v = typeof m.algoVersion === 'function' ? m.algoVersion() : 0
+      if (v !== MSA_ALGO) { console.warn(`[msa] ${f} は古い（並べ方の版 ${v}、要るのは ${MSA_ALGO}。viewer/native/msa_core/build.sh で焼き直す）。JS 版で計算する`); continue }
+      mod = m; console.log(`[msa] Rust 版を使う（${f}）`); return mod } catch (e) { console.warn(`[msa] ${f} を読めない（JS 版で計算する）: ${(e as Error).message}`) }
   }
   console.log('[msa] Rust 版が無い（JS 版で計算する）')
   return mod
