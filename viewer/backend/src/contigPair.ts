@@ -208,7 +208,7 @@ export function travContigPair(t: Trav, q: { tgt: string; par?: string; wx0?: nu
       const rx = travRefX(t, { chrom: q.rchrom, start: q.rs, end: q.re }); if (!rx.ok || rx.pid == null) return { error: `参照の窓 ${q.rchrom}:${q.rs}-${q.re} が見つからない（${rx.reason || ''}）` }
       const tr = tokOfBp(rx.pid, q.rs, q.re); if (tr) wIvs.push({ pid: rx.pid, s0: tr[0], e0: tr[1], xs: 0, xe: 0, w: 1 })
     }
-    if (!wIvs.length) return { error: win ? '窓に参照が通っていないので窓を決められない（Y を合意座標にするか、参照の通る所で開く）' : '窓（x0, x1）か参照の区間が要る' }
+    if (!wIvs.length) return { error: win ? '窓に参照が通っていないので窓を決められない（Y を Consensus にするか、参照の通る所で開く）' : '窓（x0, x1）か参照の区間が要る' }
     let wm = mergeIv(wIvs, 0).sort((a, b) => a.pid - b.pid || a.s0 - b.s0)
     { const tot = wm.reduce((a, v) => a + v.e0 - v.s0, 0); if (tot > CAP_P) { wm = [...wm].sort((a, b) => b.w - a.w); const keep: Iv[] = []; let n = 0; for (const v of wm) { if (n + v.e0 - v.s0 > CAP_P) continue; n += v.e0 - v.s0; keep.push(v) } wm = keep.sort((a, b) => a.pid - b.pid || a.s0 - b.s0); truncated = '参照の窓が広いので一部だけ' } }
     const W = load(wm); const WS = setOf(W), wPos = posFn(W), wxm = xmOf(W.id); const wbp = W.total

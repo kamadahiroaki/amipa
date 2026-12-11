@@ -108,16 +108,16 @@ The Inspector for an interval:
 
 | Section | Contents |
 |---|---|
-| 概要 (overview) | How it was made, haplotype, contig, range, length, range on the shared axis, position on the reference (the same range of the shared axis on the reference haplotype), genes (this haplotype's annotation). Linear で見る and 道筋を見る |
+| 概要 (overview) | How it was made, haplotype, contig, range, length, range on the shared axis, position on the reference (the same range of the shared axis on the reference haplotype), genes (this haplotype's annotation). Linear で見る and ドットプロットを見る |
 | 配列 (sequence) | The interval's sequence (up to 1 Mb; fetched on opening up to 100 kb, longer ones with 配列を取る). Copy, save FASTA, 外部で調べる ▾ |
 
 The interval is stored in the URL as `focus=i:<path name>:<start>-<end>` (0-based, end excluded).
 
-## A contig's route (pairwise correspondence)
+## A contig's dot plot (pairwise correspondence)
 
-Click a piece in a row to inspect that pass (a haplotype interval) in the Inspector on the right: haplotype, contig, range (1-based, both ends included) and range on the shared axis. Black lines mark the piece above and below. 道筋を見る (show route) in the Inspector opens the route panel to the right of Linear.
+Click a piece in a row to inspect that pass (a haplotype interval) in the Inspector on the right: haplotype, contig, range (1-based, both ends included) and range on the shared axis. Black lines mark the piece above and below. ドットプロットを見る (show dot plot) in the Inspector opens the dot plot panel to the right of Linear.
 
-![The route panel](../../images/guide/route-panel.png)
+![The dot plot panel](../../images/guide/route-panel.png)
 
 The panel shows, as a dot plot and a table, how two sequences (X and Y) correspond through the nodes they share, at bp resolution.
 
@@ -166,12 +166,12 @@ The result window:
 
 - 一致 (identity): the fraction of aligned columns with the same base (PAF column 10 divided by column 11, so insertion and deletion columns count in the denominator), with the aligned bp and the lengths of A and B.
 - Counts of differences: SNP (single-base substitution), 挿入 (insertion: in A, not in B), 欠失 (deletion: in B, not in A), 逆向き (reversed: a block aligned opposite to the main hit, a candidate inversion), A だけ and B だけ (A only, B only: ranges of 50 bp or more that align nowhere).
-- Dot plot: A horizontally, B vertically. Blue is the same direction, red the opposite, drawn the same way as the route panel's plot. With 共有するノードを重ねる (overlay shared nodes) checked, and both sides haplotype intervals of the same DB, the ranges where the two pass through the same nodes are drawn as faint orange bands. This is an annotation of the graph's correspondence, not part of the alignment.
+- Dot plot: A horizontally, B vertically. Blue is the same direction, red the opposite, drawn the same way as the dot plot panel next to Linear. With 共有するノードを重ねる (overlay shared nodes) checked, and both sides haplotype intervals of the same DB, the ranges where the two pass through the same nodes are drawn as faint orange bands. This is an annotation of the graph's correspondence, not part of the alignment.
 - List of differences: kind, position in A, position in B, length and bases. Positions are 1-based; for a haplotype interval they are contig coordinates, otherwise positions within the sequence. Positions in B are counted in B's original direction even when B was reverse-complemented. Clicking a row moves the graph to the node at that position and Linear to the surrounding range. The list can be filtered by kind. TSV を保存 (save TSV) writes all rows, headed by A, B and the minimap2 version and arguments.
 
 - BLAST で 2 配列（新しいタブ）(BLAST two sequences, new tab) opens the NCBI BLAST two-sequence form (blastn) with A and B filled in (each up to 100 kb). Press run in that tab. The results do not come back to this page.
 - The slots are kept in the URL as `cmpA=` and `cmpB=` (same syntax as `focus=`), and the orientation as `cmpo=fwd|rcB`. Pasted sequences are not put in the URL.
-- 比べる (compare) in the route panel's table puts the segment's target and partner in A and B and opens the same window.
+- 比べる (compare) in the dot plot panel's table puts the segment's target and partner in A and B and opens the same window.
 
 ## Insertion classes
 

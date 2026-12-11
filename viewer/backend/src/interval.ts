@@ -91,7 +91,7 @@ export function nodeToks(t: Trav, hid: number, name: string, ori: any): { pid: n
 /** 同じパスの上の組（パス番号・トークン番号の範囲）だけ。bp に直さない（株をまとめた問い合わせの一覧用。株ごとの読みはタイルと継ぎ目の窓だけ） */
 function pairsOf(t: Trav, hid: number, a: string, b: string, oa: any, ob: any): { pairs: { pid: number; t0: number; t1: number }[]; note?: string } {
   const ta = nodeToks(t, hid, a, oa), tb = nodeToks(t, hid, b, ob)
-  if (!ta.length || !tb.length) return { pairs: [], note: io.over ? `1 要求で継ぎ目を探す上限（${FB_SEARCH_MAX} 回・${FB_MS_MAX / 1000} 秒・${REQ_TOK_MAX.toLocaleString()} トークン）に達したので調べていない（株を絞ってもう一度）` : `${t.haps[hid]} の通過に ${!ta.length ? a : b} が見つからない（合意座標の近くでは）` }
+  if (!ta.length || !tb.length) return { pairs: [], note: io.over ? `1 要求で継ぎ目を探す上限（${FB_SEARCH_MAX} 回・${FB_MS_MAX / 1000} 秒・${REQ_TOK_MAX.toLocaleString()} トークン）に達したので調べていない（株を絞ってもう一度）` : `${t.haps[hid]} の通過に ${!ta.length ? a : b} が見つからない（横軸の位置の近くでは）` }
   const pairs: { pid: number; t0: number; t1: number }[] = []
   for (const x of ta) { let best: { pid: number; ti: number } | null = null, bd = Infinity
     for (const y of tb) if (y.pid === x.pid) { const dd = Math.abs(y.ti - x.ti); if (dd < bd) { bd = dd; best = y } }
@@ -101,7 +101,7 @@ function pairsOf(t: Trav, hid: number, a: string, b: string, oa: any, ob: any): 
 }
 function nodesPair(t: Trav, hid: number, a: string, b: string, oa: any, ob: any): { cands: Cand[]; notes: string[] } {
   const tq1 = Date.now(); const ta = nodeToks(t, hid, a, oa), tb = nodeToks(t, hid, b, ob); if (io.tm) io.tm.toks = (io.tm.toks || 0) + Date.now() - tq1; const tq2 = Date.now()
-  if (!ta.length || !tb.length) return { cands: [], notes: [io.over ? `読みの上限（1 要求 ${REQ_TOK_MAX.toLocaleString()} トークン）に達したので ${t.haps[hid]} は調べていない` : `${t.haps[hid]} の通過に ${!ta.length ? a : b} が見つからない（合意座標の近くでは）`] }
+  if (!ta.length || !tb.length) return { cands: [], notes: [io.over ? `読みの上限（1 要求 ${REQ_TOK_MAX.toLocaleString()} トークン）に達したので ${t.haps[hid]} は調べていない` : `${t.haps[hid]} の通過に ${!ta.length ? a : b} が見つからない（横軸の位置の近くでは）`] }
   const pairs: { pid: number; t0: number; t1: number }[] = []
   for (const x of ta) { let best: { pid: number; ti: number } | null = null, bd = Infinity
     for (const y of tb) if (y.pid === x.pid) { const dd = Math.abs(y.ti - x.ti); if (dd < bd) { bd = dd; best = y } }
@@ -178,8 +178,8 @@ export function travInterval(t: Trav, q: Record<string, any>): any {
     const r: any = travRefX(t, { ref: q.ref ? String(q.ref) : undefined, chrom: String(q.rchrom), start: rs, end: re })
     if (!r.ok) return { cands: [], notes: [r.reason || '参照の座標を写せない'] }
     if (r.gap && r.x0 === r.x1) return { cands: [], notes: [`参照のその範囲には索引の点が無い（参照のギャップか、グラフに入っていない所。いちばん近い点から ${(r.gapBp ?? 0).toLocaleString()} bp）`] }
-    const c = fromX(r.x0, r.x1); notes.push(`参照 ${q.rchrom}:${(rs + 1).toLocaleString()}-${re.toLocaleString()} → 合意座標 ${r.x0}–${r.x1}${r.gap ? '（索引の点から離れた所。近似）' : ''}`)
-    if (r.split) notes.push('参照のこの範囲は合意座標の何か所かに分かれて置かれている。点の多い塊を使った')
+    const c = fromX(r.x0, r.x1); notes.push(`参照 ${q.rchrom}:${(rs + 1).toLocaleString()}-${re.toLocaleString()} → 横軸 ${r.x0}–${r.x1}${r.gap ? '（索引の点から離れた所。近似）' : ''}`)
+    if (r.split) notes.push('参照のこの範囲は横軸の何か所かに分かれて置かれている。点の多い塊を使った')
     if (!c.length) notes.push('その範囲をこの株が通らない')
     // 端を bp の精度に直す: 株の区間の端に当たる参照の位置へ、同じ株の通過を合わせる（contigPair の端の直し方は段階 4 で。ここは線形の見積もり）
     return { cands: c, notes, x0: r.x0, x1: r.x1 }
@@ -201,8 +201,8 @@ export function travInterval(t: Trav, q: Record<string, any>): any {
     }
     // 上の層のノードを含む: 合意座標（super 表の x）の間を、その株の通過で
     const loc: any = travLocate(t, [a, b]); const xs = (loc.nodes || []).map((n: any) => n.x).filter((x: number) => x >= 0)
-    if (xs.length < 2) return { cands: [], notes: ['合意座標の無いノード'] }
-    const c = fromX(Math.min(...xs), Math.max(...xs)); notes.push('上の層のノードを含むので、合意座標の間を通過の行で写した（端は近似）')
+    if (xs.length < 2) return { cands: [], notes: ['横軸の位置の無いノード'] }
+    const c = fromX(Math.min(...xs), Math.max(...xs)); notes.push('上の層のノードを含むので、横軸の間を通過の行で写した（端は近似）')
     return { cands: c, notes }
   }
   return { cands: [], notes: ['mode は nodes・x・path・ref'] }

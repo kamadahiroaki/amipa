@@ -107,7 +107,7 @@ docker run --rm -p 3001:3001 -e AMIPA_PROFILE=demo-8c32g -e AMIPA_READONLY=1 \
 
 The profile works as follows.
 
-- Work is split over workers by kind: graph tiles, Linear computation, the other API requests that query the DB (inspector, gene lists, node search and similar), and ribbons and routes. The main thread only hands requests over. SQLite reads are synchronous, so a read on the main thread stops every request of every user while it runs.
+- Work is split over workers by kind: graph tiles, Linear computation, the other API requests that query the DB (inspector, gene lists, node search and similar), and ribbons and dot plots. The main thread only hands requests over. SQLite reads are synchronous, so a read on the main thread stops every request of every user while it runs.
 - The Linear workers share one copy of the large per-DB arrays (5.6 GB for the HPRC v2 whole genome, 2.7 GB for v1). More workers do not add copies. Above `AMIPA_SHARED_MB`, the arrays of the DB used least recently are dropped.
 - Some Linear workers are kept free for light requests (range rows, going to a location, following the graph), so that heavy computations such as the gene lane or the Bases level cannot occupy every worker.
 - Waiting requests are handed to the workers taking turns between people. Requests that the page cancelled by moving the view are not computed.

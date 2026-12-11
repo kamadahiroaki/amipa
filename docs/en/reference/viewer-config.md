@@ -44,7 +44,7 @@ These decide how work is spread over threads when several people use one server.
 | `AMIPA_PY_EXEC_MAX` | 4 | Number of read-lookup Python processes (`reads_query.py`) that may run at once; further requests wait their turn |
 | `AMIPA_CMP_MAX_RUNNING` | 2 | Number of minimap2 comparisons that may run at once; further requests are answered "busy" |
 | `AMIPA_ADMIT` | `1` | Admission control. Each person may have only a limited number of requests of each kind in progress, and new requests are refused while a worker queue is long. Refused requests get 503 with `X-Amipa-Busy: 1` and `Retry-After`, and the page retries them by itself. `0` only counts |
-| `AMIPA_CLIENT_TILE_MAX`, `_TRAV_MAX`, `_BG_MAX`, `_CMP_MAX`, `_PY_MAX`, `_MAIN_MAX` | 24, 16, 6, 1, 3, 24 | Requests per person in progress at once, by kind (graph tiles, Linear, ribbons and routes, comparison, Python, everything else). 0 means no limit |
+| `AMIPA_CLIENT_TILE_MAX`, `_TRAV_MAX`, `_BG_MAX`, `_CMP_MAX`, `_PY_MAX`, `_MAIN_MAX` | 24, 16, 6, 1, 3, 24 | Requests per person in progress at once, by kind (graph tiles, Linear, ribbons and dot plots, comparison, Python, everything else). 0 means no limit |
 | `AMIPA_QUEUE_PER_WORKER` | 24 | Waiting requests per worker above which new requests of that kind are refused |
 | `AMIPA_RETRY_AFTER_S` | 2 | Value of `Retry-After` on a refused request (seconds) |
 | `AMIPA_TRUST_PROXY` | off | `1` identifies people by the first address in `X-Forwarded-For` when the page does not send its own tab identifier. Set it only behind your own reverse proxy |

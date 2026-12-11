@@ -59,7 +59,7 @@ function pairCtl(ctx: PCtx, d: PResp | null, ownHap: string): string {
   const xh = ctx.unitHap || ownHap
   // 並び: Consensus と Reference を先頭に、残りは Linear の行の順（系統樹の順）
   const rest = ctx.haps.filter(x => x !== rh)
-  let h = `<div class="cr-ctl"><label title="横軸: この株の、窓の中のコンティグを並べる（Consensus なら窓の合意座標の列）">X axis <select class="cr-unit">${opt('__cons', 'Consensus', xh === '__cons')}${rh ? opt(rh, `Reference (${rh})`, xh === rh) : ''}${rest.map(x => opt(x, x, x === xh)).join('')}</select></label>`
+  let h = `<div class="cr-ctl"><label title="横軸: この株の、窓の中のコンティグを並べる（Consensus なら窓の中の Linear の横軸の列）">X axis <select class="cr-unit">${opt('__cons', 'Consensus', xh === '__cons')}${rh ? opt(rh, `Reference (${rh})`, xh === rh) : ''}${rest.map(x => opt(x, x, x === xh)).join('')}</select></label>`
   h += `<label title="縦軸に並べる相手">Y axis <select class="cr-axis">${opt('ref', `Reference${rh ? ' (' + rh + ')' : ''}`, ax === 'ref' || (rh != null && ax === 'hap:' + rh))}${opt('cons', d?.consApprox ? 'Consensus (approx.)' : 'Consensus', ax === 'cons')}` +
     `${rest.map(x => opt('hap:' + x, x, ax === 'hap:' + x)).join('')}</select></label></div><div class="cr-ctl">`
   const winOn = ctx.win
@@ -92,9 +92,9 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
   html += `<div class="cr-note">相手 <b>${esc(d.partner.label)}</b>。共有するノードで直接つないだ対応（bp の精度）。対応 ${(100 * d.stats.matchedX / Math.max(1, d.X)).toFixed(1)}%・主な区間 ${prims.length}・逆位 ${nInv}${nRevAll ? `・向き逆（コンティグ全体） ${nRevAll}` : ''}・重複の写し ${cps.length}（${kb(cps.reduce((a, r) => a + r.mbp, 0))}）・対応なし ${d.gaps.length}（${kb(gapBp)}）</div>`
   for (const n of d.notes) html += `<div class="cr-note">${esc(n)}</div>`
   if (d.truncated) html += `<div class="cr-note" style="color:#9a6700">${esc(d.truncated)}</div>`
-  html += `<div class="cr-key"><span title="両軸とも、コンティグの向きを合意座標の向きに揃えてある（逆なら逆相補で表示）"><i style="background:${FWD}"></i>同じ向き</span><span title="揃えた後で向きが逆の区間。同じコンティグに同じ向きの区間もあれば「逆位」、全部逆なら「向き逆（コンティグ全体）」"><i style="background:${REV}"></i>逆向き</span><span title="軸の上で別のコンティグに替わる所"><i style="background:#8c959f;width:2px"></i>別のコンティグへ</span><span title="同じコンティグが窓の外へ出て戻った所。間のコンティグの範囲は窓のノードを通らないので軸に無い。前後の位置は軸の目盛りとホバーで"><b style="color:${JUMP};font-weight:700">≈</b> 同じコンティグの途中を省略</span><span title="同じコンティグの別の断片に替わる所。間の配列はグラフに入っていない（構築のときに外された配列）"><svg width="12" height="10" style="vertical-align:-1px;margin-right:3px"><path d="M2 9l3 -8M6 9l3 -8" stroke="${FRAG}" stroke-width="1.5" fill="none"/></svg>同じコンティグの別の断片（間はグラフに無い）</span><span title="主な対応（横の順につながる鎖）と横か縦で重なる別の対応。分節重複の写しなど。逆位の印は付けない"><i style="background:${FWD};opacity:.4"></i>重複の写し（薄い）</span><span title="横軸の下辺＝X だけ、縦軸の左辺＝Y だけにある範囲"><i style="background:#8c959f;height:6px"></i>対応なし</span></div>`
-  { const fl = [...new Set([...xs, ...ys].filter(s => s.flip).map(s => s.short))]; if (fl.length) html += `<div class="cr-muted">逆相補で表示（合意座標と向きを揃えた）: ${fl.map(esc).join('・')}</div>` }
-  if (d.win || d.refWin) html += `<div class="cr-muted">窓＝Linear の表示範囲${d.win ? `（合意座標 x ${fmt(d.win[0])}–${fmt(d.win[1])}）` : ''}${d.refWin && d.refWin.length ? `。参照では ${d.refWin.map(w => `${esc(contigShort(w.name))}:${fmt(w.c0)}–${fmt(w.c1)}`).join('・')}（go の参照区間も含む）` : ''}。この範囲のノードを通る部分を並べる。Linear の桃色の縦線は go の地点の印</div>`
+  html += `<div class="cr-key"><span title="両軸とも、コンティグの向きを Linear の横軸の向きに揃えてある（逆なら逆相補で表示）"><i style="background:${FWD}"></i>同じ向き</span><span title="揃えた後で向きが逆の区間。同じコンティグに同じ向きの区間もあれば「逆位」、全部逆なら「向き逆（コンティグ全体）」"><i style="background:${REV}"></i>逆向き</span><span title="軸の上で別のコンティグに替わる所"><i style="background:#8c959f;width:2px"></i>別のコンティグへ</span><span title="同じコンティグが窓の外へ出て戻った所。間のコンティグの範囲は窓のノードを通らないので軸に無い。前後の位置は軸の目盛りとホバーで"><b style="color:${JUMP};font-weight:700">≈</b> 同じコンティグの途中を省略</span><span title="同じコンティグの別の断片に替わる所。間の配列はグラフに入っていない（構築のときに外された配列）"><svg width="12" height="10" style="vertical-align:-1px;margin-right:3px"><path d="M2 9l3 -8M6 9l3 -8" stroke="${FRAG}" stroke-width="1.5" fill="none"/></svg>同じコンティグの別の断片（間はグラフに無い）</span><span title="主な対応（横の順につながる鎖）と横か縦で重なる別の対応。分節重複の写しなど。逆位の印は付けない"><i style="background:${FWD};opacity:.4"></i>重複の写し（薄い）</span><span title="横軸の下辺＝X だけ、縦軸の左辺＝Y だけにある範囲"><i style="background:#8c959f;height:6px"></i>対応なし</span></div>`
+  { const fl = [...new Set([...xs, ...ys].filter(s => s.flip).map(s => s.short))]; if (fl.length) html += `<div class="cr-muted">逆相補で表示（横軸と向きを揃えた）: ${fl.map(esc).join('・')}</div>` }
+  if (d.win || d.refWin) html += `<div class="cr-muted">窓＝Linear の表示範囲${d.win ? `（横軸 x ${fmt(d.win[0])}–${fmt(d.win[1])}）` : ''}${d.refWin && d.refWin.length ? `。参照では ${d.refWin.map(w => `${esc(contigShort(w.name))}:${fmt(w.c0)}–${fmt(w.c1)}`).join('・')}（go の参照区間も含む）` : ''}。この範囲のノードを通る部分を並べる。Linear の桃色の縦線は go の地点の印</div>`
   html += `<svg class="cr-dot" viewBox="0 0 420 342" width="100%"></svg>`
   html += `<div class="cr-sub">区間（横の順）</div><table class="cr-tbl"><thead><tr><th>#</th><th></th><th>対象</th><th>相手${ys[0]?.cons ? ' Consensus（累積 bp）' : multiY ? '' : ` ${esc(ys[0]?.short ?? '')}`}</th><th>長さ</th><th></th></tr></thead><tbody></tbody></table>`
   { const yg = (d.ygaps || []).filter(g => g.y1 - g.y0 >= 10_000).sort((a, b) => (b.y1 - b.y0) - (a.y1 - a.y0)).slice(0, 30)
@@ -116,7 +116,7 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
   const ux = unitOf(xs, d.X), uy = unitOf(ys, d.Y)
   const CW = 5.0   // 9 px の字の幅の目安
   const nm = (s: PSeg) => s.short + (s.flip ? '（逆相補）' : '')
-  const tipOf = (s: PSeg) => `${s.name} ${s.flip ? `${fmt(s.c1)}→${fmt(s.c0)}（逆相補で表示: コンティグ全体の向きが合意座標と逆）` : `${fmt(s.c0)}–${fmt(s.c1)}`}${s.excl ? '（冗長なコンティグ）' : ''}`
+  const tipOf = (s: PSeg) => `${s.name} ${s.flip ? `${fmt(s.c1)}→${fmt(s.c0)}（逆相補で表示: コンティグ全体の向きが横軸と逆）` : `${fmt(s.c0)}–${fmt(s.c1)}`}${s.excl ? '（冗長なコンティグ）' : ''}`
   // 切れ目の種類: 別のコンティグ／同じパスが窓の外へ出て戻った（≈）／同じコンティグの別の断片（//、間はグラフに無い＝構築のときに外された配列）
   type BK = 'ctg' | 'skip' | 'frag'
   const kindOf = (a: PSeg, b: PSeg): BK => a.name !== b.name ? 'ctg' : a.pid === b.pid ? 'skip' : 'frag'
@@ -213,7 +213,7 @@ export function renderPair(el: HTMLElement, d: PResp, ctx: PCtx, title: string, 
     const span = useCmp ? Math.max(sideT ? sideT.end - sideT.start : Infinity, sideP ? sideP.end - sideP.start : Infinity) : r.xa != null && r.xb != null ? ctx.diffSpan(r.xa, r.xb) : Infinity
     const lim = useCmp ? CMP_MAX_BP : DIFF_MAX_BP
     const canDiff = span <= lim && d.partner.kind !== 'cons' && (!useCmp || (!!sideT && !!sideP))
-    const noDiff = d.partner.kind === 'cons' ? '合意座標が相手のときは比べない（配列が無い）' : useCmp ? (!sideT || !sideP ? '片方が合意座標の列で、配列が無い' : `${kb(span)} は比べる上限 ${kb(lim)} を超える`) : r.xa == null ? 'この区間は合意座標の範囲が決まらない' : `合意座標で ${kb(span)}（ほかの株の挿入を含む）。差分は ${kb(DIFF_MAX_BP)} 以下の範囲だけ`
+    const noDiff = d.partner.kind === 'cons' ? '相手が Consensus（横軸）のときは比べない（配列が無い）' : useCmp ? (!sideT || !sideP ? '片方が横軸の列で、配列が無い' : `${kb(span)} は比べる上限 ${kb(lim)} を超える`) : r.xa == null ? 'この区間は横軸の範囲が決まらない' : `横軸で ${kb(span)}（ほかの株の挿入を含む）。差分は ${kb(DIFF_MAX_BP)} 以下の範囲だけ`
     const cpBtn = r.copies.length ? `<button class="cr-go" data-act="cp" title="この区間と重なる重複の写しを下に開く">写し ${r.copies.length} ▸</button>` : ''
     if (sub) { tr.style.display = 'none'; tr.style.opacity = '0.75' }
     if (hlT.has(r.ts)) { tr.style.background = '#fff8c5'; if (!firstHl && !sub) firstHl = tr }

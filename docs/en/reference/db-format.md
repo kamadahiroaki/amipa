@@ -22,7 +22,7 @@ graph.amipa/
   graph.db.xtiles      optional, built with .trav: traversals grouped by tiles of the shared axis
   graph.db.anc         optional, built with .trav: original node → ancestors on each layer
   graph.db.refx        optional, built with .trav: anchor points between path coordinates and positions on the shared axis (coordinate jumps, BED export)
-  graph.db.excl        optional, built with .trav: intervals on the shared axis of excluded (redundant) contigs (overlaps in the contig route)
+  graph.db.excl        optional, built with .trav: intervals on the shared axis of excluded (redundant) contigs (drawn as overlaps in the dot plot panel)
   graph.db.tiledx      optional: positions of nodes on the shared axis, in the same order as .tiled (when Linear exists)
   graph.db.xdepth      optional: read depth per position on the shared axis (with reads and .trav)
   graph.db.genes       optional: per-strain genes; keeps the input GFF complete (below)
@@ -218,7 +218,7 @@ A projection is compared with the same transcript of the source gene. Transcript
 
 `graph.db.trav`. Data for the Linear panel (the Blocks, Anchors, Nodes and Bases levels), built from `.distill` (path walks).
 
-- Anchor: a node that a haplotype passes exactly once and that most haplotypes pass in the same order. The order of anchors is the horizontal axis of Linear (the axis shared by all haplotypes; 合意座標 in on-screen texts).
+- Anchor: a node that a haplotype passes exactly once and that most haplotypes pass in the same order. The order of anchors is the horizontal axis of Linear (the axis shared by all haplotypes).
 - Traversal: a contig passing a monotonic stretch of the shared axis. Passing the same stretch twice gives two traversals (a duplication).
 - Boundary: the ends of traversals and the places where the number of haplotypes passing changes. The smallest intervals between boundaries are called atoms.
 

@@ -1196,7 +1196,7 @@ export function travNodeOri(t: Trav, name: string): any {
   if (!m) {
     const hasSuper = !!(t.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='super'").get())
     const r = hasSuper ? t.db.prepare('SELECT x, xmin, xmax FROM super WHERE name = ?').get(name) as { x: number; xmin: number; xmax: number } | undefined : undefined
-    if (!r || r.x < 0) return { kind: 'none', note: '合意座標の無いノード', haps: [] }
+    if (!r || r.x < 0) return { kind: 'none', note: '横軸の位置の無いノード', haps: [] }
     const a = Math.min(r.xmin ?? r.x, r.x), b = Math.max(r.xmax ?? r.x, r.x)
     const per = new Map<number, { ori: number[]; pid: number[]; ti: number[] }>()
     for (const row of rowsIn(r.x, r.x).sort((p, q) => p.hid - q.hid || p.pid - q.pid || p.i0 - q.i0)) {
@@ -1212,7 +1212,7 @@ export function travNodeOri(t: Trav, name: string): any {
   if (x < 0) {   // 11-26: x_fill は 1 回だけ読む（以前は呼ぶたびに配列を丸ごと読み直していた。全ゲノムで 1 回 約 250 ms・326 MB）
     const XF = xfillOf(t)
     if (XF && XF[d] >= 0) x = XF[d] }
-  if (x < 0) return { kind: 'none', note: '合意座標の無いノード', haps: [] }
+  if (x < 0) return { kind: 'none', note: '横軸の位置の無いノード', haps: [] }
   const xt = t.xt; const tc = x >> xt.S; const t0 = Math.max(0, tc - 1), t1 = Math.min(xt.ntile - 1, tc + 1)
   const tiles = readTiles(xt, t0, t1)
   const hits = new Map<string, { row: number; ti: number; rev: number }>()

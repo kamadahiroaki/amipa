@@ -100,7 +100,7 @@ Step: `trav`
 Builds the data for the Linear panel at the bottom of the page, which compares order, orientation, deletions and duplications across haplotypes row by row.
 
 - Anchor: a node that a haplotype passes exactly once and that most haplotypes pass in the same order. Anchors are the landmarks that align the haplotypes.
-- Shared axis: the horizontal axis shared by all haplotypes, obtained by ordering anchors as most haplotypes pass them. The horizontal axis of Linear is this axis. On-screen texts also call it 合意座標 (consensus coordinate).
+- Shared axis: the horizontal axis shared by all haplotypes, obtained by ordering anchors as most haplotypes pass them. The horizontal axis of Linear is this axis.
 - Traversal: a stretch where one contig moves monotonically along the shared axis. A contig passing the same stretch twice has two traversals (a duplication).
 
 The reference path's order determines the orientation of the shared axis and the order of chromosomes. Along with `<db>.trav`, range indexes (`.travx`, `.xtiles`, `.anc`, `.refx`) and a level-of-detail pyramid (`.linlod`, so that wide Linear windows are drawn with disk access proportional to the number of screen columns) are built ([DB format](db-format.md)).

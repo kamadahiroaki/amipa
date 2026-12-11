@@ -28,7 +28,7 @@ Linear:
 | Drag along the scale (top) | zoom to that range |
 | Double-click a block in the top strip | go to that block |
 | Double-click elsewhere | show everything |
-| Click a piece | inspect that pass (a haplotype interval) in the Inspector; the route panel opens from 道筋を見る there |
+| Click a piece | inspect that pass (a haplotype interval) in the Inspector; the dot plot panel opens from ドットプロットを見る there |
 | Click an insertion box | inspect that insertion as a haplotype interval (save the sequence, look it up externally) |
 | Shift+drag over a haplotype's row (any level) | inspect that range as a haplotype interval |
 | Click (or right-click) a row name | select or clear that haplotype (same as the selected haplotypes in the top bar) |

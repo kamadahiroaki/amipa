@@ -36,7 +36,7 @@ A level of detail for drawing the graph. The finest layer is the nodes of the or
 
 The horizontal axis of Linear, shared by all haplotypes and built from the graph: the landmarks shared by all haplotypes (anchors), ordered as most haplotypes pass them. It is not the coordinate of any one reference genome, so sequence absent from the reference and haplotypes ordered differently from the reference sit on the same axis. Linear puts one row per haplotype on this axis, so differences between haplotypes are visible and each place is linked to nodes of the graph. The bar shows where the current range falls on the reference.
 
-On-screen hover texts and legends sometimes call it 合意座標 (consensus coordinate). The Consensus layout button lines all haplotypes up on this axis.
+The Consensus layout button lines all haplotypes up on this axis.
 
 ## Level (Linear)
 
@@ -56,7 +56,7 @@ At the Blocks level of Linear, a segment of the current range. The same color me
 
 ## Redundant contig (冗長)
 
-A contig at least 90% contained in another contig of the same haplotype. It is not shown as a row. When one overlaps the current range, a small purple mark follows the row name (hover over it for details). Turn on Hidden copies under Tracks to draw its spans as purple dashed lines under the row. The route panel adds it in purple where it overlaps.
+A contig at least 90% contained in another contig of the same haplotype. It is not shown as a row. When one overlaps the current range, a small purple mark follows the row name (hover over it for details). Turn on Hidden copies under Tracks to draw its spans as purple dashed lines under the row. The dot plot panel adds it in purple where it overlaps.
 
 ## Misplacement on the shared axis (置き違い（全株共通）)
 
@@ -66,11 +66,11 @@ The grey dotted frame at the Blocks level: at least 80% of the haplotypes throug
 
 The brown double line in Per row: a place where two stretches of the same contig that lie far apart on the reference are placed next to each other.
 
-In the route panel, ≈ on an axis marks where part of the same contig is omitted (the contig leaves the window and comes back), and // marks a change to another fragment of the same contig (the sequence in between is not in the graph).
+In the dot plot panel, ≈ on an axis marks where part of the same contig is omitted (the contig leaves the window and comes back), and // marks a change to another fragment of the same contig (the sequence in between is not in the graph).
 
 ## Duplicate copy (重複の写し)
 
-In the route panel, a correspondence overlapping the main one horizontally or vertically, such as a copy of a segmental duplication. Not counted as an inversion.
+In the dot plot panel, a correspondence overlapping the main one horizontally or vertically, such as a copy of a segmental duplication. Not counted as an inversion.
 
 ## Projection (genes)
 

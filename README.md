@@ -22,7 +22,7 @@ The [demo tour](docs/en/guide/01-first-look.md) walks through:
 
 - Continuous zoom on the graph, from whole chromosomes to individual nodes and bases
 - Linear: all haplotypes, one row each, on a horizontal axis built from the graph and shared by all haplotypes, to compare order, orientation, deletions, duplications and inversions; differences between haplotypes are linked to the graph, down to a base-level alignment
-- A contig's route against the reference, the shared axis or another haplotype, as a dot plot and a segment table with per-segment differences
+- A dot plot of a contig against the reference, the shared axis or another haplotype, with a segment table and per-segment differences
 - Per-haplotype genes, with loss-of-function flags and differences in gene presence and copy number
 - Classes of haplotype-side insertions (repeat family, copy of the reference, tandem duplication), and lookups in Dfam, Ensembl VEP, BLAST and BLAT sent directly from your browser
 - Aligned reads (GAF) under each haplotype, grouped by sample and label

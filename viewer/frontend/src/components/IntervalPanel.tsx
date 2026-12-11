@@ -11,7 +11,7 @@ export interface Cand { path: string; pid: number; hap: string; start: number; e
 const SEQ_AUTO = 100_000, SEQ_MAX = 1_000_000
 const q = (o: Record<string, string | number | undefined>) => new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)])).toString()
 export const candToFocus = (c: Cand, origin: IvFocus['origin'], note?: string): IvFocus => ({ kind: 'interval', hap: c.hap, path: c.path, start: c.start, end: c.end, pid: c.pid, t0: c.t0, t1: c.t1, x0: c.x0, x1: c.x1, dir: c.dir, origin, note: [note, c.exact ? '' : '端は近似', c.note].filter(Boolean).join('・') })
-const ORIGIN: Record<string, string> = { linear: 'Linear', graph: 'グラフの 2 ノード', typed: '入力', insertion: 'Linear の挿入の札', route: '道筋のパネル' }
+const ORIGIN: Record<string, string> = { linear: 'Linear', graph: 'グラフの 2 ノード', typed: '入力', insertion: 'Linear の挿入の札', route: 'ドットプロット' }
 export const refSpecies = (refHap: string | null) => { const r = (refHap || '').toLowerCase(); return { organism: /grch38|chm13|hg38/.test(r) ? 'Homo sapiens' : /dm6/.test(r) ? 'Drosophila melanogaster' : (refHap || 'Homo sapiens'), ucscDb: /grch38/.test(r) ? 'hg38' : /dm6/.test(r) ? 'dm6' : /chm13/.test(r) ? 'hs1' : null } }
 
 /** 株の区間の 概要 と 配列 の節 */
@@ -33,14 +33,14 @@ export function IntervalSections({ db, f, refHap, getExt, onGoLinear, onRoute }:
       <KV rows={[
         ['作り方', `${ORIGIN[f.origin] ?? f.origin}${f.note ? `（${f.note}）` : ''}`],
         ['株', f.hap, f.hap], ['コンティグ', iv.ctg, iv.ctg], ['範囲', `${iv.range}（1 始まり・両端を含む）`, `${iv.ctg}:${f.start + 1}-${f.end}`], ['長さ', `${len.toLocaleString()} bp`],
-        ...(f.x0 != null && f.x1 != null && f.x0 >= 0 ? [['合意座標', `${f.x0.toLocaleString()}–${f.x1.toLocaleString()}`, `x:${f.x0}-${f.x1}`] as [string, string, string]] : []),
+        ...(f.x0 != null && f.x1 != null && f.x0 >= 0 ? [['横軸', `${f.x0.toLocaleString()}–${f.x1.toLocaleString()}`, `x:${f.x0}-${f.x1}`] as [string, string, string]] : []),
         ...(ref ? [['参照の位置', ref, ref.replace(/（.*$/, '').replace(/,/g, '')] as [string, string, string]] : []),
         ...(genes && genes.length ? [['遺伝子', genes.slice(0, 20).join('、') + (genes.length > 20 ? ` ほか ${genes.length - 20}` : ''), genes.join(', ')] as [string, string, string]] : []),
       ]} />
       {ext?.info && ext.info.length > 0 && <div data-testid="iv-ins-info" style={{ color: '#444', whiteSpace: 'pre-wrap', fontSize: 11, margin: '4px 0' }}>{ext.info.join('\n')}</div>}
       <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 8 }}>
-        {onGoLinear && <button className="ui-btn ui-btn-sm" onClick={onGoLinear} title="Linear をこの区間の合意座標の範囲へ（今の段が Nodes・Bases ならその段で）">Linear で見る</button>}
-        {onRoute && <button className="ui-btn ui-btn-sm" onClick={onRoute} title="このコンティグの道筋のパネルを Linear の右に開く（参照・ほかの株との対応）">道筋を見る</button>}
+        {onGoLinear && <button className="ui-btn ui-btn-sm" onClick={onGoLinear} title="Linear をこの区間の横軸の範囲へ（今のレベルが Nodes・Bases ならそのレベルで）">Linear で見る</button>}
+        {onRoute && <button className="ui-btn ui-btn-sm" onClick={onRoute} title="このコンティグのドットプロットを Linear の右に開く（参照・ほかの株との対応）">ドットプロットを見る</button>}
       </div>
     </Section>
     <Section id="seq" extra={`${len.toLocaleString()} bp`}>

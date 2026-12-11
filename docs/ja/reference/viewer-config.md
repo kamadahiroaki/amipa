@@ -44,7 +44,7 @@
 | `AMIPA_PY_EXEC_MAX` | 4 | リードを引く Python（`reads_query.py`）を同時に何本まで起こすか。超えた要求は順番を待つ |
 | `AMIPA_CMP_MAX_RUNNING` | 2 | minimap2 の比較を同時に何本まで走らせるか。超えた要求には「混んでいる」と返す |
 | `AMIPA_ADMIT` | `1` | 入口の制御。1 人が同時に投げられる要求の数を種類ごとに抑え、ワーカーの列が長いときは新しい要求を断る。断った要求には 503 と `X-Amipa-Busy: 1`・`Retry-After` を返し、画面はそれを見て自分でやり直す。`0` なら数えるだけ |
-| `AMIPA_CLIENT_TILE_MAX`・`_TRAV_MAX`・`_BG_MAX`・`_CMP_MAX`・`_PY_MAX`・`_MAIN_MAX` | 24・16・6・1・3・24 | 1 人が同時に投げられる要求の数（種類ごと: グラフのタイル・Linear・リボンと道筋・比較・Python・その他）。0 で上限なし |
+| `AMIPA_CLIENT_TILE_MAX`・`_TRAV_MAX`・`_BG_MAX`・`_CMP_MAX`・`_PY_MAX`・`_MAIN_MAX` | 24・16・6・1・3・24 | 1 人が同時に投げられる要求の数（種類ごと: グラフのタイル・Linear・リボンとドットプロット・比較・Python・その他）。0 で上限なし |
 | `AMIPA_QUEUE_PER_WORKER` | 24 | ワーカー 1 本あたり、待っている要求がこれを超えたら、その種類の新しい要求を断る |
 | `AMIPA_RETRY_AFTER_S` | 2 | 断った要求の `Retry-After`（秒） |
 | `AMIPA_TRUST_PROXY` | 無効 | `1` で、画面がタブの識別子を送らないとき `X-Forwarded-For` の先頭のアドレスで人を見分ける。自分で置いた逆プロキシの後ろでだけ付ける |

@@ -108,7 +108,7 @@ Steps:
 1. Press Linear in the top bar to open Linear, type `chr8:6,900,000-12,700,000` in the paste box of List ▾ and press Use (or use the "Open in the demo" link above).
 2. In Paths, select GRCh38#0 and HG00235#2 (typing part of the name in Filter at the top helps).
 3. Press Per row in the Linear bar.
-4. Click a piece in the HG00235#2 row and press 道筋を見る (show route) in the Inspector on the right. The dot plot opens to the right of Linear. Choose Reference (GRCh38#0) as the Y axis.
+4. Click a piece in the HG00235#2 row and press ドットプロットを見る (show dot plot) in the Inspector on the right. The dot plot opens to the right of Linear. Choose Reference (GRCh38#0) as the Y axis.
 
 What you see:
 
@@ -118,7 +118,7 @@ What you see:
 - Dot plot: HG00235#2 on the horizontal axis, GRCh38 on the vertical axis. Blue is the same orientation, red the opposite. The red diagonal in the middle is the inversion.
 - `//` on an axis marks a change to another fragment of the same contig; the sequence in between is not in the graph. The `//` marks at both ends of the inversion, and the stretch on the right side of the loop where the green ribbon is missing, are not deletions. When Minigraph-Cactus builds the graph, it removes from the contigs long stretches (roughly over 10 kb) that align nowhere (clipping). This tends to happen near breakpoints in segmental duplications.
 
-More: [Viewing Linear › One row at a time (Per row)](03-linear.md#one-row-at-a-time-per-row), [A contig's route](03-linear.md#a-contigs-route-pairwise-correspondence), [Viewing the graph › ribbons](02-graph.md#overlay-haplotype-routes-ribbons)
+More: [Viewing Linear › One row at a time (Per row)](03-linear.md#one-row-at-a-time-per-row), [A contig's dot plot](03-linear.md#a-contigs-dot-plot-pairwise-correspondence), [Viewing the graph › ribbons](02-graph.md#overlay-haplotype-routes-ribbons)
 
 ## 7. Example B: ACTN3 gene models and predicted loss of function
 

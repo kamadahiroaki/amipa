@@ -21,7 +21,7 @@ export function edgePasses(t: Trav, q: Record<string, any>): any {
   if (!/^n\d+$/.test(s) || !/^n\d+$/.test(tg)) return { per: [], notes: ['上の層の辺は通過の回数を数えない（葉の辺だけ）'] }
   ioReset(); const T0 = Date.now()
   const oa: any = travNodeOri(t, s), ob: any = travNodeOri(t, tg)
-  if (oa.kind === 'none' || ob.kind === 'none') return { per: [], notes: [`合意座標の無いノード（${oa.kind === 'none' ? s : tg}）なので数えない`] }
+  if (oa.kind === 'none' || ob.kind === 'none') return { per: [], notes: [`横軸の位置の無いノード（${oa.kind === 'none' ? s : tg}）なので数えない`] }
   const haps = String(q.haps || '').split(',').filter(Boolean)
   const per: any[] = []
   for (const h of haps.slice(0, 2000)) {
@@ -49,7 +49,7 @@ export function edgePasses(t: Trav, q: Record<string, any>): any {
   }
   const notes: string[] = []
   if (io.over) notes.push('1 要求で継ぎ目を探す上限（128 回・3 秒・100 万トークン）に達したので、一部の株は数えていない')
-  const zero = per.filter(p => p.count === 0).length; if (zero) notes.push(`${zero} 株は合意座標の近くでこの辺を通る通過が見つからない（冗長として外したコンティグか、離れた所での通過）`)
+  const zero = per.filter(p => p.count === 0).length; if (zero) notes.push(`${zero} 株は横軸の位置の近くでこの辺を通る通過が見つからない（冗長として外したコンティグか、離れた所での通過）`)
   return { per, notes, io: { fbTok: io.fbTok, tiles: io.tiles, ms: Date.now() - T0 } }
 }
 /** 通過ごとのコンティグの座標（「座標を見る」を押したときだけ）。上限 200 件・3 秒。越えた分は skipped */

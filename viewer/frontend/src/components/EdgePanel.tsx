@@ -60,14 +60,14 @@ export function EdgeSections({ db, info, strains, label, onNode, onShowPaths, on
           <button className="ui-btn ui-btn-sm" onClick={() => onShowLinear(info.haps)} title="Linear をこの辺の位置へ移し、通る株の行を強調する（選んだ株・リボンは変えない）">Linear で表示</button>
           <span style={{ alignSelf: 'center' }}><CopyBtn text={info.haps.map(h => { const p = perOf.get(h); return p ? `${h}\t${p.count}\t${p.fwd}\t${p.rev}` : h }).join('\n')} title="株の一覧をコピー（株・回数・順・逆）" /></span>
         </div>
-        <div style={{ color: 'var(--ui-muted)', fontSize: 11, marginBottom: 4 }}>{info.exc ? '株は .ecov の行（両端を別の所から通る株を除いたもの）' : '株は両端のノードを通る株の積（.ncov）'}。{leaf ? (per ? '回数・向きは、辺の合意座標の近くで同じパスの隣り合う通過を数えたもの（順＝端の 1 つ目→2 つ目）。離れた所の写しは数えないので「? 回」や少なめになることがある' : '回数・向きを数えている…') : ''}</div>
+        <div style={{ color: 'var(--ui-muted)', fontSize: 11, marginBottom: 4 }}>{info.exc ? '株は .ecov の行（両端を別の所から通る株を除いたもの）' : '株は両端のノードを通る株の積（.ncov）'}。{leaf ? (per ? '回数・向きは、辺の横軸の位置の近くで同じパスの隣り合う通過を数えたもの（順＝端の 1 つ目→2 つ目）。離れた所の写しは数えないので「? 回」や少なめになることがある' : '回数・向きを数えている…') : ''}</div>
         <div style={{ maxHeight: 400, overflowY: 'auto' }}>
           {info.haps.slice(0, 500).map(h => { const p = perOf.get(h); const c = sel.colorOf(h)
             return (<div key={h} data-hap={h} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '1px 0' }}>
               <input type="checkbox" checked={sel.has(h)} onChange={e => sel.toggle(h, e.target.checked)} style={{ margin: 0 }} />
               <span style={{ width: 8, height: 8, borderRadius: '50%', background: c != null ? '#' + c.toString(16).padStart(6, '0') : 'transparent', flex: '0 0 auto' }} />
               <span style={{ fontWeight: 600, flex: '1 1 auto', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{h}</span>
-              {leaf && <span style={{ color: 'var(--ui-muted)', whiteSpace: 'nowrap' }} title={p && p.count === 0 ? 'この株は辺を通る（.ecov・.ncov で厳密）が、辺の合意座標の近くに通過が見つからない（離れた所の写しを通るか、冗長として外したコンティグ）' : ''}>{p ? (p.count ? `${p.count} 回` : '? 回') : '…'}</span>}
+              {leaf && <span style={{ color: 'var(--ui-muted)', whiteSpace: 'nowrap' }} title={p && p.count === 0 ? 'この株は辺を通る（.ecov・.ncov で厳密）が、辺の横軸の位置の近くに通過が見つからない（離れた所の写しを通るか、冗長として外したコンティグ）' : ''}>{p ? (p.count ? `${p.count} 回` : '? 回') : '…'}</span>}
               {leaf && <span style={{ fontFamily: 'ui-monospace, monospace', whiteSpace: 'nowrap', minWidth: 36 }}>{p ? `${p.fwd ? '→' : ''}${p.rev ? '←' : ''}` || '—' : ''}</span>}
               <span style={{ color: 'var(--ui-warn, #b45309)', width: 52, whiteSpace: 'nowrap' }}>{p && (p.count >= 2 || (p.fwd && p.rev)) ? (p.fwd && p.rev ? '⚠ 両向き' : '⚠') : ''}</span>
             </div>) })}

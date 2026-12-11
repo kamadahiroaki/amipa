@@ -92,7 +92,7 @@ export function NodeStrains({ db, nodeId, strains, onShowPaths, onShowLinear }: 
         <button className="ui-btn ui-btn-sm" onClick={() => onShowLinear(haps)} title="Linear をこのノードの位置へ移し、一覧の株の行を橙の枠で強調する（選んだ株・リボン・Linear の行は変えない）">Linear で表示</button>
       </div>
       <div style={{ color: 'var(--ui-muted)', fontSize: 11, marginBottom: 4 }}>
-        {r.oriKind === 'trav' ? '向き＝その株がこの合意座標を通る通過の向き（上の層のノードなので葉の向きではない）' : leaf ? '向き＝通過ごとのノードの向き（→ 順・← 逆）' : (r.oriNote ? `向き: ${r.oriNote}` : '向き: この DB では出せない')}
+        {r.oriKind === 'trav' ? '向き＝その株がこの横軸の位置を通る通過の向き（上の層のノードなので葉の向きではない）' : leaf ? '向き＝通過ごとのノードの向き（→ 順・← 逆）' : (r.oriNote ? `向き: ${r.oriNote}` : '向き: この DB では出せない')}
       </div>
       <div style={{ maxHeight: 20 * 20, overflowY: 'auto' }}>
         {r.haps.slice(0, SHOW_MAX).map(h => {

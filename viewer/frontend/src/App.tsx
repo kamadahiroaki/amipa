@@ -1775,7 +1775,7 @@ export default function App() {
                 {!naTrav && (<>
                   <div className="ui-menu-sep" />
                   <button className="ui-menu-item" onClick={() => { if (bottomH === 0) toggleAlign(); setShowViewMenu(false) }}
-                    title="旧版のリード表示（ノードを 1 つずつ列に足して並べる）。リードは Linear の塩基段（Reads）で見るのが現行。Linear でうまく見えないときに">
+                    title="旧版のリード表示（ノードを 1 つずつ列に足して並べる）。リードは Linear の Bases レベル（Reads）で見るのが現行。Linear でうまく見えないときに">
                     <span>Alignment board (legacy)<span className="ui-sub">ノードを列に並べてリードを見る旧版</span></span></button>
                 </>)}
                 <div className="ui-menu-sep" />
@@ -1831,7 +1831,7 @@ export default function App() {
                   <button className="ui-menu-item" disabled={!selectedDb} onClick={() => exportRegion('bed')}>
                     <span>Node coordinates (BED)<span className="ui-sub">参照（{refKey ?? 'ref'}）の座標で</span></span></button>
                 )}
-                <div className="ui-menu-note">塩基の整列（FASTA）は Linear の塩基の段の Export から</div>
+                <div className="ui-menu-note">塩基の整列（FASTA）は Linear の Bases レベルの Export から</div>
                 <div className="ui-menu-sep" />
                 <div className="ui-menu-title">Session</div>
                 <button className="ui-menu-item" disabled={!selectedDb} onClick={() => { saveCurrentState(); setShowExportMenu(false) }}>
@@ -1867,18 +1867,18 @@ export default function App() {
           {/* 11-16: Alignment は旧版の扱い（ユーザ決定）。リードは Linear の塩基段で見るのが現行。Linear が使えない（パスの無い）グラフと、開いている間だけ上部バーに出す */}
           {(naTrav || bottomH > 0) && (
           <button className={'ui-btn' + (bottomH > 0 ? ' is-on' : '')} aria-pressed={bottomH > 0}
-            title={naTrav ? 'Alignment（旧版）: ノードを列に並べてリードを見る。このグラフは Linear が使えない（パスが無い）ので、リードはこちらで' : 'Alignment（旧版）を閉じる。リードは Linear の塩基段（Reads）で見るのが現行'}
+            title={naTrav ? 'Alignment（旧版）: ノードを列に並べてリードを見る。このグラフは Linear が使えない（パスが無い）ので、リードはこちらで' : 'Alignment（旧版）を閉じる。リードは Linear の Bases レベル（Reads）で見るのが現行'}
             onClick={toggleAlign} data-short="Align" data-tiny="A">Alignment{naTrav ? '' : ' (legacy)'}</button>
           )}
           {naTrav && naReads && trvH === 0 ? (
             <button className="ui-btn is-na" aria-disabled="true" title={naTrav.why} data-tiny="Ln">Linear</button>
           ) : naTrav ? (
           <button className={'ui-btn' + (trvH > 0 ? ' is-on' : '')} aria-pressed={trvH > 0}
-            title="Linear（パスの無いグラフ）: グラフでノードを選ぶと、そのノードを通るリードから局所的な歩みを作り、塩基の段でリードを見る"
+            title="Linear（パスの無いグラフ）: グラフでノードを選ぶと、そのノードを通るリードから局所的な歩みを作り、Bases レベルでリードを見る"
             onClick={() => setTrvH(h => { if (h > 0) return 0; if (selectedNode && /^n\d+$/.test(selectedNode.node_name)) setTimeout(() => travApiRef.current?.locateNodes([selectedNode.node_name]), 0); return 360 })} data-tiny="Ln">Linear</button>
           ) : (
           <button className={'ui-btn' + (trvH > 0 ? ' is-on' : '')} aria-pressed={trvH > 0}
-            title="Linear パネル: 全株を共通の座標（合意座標）に並べて比べる"
+            title="Linear パネル: 全株を共通の横軸に並べて比べる"
             onClick={() => setTrvH(h => h > 0 ? 0 : 360)} data-tiny="Ln">Linear</button>
           )}
           <button className={'ui-btn' + (editMode ? ' is-on' : '')} aria-pressed={editMode}
@@ -2787,7 +2787,7 @@ export default function App() {
                 )}
                     <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 8 }}>
                       <button className="ui-btn ui-btn-sm" onClick={() => graphRef.current?.navigateTo(selectedNode.xCoord, selectedNode.yCoord, selectedNode.id, selectedNode.layer)} title="グラフをこのノードに寄せる">グラフで寄せる</button>
-                      {!naTrav && <button className="ui-btn ui-btn-sm" onClick={() => goLinear({ kind: 'node', names: [selectedNode.node_name] })} title="Linear を開いて、このノードの合意座標の前後へ範囲を移す（今の段が Nodes・Bases ならその段で）">Linear で見る</button>}
+                      {!naTrav && <button className="ui-btn ui-btn-sm" onClick={() => goLinear({ kind: 'node', names: [selectedNode.node_name] })} title="Linear を開いて、Linear の横軸でこのノードの前後へ範囲を移す（今のレベルが Nodes・Bases ならそのレベルで）">Linear で見る</button>}
                     </div>
                   </Section>
                   {nodePaths?.available && selectedNode.id != null && selectedDb && (
@@ -2822,7 +2822,7 @@ export default function App() {
             ) : focus?.kind === 'interval' ? (() => { const iv = intervalLabel(focus)
               return (
                 <Inspector kind="株の区間" title={<>{focus.hap} <span style={{ fontWeight: 400 }}>{iv.ctg}:{iv.range}</span></>} copy={`${focus.hap}\t${iv.ctg}:${focus.start + 1}-${focus.end}`}
-                  sub={`${iv.len.toLocaleString()} bp${focus.dir != null ? `、合意座標の向きに対して ${focus.dir < 0 ? '←' : '→'}` : ''}`} onClear={() => sel.clearFocus()}>
+                  sub={`${iv.len.toLocaleString()} bp${focus.dir != null ? `、Linear の横軸の向きに対して ${focus.dir < 0 ? '←' : '→'}` : ''}`} onClear={() => sel.clearFocus()}>
                   {selectedDb && <IntervalSections db={selectedDb} f={focus} refHap={refHapDb}
                     getExt={async () => { const h = travApiRef.current; return h ? h.extFor(focus.path, focus.start, focus.end) : null }}
                     onGoLinear={naTrav ? undefined : () => goLinear({ kind: 'path', path: focus.path, start: focus.start, end: focus.end })}
