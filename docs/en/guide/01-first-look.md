@@ -164,7 +164,7 @@ What you see:
 - HG03369#1 carries G (T563T) and HG03369#2 carries T (R577X). Effects translates differences inside the CDS in the reading frame and draws the top edge of a stop-gain cell in red. HG03369#2 has a red `!` mark left of its name.
 - Each read of HG03369 carries either G or T, and none carries both. The reads support that the two changes are on different haplotypes.
 
-The range in which Bases can open depends on the number of haplotypes shown times the length of the range. With all 464 haplotypes the limit is about 26 kb; narrowed to 50 haplotypes ([5. Narrow the haplotypes](#5-narrow-the-haplotypes)) it is about 240 kb (the range must also contain no more than 3,000 nodes). To see the whole of ACTN3 at the Bases level, narrow the haplotypes first. Hovering over a greyed-out level name shows the limit for the current number of haplotypes. Details: [Viewing Linear › Open Nodes or Bases over a wider range](03-linear.md#open-nodes-or-bases-over-a-wider-range).
+The range in which Bases can open depends on the number of haplotypes shown times the length of the range. With all 464 haplotypes the limit is about 54 kb, so the whole of ACTN3 (about 30 kb with the margins on both sides) opens as it is. To see the whole of a long gene such as BRCA1, narrow the haplotypes first ([5. Narrow the haplotypes](#5-narrow-the-haplotypes)); the range must also contain no more than 6,000 nodes. Hovering over a greyed-out level name shows the limit for the current number of haplotypes. Details: [Viewing Linear › Open Nodes or Bases over a wider range](03-linear.md#open-nodes-or-bases-over-a-wider-range).
 
 More: [Genes and variants › See variants at the Bases level](04-genes-variants.md#see-variants-at-the-bases-level), [Viewing reads](05-reads.md)
 
