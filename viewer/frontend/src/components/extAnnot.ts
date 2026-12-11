@@ -63,6 +63,10 @@ export const CITE = {
   blast: 'Altschul SF, Gish W, Miller W, Myers EW, Lipman DJ. Basic local alignment search tool. J Mol Biol. 1990;215(3):403-410. doi:10.1016/S0022-2836(05)80360-2',
   blat: 'Kent WJ. BLAT--the BLAST-like alignment tool. Genome Res. 2002;12(4):656-664. doi:10.1101/gr.229202',
   ucsc: 'Raney BJ, Barber GP, Benet-Pagès A, et al. The UCSC Genome Browser database: 2024 update. Nucleic Acids Res. 2024;52(D1):D1082-D1088. doi:10.1093/nar/gkad987',
+  mygene: 'Xin J, Mark A, Afrasiabi C, Tsueng G, Juchler M, Gopal N, Stupp GS, Putman TE, Ainscough BJ, Griffith OL, Torkamani A, Whetzel PL, Mungall CJ, Mooney SD, Su AI, Wu C. High-performance web services for querying gene and variant annotation. Genome Biol. 2016;17:91. doi:10.1186/s13059-016-0953-9',
+  uniprot: 'The UniProt Consortium. UniProt: the Universal Protein Knowledgebase in 2025. Nucleic Acids Res. 2025;53(D1):D609-D617. doi:10.1093/nar/gkae1010',
+  ncbigene: 'Brown GR, Hem V, Katz KS, et al. Gene: a gene-centered information resource at NCBI. Nucleic Acids Res. 2015;43(D1):D36-D42. doi:10.1093/nar/gku1055',
+  go: 'The Gene Ontology Consortium. The Gene Ontology knowledgebase in 2023. Genetics. 2023;224(1):iyad031. doi:10.1093/genetics/iyad031',
   giab: 'Zook JM, McDaniel J, Olson ND, et al. An open resource for accurately benchmarking small variant and reference calls. Nat Biotechnol. 2019;37:561-566. doi:10.1038/s41587-019-0074-6',
 }
 export function sourcesText(): string {
@@ -77,7 +81,7 @@ export function sourcesText(): string {
 
 // ───────── 間隔をあけて送る（サービスごと） ─────────
 const lastAt = new Map<string, number>()
-async function throttle(service: string, minMs: number) {
+export async function throttle(service: string, minMs: number) {
   const now = Date.now(); const t = Math.max(now, (lastAt.get(service) || 0) + minMs); lastAt.set(service, t)
   if (t > now) await new Promise(r => setTimeout(r, t - now))
 }

@@ -80,7 +80,7 @@ if DEFAULT_DECOMPOSER not in DECOMPOSERS:
 # insann（株の側の挿入配列を RepeatMasker＋Dfam と minimap2 で手元で分類、Linear の札）は --insann-lib のときだけ（既定は作らない）。
 # tiled は reads の後: 葉層のリード支持(rs)を edges_t に焼き込むため。reads を後から足したら tiled も作り直す
 # homol（レイアウトで近い相同な組、homol.py、11-27）は --homol のときだけ。.tiled の格子を使うので tiled の後
-STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "refxthin", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "readsaln", "tiled", "homol", "nodescale", "bundle"]
+STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "refxthin", "genes", "gfunc", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "readsaln", "tiled", "homol", "nodescale", "bundle"]
 
 STATE_VERSION = 1
 PREP_REV = prov.prep_version()   # 段の記録と manifest の provenance に残す（分からなければ None）
@@ -312,6 +312,7 @@ class Bundle:
         self.gsearch = Path(str(self.db) + ".gsearch") # 遺伝子検索の索引（gsearch_build.py、11-12）
         self.genex = Path(str(self.db) + ".genex")     # 遺伝子レーンの索引（genex_build.py、11-12）
         self.gdens = Path(str(self.db) + ".gdens")     # 遺伝子の密度のピラミッド（gene_density.py、11-26）
+        self.gfunc = Path(str(self.db) + ".gfunc")     # 遺伝子の正式名と機能の分類（gene_func.py、12-11。NCBI Gene＋GO、Linear の Genes パネル）
         self.insann = Path(str(self.db) + ".insann")   # 株の側の挿入配列の分類（insann_build.py、11-24）
         self.ann = Path(str(self.db) + ".ann")         # 参照座標の反復・変異の注釈（ann_build.py）。.annot（band/gene/region）とは別
         self.homol = Path(str(self.db) + ".homol")     # レイアウトで近い相同な組（homol.py、11-27。viewer の Homology）
@@ -493,6 +494,21 @@ def homol_stage(b: Bundle, a, py: str) -> "Stage":
                  inputs=[b.db, b.distill, b.ncol, b.tiled], outputs=[b.homol],
                  env={**thread_env(1), "NUMBA_NUM_THREADS": "1"}, key_exclude=["--threads"], cleanup=[tmp],
                  note="レイアウトで近い相同な組（葉の中の k-mer の共有、層ごと。viewer の Homology）")
+
+
+def gfunc_stage(b: Bundle, a, py: str) -> "Stage | None":
+    """gfunc 工程（build_stages と upgrade --only gfunc が共用）。--gene-func-taxon と --gene-info があるときだけ。
+    参照の注釈の遺伝子に NCBI Gene の正式名と GO から決めた機能の分類を付けて <db>.gfunc に（外部へは問い合わせない。参照データは手元のファイル）"""
+    tax = getattr(a, "gene_func_taxon", None); gi = getattr(a, "gene_info", None)
+    if not tax or not gi: return None
+    cmd = [py, str(PKG / "gene_func.py"), "--genes", str(b.genes), "--out", str(b.gfunc) + ".tmp", "--taxon", str(int(tax)), "--gene-info", str(gi)]
+    ins = [b.genes, Path(gi)]
+    if getattr(a, "gene2go", None):
+        if not getattr(a, "go_obo", None): die("--gene2go には --go-obo（go-basic.obo）も要る")
+        cmd += ["--gene2go", str(a.gene2go), "--go-obo", str(a.go_obo)]; ins += [Path(a.gene2go), Path(a.go_obo)]
+    if getattr(a, "goslim", None): cmd += ["--goslim", str(a.goslim)]; ins.append(Path(a.goslim))
+    return Stage("gfunc", [cmd, ["mv", "-f", str(b.gfunc) + ".tmp", str(b.gfunc)]], inputs=ins, outputs=[b.gfunc], env=thread_env(1),
+                 cleanup=[str(b.gfunc) + ".tmp"], note="遺伝子の正式名と機能の分類（NCBI Gene・GO。Linear の Genes パネル）")
 
 
 def nodescale_stage(b: Bundle, py: str) -> "Stage":
@@ -776,6 +792,11 @@ def build_stages(b: Bundle, a) -> dict:
             scratch=(str(b.genes) + ".tmp", genes_scratch_need(a)),
             note="株ごとの遺伝子（GFF → パスのトークン範囲、参照の注釈を写す）",
         )
+
+    # 遺伝子の正式名と機能の分類（12-11。--gene-func-taxon と --gene-info のとき）: 参照の注釈の遺伝子ごとに NCBI Gene の正式名と GO の大分類
+    if "genes" in st or b.genes.exists():
+        gf = gfunc_stage(b, a, py)
+        if gf: st["gfunc"] = gf
 
     # 参照座標の注釈（--ann-* のとき）: RepeatMasker（UCSC rmsk.txt）と、サンプルごとの変異（VCF）・ベンチマーク領域（BED）。座標は --ref-key の参照の 0 始まり。
     #   DB に依らない（列の参照位置 rb + オフセットと viewer で突き合わせる）ので入力はファイルだけ
@@ -1469,6 +1490,8 @@ def cmd_upgrade(a) -> None:
             else: trav_refx_thin.build(str(b.refx), out, log=log)
     if "homol" in want:   # 11-27: 相同な組の索引（段 homol と同じもの。段の鍵を state.json に記録し、manifest を書き直す）
         upgrade_homol(b, a)
+    if "gfunc" in want:   # 12-11: 遺伝子の正式名と機能の分類（工程 gfunc と同じもの。段の鍵を記録する）
+        upgrade_gfunc(b, a)
     if "nodescale" in want:   # 12-11: 既定のノードの長さ（段 nodescale と同じもの。段の鍵を記録し、manifest の display を書き直す）
         upgrade_nodescale(b, a)
     if "linlod" in want:
@@ -1516,6 +1539,34 @@ def upgrade_homol(b: Bundle, a) -> None:
     b.save_state(state)
     write_manifest(b, a.hash_limit_gb, None)
     log(f"homol: {b.homol.name}（{b.homol.stat().st_size / 1e6:.1f} MB）{time.time() - t0:.1f} s")
+
+
+def upgrade_gfunc(b: Bundle, a) -> None:
+    """upgrade --only gfunc: 工程 gfunc を走らせる（入力・設定が変わっていなければ飛ばす）。manifest の sidecars は書き直さない（次の bundle 段で入る。
+    viewer は manifest を見ずに <db>.gfunc を探す）"""
+    b.mkdirs()
+    s = gfunc_stage(b, a, sys.executable)
+    if s is None:
+        log("gfunc: --gene-func-taxon と --gene-info が要る（--gene2go・--go-obo を足すと機能の分類も）"); return
+    miss = s.missing_inputs()
+    if miss: log(f"gfunc: 入力が無いので飛ばす（{', '.join(miss)}）"); return
+    state = b.load_state()
+    rec = state.setdefault("stages", {}).get("gfunc", {})
+    if rec.get("status") == "done" and rec.get("key") == s.key() and s.outputs_ok() and not a.force:
+        log("gfunc: 既にある（入力も設定も変わっていない）"); return
+    log(f"[gfunc] {s.note}"); t0 = time.time(); usage = {}
+    try:
+        for c in s.cmds:
+            u = run_cmd(c, b.logs / "gfunc.log", s.env, False)
+            for k, v in u.items(): usage[k] = round(usage.get(k, 0) + v, 2) if k.endswith("_s") else max(usage.get(k, 0), v)
+    except SystemExit:
+        for f in s.cleanup: Path(f).unlink(missing_ok=True)
+        raise
+    state["stages"]["gfunc"] = {"status": "done", "key": s.key(), "secs": round(time.time() - t0, 1), "usage": usage,
+                                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "prep_rev": PREP_REV,
+                                "outputs": [str(o) for o in s.outputs], "cmds": [[str(x) for x in c] for c in s.cmds], "via": "upgrade"}
+    b.save_state(state)
+    log(f"gfunc: {b.gfunc.name}（{b.gfunc.stat().st_size / 1e6:.2f} MB）{time.time() - t0:.1f} s")
 
 
 def upgrade_nodescale(b: Bundle, a) -> None:
@@ -1876,6 +1927,8 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         # nodescale（12-11 の実測、1 スレッド）: v2 全ゲノム（.tiled 108 GB、冷えたノード）29 s・RSS 0.17 GB、ecoli50 は密な窓（1 億対）で 2.8 GB。
         #   時間の上限 900 s（超えたらそこまでの窓で決める）
         "nodescale": dict(slots=1, total=8, hours=0.3),
+        # gfunc（12-11 の実測、1 スレッド）: v2 全ゲノム（参照の注釈の遺伝子 26 万、.genes 35 GB）約 6 分・RSS 0.8 GB（ほぼ GFF の属性の読み）＋ gene2go の読み
+        "gfunc":     dict(slots=1, total=4, hours=0.3),
         "bundle":    dict(slots=1, total=8, hours=0.1),
     }
 
@@ -1966,6 +2019,12 @@ def add_common(p, need_gfa=False):
     p.add_argument("--gene-sets", choices=["annot", "annot,proj"], default="annot",
                    help="遺伝子の組。annot（既定）: 株の注釈、注釈の無い株には参照の注釈を写す。annot,proj: 注釈のある株にも参照の注釈を写し、"
                         "viewer の Genes で Annotation／Projection／Both を切り替えられる（写しとの比べで、株の注釈の妥当性も出す）")
+    p.add_argument("--gene-func-taxon", type=int, default=None, help="遺伝子の正式名と機能の分類 <name>.db.gfunc を作る生物の NCBI Taxonomy id（例 9606）。"
+                   "--gene-info と組で。生物は推測しない")
+    p.add_argument("--gene-info", default=None, help="NCBI Gene の gene_info(.gz)（全生物の gene_info.gz か GENE_INFO/<群>/<種>.gene_info.gz）。手順は docs/pipeline.md")
+    p.add_argument("--gene2go", default=None, help="NCBI Gene の gene2go(.gz)。渡すと GO の注釈から機能の分類も付ける（--go-obo が要る）")
+    p.add_argument("--go-obo", default=None, help="GO の go-basic.obo（--gene2go の項の親子）")
+    p.add_argument("--goslim", default=None, help="GO slim generic（goslim_generic.obo。省略可。分類の項を確かめ、版を記録する）")
     p.add_argument("--ann-rmsk", default=None, help="RepeatMasker の表（UCSC rmsk.txt[.gz]、--ref-key の参照の座標）。<name>.db.ann に入れる")
     p.add_argument("--ann-vcf", action="append", default=None, metavar="SAMPLE=VCF", help="サンプルの変異（参照の座標。GIAB ベンチマークなど）。複数可")
     p.add_argument("--ann-bed", action="append", default=None, metavar="SAMPLE=BED", help="サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可")
@@ -2138,13 +2197,20 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、"
-                      "genes6＝.genes を format 6 に変換（GFF の行の数値の列を遺伝子の順の塊に。中身は同じで小さく、閲覧側は 5・6 のどちらも読める））")
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,genes6,gfunc のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、"
+                      "genes6＝.genes を format 6 に変換（GFF の行の数値の列を遺伝子の順の塊に。中身は同じで小さく、閲覧側は 5・6 のどちらも読める）、"
+                      "gfunc＝遺伝子の正式名と機能の分類 <db>.gfunc（既定に入らない。--gene-func-taxon・--gene-info・--gene2go・--go-obo を渡す））")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
     p_up.add_argument("--tmp", default=os.environ.get("AMIPA_TMP"), help="genes6 の変換の作業場所（速い手元のディスク。既定は .genes と同じ場所）")
     p_up.add_argument("--threads", type=int, default=int(os.environ.get("NSLOTS", "0") or 0) or len(os.sched_getaffinity(0)), help="homol の並列度・genes6 の塊の圧縮のスレッド数（出力は変えない）")
     p_up.add_argument("--homol-rmult", type=float, default=300.0, help="homol: 残す対の距離の上限（層のノードの間隔の何倍か、既定 300）")
     p_up.add_argument("--homol-min-score", type=float, default=10.0, help="homol: 残す対の score の下限（既定 10）")
+    p_up.add_argument("--gene-func-taxon", type=int, default=None, help="遺伝子の正式名と機能の分類 <name>.db.gfunc を作る生物の NCBI Taxonomy id（例 9606）。"
+                   "--gene-info と組で。生物は推測しない")
+    p_up.add_argument("--gene-info", default=None, help="NCBI Gene の gene_info(.gz)（全生物の gene_info.gz か GENE_INFO/<群>/<種>.gene_info.gz）。手順は docs/pipeline.md")
+    p_up.add_argument("--gene2go", default=None, help="NCBI Gene の gene2go(.gz)。渡すと GO の注釈から機能の分類も付ける（--go-obo が要る）")
+    p_up.add_argument("--go-obo", default=None, help="GO の go-basic.obo（--gene2go の項の親子）")
+    p_up.add_argument("--goslim", default=None, help="GO slim generic（goslim_generic.obo。省略可。分類の項を確かめ、版を記録する）")
     p_up.add_argument("--hash-limit-gb", type=float, default=2.0, help="manifest に sha256 を入れる大きさの上限 GB（homol を足したときに manifest を書き直す）")
 
     p_rn = sub.add_parser("rename", help="出力一式の名前を付け替える（<name>.db* とディレクトリ、名前やパスの記録をすべて）")
