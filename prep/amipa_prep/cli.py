@@ -1873,6 +1873,9 @@ def _sizing_bytes(g, q, t, decomposer, gff_bytes, annot_ncol=True, gff_files=1):
         # homol（11-27 の実測、Rust core・16 スレッド）: 全ゲノム MC v1（GFA 48GB・葉 8,140 万）403〜742 s（ノードの読みの速さで変わる）・最大 RSS 17.8 GB（--evidence-dmax を付けると +4 GB・+50 s）、
         #   chr20–22 61 s・9.5 GB（1 回の分割が 1.5 億窓までなので、小さいグラフでも分割 1 つ分の約 6 GB は要る）。Python の経路は 1 スレッドで 6 倍ほど
         "homol":     dict(slots=min(16, t), total=clamp(1.3 * (9 + 0.22 * g), 8, 96), hours=0.05 + g / 400),
+        # nodescale（12-11 の実測、1 スレッド）: v2 全ゲノム（.tiled 108 GB、冷えたノード）29 s・RSS 0.17 GB、ecoli50 は密な窓（1 億対）で 2.8 GB。
+        #   時間の上限 900 s（超えたらそこまでの窓で決める）
+        "nodescale": dict(slots=1, total=8, hours=0.3),
         "bundle":    dict(slots=1, total=8, hours=0.1),
     }
 
