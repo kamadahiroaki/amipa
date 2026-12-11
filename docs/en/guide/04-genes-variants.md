@@ -13,6 +13,7 @@ When the database has genes, each haplotype's genes are drawn as [gene models](g
 - Tall boxes are CDS and lines are introns; non-coding exon parts and UTRs are lower boxes. Green is + relative to the direction of the shared axis, orange is −, purple is RNA, grey is a pseudogene.
 - The reference shows all isoforms; other haplotypes show one.
 - Header gene groups: dark teal = carried by 90% or more of haplotypes, purple = RNA, grey = pseudogene.
+- A gene group joins genes of the same kind that share nodes. A gene with at least 90% of its length inside another gene (a gene in an intron, such as STH inside MAPT) is kept in a group separate from the outer gene. Groups carried by a single haplotype are collected in the bottom lane.
 - Hover to see the name and product, and how many haplotypes carry it (counts and names of haplotypes lacking it, with two or more copies, or with only part of it).
 
 ## What the frames mean

@@ -5,7 +5,7 @@ import path from 'path'
 import fs from 'fs'
 import { getDbDir } from './db'
 import { TravCancelled, TravTimedOut } from './travCancel'
-import { travInterval, pathSeq, sharedNodes, pathPos } from './interval'
+import { travInterval, travSpanBp, pathSeq, sharedNodes, pathPos } from './interval'
 import { edgePasses, edgeCoords } from './edgeinfo'
 import { dataAvail } from './availability'
 import { insannPathOf } from './insann'
@@ -76,6 +76,8 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   nodeori: q => withT(q, t => travNodeOri(t, String(q.name || ''))),
   // 11-25（段階 2）: 株の区間を決める（mode=nodes|x|path|ref）と、区間の配列（JSON。1 Mb まで、越えたら 413）
   interval: q => withT(q, t => travInterval(t, q)),
+  // 12-11: 範囲の長さ（株ごとの両端の間の bp。反復の回数の違いの目安）
+  spanbp: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travSpanBp(t, r[0], r[1], q.slow === '1')) },
   // 11-26（段階 3）: 葉の辺の株ごとの通過（回数・向き）と、通過ごとの座標（押したときだけ、200 件・3 秒）
   edgepasses: q => withT(q, t => edgePasses(t, q)),
   // 11-26（段階 4）: 比較の注記（共有するノードの区間）と、区間の位置 → ノード・合意座標

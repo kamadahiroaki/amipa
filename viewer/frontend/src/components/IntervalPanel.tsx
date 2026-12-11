@@ -8,6 +8,8 @@ import type { IvExt } from './travRender'
 // 株の区間（11-25、段階 2。設計 selection-inspector.md §4.5・§5.1・§5.3）。Inspector の区間の中身、グラフの 2 ノードから作る手順、入力で作る欄
 export type IvFocus = Extract<Focus, { kind: 'interval' }>
 export interface Cand { path: string; pid: number; hap: string; start: number; end: number; t0?: number; t1?: number; x0: number; x1: number; dir: number; exact: boolean; occ?: number; note?: string }
+// 12-11: 参照との長さの差（反復の回数の違いの目安。単位の長さでは割らない）
+const fmtLen = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(2) + ' Mb' : n >= 1e3 ? (n / 1e3).toFixed(1) + ' kb' : Math.round(n) + ' bp'
 const SEQ_AUTO = 100_000, SEQ_MAX = 1_000_000
 const q = (o: Record<string, string | number | undefined>) => new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)])).toString()
 export const candToFocus = (c: Cand, origin: IvFocus['origin'], note?: string): IvFocus => ({ kind: 'interval', hap: c.hap, path: c.path, start: c.start, end: c.end, pid: c.pid, t0: c.t0, t1: c.t1, x0: c.x0, x1: c.x1, dir: c.dir, origin, note: [note, c.exact ? '' : '端は近似', c.note].filter(Boolean).join('・') })
@@ -17,12 +19,12 @@ export const refSpecies = (refHap: string | null) => { const r = (refHap || '').
 /** 株の区間の 概要 と 配列 の節 */
 export function IntervalSections({ db, f, refHap, getExt, onGoLinear, onRoute }: { db: string; f: IvFocus; refHap: string | null; getExt: () => Promise<IvExt | null>; onGoLinear?: () => void; onRoute?: () => void }) {
   const iv = intervalLabel(f)
-  const [ref, setRef] = useState<string | null>(null); const [genes, setGenes] = useState<string[] | null>(null); const [ext, setExt] = useState<IvExt | null>(null)
+  const [ref, setRef] = useState<string | null>(null); const [refLen, setRefLen] = useState<number | null>(null); const [genes, setGenes] = useState<string[] | null>(null); const [ext, setExt] = useState<IvExt | null>(null)
   useEffect(() => { let dead = false; setExt(null); void getExt().then(e => { if (!dead) setExt(e) }); return () => { dead = true } }, [f.path, f.start, f.end])   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {   // 参照の位置: 参照の株で合意座標の同じ範囲を写す（mode=x）。遺伝子: その株の .genes の行で、このパスの遺伝子（範囲が広すぎるときは引かない）
-    let dead = false; setRef(null); setGenes(null)
+    let dead = false; setRef(null); setRefLen(null); setGenes(null)
     if (f.x0 == null || f.x1 == null || f.x0 < 0) return
-    if (refHap && f.hap.replace(/#0$/, '') !== refHap.replace(/#0$/, '')) fetch('/api/trav/interval?' + q({ db, hap: refHap, mode: 'x', x0: f.x0, x1: f.x1 })).then(r => r.json()).then(j => { if (dead) return; const c: Cand | undefined = j.cands?.[0]; setRef(c ? `${intervalLabel(c).ctg}:${intervalLabel(c).range}（${refHap}、${c.exact ? '端は錨' : '近似'}${j.cands.length > 1 ? `、ほか ${j.cands.length - 1} か所` : ''}）` : `—（${(j.notes || []).join(' ') || '参照が通らない'}）`) }).catch(() => { /* 出さない */ })
+    if (refHap && f.hap.replace(/#0$/, '') !== refHap.replace(/#0$/, '')) fetch('/api/trav/interval?' + q({ db, hap: refHap, mode: 'x', x0: f.x0, x1: f.x1 })).then(r => r.json()).then(j => { if (dead) return; const c: Cand | undefined = j.cands?.[0]; setRefLen(c && j.cands.length === 1 ? c.end - c.start : null); setRef(c ? `${intervalLabel(c).ctg}:${intervalLabel(c).range}（${refHap}、${c.exact ? '端は錨' : '近似'}${j.cands.length > 1 ? `、ほか ${j.cands.length - 1} か所` : ''}）` : `—（${(j.notes || []).join(' ') || '参照が通らない'}）`) }).catch(() => { /* 出さない */ })
     if (f.x1 - f.x0 <= 50_000) fetch('/api/trav/genes?' + q({ db, x0: f.x0, x1: f.x1, minanch: 1 })).then(r => r.json()).then(j => { if (dead) return; const names = [...new Set(((j.genes || []) as any[]).filter(g => g.pid === f.pid && (f.start == null || (g.end > f.start && g.start < f.end))).map(g => g.name as string).filter(Boolean))]; setGenes(names) }).catch(() => { /* 出さない */ })
     return () => { dead = true }
   }, [db, f.path, f.start, f.end, f.x0, f.x1, f.hap, f.pid, refHap])
@@ -32,7 +34,7 @@ export function IntervalSections({ db, f, refHap, getExt, onGoLinear, onRoute }:
     <Section id="overview">
       <KV rows={[
         ['作り方', `${ORIGIN[f.origin] ?? f.origin}${f.note ? `（${f.note}）` : ''}`],
-        ['株', f.hap, f.hap], ['コンティグ', iv.ctg, iv.ctg], ['範囲', `${iv.range}（1 始まり・両端を含む）`, `${iv.ctg}:${f.start + 1}-${f.end}`], ['長さ', `${len.toLocaleString()} bp`],
+        ['株', f.hap, f.hap], ['コンティグ', iv.ctg, iv.ctg], ['範囲', `${iv.range}（1 始まり・両端を含む）`, `${iv.ctg}:${f.start + 1}-${f.end}`], ['長さ', `${len.toLocaleString()} bp${refLen != null ? `（参照 ${refLen.toLocaleString()} bp、差 ${len > refLen ? '+' : len < refLen ? '−' : '±'}${fmtLen(Math.abs(len - refLen))}）` : ''}`],
         ...(f.x0 != null && f.x1 != null && f.x0 >= 0 ? [['合意座標', `${f.x0.toLocaleString()}–${f.x1.toLocaleString()}`, `x:${f.x0}-${f.x1}`] as [string, string, string]] : []),
         ...(ref ? [['参照の位置', ref, ref.replace(/（.*$/, '').replace(/,/g, '')] as [string, string, string]] : []),
         ...(genes && genes.length ? [['遺伝子', genes.slice(0, 20).join('、') + (genes.length > 20 ? ` ほか ${genes.length - 20}` : ''), genes.join(', ')] as [string, string, string]] : []),
