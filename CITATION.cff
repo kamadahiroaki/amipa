@@ -18,7 +18,7 @@ keywords:
   - graph genome
   - visualization
   - bioinformatics
-version: "0.2.1"
-date-released: "2026-11-30"
+version: "0.2.2"
+date-released: "2026-12-11"
 # The DOI is issued by Zenodo when a GitHub release is made with the Zenodo integration on.
 doi: "10.5281/zenodo.24679341"   # concept DOI (all versions)
