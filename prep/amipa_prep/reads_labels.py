@@ -69,16 +69,19 @@ for spec in a.labels:
             name_lid[p[0]] = lid_of[lab]
     log(f"{sample}: 表 {len(name_lid):,} 本・ラベル {len(lid_of)} 種（{', '.join(lid_of)}）" + (f"・読めない行 {bad:,}" if bad else ""))
     # 2. そのサンプルの整列を読み流して突き合わせる（名前の索引を 1 本ずつ引くより速い）
-    n_aln = n_hit = 0; hit_names = set(); buf = []
+    # 12-11（reads-robust）: 整列にあった表のリードの数は、表の値の符号で数える（以前は名前の集合を別に持ち、表と同じだけのメモリを足していた）
+    n_aln = n_hit = 0; n_used = 0; buf = []
     for aid, nm in _sample_alns(sn):
         n_aln += 1; lid = name_lid.get(nm)
         if lid is None: continue
-        n_hit += 1; hit_names.add(nm); buf.append((aid, lid))
+        if lid > 0: name_lid[nm] = -lid; n_used += 1
+        else: lid = -lid
+        n_hit += 1; buf.append((aid, lid))
         if len(buf) >= 200000: db.executemany("INSERT INTO aln_label VALUES (?, ?)", buf); buf = []
     if buf: db.executemany("INSERT INTO aln_label VALUES (?, ?)", buf)
     per = dict(db.execute("SELECT l.label, COUNT(*) FROM aln_label a JOIN label l ON l.lid=a.lid WHERE l.sample_no=? GROUP BY l.label", (sn,)).fetchall())
-    summary[sample] = dict(aln=n_aln, labeled=n_hit, table=len(name_lid), table_used=len(hit_names), per_label=per)
-    log(f"{sample}: 整列 {n_aln:,} 本のうちラベル付き {n_hit:,}（{100*n_hit/max(1,n_aln):.1f}%）・表のリードのうち整列にあった {len(hit_names):,}/{len(name_lid):,}  {per}")
+    summary[sample] = dict(aln=n_aln, labeled=n_hit, table=len(name_lid), table_used=n_used, per_label=per)
+    log(f"{sample}: 整列 {n_aln:,} 本のうちラベル付き {n_hit:,}（{100*n_hit/max(1,n_aln):.1f}%）・表のリードのうち整列にあった {n_used:,}/{len(name_lid):,}  {per}")
     if n_aln and not n_hit: print(f"  ★{sample}: 1 本も一致しない。表の 1 列目が GAF のリード名（1 列目）と同じ書き方か確かめる", file=sys.stderr)
 db.executemany("INSERT INTO meta VALUES (?, ?)", [("format", "1"), ("reads_size", str(os.path.getsize(reads))), ("built", time.strftime("%Y-%m-%d %H:%M:%S")), ("summary", json.dumps(summary, ensure_ascii=False))])
 db.commit(); db.close(); os.replace(tmp, out)
