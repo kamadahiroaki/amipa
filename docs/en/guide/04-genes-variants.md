@@ -79,7 +79,7 @@ Click the ⓘ at the left of a row to show details of the gene below the list (u
 
 | Service | What is sent | What is shown |
 |---|---|---|
-| MyGene.info (mygene.info) | NCBI Gene id (or the gene symbol and the organism's taxon id) | Full name, function summary (NCBI Gene RefSeq summary), main GO terms (biological process, molecular function, cellular location; terms with experimental evidence first) |
+| MyGene.info (mygene.info) | NCBI Gene id (or the gene symbol and the organism's taxon id; for a DB without an organism, that is without full names and classes, a symbol alone is not sent) | Full name, function summary (NCBI Gene RefSeq summary), main GO terms (biological process, molecular function, cellular location; terms with experimental evidence first) |
 | UniProt (rest.uniprot.org) | The Swiss-Prot accession returned by MyGene.info | Function text (when there is no RefSeq summary) and associated diseases (UniProt disease notes with OMIM numbers) |
 
 Without network access, or when a service does not answer, the panel just says the details could not be retrieved; the full names and classes in the list still work. External resources used and their citations can be saved with External resources + citations under Export ([Exporting figures and data](07-export.md)).

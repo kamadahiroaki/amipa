@@ -79,7 +79,7 @@ DB に遺伝子が入っていると、各行の片の下にその株の遺伝�
 
 | 送り先 | 送るもの | 出すもの |
 |---|---|---|
-| MyGene.info（mygene.info） | NCBI Gene の id（無ければ遺伝子記号と生物の taxon id） | 正式名、機能の要約（NCBI Gene の RefSeq の要約）、GO の主な項（生物学的過程・分子機能・細胞の場所。実験の証拠のある項を先に） |
+| MyGene.info（mygene.info） | NCBI Gene の id（無ければ遺伝子記号と生物の taxon id。生物の指定の無い DB、つまり正式名・分類の無い DB では記号だけでは問い合わせない） | 正式名、機能の要約（NCBI Gene の RefSeq の要約）、GO の主な項（生物学的過程・分子機能・細胞の場所。実験の証拠のある項を先に） |
 | UniProt（rest.uniprot.org） | MyGene.info が返した Swiss-Prot の番号 | 機能の記述（RefSeq の要約が無いとき）と関連疾患（UniProt の疾患の注記と OMIM の番号） |
 
 ネットワークに出られないときや、サービスが答えないときは「取得できなかった」と出すだけで、一覧の正式名と分類はそのまま使える。使った外部資源と引用は、Export の External resources + citations で書き出せる（[図とデータを持ち出す](07-export.md)）。

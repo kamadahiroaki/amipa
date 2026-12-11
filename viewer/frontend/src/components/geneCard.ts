@@ -34,7 +34,9 @@ export async function fetchGeneCard(i: CardIn, signal?: AbortSignal): Promise<Ca
     if (i.eid) {
       const r = await fetch(`https://mygene.info/v3/gene/${i.eid}?fields=${fields}`, { signal }); if (!r.ok) throw new Error(`MyGene.info ${r.status}`); j = await r.json()
     } else {
-      const sp = i.taxon ? `&species=${encodeURIComponent(i.taxon)}` : ''
+      // 生物の分からない DB（.gfunc が無い）では記号だけで問い合わせない（大腸菌の arnT がヒトの ARNT に当たった）
+      if (!i.taxon) throw new Error('この DB には生物の指定（前処理の gfunc 工程の --gene-func-taxon）が無いので、遺伝子記号だけでは問い合わせない')
+      const sp = `&species=${encodeURIComponent(i.taxon)}`
       const r = await fetch(`https://mygene.info/v3/query?q=${encodeURIComponent('symbol:' + i.symbol)}${sp}&fields=${fields}&size=1`, { signal }); if (!r.ok) throw new Error(`MyGene.info ${r.status}`)
       const q = await r.json(); j = q?.hits?.[0]; if (!j) throw new Error(`MyGene.info に ${i.symbol}${i.taxon ? `（taxon ${i.taxon}）` : ''} が無い`)
     }
