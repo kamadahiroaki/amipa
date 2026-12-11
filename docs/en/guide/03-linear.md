@@ -4,7 +4,7 @@
 
 Linear lays all haplotypes, one row each, on [the horizontal axis shared by all haplotypes](glossary.md#shared-axis) and lets you compare order, orientation, deletions, duplications and insertions. The axis is built from the graph, so differences between haplotypes are seen together with the graph nodes they involve. Open it with Linear in the top bar.
 
-![The whole of chrY at the Blocks level](../../images/guide/linear-blocks.png)
+![The whole of chr22 in hprc-v2.0-mc-grch38 at the Blocks level (similar rows merged with Collapse similar)](../../images/guide/linear-blocks.png)
 
 - Left: tree and row names. `(n)` after a name is the number of [traversals](glossary.md#traversal) in range. A small purple mark after a name means that the current range overlaps a contig of that haplotype that is not shown as a row, because it follows nearly the same path as another contig of the same haplotype. Hover over the mark to see the contig names and positions. Turn on Hidden copies under Tracks to draw those spans as purple dashed lines under the row. Drag the border between the name column and the body to change the column width; double-click it to fit the names in view. The width is saved in the browser.
 - Top: the scale of the shared axis and the strip of blocks (the overview). The strip's height is the fraction of haplotypes passing; red marks show where some haplotype passes twice or more. The label at the top left of the strip gives the reference position and length of the whole view and the number of blocks; hover over a block for its length and the number of haplotypes passing.
@@ -83,11 +83,11 @@ Consensus and Per row in the bar switch how rows are laid out.
 
 In Per row, a brown double line (コンティグ内の不連続, contig discontinuity) marks where stretches lying far apart on the reference are placed next to each other within the same contig: a different stretch placed next to it on the shared axis, not a translocation. Hover to see the contig name and the positions on either side.
 
-![chr15:20–30 Mb of hprc-v1.0-mc-grch38 in Per row. Under the cursor is a brown double line (contig discontinuity)](../../images/guide/wg-chr15-jump.png)
+![chr15:20–30 Mb of hprc-v2.0-mc-grch38 in Per row. Under the cursor is a brown double line (contig discontinuity)](../../images/guide/wg-chr15-jump.png)
 
 ### Example: the 8p23.1 inversion
 
-Open hprc-v2.0-mc-grch38 (on the demo) and go to 8p23.1 by adding `trav=1&go=chr8:6,000,000-12,500,000` to the URL, or by pasting `chr8:6,000,000-12,500,000` into the box in List ▾. At the Blocks level, the middle of the rows of CHM13 and several haplotypes gets purple frames and arrows (an inversion of about 4 Mb relative to GRCh38). The two figures below were taken on an HPRC release 1 database. For the same inversion on the demo, together with the graph ribbons and the dot plot, see [A tour of the demo › Example A](01-first-look.md#6-example-a-the-8p231-inversion).
+Open hprc-v2.0-mc-grch38 (on the demo) and go to 8p23.1 by adding `trav=1&go=chr8:6,900,000-12,700,000` to the URL, or by pasting `chr8:6,900,000-12,700,000` into the box in List ▾. At the Blocks level, the middle of the rows of CHM13 and of the haplotypes carrying the region in the opposite orientation to GRCh38 gets purple frames and arrows (an inversion of about 4 Mb relative to GRCh38). In the two figures below, similar rows are merged with Collapse similar in Haplotypes ▾, reducing 464 rows to 32 (the CHM13 row is inside one of the merged rows). For the same inversion together with the graph ribbons and the dot plot, see [A tour of the demo › Example A](01-first-look.md#6-example-a-the-8p231-inversion).
 
 ![8p23.1 at the Blocks level](../../images/guide/wg-8p23-blocks.png)
 
@@ -95,11 +95,11 @@ In Per row, the bands joining neighboring rows cross at the haplotypes carrying 
 
 ![8p23.1 in Per row](../../images/guide/wg-8p23-perrow.png)
 
-### Example: MAPT (17q21.31)
+### Example: the MAPT (17q21.31) inversion
 
-Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. It contains segmental duplications, and most haplotypes carry the same short piece at a distant place on the shared axis. Such pieces get a grey dotted frame (置き違い（全株共通）, misplacement on the shared axis) and are not counted as translocations. Hovering shows, for example, that 86 of the 89 haplotypes through the range carry the same piece displaced to the same place.
+Open the region around MAPT with `go=chr17:45,300,000-46,700,000`. At 17q21.31 there are H2 haplotypes in which a region of about 1 Mb containing MAPT is inverted. In Per row, the pieces of the haplotypes that traverse it in the opposite orientation get purple frames and arrows, and the bands joining them to neighboring rows cross. Hovering shows 逆位（逆向きに通る） (inversion, traversed in reverse) with the contig range and length of that traversal.
 
-![Around MAPT in Per row. Under the cursor is a misplaced piece](../../images/guide/wg-mapt-perrow.png)
+![Around MAPT in Per row (similar rows merged with Collapse similar). Under the cursor is a piece traversed in reverse](../../images/guide/wg-mapt-perrow.png)
 
 ## Make a haplotype interval
 
@@ -158,7 +158,7 @@ URL parameters `route=<contig>`, `rhap=<haplotype>`, `rax=ref|cons|hap:<haplotyp
 
 The 比較 (comparison) section of the Inspector aligns two sequences. Each side can be a node (leaf), a haplotype interval or a pasted sequence.
 
-![The comparison window: 100 kb of reference chr22 against the same range in HG00438#1](../../images/guide/compare.png)
+![The comparison window: 100 kb of reference chr22 against about the same range in HG01433#2](../../images/guide/compare.png)
 
 1. Show the first item (a node or a haplotype interval) in the Inspector and press A に置く (put in A).
 2. Show the other item and press B に置く (put in B). To compare with your own sequence, press 配列を貼る (paste sequence), paste FASTA or plain bases, choose the slot and press 置く (put).
@@ -182,7 +182,7 @@ The result window:
 
 When the database includes insertion classification ([how to build it](../setup/03-your-data.md#classifying-strain-side-insertions-optional)), Tracks › Insertions draws boxes and labels under the pieces of each row (for example `LTR12C 83%`, or `chr22:42.14M の写し` = a copy of chr22:42.14M).
 
-![Insertion labels upstream of CYP2D6 in NA21309#1](../../images/guide/insertions.png)
+![Insertion labels around CYP2D6: HERVIP10F-int (LTR) insertions and adjacent tandem duplications](../../images/guide/insertions.png)
 
 - Covered: sequences of 50 bp or more absent from the reference, and sequences present only in the reference (black dotted frame).
 - Colors: repeat class (LINE, SINE, LTR, DNA, simple repeat/satellite), copy of the reference, adjacent tandem duplication, no copy in the reference, unclassified (short). The legend is on the line above the panel.
