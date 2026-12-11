@@ -163,14 +163,16 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     //   2,000 本以下の標本は以前と同じ
     const PROBE_CAP = 2000
     const okS = (aid: number) => { const sn = RS.sampleOf(aid); return sn >= 0 && (!want.size || want.has(RS.sampleName.get(sn) as string)) }
-    const thin = (al: number[]) => { const thr = Math.floor(PROBE_CAP / al.length * 4294967296)
-      return al.filter(a => { let h = (a % 4294967296) ^ Math.floor(a / 4294967296); h = Math.imul(h ^ (h >>> 16), 0x45d9f3b); h = Math.imul(h ^ (h >>> 16), 0x45d9f3b); return ((h ^ (h >>> 16)) >>> 0) < thr }) }
+    const hsh = (a: number) => { let h = (a % 4294967296) ^ Math.floor(a / 4294967296); h = Math.imul(h ^ (h >>> 16), 0x45d9f3b); h = Math.imul(h ^ (h >>> 16), 0x45d9f3b); return (h ^ (h >>> 16)) >>> 0 }
+    const thin = (al: number[]) => { const thr = Math.floor(PROBE_CAP / al.length * 4294967296); return al.filter(a => hsh(a) < thr) }
     for (const gid of probe) { let al_ = pmap.get(gid) ?? []
       if (al_.length > PROBE_CAP) { if (want.size) al_ = al_.filter(okS); if (al_.length > PROBE_CAP) al_ = thin(al_) }
       plist.push(al_); for (const aid of al_) cand.set(aid, (cand.get(aid) ?? 0) + 1) }
     const snOf = new Map<number, number>()
     for (const aid of cand.keys()) { const sn = RS.sampleOf(aid); if (sn < 0) continue; if (want.size && !want.has(RS.sampleName.get(sn) as string)) continue; snOf.set(aid, sn) }
-    plist = plist.map(al_ => al_.filter(a => snOf.has(a)).sort((a, b) => cand.get(b)! - cand.get(a)!))
+    // 12-11（reads-format3）: 掛かる標本の数が同じリードの間はハッシュの順に。以前は整列 id の順（安定ソート）で、整列 id が Linear の横軸の位置の順に
+    //   なった形式（read_meta.sorted=linear）では、窓の左で始まるリードばかり選ばれる。ハッシュなら整列 id の付け方によらずサンプルの中で一様
+    plist = plist.map(al_ => al_.filter(a => snOf.has(a)).sort((a, b) => cand.get(b)! - cand.get(a)! || hsh(a) - hsh(b)))
     const got = new Map<number, number>(), chosen = new Set<number>(), pick0: [number, number][] = []; const pos_ = plist.map(() => 0); let more = true
     while (more) { more = false
       for (let pi_ = 0; pi_ < plist.length; pi_++) { const al_ = plist[pi_]

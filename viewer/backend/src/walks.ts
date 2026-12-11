@@ -12,6 +12,7 @@ import { openDistill, type Distill } from './distill'
 import { distillFor } from './routes/bubbleMsa'
 import { readsSourceFor, parseGafLine, type ReadsSource } from './msaReads'
 import { bubbleMsaRanges } from './msa'
+import { spreadPick } from './nodeReads'
 
 type ON = [number, boolean]   // [GFA の id, 順向きか]
 const key = (x: ON) => x[1] ? x[0] : -x[0]
@@ -54,7 +55,7 @@ export function buildWalks(C: Ctx, seed: number, radius = 10000, maxReads = 800)
     for (const a of alns) { const i = info.get(a); if (i) { rows.push([i[0], a, i[1]]); names.push(i[2]) } }
     return C.reads.fetchLines(rows).map((ln, k) => { const g = parseGafLine(ln); return { name: g?.read_name ?? names[k], w: g ? parsePath(g.path) : [] } }).filter(r => r.w.length)
   }
-  const seedAlns = C.reads.nodeAlnIds(seed).slice(0, maxReads)
+  const seedAlns = spreadPick(C.reads.nodeAlnIds(seed), maxReads)   // 12-11: 先頭でなくハッシュで（整列 id が位置の順の形式で偏らない）
   if (!seedAlns.length) return { walks: [], stats: {}, seedRead: '', error: 'このノードを通るリードが無い' }
   const seedReads = fetchPaths(seedAlns)
   // 骨格: 種の両側を最も長く覆うリード（左右の bp の小さい方が最大）
@@ -70,7 +71,7 @@ export function buildWalks(C: Ctx, seed: number, radius = 10000, maxReads = 800)
   const bset = new Set(bb.map(x => x[0]))
   // 骨格のノードを通るリード（多すぎれば種に近い所から）
   const cand = new Set<number>(); for (let d = 0; d <= Math.max(bestIdx - lo, hi - bestIdx) && cand.size < maxReads; d += Math.max(1, Math.floor(bb.length / 64))) {
-    for (const k of [bestIdx - lo - d, bestIdx - lo + d]) { if (k < 0 || k >= bb.length) continue; for (const a of C.reads.nodeAlnIds(bb[k][0])) { cand.add(a); if (cand.size >= maxReads) break } } }
+    for (const k of [bestIdx - lo - d, bestIdx - lo + d]) { if (k < 0 || k >= bb.length) continue; for (const a of spreadPick(C.reads.nodeAlnIds(bb[k][0]), maxReads)) { cand.add(a); if (cand.size >= maxReads) break } } }
   const all = fetchPaths([...cand])
   const kept: { name: string; seg: ON[]; hk: [number, number][] }[] = []; let other = 0
   for (const r of all) {

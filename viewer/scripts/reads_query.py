@@ -41,6 +41,15 @@ def _decode_postings(blob, prev=0):
     return out
 
 
+def _ahash(a):
+    """整列 id のハッシュ（viewer の nodeReads.ts alnHash・msa.ts の間引きと同じ式）"""
+    M = 0xFFFFFFFF
+    h = (a & M) ^ (a >> 32)
+    h = ((h ^ (h >> 16)) * 0x45d9f3b) & M
+    h = ((h ^ (h >> 16)) * 0x45d9f3b) & M
+    return h ^ (h >> 16)
+
+
 def _varint(b, i):
     v = 0; sh = 0
     while True:
@@ -297,7 +306,10 @@ def main():
                 aln_ids = keep
             aln_ids = sorted(aln_ids)
             pre_total = len(aln_ids)
-            aln_ids = aln_ids[:args.max]
+            if len(aln_ids) > args.max:
+                # 12-11（reads-format3）: 上限で切るときは整列 id のハッシュの順で（viewer の nodeReads.ts の alnHash と同じ式）。
+                # 形式 3 の索引では整列 id が Linear の横軸の位置の順なので、先頭で切ると位置の偏ったリードだけになる
+                aln_ids = sorted(sorted(aln_ids, key=_ahash)[:args.max])
         rows = []
         for i in range(0, len(aln_ids), 900):
             chunk = aln_ids[i:i+900]

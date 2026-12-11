@@ -1210,6 +1210,11 @@ def execute(b: Bundle, a, want: list[str]) -> None:
     if not a.dry_run:
         b.save_state(state)
     aliases = rename_aliases(state, b)
+    # 12-11（reads-format3）: upgrade --only reads3 で .reads を新しい形に作り直した出力一式。.reads の署名（read_src・read_chunk）は変わるが、
+    #   xdepth・tiled の出力は整列 id の付け方によらない（rlabel・readsaln は upgrade が作り直した）ので、前の署名で計算した鍵とも比べる
+    if state.get("sig_equiv"):
+        eq = {(e["path"], e["new"]): e["old"] for e in state["sig_equiv"]}
+        aliases = aliases + [([], lambda path, sg, _eq=eq: _eq.get((path, sg), sg))]
     stages = build_stages(b, a)
 
     # 走らせる対象を決める（存在しない段＝入力が指定されていない任意段は飛ばす）
@@ -1382,6 +1387,7 @@ def cmd_upgrade(a) -> None:
       restamp … 以前の analyze で目印がずれた .genex・.gsearch・.gdens を直す（差が統計の頁の分のときだけ。既定には入らない）
       readsaln … 整列 id → (サンプル, voff) の固定幅の配列 <db>.reads.aln（reads_alnidx.py。塩基の段のリードの行の位置を引く。.reads は変えない）
       refxthin … 全体表示の参照の位置の点の間引き <db>.refx.thin（trav_refx_thin.py。.refx は変えない）
+      reads3  … リードを今の形（位置の順の実体・形式 3 の転置索引）に作り直す（既定には入らない。upgrade_reads3）
     atoms・analyze・linlod・gdens・readsaln・refxthin は既にあれば飛ばす（--force でやり直す）。viewer はどれが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
     import sqlite3
     sys.path.insert(0, str(PKG)); import trav_atoms
@@ -1467,6 +1473,8 @@ def cmd_upgrade(a) -> None:
             out = str(b.refx) + ".thin"
             if trav_refx_thin.current(str(b.refx), out) and not a.force: log("refxthin: 既にある（.refx と組）")
             else: trav_refx_thin.build(str(b.refx), out, log=log)
+    if "reads3" in want:   # 12-11: リード索引を新しい形（位置の順の実体・形式 3 の転置索引）に作り直す。既定には入らない
+        upgrade_reads3(b, a)
     if "homol" in want:   # 11-27: 相同な組の索引（段 homol と同じもの。段の鍵を state.json に記録し、manifest を書き直す）
         upgrade_homol(b, a)
     if "nodescale" in want:   # 12-11: 既定のノードの長さ（段 nodescale と同じもの。段の鍵を記録し、manifest の display を書き直す）
@@ -1486,6 +1494,92 @@ def cmd_upgrade(a) -> None:
                 t0 = time.time(); env = {**os.environ, **thread_env(1), "NUMBA_NUM_THREADS": "1"}
                 subprocess.run([sys.executable, str(PKG / "trav_linlod.py"), str(b.trav), str(b.travx), str(b.linlod)], check=True, env=env)
                 log(f"linlod: {b.linlod.name}（{b.linlod.stat().st_size / 1e6:.1f} MB）{time.time() - t0:.1f} s")
+
+
+def upgrade_reads3(b: Bundle, a) -> None:
+    """upgrade --only reads3（12-11、reads-format3）: 既にある出力一式のリードを、今の reads_attach.py の形に作り直す。
+      - 入力は出力一式の中の実体（reads/<sample>.gaf.zst）。元の GAF は要らない（実体は GAF の行を zstd に詰めたもの。捨てたタグは戻らない）
+      - 実体を Linear の横軸の位置の順に並べ替え（整列 id もこの順）、転置索引を形式 3（node_reads_blk）で書く
+      - 新しい実体と .reads を横に作り、整列の数がサンプルごとに前と同じことを確かめてから入れ替える（前のものは消す）
+      - 整列 id が変わるので、整列 id を持つ .rlabel（記録にある TSV から）と .reads.aln を作り直す。.xdepth と .tiled のリードの数は整列 id によらないので
+        そのまま使い、state.json に新旧の署名の対応（sig_equiv）を残して、次の run でやり直しにならないようにする"""
+    import sqlite3, shutil
+    rs = Path(str(b.db) + ".reads")
+    if not rs.exists():
+        log("reads3: .reads が無いので飛ばす"); return
+    c = sqlite3.connect(f"file:{rs}?mode=ro", uri=True)
+    try: m = dict(c.execute("SELECT key, value FROM read_meta"))
+    except sqlite3.Error: m = {}
+    src = c.execute("SELECT sample_no, sample_id, path FROM read_src ORDER BY sample_no").fetchall()
+    nold = dict(c.execute("SELECT sample_no, count(*) FROM read_aln GROUP BY sample_no").fetchall())
+    names = "read_name" in {r[1] for r in c.execute("PRAGMA table_info(read_aln)")}
+    c.close()
+    if m.get("node_reads_format") == "3" and m.get("sorted") in ("linear", "leaf") and not a.force:
+        log(f"reads3: 既に新しい形（形式 3、{m.get('sorted')} の順）"); return
+    ents = []
+    for sn, sid, pth in src:
+        p = Path(pth)
+        if not p.exists(): p = b.reads_dir / p.name   # 出力一式を動かした後は記録のパスが古い
+        if not p.exists(): die(f"reads3: サンプル {sid} の実体が無い（{pth}）")
+        ents.append((sn, sid, p))
+    if len({sid for _, sid, _ in ents}) != len(ents):
+        die("reads3: 同じサンプル名の実体が複数ある（追記を重ねた古い形）。--reads で元の GAF から作り直す")
+    tmp = Path(getattr(a, "tmp", None) or os.environ.get("TMPDIR", "/tmp"))
+    new_dir = b.root / "reads.new"; new_rs = Path(str(rs) + ".new")
+    shutil.rmtree(new_dir, ignore_errors=True); new_rs.unlink(missing_ok=True)
+    cmd = [sys.executable, str(PKG / "reads_attach.py"), str(b.db), "--out-dir", str(new_dir), "--sidecar", str(new_rs),
+           "--level", str(m.get("zstd_level") or 9), "--threads", str(max(1, int(getattr(a, "threads", 1) or 1))), "--tmp", str(tmp),
+           "--drop-tags", m.get("dropped_tags") or ""]   # 実体はもうタグを捨ててある（read_meta の記録を前と同じにするため同じ指定で）
+    if m.get("chunk_visits"): cmd += ["--chunk-visits", m["chunk_visits"]]
+    if not names: cmd += ["--no-name-index"]
+    if b.trav.exists(): cmd += ["--trav", str(b.trav)]
+    for _, sid, p in ents: cmd += ["--reads", f"{sid}={p}"]
+    t0 = time.time(); b.mkdirs()
+    try:
+        run_cmd(cmd, b.logs / "reads3.log", thread_env(1), False)
+        c = sqlite3.connect(f"file:{new_rs}?mode=ro", uri=True)
+        nsid = dict(c.execute("SELECT sample_id, sample_no FROM read_src").fetchall())
+        nnew = dict(c.execute("SELECT sample_no, count(*) FROM read_aln GROUP BY sample_no").fetchall()); c.close()
+        for sn, sid, _ in ents:
+            if nnew.get(nsid.get(sid, -1), 0) != nold.get(sn, 0):
+                die(f"reads3: サンプル {sid} の整列の数が合わない（前 {nold.get(sn, 0):,}・新 {nnew.get(nsid.get(sid, -1), 0):,}）。入れ替えない")
+    except SystemExit:
+        shutil.rmtree(new_dir, ignore_errors=True); new_rs.unlink(missing_ok=True); raise
+    old_sig = sig(rs)
+    # 入れ替え: 実体は reads/ の中のファイルを置き換え、read_src.path を新しい場所に書き直す
+    b.reads_dir.mkdir(exist_ok=True)
+    c = sqlite3.connect(str(new_rs))
+    for sid, pth in c.execute("SELECT sample_id, path FROM read_src").fetchall():
+        dst = b.reads_dir / Path(pth).name
+        os.replace(pth, dst); c.execute("UPDATE read_src SET path=? WHERE sample_id=?", (str(dst.resolve()), sid))
+    c.execute("INSERT OR REPLACE INTO read_meta VALUES ('out_dir', ?)", (str(b.reads_dir.resolve()),))
+    c.commit(); c.close()
+    for _, _, p in ents:   # 前の実体のうち、新しいものに置き換わらなかったもの（名前の違う古い実体）を消す
+        if p.exists() and p.parent.resolve() == b.reads_dir.resolve() and not any(Path(x).name == p.name for x in os.listdir(new_dir)) and p.name not in {Path(q).name for q in os.listdir(b.reads_dir)}:
+            p.unlink()
+    shutil.rmtree(new_dir, ignore_errors=True)
+    os.replace(new_rs, rs)
+    log(f"reads3: .reads を作り直した（{rs.stat().st_size / 1e9:.2f} GB）{time.time() - t0:.1f} s")
+    # 整列 id を持つサイドカーを作り直す
+    sys.path.insert(0, str(PKG)); import reads_alnidx
+    reads_alnidx.build(str(rs), str(rs) + ".aln", log=log)
+    state = b.load_state(); rec = state.get("stages", {}).get("rlabel", {})
+    if b.rlabel.exists():
+        lc = [x for x in (rec.get("cmds") or [[]])[0]]
+        labs = [lc[i + 1] for i, x in enumerate(lc[:-1]) if x == "--labels"]   # 記録のコマンドは作ったときの置き場（コンテナの中など）なので、ラベルの指定だけ使う
+        if labs and all("=" in x and Path(x.split("=", 1)[1]).exists() for x in labs):
+            lcmd = [sys.executable, str(PKG / "reads_labels.py"), str(b.db)]
+            for x in labs: lcmd += ["--labels", x]
+            run_cmd(lcmd, b.logs / "reads3.log", thread_env(1), False); log("reads3: .rlabel を作り直した")
+        else:
+            b.rlabel.unlink(); log("reads3: .rlabel を消した（ラベルの TSV が記録に無いか見つからない。add-read-labels で付け直す）")
+            state.get("stages", {}).pop("rlabel", None)
+    new_sig = sig(rs)
+    if old_sig != new_sig:
+        state.setdefault("sig_equiv", []).append({"path": str(rs), "old": old_sig, "new": new_sig, "via": "upgrade reads3",
+                                                  "at": time.strftime("%Y-%m-%dT%H:%M:%S%z")})
+    b.save_state(state)
+    write_manifest(b, a.hash_limit_gb, None)
 
 
 def upgrade_homol(b: Bundle, a) -> None:
@@ -2138,7 +2232,7 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、"
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、reads3＝リードを Linear の横軸の位置の順の実体と形式 3 の転置索引に作り直す（出力一式の中の実体から。既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、"
                       "genes6＝.genes を format 6 に変換（GFF の行の数値の列を遺伝子の順の塊に。中身は同じで小さく、閲覧側は 5・6 のどちらも読める））")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
     p_up.add_argument("--tmp", default=os.environ.get("AMIPA_TMP"), help="genes6 の変換の作業場所（速い手元のディスク。既定は .genes と同じ場所）")

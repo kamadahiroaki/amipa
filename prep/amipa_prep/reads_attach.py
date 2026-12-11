@@ -92,8 +92,10 @@ DEFAULT_CHUNK_VISITS = 500_000_000
 # 小さい入力は 4 KiB のまま（cold の Lustre の 1 回の読みの量を増やさない）
 AUTO_BIG_INPUT = 1 << 40      # GAF の入力の合計（gzip のまま）がこれを超えたら大きなページ
 BIG_PAGE_SIZE = 16384
-# 形式 3 の 1 行の中身の目安（ページの大きさ別）。12-11 の測定（chr20-22・ecoli50）で決めた
-BLK_BYTES_DEFAULT = {4096: 1024, 16384: 4096}
+# 形式 3 の 1 行の中身の目安 = ページの大きさ ÷ 16（4 KiB で 256 B、16 KiB で 1 KiB）。12-11 の測定（chr20-22 HiFi 3 サンプル）で
+#   4 KiB のページ: 64 B 462 MB・128 B 420・256 B 413・512 B 422・1 KiB 455・2 KiB 519（行が 1 頁に 2〜3 個しか入らず頁が埋まらない）・4 KiB 427（あふれ頁）、
+#   16 KiB のページ: 512 B 390・1 KiB 396・4 KiB 448。以前の形（node_reads＋索引）は 660 MB
+BLK_BYTES_PER_PAGE = 16
 BLK_CHUNK_BITS = 20
 # チャンク内 aln 数の上限（delta を 32bit に収める保険。visits 予算が先に効くのが普通）。
 CHUNK_ALN_CAP = (1 << 32) - 2
@@ -459,7 +461,7 @@ def main():
     ap.add_argument("--sort-run-mb", type=float, default=0, help="並べ替えの 1 run のメモリ（MB、既定はチャンクの postings と同じ見積り）")
     ap.add_argument("--node-reads-format", type=int, choices=(2, 3), default=3,
                     help="転置索引の形式（既定 3 = gfa_id の塊 × チャンクで 1 行。2 = 以前の (gfa_id, chunk_no) ごとに 1 行）。追記は既存に合わせる")
-    ap.add_argument("--blk-bytes", type=int, default=0, help="形式 3 の 1 行の中身の目安（バイト、既定はページの大きさから）")
+    ap.add_argument("--blk-bytes", type=int, default=0, help="形式 3 の 1 行の中身の目安（バイト、既定はページの大きさ ÷ 16）")
     args = ap.parse_args()
 
     drop_tags = [t.strip() for t in args.drop_tags.split(",") if t.strip()]
@@ -608,7 +610,7 @@ def main():
 
     name_index = not args.no_name_index
     fmti = {"blk": 0}        # 形式 3 の塊の大きさ（0 = これから決める。_build_par・純 Python 経路が書く）
-    blk_bytes = args.blk_bytes or BLK_BYTES_DEFAULT.get(int(cur.execute("PRAGMA page_size").fetchone()[0]), 1024)
+    blk_bytes = args.blk_bytes or max(64, int(cur.execute("PRAGMA page_size").fetchone()[0]) // BLK_BYTES_PER_PAGE)
     old_sorted = None
     base_aln_id = 0          # このランの aln_id の起点（append なら既存の続き）
     base_chunk_no = 0        # 同、チャンク番号
@@ -693,6 +695,9 @@ def main():
                 "aux_format": "2"}
         if nr_fmt == 3:
             meta["node_blk"] = str(fmti["blk"]); meta["blk_bytes"] = str(blk_bytes)
+            if not args.append:
+                # 形式 3 を最初から作ると行は rowid（塊, チャンク）の順に書かれている＝詰め直し済み。rcompact 段（reads_compact.py）はこれを見て何もしない
+                meta["node_reads_order"] = "blk"; meta["compacted_chunks"] = str(n_chunks)
         for k, v in meta.items():
             con.execute("INSERT OR REPLACE INTO read_meta VALUES(?,?)", (k, v))
 

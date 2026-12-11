@@ -71,3 +71,8 @@ export function openNodeReads(db: Database.Database, schema = 'main'): NodeReads
     rowsOf: gid => qOne.all(gid) as NRRow[],
   }
 }
+
+// 整列 id のハッシュ（msa.ts の間引きと同じ式）。整列 id は形式 3 では Linear の横軸の位置の順（read_meta.sorted=linear）なので、
+// 「先頭の n 本」は位置の偏った n 本になる。上限で切るときはハッシュの順で切ると、id の付け方によらずサンプルの中で一様になる
+export function alnHash(a: number): number { let h = (a % 4294967296) ^ Math.floor(a / 4294967296); h = Math.imul(h ^ (h >>> 16), 0x45d9f3b); h = Math.imul(h ^ (h >>> 16), 0x45d9f3b); return (h ^ (h >>> 16)) >>> 0 }
+export function spreadPick(al: number[], n: number): number[] { return al.length <= n ? al : al.map(a => [alnHash(a), a]).sort((p, q) => p[0] - q[0]).slice(0, n).map(p => p[1]).sort((p, q) => p - q) }
