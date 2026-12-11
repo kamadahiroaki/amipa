@@ -172,6 +172,11 @@ pub struct Cfg<'a> {
     pub xd_x: Option<&'a [i32]>,
     pub xd_r: usize,
     pub xd_gap: i64,
+    // R1（12-11）: 行を位置の順に並べてから解析する（sort.rs）。0 なら入力の順。葉序数 → 位置（-1 = 無し）、None なら葉序数で
+    pub sort_run_bytes: usize,
+    pub sort_key: Option<&'a [i64]>,
+    // R2（12-11）: node_reads の形式。0 = 形式 2（(gfa_id, chunk_no) ごとに 1 行）、B > 0 = 形式 3（gfa_id の B 個の塊 × チャンクで 1 行、node_reads_blk）
+    pub nr_blk: i64,
 }
 
 pub struct Shared {
@@ -186,6 +191,7 @@ pub struct ChunkOut {
     pub n_aln: i64,
     pub n_visits: i64,
     pub rows: u64,
+    pub bytes: u64, // postings の中身のバイト（形式 3 の塊の大きさを決めるのに使う）
 }
 
 #[derive(Default)]
@@ -207,6 +213,7 @@ pub struct SampleOut {
     pub t_comp: f64,      // 圧縮スレッドの稼働の合計
     pub bytes_in: u64,
     pub post_mem: usize,
+    pub sort: Option<crate::sort::SortStats>,
 }
 
 fn open_chain(paths: &str) -> Res<Box<dyn Read + Send>> {
@@ -216,6 +223,9 @@ fn open_chain(paths: &str) -> Res<Box<dyn Read + Send>> {
         let inf = File::open(gp).map_err(|e| format!("open {gp}: {e}"))?;
         let one: Box<dyn Read + Send> = if gp.ends_with(".gz") {
             Box::new(MultiGzDecoder::new(BufReader::with_capacity(1 << 20, inf)))
+        } else if gp.ends_with(".zst") {
+            // 12-11: 既存のリード実体（seekable zstd。末尾のシーク表は skippable frame なので読み飛ばされる）を入力にできる（upgrade で使う）
+            Box::new(zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(1 << 20, inf)).map_err(|e| format!("zstd {gp}: {e}"))?)
         } else {
             Box::new(inf)
         };
@@ -237,8 +247,22 @@ pub fn process_sample(cfg: &Cfg, sh: &Shared, si: usize, sample_id: &str, gpaths
     let bytes_in = Arc::new(AtomicUsize::new(0));
 
     std::thread::scope(|s| -> Res<SampleOut> {
-        // ---- 読み手 ----
-        let (btx, brx) = sync_channel::<Vec<u8>>(4);
+        // ---- 読み手 ----（R1: 並べ替えるときは 読み手 → 並べ替え（sort.rs）→ 解析。並べ替えは入力を全部読んでから流し始める）
+        let (ptx, brx) = sync_channel::<Vec<u8>>(4); // 解析の口
+        let (btx, sort_h) = if cfg.sort_run_bytes > 0 {
+            let (rtx, rrx) = sync_channel::<Vec<u8>>(4);
+            let scfg = crate::sort::SortCfg {
+                ids: cfg.ids,
+                key: cfg.sort_key,
+                drop2: &cfg.drop2,
+                run_bytes: cfg.sort_run_bytes,
+                run_prefix: format!("{}/s{si}", cfg.run_dir),
+            };
+            let h = s.spawn(move || -> Res<crate::sort::SortStats> { crate::sort::sort_feed(&scfg, rrx, &ptx) });
+            (rtx, Some(h))
+        } else {
+            (ptx, None)
+        };
         let gp = gpaths.to_string();
         let bi = bytes_in.clone();
         let reader_h = s.spawn(move || -> Res<()> {
@@ -327,6 +351,8 @@ pub fn process_sample(cfg: &Cfg, sh: &Shared, si: usize, sample_id: &str, gpaths
 
         // ---- 解析（このスレッド）----
         let res = (|| -> Res<SampleOut> {
+            // 並べ替えた行はタグを落とし済み（sort.rs）
+            let drop2: &[[u8; 2]] = if cfg.sort_run_bytes > 0 { &[] } else { &cfg.drop2 };
             let mut post = Post::new(n_leaf);
             let mut runw = BufWriter::with_capacity(4 << 20, File::create(&so.run_path).map_err(e2s("create run"))?);
             let mut run_pos: u64 = 0;
@@ -359,7 +385,7 @@ pub fn process_sample(cfg: &Cfg, sh: &Shared, si: usize, sample_id: &str, gpaths
                         let (rows, bytes) = post.drain_to(&mut runw)?;
                         so.run_offs.push(run_pos);
                         run_pos += rows * 8 + bytes;
-                        so.chunks.push(ChunkOut { local_base: chunk_base, n_aln: n_aln_c, n_visits: chunk_vis, rows });
+                        so.chunks.push(ChunkOut { local_base: chunk_base, n_aln: n_aln_c, n_visits: chunk_vis, rows, bytes });
                         chunk_base = aln;
                         chunk_vis = 0;
                         t_close += tc.elapsed().as_secs_f64();
@@ -414,14 +440,14 @@ pub fn process_sample(cfg: &Cfg, sh: &Shared, si: usize, sample_id: &str, gpaths
                         &l[s0..e0]
                     };
                     let v = (uoff + fbuf.len() as u64) as i64; // 行頭の voff（書く前）
-                    if cfg.drop2.is_empty() || ncols <= 12 {
+                    if drop2.is_empty() || ncols <= 12 {
                         put_frame_bytes!(line);
                     } else {
                         outline.clear();
                         outline.extend_from_slice(&l[..tabs[11]]);
                         for j in 12..ncols {
                             let f = field(j);
-                            if f.len() >= 3 && f[2] == b':' && cfg.drop2.contains(&[f[0], f[1]]) {
+                            if f.len() >= 3 && f[2] == b':' && drop2.contains(&[f[0], f[1]]) {
                                 continue;
                             }
                             outline.push(b'\t');
@@ -600,12 +626,19 @@ pub fn process_sample(cfg: &Cfg, sh: &Shared, si: usize, sample_id: &str, gpaths
         drop(ftx);
         drop(brx); // 失敗時に読み手を止める
         let rr = reader_h.join().map_err(|_| "reader panicked".to_string())?;
+        let sr = match sort_h {
+            Some(h) => Some(h.join().map_err(|_| "sorter panicked".to_string())?),
+            None => None,
+        };
         for h in comp_hs {
             h.join().map_err(|_| "compressor panicked".to_string())??;
         }
         writer_h.join().map_err(|_| "writer panicked".to_string())??;
         let mut out = res?;
         rr?;
+        if let Some(sr) = sr {
+            out.sort = Some(sr?); // 並べ替えが途中で止まったら（解析には途中までしか届いていない）失敗にする
+        }
         out.bytes_in = bytes_in.load(Relaxed) as u64;
         out.t_wall = t0.elapsed().as_secs_f64();
         out.t_parse = out.t_wall - out.t_read_wait;
@@ -646,6 +679,72 @@ fn write_frames(path: &str, crx: Receiver<(u64, Vec<u8>, u32)>) -> Res<()> {
     w.write_all(&tbl).map_err(e2s("zst write"))?;
     w.flush().map_err(e2s("zst flush"))?;
     Ok(())
+}
+
+/// 形式 3（R2、12-11）の行の鍵: rowid = 塊 << 20 | チャンク番号
+pub const BLK_CHUNK_BITS: u32 = 20;
+
+/// 形式 3 の行を組む。(葉 id, チャンク, postings) を (葉 id, チャンク) の昇順に受け、塊（葉 id / B）が替わるたびに
+/// (塊, チャンク) ごとの行を rowid の昇順に emit する。行の中身は 葉 id の昇順に [varint(葉 id − 塊 × B), varint(長さ), postings] の並び
+pub struct BlkAcc {
+    pub b: i64,
+    cur: i64,
+    rows: std::collections::BTreeMap<i64, Vec<u8>>,
+    pub n_rows: u64,
+    pub max_row: usize,
+}
+impl BlkAcc {
+    pub fn new(b: i64) -> Self {
+        BlkAcc { b: b.max(1), cur: -1, rows: std::collections::BTreeMap::new(), n_rows: 0, max_row: 0 }
+    }
+    pub fn add<F: FnMut(i64, &[u8]) -> Res<()>>(&mut self, gid: i64, cn: i64, blob: &[u8], emit: &mut F) -> Res<()> {
+        if gid < 0 {
+            return Err(format!("葉 id が負（{gid}）"));
+        }
+        if cn < 0 || cn >= (1i64 << BLK_CHUNK_BITS) {
+            return Err(format!("チャンク番号 {cn} が形式 3 の上限（2^{BLK_CHUNK_BITS}）を超えた（--chunk-visits を大きく）"));
+        }
+        let blk = gid / self.b;
+        if blk > (i64::MAX >> BLK_CHUNK_BITS) {
+            return Err(format!("葉 id {gid} が大きすぎて形式 3 の鍵に入らない"));
+        }
+        if blk != self.cur {
+            self.flush(emit)?;
+            self.cur = blk;
+        }
+        let v = self.rows.entry(cn).or_default();
+        crate::write_varint(v, (gid - blk * self.b) as u64);
+        crate::write_varint(v, blob.len() as u64);
+        v.extend_from_slice(blob);
+        Ok(())
+    }
+    pub fn flush<F: FnMut(i64, &[u8]) -> Res<()>>(&mut self, emit: &mut F) -> Res<()> {
+        for (cn, v) in std::mem::take(&mut self.rows) {
+            self.n_rows += 1;
+            self.max_row = self.max_row.max(v.len());
+            emit((self.cur << BLK_CHUNK_BITS) | cn, &v)?;
+        }
+        Ok(())
+    }
+}
+
+/// 形式 3 の塊の大きさ B（葉 id の数）を、1 行の中身の平均が target バイト前後になるように決める。
+/// 1 行 =（塊, チャンク）。平均の中身 ≈ B × Σ_チャンク(postings のバイト + 葉ごとの見出し 3 バイト) /（チャンク数 × 葉 id の幅）
+pub fn choose_blk(ids: &[i64], outs: &[SampleOut], target: usize) -> i64 {
+    let span = (ids[ids.len() - 1] - ids[0] + 1).max(1) as f64;
+    let mut nch = 0f64;
+    let mut tot = 0f64;
+    for so in outs {
+        for ch in &so.chunks {
+            nch += 1.0;
+            tot += ch.bytes as f64 + 3.0 * ch.rows as f64;
+        }
+    }
+    if nch == 0.0 || tot == 0.0 {
+        return 1;
+    }
+    let b = (target as f64) * nch * span / tot;
+    (b.round() as i64).clamp(1, 1 << 16)
 }
 
 /// run（1 チャンク分）の読み手
@@ -755,6 +854,20 @@ pub fn merge_into(
     // node_reads: SQLite の INSERT で（ページを直接書くときは呼び側が merge_runs を使い、ここは飛ばす）
     if !skip_node_reads {
         let t = Instant::now();
+        if cfg.nr_blk > 0 {
+            // 形式 3（追記のとき）: 新しいチャンクの (塊, チャンク) の行を足す（既存の行は書き換えない）
+            let mut ins = conn.prepare("INSERT INTO node_reads_blk(k, data) VALUES(?,?)").map_err(e2s("prepare node_reads_blk"))?;
+            let mut acc = BlkAcc::new(cfg.nr_blk);
+            let mut emit = |k: i64, d: &[u8]| -> Res<()> {
+                ins.raw_bind_parameter(1, k).map_err(e2s("bind"))?;
+                ins.raw_bind_parameter(2, d).map_err(e2s("bind"))?;
+                ins.raw_execute().map_err(e2s("insert node_reads_blk"))?;
+                Ok(())
+            };
+            merge_runs(outs, &cbase, |o, cn, blob| acc.add(ids[o as usize], cn, blob, &mut emit), log)?;
+            acc.flush(&mut emit)?;
+            st.nr_rows = acc.n_rows;
+        } else {
         let mut ins = conn
             .prepare("INSERT INTO node_reads(gfa_id,chunk_no,postings) VALUES(?,?,?)")
             .map_err(e2s("prepare node_reads"))?;
@@ -766,6 +879,7 @@ pub fn merge_into(
             Ok(())
         }, log)?;
         st.nr_rows = n;
+        }
         st.t_nr = t.elapsed().as_secs_f64();
         log(&format!("  node_reads {} 行 {:.1} s", st.nr_rows, st.t_nr));
     }

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 reads_query.py — オンデマンドのリード照会ヘルパ。backend(Node/TS)から起動され、
-索引(node_reads/read_aln/read_src)＋**seekable zstd の GAF**（旧 DB は BGZF）から
+索引(node_reads または形式 3 の node_reads_blk/read_aln/read_src)＋**seekable zstd の GAF**（旧 DB は BGZF）から
 必要な行だけ取り出して parse し、JSON を返す。
 
 cs スライス等のロジックは前処理側と共有(二重実装回避)。1リクエスト=1プロセス(常駐しない)。
@@ -41,10 +41,45 @@ def _decode_postings(blob, prev=0):
     return out
 
 
+def _varint(b, i):
+    v = 0; sh = 0
+    while True:
+        x = b[i]; i += 1; v |= (x & 0x7f) << sh
+        if not x & 0x80:
+            return v, i
+        sh += 7
+
+
+def _blk_rows(con, gid):
+    """形式 3（node_reads_blk、12-11）: gid の (chunk_no, postings) をチャンクの順に。
+    行 k = 塊 << 20 | チャンク（塊 = gid // B）。中身は葉 id の昇順に [varint(gid − 塊×B), varint(長さ), postings]"""
+    B = int(dict(con.execute("SELECT key, value FROM rd.read_meta")).get("node_blk") or 0)
+    if B <= 0:
+        raise SystemExit("node_reads_blk があるのに read_meta.node_blk が無い")
+    blk = gid // B; off = gid - blk * B; out = []
+    for k, d in con.execute("SELECT k, data FROM rd.node_reads_blk WHERE k BETWEEN ? AND ? ORDER BY k",
+                            (blk << 20, (blk << 20) | 0xFFFFF)):
+        i = 0; n = len(d)
+        while i < n:
+            o, i = _varint(d, i); ln, i = _varint(d, i)
+            if o == off:
+                out.append((k & 0xFFFFF, d[i:i + ln])); break
+            if o > off:
+                break
+            i += ln
+    return out
+
+
 def _node_aln_ids(con, gid):
     """node_reads から gid の aln_id 昇順リスト。チャンク型 v2（chunk_no 列あり）と v1 の両対応。
     v2 は (gid, chunk_no) 毎 1 blob・チャンク内相対 delta なので、read_chunk.base_aln_id を
-    起点に各チャンクを復号して連結する（チャンクは aln_id 昇順に並ぶ）。"""
+    起点に各チャンクを復号して連結する（チャンクは aln_id 昇順に並ぶ）。形式 3（node_reads_blk）も同じ中身を返す"""
+    if con.execute("SELECT 1 FROM rd.sqlite_master WHERE type='table' AND name='node_reads_blk'").fetchone():
+        base = dict(con.execute("SELECT chunk_no, base_aln_id FROM rd.read_chunk"))
+        out = []
+        for cn, blob in _blk_rows(con, gid):
+            out.extend(_decode_postings(blob, base.get(cn, 0)))
+        return out
     cols = {r[1] for r in con.execute("PRAGMA rd.table_info(node_reads)")}
     if "chunk_no" in cols:
         base = dict(con.execute("SELECT chunk_no, base_aln_id FROM rd.read_chunk"))

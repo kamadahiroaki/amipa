@@ -26,8 +26,8 @@ fn e2s<E: std::fmt::Display>(ctx: &'static str) -> impl Fn(E) -> String {
 
 pub struct Roots {
     pub read_aln: u32,
-    pub node_reads: u32,
-    pub idx_node_reads: u32,
+    pub node_reads: u32,              // 形式 3 では node_reads_blk の根
+    pub idx_node_reads: Option<u32>,  // 形式 3 には無い（rowid が鍵）
     pub edge_reads: u32,
     pub leaf_cov: Option<u32>,
     pub idx_name: Option<u32>,
@@ -232,13 +232,75 @@ pub fn write_new_pages(db_path: &str, roots: &Roots, cfg: &Cfg, sh: &Shared, out
     st.t_aln = t.elapsed().as_secs_f64();
     log(&format!("  read_aln をページで {:.1} s", st.t_aln));
 
-    // ---- node_reads（表）と idx_node_reads の葉（並行して一時ファイルへ）----
+    // ---- 形式 3（R2、12-11）: node_reads_blk（rowid = 塊 << 20 | チャンク）。索引は無い ----
     let t = Instant::now();
+    let mut tp_tail: Option<(TempPages, IndexTail)> = None;
+    if cfg.nr_blk > 0 {
+        let (rtx, rrx) = sync_channel::<(Vec<u8>, Vec<(u32, i64, u32, u32)>)>(4);
+        let n = std::thread::scope(|s| -> Res<u64> {
+            let mh = s.spawn(move || -> Res<u64> {
+                let mlog = |m: &str| eprintln!("[reads_core merge] {m}");
+                let mut buf: Vec<u8> = Vec::with_capacity(9 << 20);
+                let mut idx: Vec<(u32, i64, u32, u32)> = Vec::with_capacity(1 << 16);
+                let n = merge_runs(outs, cbase, |o, cn, blob| {
+                    idx.push((o, cn, buf.len() as u32, blob.len() as u32));
+                    buf.extend_from_slice(blob);
+                    if buf.len() >= (8 << 20) || idx.len() >= (1 << 16) {
+                        let b = (std::mem::replace(&mut buf, Vec::with_capacity(9 << 20)), std::mem::replace(&mut idx, Vec::with_capacity(1 << 16)));
+                        rtx.send(b).map_err(|_| "表のスレッドが止まった".to_string())?;
+                    }
+                    Ok(())
+                }, &mlog)?;
+                if !idx.is_empty() {
+                    rtx.send((buf, idx)).map_err(|_| "表のスレッドが止まった".to_string())?;
+                }
+                Ok(n)
+            });
+            let mut tb = TableBuilder::new(&pf, roots.node_reads);
+            let mut acc = crate::par::BlkAcc::new(cfg.nr_blk);
+            let mut err: Option<String> = None;
+            {
+                let pfr = &mut pf;
+                let recr = &mut rec;
+                let mut emit = |k: i64, d: &[u8]| -> Res<()> {
+                    recr.clear();
+                    record(recr, &[Col::Null, Col::Blob(d)], fmt4);
+                    tb.add(pfr, k, recr)
+                };
+                for (buf, idx) in rrx.iter() {
+                    for &(o, cn, off, len) in &idx {
+                        if let Err(e) = acc.add(ids[o as usize], cn, &buf[off as usize..(off + len) as usize], &mut emit) {
+                            err = Some(e);
+                            break;
+                        }
+                    }
+                    if err.is_some() {
+                        break;
+                    }
+                }
+                drop(rrx);
+                if err.is_none() {
+                    if let Err(e) = acc.flush(&mut emit) {
+                        err = Some(e);
+                    }
+                }
+            }
+            let n = mh.join().map_err(|_| "merge panicked".to_string())??;
+            if let Some(e) = err {
+                return Err(e);
+            }
+            tb.finish(&mut pf)?;
+            log(&format!("  node_reads_blk: 併合 {n} 行 → {} 行（塊 B = {}、最大の行 {} バイト）", acc.n_rows, cfg.nr_blk, acc.max_row));
+            Ok(acc.n_rows)
+        })?;
+        st.nr_rows = n;
+    } else {
+    // ---- node_reads（表）と idx_node_reads の葉（並行して一時ファイルへ）----
     let ipath = format!("{}/idx_leaves.bin", cfg.run_dir);
     type Batch = (Vec<u8>, Vec<(u32, i64, u32, u32)>);
     let (rtx, rrx) = sync_channel::<Batch>(4);
     let (ktx, krx) = sync_channel::<Vec<i64>>(8);
-    let root_idx = roots.idx_node_reads;
+    let root_idx = roots.idx_node_reads.ok_or("idx_node_reads の根が無い")?;
     let (n, tp, tail) = std::thread::scope(|s| -> Res<(u64, TempPages, IndexTail)> {
         let ih = s.spawn(move || -> Res<(TempPages, IndexTail)> {
             let mut tp = TempPages::create(&ipath)?;
@@ -313,8 +375,11 @@ pub fn write_new_pages(db_path: &str, roots: &Roots, cfg: &Cfg, sh: &Shared, out
         Ok((n, tp, tail))
     })?;
     st.nr_rows = n;
+    log(&format!("  node_reads {n} 行をページで（索引の葉 {} 枚は並行して一時ファイルへ）", tp.n));
+    tp_tail = Some((tp, tail));
+    }
     st.t_nr = t.elapsed().as_secs_f64();
-    log(&format!("  node_reads {n} 行をページで {:.1} s（索引の葉 {} 枚は並行して一時ファイルへ）", st.t_nr, tp.n));
+    log(&format!("  node_reads {:.1} s", st.t_nr));
 
     // ---- edge_reads（a<b の葉 id の順。WITHOUT ROWID = 索引の形）と leaf_cov ----
     let t = Instant::now();
@@ -384,8 +449,10 @@ pub fn write_new_pages(db_path: &str, roots: &Roots, cfg: &Cfg, sh: &Shared, out
 
     // ---- idx_node_reads（葉を写して上の段）----
     let t = Instant::now();
-    let map = tp.copy_into(&mut pf)?;
-    tail.build(&mut pf, Some(&map))?;
+    if let Some((tp, tail)) = tp_tail {
+        let map = tp.copy_into(&mut pf)?;
+        tail.build(&mut pf, Some(&map))?;
+    }
     st.t_idx_nr = t.elapsed().as_secs_f64();
     log(&format!("  idx_node_reads {:.1} s", st.t_idx_nr));
 

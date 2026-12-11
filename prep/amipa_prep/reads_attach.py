@@ -49,6 +49,17 @@ maxlayer を読むだけ（読取専用）。
   出力は以前の build_reads → reads_compact.py と表の中身が同じ（chr20-22・全ゲノム v1 で照合、amipa-lab notes/reads_fast）。
   以前の 1 本の経路は --legacy-rust。
 
+★位置の順（R1、reads-format3 12-11）: 既定で、1 サンプルの GAF の行を「リードの位置」の順に並べ替えてから詰める（外部ソート。
+  run の大きさでメモリを押さえる。並べ替えの一時ファイルは --tmp）。位置は経路の葉の Linear の横軸の座標の最小値（.trav の x_of_dense、
+  錨でない葉は x_fill）。.trav が無ければ最小の葉 id の順。aln_id もこの順に振るので、Linear の窓のリードは実体の数フレームにまとまり、
+  転置索引の差分も小さくなる。read_meta の sorted（linear / leaf / input）に記録する。--sort none で入力の順。
+
+★転置索引の形式 3（R2、同）: node_reads（(gfa_id, chunk_no) ごとに 1 行＋索引）の代わりに node_reads_blk(k INTEGER PRIMARY KEY, data BLOB)。
+  1 行 =「連続する gfa_id の B 個の塊 × チャンク」、k = 塊 << 20 | チャンク番号（塊 = gfa_id // B）。data は塊の中の葉 id の昇順に
+  [varint(gfa_id − 塊×B), varint(長さ), postings（形式 2 と同じ。チャンク内の相対 aln_id の差分）] を並べたもの。
+  B は 1 行の中身の平均が --blk-bytes 前後になるように決め、read_meta の node_blk に書く。行ごとの固定費（形式 2 は表と索引で 1 行 約 30 B）が
+  塊の数だけになる。read_meta: reads_schema=chunked-v3、node_reads_format=3。--node-reads-format 2 で以前の形。追記は既存の形式に合わせる。
+
 使い方:
   reads_attach.py BASE_DB --reads HG002=hg002.gaf[.gz] --reads HG003=... --out-dir <実体の保存先>
                           [--sidecar <path>] [--level 6] [--frame-bytes 1048576]
@@ -81,11 +92,33 @@ DEFAULT_CHUNK_VISITS = 500_000_000
 # 小さい入力は 4 KiB のまま（cold の Lustre の 1 回の読みの量を増やさない）
 AUTO_BIG_INPUT = 1 << 40      # GAF の入力の合計（gzip のまま）がこれを超えたら大きなページ
 BIG_PAGE_SIZE = 16384
+# 形式 3 の 1 行の中身の目安（ページの大きさ別）。12-11 の測定（chr20-22・ecoli50）で決めた
+BLK_BYTES_DEFAULT = {4096: 1024, 16384: 4096}
+BLK_CHUNK_BITS = 20
 # チャンク内 aln 数の上限（delta を 32bit に収める保険。visits 予算が先に効くのが普通）。
 CHUNK_ALN_CAP = (1 << 32) - 2
 
 
+class _ZstLines:
+    """既存のリード実体（seekable zstd、<sample>.gaf.zst）を行の流れとして読む（12-11、upgrade で実体から作り直すとき）"""
+    def __init__(self, path):
+        from zstd_seek import SeekableZstdReader
+        self.r = SeekableZstdReader(path)
+    def __enter__(self): return self
+    def __exit__(self, *a): self.r.close()
+    def __iter__(self):
+        carry = b""
+        for i in range(len(self.r.csize)):
+            buf = carry + self.r._frame(i); parts = buf.split(b"\n"); carry = parts.pop()
+            for p in parts:
+                yield p.decode() + "\n"
+        if carry:
+            yield carry.decode()
+
+
 def _open_text(path):
+    if path.endswith(".zst"):
+        return _ZstLines(path)
     return gzip.open(path, "rt") if path.endswith(".gz") else open(path)
 
 
@@ -292,6 +325,80 @@ def precheck_report(sample_id, lines, tot, hit, min_match=0.5, force=False):
             f"  を確認する。承知の上で続けるなら --force-mismatch。")
 
 
+def sort_key_of_leaves(trav, leaf_ids):
+    """葉（昇順の id）ごとの位置: 錨なら Linear の横軸の座標（x_of_dense）、錨でなければ x_fill（直前の錨の座標）、どちらも無ければ -1（int64）"""
+    tr = sqlite3.connect(f"file:{trav}?mode=ro", uri=True)
+    def arr(n):
+        rows = sorted(tr.execute("SELECT name, dtype, blob FROM arrays WHERE name = ? OR name GLOB ?", (n, n + "#*")).fetchall(),
+                      key=lambda r: 0 if r[0] == n else int(r[0].rsplit("#", 1)[1]))
+        return np.frombuffer(b"".join(r[2] for r in rows), np.dtype(rows[0][1])) if rows else None
+    xod = arr("x_of_dense"); idm = arr("id_map"); xf = arr("x_fill"); tr.close()
+    if xod is None or idm is None:
+        return None
+    x = xod.astype(np.int64)
+    if xf is not None and len(xf) == len(x):
+        x = np.where(x >= 0, x, xf.astype(np.int64))
+    order = np.argsort(idm, kind="stable"); ids_sorted = idm[order]
+    g = np.asarray(leaf_ids, np.int64)
+    pos = np.minimum(np.searchsorted(ids_sorted, g), len(ids_sorted) - 1); ok = ids_sorted[pos] == g
+    out = np.full(len(g), -1, np.int64); out[ok] = x[order[pos[ok]] + 1]     # dense は 1 始まり（添字 + 1）
+    return np.ascontiguousarray(np.where(out >= 0, out, -1))
+
+
+KEY_NOPOS = 1 << 40
+KEY_NOLEAF = (1 << 64) - 2
+
+
+def line_key(line, lmap, key):
+    """Rust の sort.rs line_key と同じ鍵（行は末尾の改行を除いたもの）"""
+    cols = line.split("\t")
+    if len(cols) < 12:
+        return 0
+    minx = mino = None
+    for m in TOK.finditer(cols[5]):
+        o = lmap.ord_of(int(m.group(2)))
+        if o < 0:
+            continue
+        if mino is None or o < mino: mino = o
+        if key is not None:
+            v = int(key[o])
+            if v >= 0 and (minx is None or v < minx): minx = v
+    if key is not None:
+        return 1 + minx if minx is not None else (KEY_NOPOS + mino if mino is not None else KEY_NOLEAF)
+    return 1 + mino if mino is not None else KEY_NOLEAF
+
+
+def choose_blk(ids, chunk_stats, target):
+    """Rust の par.rs choose_blk と同じ: chunk_stats = [(rows, bytes)]（サンプル・チャンクの順）"""
+    span = float(max(1, int(ids[-1]) - int(ids[0]) + 1)); nch = 0.0; tot = 0.0
+    for rows, byts in chunk_stats:
+        nch += 1.0; tot += float(byts) + 3.0 * float(rows)
+    if nch == 0.0 or tot == 0.0:
+        return 1
+    import math
+    return int(min(1 << 16, max(1, math.floor(float(target) * nch * span / tot + 0.5))))
+
+
+def blk_rows(items, B):
+    """(gfa_id, chunk_no, postings) を (gfa_id, chunk_no) の昇順に受けて、形式 3 の (k, data) を k の昇順に返す（Rust の BlkAcc と同じ）"""
+    cur = None; rows = {}
+    def flush():
+        for cn in sorted(rows):
+            yield (cur << BLK_CHUNK_BITS) | cn, bytes(rows[cn])
+    for gid, cn, blob in items:
+        if cn >= (1 << BLK_CHUNK_BITS):
+            raise SystemExit(f"チャンク番号 {cn} が形式 3 の上限を超えた")
+        blk = gid // B
+        if blk != cur:
+            if cur is not None:
+                yield from flush()
+            cur = blk; rows = {}
+        b = rows.setdefault(cn, bytearray())
+        _write_varint(b, gid - blk * B); _write_varint(b, len(blob)); b += blob
+    if cur is not None:
+        yield from flush()
+
+
 def main():
     ap = argparse.ArgumentParser(description="オンデマンド版リード索引の構築（サイドカー＋転置索引）。")
     ap.add_argument("db", help="base 多層 DB（読取専用: 葉サイズ・maxlayer を読むだけ。改変しない）")
@@ -347,6 +454,12 @@ def main():
                     help="新しく作るサイドカーの SQLite のページの大きさ（バイト）。既定 0 は自動: GAF の入力の合計が "
                          f"{AUTO_BIG_INPUT / 2**40:.0f} TiB を超えたら {BIG_PAGE_SIZE}、ほかは 4096。既存のサイドカー（--append・作り直し）は変えない")
     ap.add_argument("--mem-gib", type=float, default=0, help="使ってよいメモリ（GiB、既定は s_vmem とノードの空きから）")
+    ap.add_argument("--sort", choices=("auto", "linear", "leaf", "none"), default="auto",
+                    help="実体の行と aln_id の並び。auto（既定）= .trav があれば linear（Linear の横軸の位置）、無ければ leaf（最小の葉 id）。none = 入力の順")
+    ap.add_argument("--sort-run-mb", type=float, default=0, help="並べ替えの 1 run のメモリ（MB、既定はチャンクの postings と同じ見積り）")
+    ap.add_argument("--node-reads-format", type=int, choices=(2, 3), default=3,
+                    help="転置索引の形式（既定 3 = gfa_id の塊 × チャンクで 1 行。2 = 以前の (gfa_id, chunk_no) ごとに 1 行）。追記は既存に合わせる")
+    ap.add_argument("--blk-bytes", type=int, default=0, help="形式 3 の 1 行の中身の目安（バイト、既定はページの大きさから）")
     args = ap.parse_args()
 
     drop_tags = [t.strip() for t in args.drop_tags.split(",") if t.strip()]
@@ -457,6 +570,24 @@ def main():
         for label, gaf in jobs:
             precheck_match(gaf, lmap, label, min_match=args.min_match, force=args.force_mismatch)
 
+    # --- 並べ替え（R1）と転置索引の形式（R2）---
+    nr_fmt = 2 if args.legacy_rust else args.node_reads_format
+    sort_mode = "input" if (args.sort == "none" or args.legacy_rust) else args.sort
+    skey = None
+    if sort_mode in ("auto", "linear"):
+        trav = args.trav or (os.path.abspath(args.db) + ".trav")
+        if os.path.exists(trav):
+            skey = sort_key_of_leaves(trav, leaf_ids)
+        if skey is None:
+            if sort_mode == "linear":
+                raise SystemExit(f"--sort linear: 座標（{trav} の x_of_dense）が無い")
+            sort_mode = "leaf"
+        else:
+            sort_mode = "linear"
+            print(f"  並べ替え: Linear の横軸の位置の順（位置を持つ葉 {int((skey >= 0).sum()):,} / {skey.size:,}）", file=sys.stderr)
+    if sort_mode == "leaf":
+        print("  並べ替え: 最小の葉 id の順（.trav が無い）", file=sys.stderr)
+
     # --- サイドカー DB のスキーマ(base は触らない) ---
     fresh = not os.path.exists(sidecar) or os.path.getsize(sidecar) == 0
     con = sqlite3.connect(sidecar)
@@ -476,6 +607,9 @@ def main():
     cur.execute("PRAGMA cache_size=-2000000")
 
     name_index = not args.no_name_index
+    fmti = {"blk": 0}        # 形式 3 の塊の大きさ（0 = これから決める。_build_par・純 Python 経路が書く）
+    blk_bytes = args.blk_bytes or BLK_BYTES_DEFAULT.get(int(cur.execute("PRAGMA page_size").fetchone()[0]), 1024)
+    old_sorted = None
     base_aln_id = 0          # このランの aln_id の起点（append なら既存の続き）
     base_chunk_no = 0        # 同、チャンク番号
     sample_no_base = 0
@@ -498,13 +632,26 @@ def main():
         name_index = "read_name" in cols
         if args.no_name_index and name_index:
             print("  [append] 既存が名前索引あり → --no-name-index は無視して合わせる", file=sys.stderr)
+        # 転置索引の形式は既存に合わせる（混在させない）。並べ替えはサンプルの中だけなので混ぜてよい（read_meta.sorted は mixed にする）
+        m0 = dict(cur.execute("SELECT key, value FROM read_meta")) if "read_meta" in have else {}
+        if "node_reads_blk" in have:
+            nr_fmt = 3; fmti["blk"] = int(m0.get("node_blk") or 0)
+            if fmti["blk"] <= 0:
+                raise SystemExit("FATAL: 形式 3 のサイドカーなのに read_meta.node_blk が無い")
+            if args.legacy_rust:
+                raise SystemExit("FATAL: 形式 3 のサイドカーには --legacy-rust で追記できない")
+        else:
+            nr_fmt = 2
+        old_sorted = m0.get("sorted", "input")
+        print(f"  [append] 転置索引の形式 {nr_fmt}" + (f"（塊 {fmti['blk']}）" if nr_fmt == 3 else ""), file=sys.stderr)
         print(f"  [append] 続きから: aln_id>{base_aln_id:,} chunk_no>={base_chunk_no} "
               f"sample_no>={sample_no_base}", file=sys.stderr)
     else:
         # 旧スキーマ(read_node / bgzf_path 時代の read_src)も含めて作り直す（冪等）
-        for t in ("read_node", "node_reads", "read_aln", "read_src", "read_cov",
+        for t in ("read_node", "node_reads", "node_reads_blk", "read_aln", "read_src", "read_cov",
                   "edge_read_support", "leaf_cov", "edge_reads", "read_chunk"):
             cur.execute(f"DROP TABLE IF EXISTS {t}")
+        cur.execute("DELETE FROM read_meta") if cur.execute("SELECT 1 FROM sqlite_master WHERE name='read_meta'").fetchone() else None
         cur.execute("CREATE TABLE read_src(sample_no INTEGER PRIMARY KEY, sample_id TEXT, "
                     "path TEXT, container TEXT, n_reads INTEGER)")
         namecol = ", read_name TEXT" if name_index else ""
@@ -512,7 +659,10 @@ def main():
                     f"voff INTEGER{namecol})")
         cur.execute("CREATE TABLE read_chunk(chunk_no INTEGER PRIMARY KEY, sample_no INTEGER, "
                     "base_aln_id INTEGER, n_aln INTEGER, n_visits INTEGER)")
-        cur.execute("CREATE TABLE node_reads(gfa_id INTEGER, chunk_no INTEGER, postings BLOB)")
+        if nr_fmt == 3:
+            cur.execute("CREATE TABLE node_reads_blk(k INTEGER PRIMARY KEY, data BLOB)")
+        else:
+            cur.execute("CREATE TABLE node_reads(gfa_id INTEGER, chunk_no INTEGER, postings BLOB)")
     cur.execute("CREATE TABLE IF NOT EXISTS read_meta(key TEXT PRIMARY KEY, value TEXT)")
     con.commit()
 
@@ -524,7 +674,9 @@ def main():
 
     def write_meta(con, n_aln_total, max_depth, skip, n_chunks, depth_p99):
         all_samples = [r[0] for r in con.execute("SELECT sample_id FROM read_src ORDER BY sample_no")]
-        meta = {"scheme": "ondemand-zstd-inv", "reads_schema": "chunked-v2",
+        srt = sort_mode if old_sorted is None or old_sorted == sort_mode else "mixed"
+        meta = {"scheme": "ondemand-zstd-inv", "reads_schema": "chunked-v3" if nr_fmt == 3 else "chunked-v2",
+                "node_reads_format": str(nr_fmt), "sorted": srt,
                 "leaf_key": "orig-int", "container": "zstd",
                 "zstd_level": str(args.level), "frame_bytes": str(args.frame_bytes),
                 "dropped_tags": ",".join(drop_tags),   # 保存時に捨てた GAF タグ（正直に残す）
@@ -539,6 +691,8 @@ def main():
                 # 集計の表の形（scale, 11-21）: 2 = edge_reads(a<b の葉 id、1 辺 1 行、WITHOUT ROWID)・leaf_cov(gfa_id PK)。
                 # 1（このキーが無い）= edge_read_support(名前・両向き 2 行)・read_cov(node_name PK)
                 "aux_format": "2"}
+        if nr_fmt == 3:
+            meta["node_blk"] = str(fmti["blk"]); meta["blk_bytes"] = str(blk_bytes)
         for k, v in meta.items():
             con.execute("INSERT OR REPLACE INTO read_meta VALUES(?,?)", (k, v))
 
@@ -558,7 +712,8 @@ def main():
 
     if not args.no_rust and not args.legacy_rust:
         return _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_tags, name_index,
-                          base_aln_id, base_chunk_no, sample_no_base, INS_SRC, out_path, write_meta, report_sizes)
+                          base_aln_id, base_chunk_no, sample_no_base, INS_SRC, out_path, write_meta, report_sizes,
+                          skey if sort_mode != "input" else None, sort_mode != "input", nr_fmt, fmti, blk_bytes)
 
     if not args.no_rust:
         # ===== Rust 経路(reads_core): 容器の書込・voff 採取・GAF 走査・read_aln/node_reads/
@@ -636,13 +791,19 @@ def main():
     postings = {}        # 葉序数 -> bytearray(delta+varint, チャンク内相対)
     last_local = {}      # 葉序数 -> 直前の chunk 内 aln_id
 
+    pend3 = []           # 形式 3: (gfa_id, chunk_no, postings)。最後に塊にまとめて書く（純 Python 経路は検証用なのでメモリに持つ）
+    chunk_stats = []     # 形式 3 の塊の大きさを決める (行, バイト)（Rust の choose_blk と同じ材料）
+
     def close_chunk():
         nonlocal chunk_no, chunk_base, chunk_visits
         n_aln_c = aln_id - chunk_base
         if n_aln_c == 0 and not postings:
             return
         nr = [(int(lmap.ids[o]), chunk_no, bytes(b)) for o, b in sorted(postings.items())]
-        for i in range(0, len(nr), 200000):
+        if nr_fmt == 3:
+            pend3.extend(nr); chunk_stats.append((len(nr), sum(len(x[2]) for x in nr)))
+        else:
+          for i in range(0, len(nr), 200000):
             cur.executemany("INSERT INTO node_reads(gfa_id,chunk_no,postings) VALUES(?,?,?)",
                             nr[i:i+200000])
         cur.execute("INSERT INTO read_chunk(chunk_no,sample_no,base_aln_id,n_aln,n_visits) "
@@ -665,7 +826,8 @@ def main():
         n_reads = 0
         print(f"[{sample_id}] zstd 化＋索引: {', '.join(gaf)} → {out}", file=sys.stderr)
         w = SeekableZstdWriter(out, frame_bytes=args.frame_bytes, level=args.level)
-        with _open_gafs(gaf) as f:
+        with _open_gafs(gaf) as f0:
+            f = _sorted_lines(f0, lmap, skey, dropset) if sort_mode != "input" else f0
             for line in f:
                 if line == "\n":
                     continue   # 空行は容器にも書かない（Rust の経路と同じ）
@@ -726,7 +888,15 @@ def main():
 
     if not args.append and name_index:
         cur.execute("CREATE INDEX idx_read_aln_name ON read_aln(read_name)")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)")
+    if nr_fmt == 3:
+        if not fmti["blk"]:
+            fmti["blk"] = choose_blk(lmap.ids, chunk_stats, blk_bytes)
+        pend3.sort(key=lambda r: (r[0], r[1]))
+        rows3 = list(blk_rows(pend3, fmti["blk"])); pend3.clear()
+        cur.executemany("INSERT INTO node_reads_blk(k, data) VALUES(?,?)", rows3)
+        print(f"node_reads_blk: {len(rows3):,} 行（塊 B = {fmti['blk']}）", file=sys.stderr)
+    else:
+        cur.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)")
     con.commit()
 
     # 辺のリード支持（形式 2、scale 11-21。Rust と同じ）: edge_reads(a<b の葉 id、1 辺 1 行、WITHOUT ROWID)をキーの順に。
@@ -770,6 +940,24 @@ def main():
           f"max_depth={max_depth:.2f}  skip={skip*100:.2f}%", file=sys.stderr)
 
 
+def _sorted_lines(f, lmap, skey, dropset):
+    """純 Python 経路の並べ替え（Rust の sort.rs と同じ行・同じ順）: タグを落として末尾に改行を付け、鍵で安定に並べる"""
+    ents = []
+    for line in f:
+        if line == "\n" or not line:
+            continue
+        l = line[:-1] if line.endswith("\n") else line
+        if l.startswith("@"):
+            ents.append((0, l + "\n")); continue
+        cols = l.split("\t")
+        if dropset and len(cols) > 12:
+            l = "\t".join(cols[:12] + [t for t in cols[12:] if t[:3] not in dropset])
+        ents.append((line_key(l, lmap, skey), l + "\n"))
+    ents.sort(key=lambda e: e[0])
+    for _, l in ents:
+        yield l
+
+
 def leaf_edge_csr(distill, leaf_ids):
     """distill のリンク（l_a・l_b、dense id）から、葉序数の CSR（lo < hi、lo ごとに hi の昇順）を作る。
     リードの経路の隣り合う葉はほぼ必ずグラフの辺なので、辺の数え上げを配列の添字で済ませる（無い組はハッシュに落ちる）。
@@ -810,7 +998,8 @@ def _mem_avail_gib():
 
 
 def _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_tags, name_index,
-               base_aln_id, base_chunk_no, sample_no_base, INS_SRC, out_path, write_meta, report_sizes):
+               base_aln_id, base_chunk_no, sample_no_base, INS_SRC, out_path, write_meta, report_sizes,
+               skey=None, do_sort=False, nr_fmt=2, fmti=None, blk_bytes=1024):
     import reads_core, shutil, tempfile
     t0 = time.time()
     if not hasattr(reads_core, "build_reads_par"):
@@ -842,7 +1031,12 @@ def _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_
     # 本数とメモリ: 1 サンプル ≈ postings（チャンク 1 つ分）＋葉ごとの状態＋座標の深さ
     ns = len(samples)
     per = (args.chunk_visits * 5.0 + n_leaf * 13 + (xd["R"] * 8 if xd else 0)) / 2**30 + 0.3
-    shared = (n_leaf * 8 + (csr[1].size * 8 + n_leaf * 8 if csr else 0) + (n_leaf * 4 if xd else 0)) / 2**30
+    shared = (n_leaf * 8 + (csr[1].size * 8 + n_leaf * 8 if csr else 0) + (n_leaf * 4 if xd else 0)
+              + (n_leaf * 8 if skey is not None else 0)) / 2**30
+    # 並べ替えの run（R1）: 解析の postings より前に使い終わる（入力を全部読んでから解析に流す）ので、postings と同じ見積りの中に収める
+    sort_run = 0
+    if do_sort:
+        sort_run = int(args.sort_run_mb * 2**20) if args.sort_run_mb else int(min(8 << 30, max(64 << 20, args.chunk_visits * 5)))
     avail = args.mem_gib or _mem_avail_gib()
     T = max(1, args.threads)
     if args.workers:
@@ -878,7 +1072,10 @@ def _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_
             int(args.chunk_visits), bool(name_index), bool(args.append), int(base_aln_id), int(base_chunk_no),
             int(W), int(C), run_dir,
             csr[0] if csr else None, csr[1] if csr else None,
-            xd["x"] if xd else None, xd["R"] if xd else 0, xd["gap"] if xd else 200)
+            xd["x"] if xd else None, xd["R"] if xd else 0, xd["gap"] if xd else 200,
+            sort_key=skey, sort_run_bytes=int(sort_run), nr_blk=(-1 if nr_fmt == 2 else int(fmti["blk"])), nr_blk_bytes=int(blk_bytes))
+        if nr_fmt == 3:
+            fmti["blk"] = int(json.loads(stats)["nr_blk"])
         n_aln_total = base_aln_id + int(sum(per_nreads))
         skip = miss / tot if tot else 0.0
         print(f"[rust] build_reads_par: {time.time()-t1:.1f}s  per-sample n_reads={per_nreads}  "
@@ -889,7 +1086,8 @@ def _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_
         write_meta(con, n_aln_total, max_depth, skip, nch, depth_p99)
         if not args.append:
             # node_reads は (gfa_id, chunk_no) の順に入れた＝reads_compact.py で詰め直した形と同じ。同じ鍵を同じ順に書く
-            kv = [("node_reads_order", "gfa"), ("compacted", time.strftime("%Y-%m-%d %H:%M:%S")), ("compacted_chunks", str(nch)),
+            #   形式 3 の node_reads_blk は rowid（塊, チャンク）の順に書いた＝同じく詰め直し済み
+            kv = [("node_reads_order", "gfa" if nr_fmt == 2 else "blk"), ("compacted", time.strftime("%Y-%m-%d %H:%M:%S")), ("compacted_chunks", str(nch)),
                   ("aux_format", "2")]
             con.executemany("INSERT OR REPLACE INTO read_meta(key, value) VALUES (?, ?)", kv)
         con.commit()

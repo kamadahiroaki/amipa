@@ -43,6 +43,7 @@ use std::io::{BufRead, BufReader, BufWriter, Write};
 mod btree;
 mod pages;
 mod par;
+mod sort;
 
 const SKIPPABLE_MAGIC: u32 = 0x184D_2A5E; // zstd skippable frame(素の zstd は読み飛ばす)
 const SEEKABLE_MAGIC: u32 = 0x8F92_EAB1; // seekable format のフッタ
@@ -637,7 +638,8 @@ fn build_reads(
 #[pyo3(signature = (db_path, sample_nos, sample_ids, gaf_paths, out_dir, leaf_ids, leaf_sizes,
                     no_cov, frame_bytes, level, drop_tags, chunk_visits, name_index, append,
                     base_aln_id, base_chunk_no, workers, comp_threads, run_dir,
-                    csr_off=None, csr_tgt=None, xd_x=None, xd_r=0, xd_gap=200, presort_index=false, page_writer=true, name_budget_mb=1024))]
+                    csr_off=None, csr_tgt=None, xd_x=None, xd_r=0, xd_gap=200, presort_index=false, page_writer=true, name_budget_mb=1024,
+                    sort_key=None, sort_run_bytes=0, nr_blk=-1, nr_blk_bytes=1024))]
 fn build_reads_par(
     db_path: String,
     sample_nos: Vec<i64>,
@@ -666,6 +668,10 @@ fn build_reads_par(
     presort_index: bool,
     page_writer: bool,
     name_budget_mb: u64,
+    sort_key: Option<PyReadonlyArray1<i64>>,
+    sort_run_bytes: usize,
+    nr_blk: i64,
+    nr_blk_bytes: usize,
 ) -> PyResult<(Vec<i64>, i64, i64, f64, i64, f64, Vec<Option<String>>, String)> {
     let t0 = std::time::Instant::now();
     let log = |m: &str| eprintln!("[reads_core {:8.1}s] {m}", t0.elapsed().as_secs_f64());
@@ -696,12 +702,19 @@ fn build_reads_par(
         if x.len() != ids.len() { return Err(PyRuntimeError::new_err("xd_x の長さは葉数")); }
         if x.iter().any(|&v| v >= 0 && v as usize >= xd_r) { return Err(PyRuntimeError::new_err("xd_x に xd_r 以上の座標")); }
     }
-    let cfg = par::Cfg {
+    let sk_s = match &sort_key { Some(a) => Some(a.as_slice().map_err(|e| PyRuntimeError::new_err(format!("sort_key: {e}")))?), None => None };
+    if let Some(k) = sk_s {
+        if k.len() != ids.len() { return Err(PyRuntimeError::new_err("sort_key の長さは葉数")); }
+    }
+    // 形式: nr_blk < 0 = 形式 2、0 = 形式 3（塊の大きさを nr_blk_bytes から決める）、> 0 = 形式 3（塊の大きさ固定。追記のとき既存に合わせる）
+    let fmt3 = nr_blk >= 0;
+    let mut cfg = par::Cfg {
         ids, sizes, drop2, frame_bytes, level, chunk_visits, name_index,
         out_dir: out_dir.clone(), run_dir: run_dir.clone(), comp_threads,
         csr_off: csr_off_s, csr_tgt: csr_tgt_s, xd_x: xd_s, xd_r, xd_gap,
+        sort_run_bytes, sort_key: sk_s, nr_blk: 0,
     };
-    let run = || -> Result<(Vec<i64>, i64, i64, f64, i64, f64, Vec<Option<String>>, String), String> {
+    let mut run = || -> Result<(Vec<i64>, i64, i64, f64, i64, f64, Vec<Option<String>>, String), String> {
         let mut conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
         conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-2000000; PRAGMA threads=4;")
             .map_err(|e| e.to_string())?;
@@ -740,6 +753,11 @@ fn build_reads_par(
         }
         let t_par = t0.elapsed().as_secs_f64();
         log(&format!("サンプルの処理 {t_par:.1} s（{w} 本並列）"));
+        if fmt3 {
+            cfg.nr_blk = if nr_blk > 0 { nr_blk } else { par::choose_blk(ids, &v, nr_blk_bytes) };
+            log(&format!("node_reads 形式 3: 塊 B = {} 葉 id（1 行の中身の目安 {} バイト）", cfg.nr_blk, nr_blk_bytes));
+        }
+        let cfg = &cfg;
         // ---- SQLite へ ----
         let tm = std::time::Instant::now();
         // 新規で page_writer なら node_reads と idx_node_reads はページを直接書く（btree.rs）。追記は SQLite の INSERT
@@ -756,7 +774,7 @@ fn build_reads_par(
                  CREATE TABLE leaf_cov(gfa_id INTEGER PRIMARY KEY, depth REAL, cov_bases INTEGER);",
                 ).map_err(|e| e.to_string())?;
             }
-            if presort_index || pw {
+            if (presort_index || pw) && !fmt3 {
                 // 空の索引を先に作る（根のページを割り当てる）。page_writer ならそこへ差し込む
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
             }
@@ -788,12 +806,13 @@ fn build_reads_par(
                 let r: i64 = conn.query_row("SELECT rootpage FROM sqlite_master WHERE name=?1", [name], |r| r.get(0)).map_err(|e| e.to_string())?;
                 Ok(r as u32)
             };
-            for t in ["read_aln", "node_reads", "edge_reads"] {
+            let nr_tbl = if fmt3 { "node_reads_blk" } else { "node_reads" };
+            for t in ["read_aln", nr_tbl, "edge_reads"] {
                 let n: i64 = conn.query_row(&format!("SELECT count(*) FROM {t}"), [], |r| r.get(0)).map_err(|e| e.to_string())?;
                 if n != 0 { return Err(format!("{t} が空でない（{n} 行）")); }
             }
             let roots = pages::Roots {
-                read_aln: root("read_aln")?, node_reads: root("node_reads")?, idx_node_reads: root("idx_node_reads")?,
+                read_aln: root("read_aln")?, node_reads: root(nr_tbl)?, idx_node_reads: if fmt3 { None } else { Some(root("idx_node_reads")?) },
                 edge_reads: root("edge_reads")?, leaf_cov: if no_cov { None } else { Some(root("leaf_cov")?) },
                 idx_name: if name_index { Some(root("idx_read_aln_name")?) } else { None },
             };
@@ -803,7 +822,7 @@ fn build_reads_par(
             conn = Connection::open(&db_path).map_err(|e| e.to_string())?;
             conn.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-2000000; PRAGMA threads=4;")
                 .map_err(|e| e.to_string())?;
-            let c: i64 = conn.query_row("SELECT count(*) FROM node_reads", [], |r| r.get(0)).map_err(|e| e.to_string())?;
+            let c: i64 = conn.query_row(&format!("SELECT count(*) FROM {nr_tbl}"), [], |r| r.get(0)).map_err(|e| e.to_string())?;
             if c as u64 != ps.nr_rows { return Err(format!("差し込んだ node_reads の行数が合わない（{c} / {}）", ps.nr_rows)); }
             let mut tn = ps.t_idx_name;
             if ps.name_reindex {
@@ -821,7 +840,9 @@ fn build_reads_par(
             t_aux = t1.elapsed().as_secs_f64();
             log(&format!("  edge_reads・leaf_cov {t_aux:.1} s"));
             let t1 = std::time::Instant::now();
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
+            if !fmt3 {
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_node_reads ON node_reads(gfa_id, chunk_no)", []).map_err(|e| e.to_string())?;
+            }
             t_idx_nr = t1.elapsed().as_secs_f64();
             let t1 = std::time::Instant::now();
             if (!append && name_index) || name_idx_dropped {
@@ -837,12 +858,15 @@ fn build_reads_par(
         let miss: i64 = v.iter().map(|s| s.miss).sum();
         let nch: i64 = v.iter().map(|s| s.chunks.len() as i64).sum();
         let xd: Vec<Option<String>> = v.iter().map(|s| s.xd_path.clone()).collect();
-        let samples_json: Vec<String> = v.iter().enumerate().map(|(i, s)| format!(
-            "{{\"sample\":\"{}\",\"wall\":{:.2},\"read_wait\":{:.2},\"send_wait\":{:.2},\"comp\":{:.2},\"close\":{:.2},\"bytes_in\":{},\"tot\":{},\"post_mem\":{}}}",
-            sample_ids[i].replace('"', ""), s.t_wall, s.t_read_wait, s.t_send_wait, s.t_comp, s.t_close, s.bytes_in, s.tot, s.post_mem)).collect();
+        let samples_json: Vec<String> = v.iter().enumerate().map(|(i, s)| {
+            let so = s.sort.clone().unwrap_or_default();
+            format!(
+            "{{\"sample\":\"{}\",\"wall\":{:.2},\"read_wait\":{:.2},\"send_wait\":{:.2},\"comp\":{:.2},\"close\":{:.2},\"bytes_in\":{},\"tot\":{},\"post_mem\":{},\"sorted\":{},\"sort_lines\":{},\"sort_runs\":{},\"sort_spill\":{},\"sort_pass1\":{:.2},\"sort_merge\":{:.2},\"sort_mem\":{}}}",
+            sample_ids[i].replace('"', ""), s.t_wall, s.t_read_wait, s.t_send_wait, s.t_comp, s.t_close, s.bytes_in, s.tot, s.post_mem,
+            s.sort.is_some(), so.lines, so.runs, so.spill_bytes, so.t_pass1, so.t_merge, so.max_mem) }).collect();
         let stats = format!(
-            "{{\"t_par\":{t_par:.2},\"workers\":{w},\"t_aln\":{:.2},\"t_nr\":{:.2},\"nr_rows\":{},\"t_idx_nr\":{t_idx_nr:.2},\"page_writer\":{pw},\"t_idx_name\":{t_idx_nm:.2},\"t_aux\":{t_aux:.2},\"t_sql\":{t_sql:.2},\"samples\":[{}]}}",
-            t_aln, t_nr, nr_rows, samples_json.join(","));
+            "{{\"t_par\":{t_par:.2},\"workers\":{w},\"nr_blk\":{},\"t_aln\":{:.2},\"t_nr\":{:.2},\"nr_rows\":{},\"t_idx_nr\":{t_idx_nr:.2},\"page_writer\":{pw},\"t_idx_name\":{t_idx_nm:.2},\"t_aux\":{t_aux:.2},\"t_sql\":{t_sql:.2},\"samples\":[{}]}}",
+            cfg.nr_blk, t_aln, t_nr, nr_rows, samples_json.join(","));
         Ok((per, tot, miss, max_depth, nch, depth_p99, xd, stats))
     };
     run().map_err(PyRuntimeError::new_err)
@@ -856,7 +880,9 @@ fn precheck_par(paths: Vec<String>, leaf_ids: PyReadonlyArray1<i64>, max_lines: 
     let lmap = LeafMap::new(ids);
     let one = |p: &str| -> Result<(i64, i64, i64), String> {
         let f = File::open(p).map_err(|e| format!("open {p}: {e}"))?;
-        let r: Box<dyn std::io::Read> = if p.ends_with(".gz") { Box::new(MultiGzDecoder::new(BufReader::with_capacity(1 << 20, f))) } else { Box::new(f) };
+        let r: Box<dyn std::io::Read> = if p.ends_with(".gz") { Box::new(MultiGzDecoder::new(BufReader::with_capacity(1 << 20, f))) }
+            else if p.ends_with(".zst") { Box::new(zstd::stream::read::Decoder::with_buffer(BufReader::with_capacity(1 << 20, f)).map_err(|e| format!("zstd {p}: {e}"))?) }
+            else { Box::new(f) };
         let mut br = BufReader::with_capacity(1 << 20, r);
         let (mut lines, mut tot, mut hit) = (0i64, 0i64, 0i64);
         let mut line: Vec<u8> = Vec::new();

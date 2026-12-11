@@ -44,7 +44,7 @@ def summary(work, sample_ids):
     tabs = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     src = con.execute("SELECT sample_no, sample_id, n_reads FROM read_src ORDER BY sample_no").fetchall()
     aln = con.execute("SELECT aln_id, sample_no FROM read_aln ORDER BY aln_id").fetchall()
-    nr = con.execute("SELECT count(*) FROM node_reads").fetchone()[0]
+    nr = con.execute("SELECT count(*) FROM " + ("node_reads_blk" if "node_reads_blk" in tabs else "node_reads")).fetchone()[0]
     er = sorted(con.execute("SELECT * FROM edge_reads").fetchall()) if "edge_reads" in tabs else None
     lc = sorted(con.execute("SELECT * FROM leaf_cov").fetchall()) if "leaf_cov" in tabs else None
     con.close()
