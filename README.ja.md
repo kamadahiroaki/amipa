@@ -55,7 +55,7 @@ apptainer exec --cleanenv -B "$PWD:/work" amipa-prep.sif \
 apptainer exec --cleanenv -B /path/to/graph.amipa:/data:ro amipa-viewer.sif amipa serve
 ```
 
-ヒト chrY を一通り通す小さな例（数分）は [examples/chrY/](examples/chrY/) にある。
+ヒト chrY を一通り通す小さな例（数分）は [examples/chrY/](examples/chrY/README.ja.md) にある。
 
 ## ドキュメント
 

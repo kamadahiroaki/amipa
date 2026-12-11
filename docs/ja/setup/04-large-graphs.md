@@ -64,7 +64,7 @@ amipa prep run --gfa big.gfa --out big.amipa \
 
 ## ジョブスケジューラで回す
 
-AMIPA 自身はスケジューラの書式を持たない（サイトごとに違うため）。ジョブスクリプトは自分の環境の書式で書き、その中で `amipa prep run` を呼ぶ。AGE（SGE）と Slurm の雛形が [examples/hpc/](../../../examples/hpc/) にある。
+AMIPA 自身はスケジューラの書式を持たない（サイトごとに違うため）。ジョブスクリプトは自分の環境の書式で書き、その中で `amipa prep run` を呼ぶ。AGE（SGE）と Slurm の雛形が [examples/hpc/](../../../examples/hpc/README.ja.md) にある。
 
 | ファイル | 中身 |
 |---|---|
