@@ -209,6 +209,7 @@ Queries go directly from your browser; the AMIPA server does not relay them. Eac
 
 - BLAST and BLAT results do not come back to this page. Save the BLAST result to a file and load it with "BLAST の結果を読む" to add it to the label.
 - Dfam can take a long time when busy (the window gives up after 30 minutes).
+- Gene function details (summary, GO, associated diseases) are queried from MyGene.info and UniProt with the ⓘ on a row of the Genes list ([Gene details](04-genes-variants.md#gene-details)).
 - Export › External resources + citations writes out the external resources used and how to cite them ([Exporting figures and data](07-export.md)).
 
 ## Select and order rows

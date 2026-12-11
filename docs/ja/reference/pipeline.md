@@ -11,7 +11,7 @@ GFA ─ distill ─▶ 配列にした中間 ─ decompose ─▶ バブルの�
                                 │
                          解像度の階層 ─ layout ─▶ 座標 ─ emit ─▶ 多層 SQLite（本体）
                                                                     │
-            trav（Linear）・genes・ann・annot・reads・rlabel・xdepth ◀─┤
+      trav（Linear）・genes・gfunc・ann・annot・reads・rlabel・xdepth ◀─┤
                                                                     │
                                      tiled（タイル索引）─ nodescale（ノードの長さ）─ bundle（目録）
 ```
@@ -26,6 +26,7 @@ GFA ─ distill ─▶ 配列にした中間 ─ decompose ─▶ バブルの�
 | `emit` | 多層の DB を書く | 常に |
 | `trav` | Linear の索引を作る | パスがあるとき（`--no-trav` で外す） |
 | `genes` | 株ごとの遺伝子を、その株が通るノードに対応付ける | `--gff-dir` |
+| `gfunc` | 遺伝子に正式名と機能の分類を付ける | `--gene-func-taxon` と `--gene-info`（既存の DB には `prep upgrade --only gfunc`） |
 | `ann` | 参照の注釈を持つ | `--ann-rmsk`・`--ann-vcf`・`--ann-bed` |
 | `annot` | 参照の注釈をノードに対応付ける | `--band`・`--gene`・`--region`（パスがあるとき） |
 | `reads` | リードを取り込む | `--reads` |
@@ -111,6 +112,16 @@ SNP のような 1 塩基の分岐の連なり（自明なバブルの連鎖）�
 工程の名前: `genes`
 
 株ごとの GFF（GFF3・GTF）を流し読みし、グラフのパスにある seqid の行を、そのパスが通るノードの範囲に対応付ける（メモリは GFF の大きさではなく、グラフにある行の数で決まる）。注釈ファイルが複数あるときは、`--threads` の数のプロセスで 1 ファイルずつ並列に読み、1 つの書き手が `<db>.genes` を 1 回で書く。メモリは同時に読むファイルの数だけ要る（HPRC の全ゲノムのハプロタイプ別の注釈で 1 ファイルあたり約 10 GB）。足りなければ `--threads` を減らす。注釈の無いパスへは、注釈のあるパスの遺伝子を、ノードの共有を手掛かりに、そのパスが通るノードに対応付ける（写し）。続けて、遺伝子の検索の索引と、写しごとの機能喪失の目安（CDS を組み立てて翻訳した結果）を前計算する（[DB の形式](db-format.md#遺伝子)）。この前計算も `--threads` を使う。CDS の組み立てと参照とのアラインメントはパスごとに並列に行う。
+
+## 遺伝子に正式名と機能の分類を付ける
+
+工程の名前: `gfunc`
+
+`--gene-func-taxon` と `--gene-info` のときだけ。参照の注釈の遺伝子を NCBI Gene の遺伝子に対応付け、正式名と、GO の注釈から決めた大まかな機能の分類を `<db>.gfunc` に書く（閲覧の Genes の一覧の Description・Class の列）。読むのは `<db>.genes` の参照の注釈の遺伝子の行とその GFF の属性、手元の `gene_info`・`gene2go`・`go-basic.obo` だけで、外部には問い合わせない。対応付けの順と分類の決め方は [遺伝子の正式名と機能の分類](../setup/03-your-data.md#遺伝子の正式名と機能の分類任意) にある。
+
+閲覧側は遺伝子の名前と locus（小文字、版番号を除いた形も）で引く。`.genes` を作り直しても使える。
+
+HPRC v2.0（GENCODE v38＋株ごとの CAT、参照の注釈の遺伝子 26 万）での実測: 約 6 分（ほとんどが `.genes` からの GFF の属性の読み出し）、メモリ 0.8 GB、出力 5〜6 MB。
 
 ## 参照の注釈を持つ
 

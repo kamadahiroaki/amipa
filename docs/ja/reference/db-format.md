@@ -30,6 +30,7 @@ graph.amipa/
   graph.db.gdens       任意: .genes と一緒に作る。遺伝子の密度（Linear の全景の帯）
   graph.db.gsearch     任意: .genes と一緒に作る。遺伝子の検索の索引（参照の遺伝子ごとに 1 項目。参照に対応しない株の遺伝子は、
                        写した元の遺伝子（CAT の source_gene）ごとに 1 項目にまとめる）
+  graph.db.gfunc       任意: 遺伝子の正式名と機能の分類（NCBI Gene・GO から。--gene-func-taxon のとき。閲覧の Genes の一覧）
   graph.db.insann      任意: 株の側の挿入配列の分類（RepeatMasker＋Dfam・minimap2、出典つき）
   graph.db.ann         任意: 参照の座標の注釈（RepeatMasker の反復、サンプルの変異とベンチマーク領域）
   graph.db.homol       任意: レイアウトで近い相同なノードの組（層ごと。--homol のとき。閲覧の Homology の線）
@@ -213,6 +214,16 @@ format 6（2026-12〜の既定）は format 5 と同じ値を小さな形で持�
 | 6 | `refdiff` | 元と違う（1〜3 のどれか）が、判定できる写しの 9 割以上（5 本以上）が同じ違いを持つ。元（参照）の側が外れ値と見込まれる |
 
 写しは、写した元の遺伝子の同じ転写産物と比べる。転写産物は `MANE_Select`、`Ensembl_canonical`、CDS の長さの順で選び、`protein_coding_LoF`・`nonsense_mediated_decay`・`cds_start_NF`／`cds_end_NF` の転写産物は（他にあれば）使わない。`transl_except` に Sec があるか `stop_codon_redefined_as_selenocysteine` の行がある転写産物は、TGA を終止としない。`transl_table=11` の遺伝子は CTG・ATT・ATC・ATA も開始コドンとみなす。
+
+### 遺伝子の正式名と機能の分類
+
+`graph.db.gfunc`（`gfunc` 工程）。参照の注釈の遺伝子を NCBI Gene の遺伝子に対応付けたもの。全ゲノムのヒトで数 MB。
+
+| 表 | 列 |
+|---|---|
+| `info` | `geneid`（NCBI Gene の id、主キー）、`symbol`、`full_name`（正式名。無ければ NCBI Gene の description、それも記号と同じなら空）、`cat`（表示の分類の番号。`meta.categories` の並び。GO の注釈が無ければ NULL）、`cats`（当たったすべての分類のビット列）、`nterm`（GO の注釈の項の数） |
+| `gname` | `key`（参照の注釈の遺伝子の名前・locus の小文字。locus は版番号を除いた形も）→ `geneid`。2 つ以上の遺伝子に当たる鍵は入れない |
+| `meta` | `format`（`gfunc-1`）、`taxon`、`categories`（JSON。分類の鍵・表示名・GO の項）、`not_in_slim`、`relations`（たどる GO の関係）、`sources`（JSON。使ったファイルの名前・大きさ・日付・版・ライセンス）、`stats`（JSON。対応の数・方法ごとの数・種類ごとの数・分類の内訳）、`built`、`genes_size` |
 
 ## Linear の索引
 

@@ -206,7 +206,7 @@ def read_gene_info(path, taxon):
             c = line.rstrip("\n").split("\t")
             if len(c) < 12: continue
             gid = int(c[1]); sym = c[2]; lt = c[3]; syn = c[4]; xr = c[5]; desc = c[8]; full = c[11]
-            fn = full if full and full != "-" else (desc if desc != "-" else "")
+            fn = full if full not in ("", "-", sym) else (desc if desc not in ("", "-", sym) else "")   # 正式名が記号と同じ（ハエの多く）なら description、それも同じなら空
             info[gid] = (sym, fn, c[9])
             by_sym[sym].add(gid)
             if lt != "-": by_lt[lt].add(gid)

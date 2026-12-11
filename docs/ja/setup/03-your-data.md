@@ -214,6 +214,62 @@ amipa prep run --out graph.amipa --only insann --insann-lib dfam_human.fa --thre
 | `参照に写しなし` | 200 bp 以上で、上のどれにも当たらない |
 | 札なし | 200 bp 未満で当たりが無い（minimap2 が短い配列に当たりを出しにくいため、写しが無いとは言わない） |
 
+## 遺伝子の正式名と機能の分類（任意）
+
+Linear の Genes の一覧に、遺伝子ごとの正式名（例 MAPT → microtubule associated protein tau）と、大まかな機能の分類（嗅覚受容体、免疫、転写調節など十数個）の列を足す。GENCODE などの GFF には遺伝子の説明の欄が無く、そのままでは遺伝子記号しか出ないため。前処理の中で手元のファイルだけを使い、外部のサービスには何も問い合わせない。既定では作らない。
+
+使う資源（どれも前もって手元に取っておく）:
+
+| ファイル | 中身 | 入手元 | ライセンス |
+|---|---|---|---|
+| `gene_info` | NCBI Gene の遺伝子の記号・正式名・別名・外部の id | https://ftp.ncbi.nlm.nih.gov/gene/DATA/GENE_INFO/ （生物ごと）または https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene_info.gz （全生物） | パブリックドメイン（NCBI） |
+| `gene2go` | NCBI Gene の遺伝子ごとの GO の注釈（全生物、約 1.4 GB） | https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene2go.gz | CC BY 4.0（GO の注釈） |
+| `go-basic.obo` | GO の項と親子関係 | https://current.geneontology.org/ontology/go-basic.obo | CC BY 4.0 |
+| `goslim_generic.obo`（省略可） | GO slim generic（分類の項の確かめと版の記録） | https://current.geneontology.org/ontology/subsets/goslim_generic.obo | CC BY 4.0 |
+
+```bash
+curl -O https://ftp.ncbi.nlm.nih.gov/gene/DATA/GENE_INFO/Mammalia/Homo_sapiens.gene_info.gz
+curl -O https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene2go.gz
+curl -O https://current.geneontology.org/ontology/go-basic.obo
+curl -O https://current.geneontology.org/ontology/subsets/goslim_generic.obo
+amipa prep upgrade --out graph.amipa --only gfunc --gene-func-taxon 9606 \
+    --gene-info Homo_sapiens.gene_info.gz --gene2go gene2go.gz --go-obo go-basic.obo --goslim goslim_generic.obo
+```
+
+`run` に同じ選択肢を渡せば、`genes` の工程の後に `gfunc` の工程として作る。生物は `--gene-func-taxon`（NCBI Taxonomy の id。ヒト 9606、キイロショウジョウバエ 7227、大腸菌 K-12 MG1655 511145 など）で与える。染色体名などから推測はしない。`gene_info` は全生物のものでも生物ごとのものでもよく、`--gene-func-taxon` の行だけを使う。`--gene2go` を省くと正式名だけを付ける。
+
+参照の注釈の遺伝子（株の注釈を写したものではない元の遺伝子）を、次の順で NCBI Gene の遺伝子に対応付ける。最初に 1 つに決まったものを使い、2 つ以上に当たる記号・別名は使わない。
+
+1. GFF の `Dbxref` の `GeneID:`（RefSeq の GFF）
+2. HGNC の id（GENCODE の `hgnc_id`）
+3. 外部の遺伝子 id（`gene_id`・`ID`。版番号を除く）を `gene_info` の外部の id（Ensembl・FlyBase など）と
+4. `locus_tag`
+5. 遺伝子記号（`Name`・`gene_name`・`gene`）を `gene_info` の記号と（大文字小文字を区別）
+6. 遺伝子記号を `gene_info` の別名と
+
+対応の数と割合は `<db>.gfunc` の `meta.stats` に残り、工程のログにも出る。HPRC v2.0（GENCODE v38 の注釈と、株ごとの CAT の注釈）では、タンパク質をコードする参照の遺伝子の 97% が対応した。株の注釈にだけある新しい遺伝子（`unknown_likely_coding` など）は NCBI Gene に無いので、正式名も分類も付かない。
+
+機能の分類は、遺伝子の GO の注釈（`NOT` の付いたものは使わない）の項から GO の親子関係（is_a・part_of・regulates）をたどり、下の表の項に行き着くかで決める。1 つの遺伝子が複数の分類に入りうるが、一覧に出すのは表の上から最初に当たった 1 つ（例: キナーゼで T 細胞の活性化に関わる遺伝子は Immune / defense）。どれにも当たらない GO の注釈だけの遺伝子は Other、GO の注釈の無い遺伝子は分類なし。
+
+| 分類 | GO の項（* は GO slim generic に無い項） |
+|---|---|
+| Olfactory receptor | olfactory receptor activity* |
+| Immune / defense | immune system process、defense response to other organism、inflammatory response、antigen binding* |
+| Transcription regulator | transcription regulator activity、regulation of DNA-templated transcription、general transcription initiation factor activity |
+| Chromatin / DNA | chromatin organization、histone binding、DNA replication、DNA repair、DNA recombination、catalytic activity, acting on DNA、telomere organization |
+| RNA processing / translation | mRNA metabolic process、tRNA metabolic process、snRNA metabolic process、ribosome biogenesis、cytoplasmic translation、translation regulator activity、catalytic activity, acting on RNA、mitochondrial gene expression |
+| Cell cycle / division | mitotic cell cycle、chromosome segregation、meiotic nuclear division、mitotic nuclear division、cytokinesis |
+| Signaling / receptor | molecular transducer activity、receptor ligand activity、signaling |
+| Transport / channel | transporter activity、transmembrane transport、vesicle-mediated transport、intracellular protein transport、nucleocytoplasmic transport、molecular carrier activity |
+| Enzyme / metabolism | catalytic activity、carbohydrate・lipid・amino acid の metabolic process、generation of precursor metabolites and energy、nucleobase-containing small molecule metabolic process |
+| Cytoskeleton / adhesion | cytoskeleton organization、structural molecule activity、cytoskeletal protein binding、cell adhesion、cell adhesion mediator activity、extracellular matrix organization、cell junction organization、cytoskeletal motor activity |
+| Nervous system | nervous system process |
+| Development | anatomical structure development、cell differentiation、reproductive process |
+| Protein folding / turnover | protein folding、protein catabolic process、protein maturation、protein folding chaperone、autophagy |
+| Other | 上のどれにも当たらない GO の注釈だけ |
+
+表の項は GO slim generic（GO の注釈を大まかに分けるための GO 自身の部分集合）から、人が見て機能の違いが分かる大きさのものを選んで束ねた。GO slim generic に無い項は 2 つだけで、ヒトで数百ある嗅覚受容体と、免疫グロブリン・T 細胞受容体の断片をそれぞれ 1 群にするために足した。並びは、狭く特徴のはっきりした分類を上に、広い分類（Enzyme / metabolism など）を下にした。
+
 ## リード（GAF）とラベル
 
 ### リード
@@ -274,6 +330,8 @@ amipa prep add-reads --out graph.amipa --reads HG002=HG002.gaf.gz
 amipa prep add-read-labels --out graph.amipa --read-labels HG002=HG002.labels.tsv
 amipa prep run --out graph.amipa --only genes --gff-dir gff/        # 株ごとの遺伝子
 amipa prep run --out graph.amipa --only genes --gff-dir gff/ --gff-index gff/index.tsv --gff-index-ref hg38   # 索引からハプロタイプごとの遺伝子
+amipa prep upgrade --out graph.amipa --only gfunc --gene-func-taxon 9606 --gene-info Homo_sapiens.gene_info.gz \
+    --gene2go gene2go.gz --go-obo go-basic.obo                      # 遺伝子の正式名と機能の分類
 amipa prep run --out graph.amipa --only ann --ann-rmsk rmsk.txt.gz  # 参照の注釈
 amipa prep run --out graph.amipa --only trav                        # Linear の索引
 amipa prep run --out graph.amipa --only xdepth                      # リードの深さ

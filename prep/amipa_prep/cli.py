@@ -1542,8 +1542,8 @@ def upgrade_homol(b: Bundle, a) -> None:
 
 
 def upgrade_gfunc(b: Bundle, a) -> None:
-    """upgrade --only gfunc: 工程 gfunc を走らせる（入力・設定が変わっていなければ飛ばす）。manifest の sidecars は書き直さない（次の bundle 段で入る。
-    viewer は manifest を見ずに <db>.gfunc を探す）"""
+    """upgrade --only gfunc: 工程 gfunc を走らせ（入力・設定が変わっていなければ飛ばす）、manifest を書き直す（出典に NCBI Gene・GO が入る）。
+    viewer は manifest を見ずに <db>.gfunc を探す"""
     b.mkdirs()
     s = gfunc_stage(b, a, sys.executable)
     if s is None:
@@ -1566,6 +1566,7 @@ def upgrade_gfunc(b: Bundle, a) -> None:
                                 "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "prep_rev": PREP_REV,
                                 "outputs": [str(o) for o in s.outputs], "cmds": [[str(x) for x in c] for c in s.cmds], "via": "upgrade"}
     b.save_state(state)
+    if (b.root / "manifest.json").exists(): write_manifest(b, a.hash_limit_gb, None)   # 出典（credits の NCBI Gene・GO）と sidecars に入れる
     log(f"gfunc: {b.gfunc.name}（{b.gfunc.stat().st_size / 1e6:.2f} MB）{time.time() - t0:.1f} s")
 
 
