@@ -28,12 +28,12 @@ The narrower the range, the finer the level you can open. Click a level name in 
 |---|---|
 | Blocks | The range cut into [blocks](glossary.md#block); which blocks each haplotype passes, in what order and orientation |
 | Anchors | Columns of [anchors](glossary.md#anchor) cut to screen width; the [allele](glossary.md#allele) of each column (majority or minority), deletions and insertions |
-| Nodes | The nodes in range as columns. Opens when the range has at most 3,000 nodes and haplotypes × bp is at most 12 million |
+| Nodes | The nodes in range as columns. Opens when the range has at most 6,000 nodes and haplotypes × bp is at most 25 million |
 | Bases | Base-level alignment. Same limits as Nodes |
 
 ### Open Nodes or Bases over a wider range
 
-The limit on haplotypes × bp counts only the haplotypes shown. With all 464 haplotypes of the HPRC release 2 graph, Bases opens up to about 26 kb; with 50 haplotypes, up to about 240 kb, as long as the range also has at most 3,000 nodes. To see a whole gene at the Bases level, narrow the haplotypes first:
+The limit on haplotypes × bp counts only the haplotypes shown. With all 464 haplotypes of the HPRC release 2 graph, Bases opens up to about 54 kb; with 50 haplotypes, haplotypes × bp allows about 500 kb. The range must also have at most 6,000 nodes, and in most places of the HPRC release 2 graph this limit is reached first, at about 150 kb. To see the whole of a long gene at the Bases level, narrow the haplotypes first:
 
 1. Select the haplotypes you want to compare: click row names, click a branch of the tree to take a whole group, or select haplotypes in the Paths panel of the graph (see [Select and order rows](#select-and-order-rows)).
 2. In Haplotypes ▾, turn on 選んだ株だけ (selected only). Linear now shows only the selected haplotypes.

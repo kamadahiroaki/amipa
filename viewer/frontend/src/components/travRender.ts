@@ -927,11 +927,15 @@ async function openHapRoute(hap: string, axis?: string) {
 const RUNG_ORDER = ['blocks', 'cols', 'node', 'base'] as const; type Rung = typeof RUNG_ORDER[number]
 const RUNG_NAME: Record<Rung, string> = { blocks: 'Blocks', cols: 'Anchors', node: 'Nodes', base: 'Bases' }
 const RUNG_SHORT: Record<Rung, string> = { blocks: 'Blk', cols: 'Anc', node: 'Nod', base: 'Bas' }   // 幅が足りないとき（fitBar）
-const NODE_AUTO = 600, NODE_AUTO_BP = 25_000, NODE_MAX = 3000   // NODE_AUTO・NODE_AUTO_BP＝ノード段へ自動で降りる上限（11-22 に計測から。葉 1,500 は 5 秒を超えた）
+const NODE_AUTO = 600, NODE_AUTO_BP = 25_000, NODE_MAX = 6000   // NODE_AUTO・NODE_AUTO_BP＝ノード段へ自動で降りる上限（11-22 に計測から。葉 1,500 は 5 秒を超えた）。NODE_MAX は 12-11 に 3,000 → 6,000（下の CELL_MAX の計測）
 // 株数 × 範囲の bp の上限（11-16）。葉の上限だけでは株数を見ないので、株が増えると同じ範囲でも重くなる。
 //   実測（chr202122v2・全ゲノム、90 株、APOL1 の周り）: 100 kb で葉 1,855–2,478・サーバ 1.2 s・応答 30 MB・画面のヒープ +170 MB・開くまで 5.4 s。
 //   応答 ≈ bp × (120 + 2 × 株) バイト、ヒープ ≈ 19 バイト／（株 × bp）。900 万 → 1,200 万を上限に
-const CELL_MAX = 12e6
+// 12-11（linear-limits）: 画面なし Chromium で画面側を測って 1,200 万 → 2,500 万（v2 の 464 株で約 54 kb）、葉 3,000 → 6,000。
+//   画面側の手間は株 × bp にほぼ比例し、葉の数にはほとんど依らない。2,500 万前後で（CPU 等倍）applyBase 0.8 s・転送＋JSON の解釈 0.6 s、
+//   GC 後のヒープ 140–160 MB、renderer の RSS の最大 1.0–1.1 GB（v1 90 株・葉 6,700・290 kb でも同程度）。CPU 4 倍遅いと applyBase 3.3 s。
+//   描き直しは画面の大きさで決まり範囲の幅に依らない。数値と台本は functions/base-limit/（NOTES.md）
+const CELL_MAX = 25e6
 /** 塩基段に送る株（表にある株だけ・選択した株だけで絞っているときはその株だけ） */
 function baseHidSet(): Set<number> | null { return root && (onlyAttr() || onlySel()) ? new Set(orderBase()) : null }
 function baseCells(): { H: number; bp: number; cells: number } {
@@ -1037,7 +1041,7 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   const xw: [number, number] = [Math.floor(view[0]), Math.ceil(view[1])]
   // 11-28（linear-speed）: リードの行は後から。先にリード無しで計算して描き（リードの標本・GAF の行の読みが cold で 10 秒を超える）、続けてリード込みで取り直して差し替える。
   //   差し替えた後の画面は、以前の 1 回で取っていたときと同じ（間に操作が無ければ同じ引数で反映する）。リードの行と列は株の行の列に載るので、列は 2 回で同じ
-  const tq = performance.now(); const d = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, 3000, undefined, xw)   // cap 0＝畳まない（画面側で畳む）、葉の上限 3,000
+  const tq = performance.now(); const d = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, NODE_MAX, undefined, xw)   // cap 0＝畳まない（画面側で畳む）、葉の上限は NODE_MAX
   if (my !== loading) return
   if (!wantReads || d.error) $('busy').style.display = 'none'
   const t1 = performance.now(); applyBase(d, ranges, label, mode, centerCi); const t2 = performance.now()
@@ -1045,7 +1049,7 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   try { (window as any).__amipaBaseTiming = { fetch: Math.round(t1 - tq), server: (d as any).ms ?? null, apply: Math.round(t2 - t1), rows: d.rows?.length ?? 0, cols: d.cols?.length ?? 0, reads: !!(wantReads && !d.error) } } catch { /* */ }
   if (!wantReads || d.error || !base) return
   const B0 = base; const snap = () => JSON.stringify([B0.mode, B0.z, B0.nw ?? null, B0.sx, B0.sortCi, ($('order') as HTMLSelectElement).value]); const s0 = snap()
-  const t3 = performance.now(); const d2 = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, 3000, rq, xw)
+  const t3 = performance.now(); const d2 = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, NODE_MAX, rq, xw)
   if (my !== loading || base !== B0) return
   $('busy').style.display = 'none'
   if (d2.error || !d2.cols || !d2.rows) { $('info').textContent = `リードの行: ${d2.error || '応答が空'}`; return }
