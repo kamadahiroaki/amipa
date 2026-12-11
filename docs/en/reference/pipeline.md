@@ -136,6 +136,8 @@ Repacks the GAF as seekable zstd (independent compressed blocks of 256 KiB plus 
 
 Samples (GAF files) are processed in parallel within `--threads`. Within a sample, gzip decompression, parsing and zstd compression also run side by side. The number of samples processed at the same time is chosen from the available memory (about 4 GB per sample for a human whole-genome graph). The temporary directory (`--tmp`) holds intermediate files about the size of the index (if they do not fit, they are placed next to the output). When the Linear index exists, the material for the read depth (`xdepth`) is produced in the same pass, so the `xdepth` step opens neither the GAF nor the index again.
 
+The lines of the stored reads are sorted by position on the Linear horizontal axis (the smallest position among the nodes the line passes that have a position on the axis; by node number when there is no Linear index). Alignment numbers are assigned in the same order, so lines and index entries of reads passing the same region sit close together, which also improves compression. Sorting is done per sample by writing fixed-size memory blocks to the temporary directory and merging them (an external sort), so memory does not depend on the size of the GAF. `--tmp` additionally holds intermediate files of about a third of the decompressed GAF.
+
 ## Labelling reads
 
 Step: `rlabel`

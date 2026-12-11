@@ -1009,6 +1009,8 @@ def _build_par(args, cur, con, samples, sidecar, leaf_ids, leaf_sizes, ml, drop_
     t0 = time.time()
     if not hasattr(reads_core, "build_reads_par"):
         raise SystemExit("reads_core が古い（build_reads_par が無い）。prep イメージを焼き直すか --legacy-rust")
+    if (do_sort or nr_fmt == 3) and "sort_key" not in (getattr(reads_core.build_reads_par, "__text_signature__", "") or ""):
+        raise SystemExit("reads_core が古い（並べ替え・形式 3 に未対応、12-11 より前のビルド）。prep イメージを焼き直すか、以前の形で作るなら --sort none --node-reads-format 2")
     sample_nos, sample_ids, gaf_paths = [], [], []
     for i, (sample_id, gaf) in enumerate(samples):
         sn = sample_no_base + i

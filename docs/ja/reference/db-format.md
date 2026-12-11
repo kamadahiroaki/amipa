@@ -54,7 +54,7 @@ graph.amipa/
 - 名前は `amipa prep rename` で付け替える（ファイル名だけを変えると、`.reads` などが記録している場所と食い違う）。
 - `.distill` はシンボリックリンクではなく、ディレクトリの実体として置く。リンクだと別のマシンへ移した時点で切れる。
 - リードの実体（`reads/`）は索引から相対的に探すので、DB ごと移しても追随する。
-- リードの実体は入力の GAF そのままではない。行単位で取り出せるように zstd の独立した塊へ詰め直し、表示に使わないタグ（既定で塩基クオリティ `bq:Z`）を落としてある。何を落としたかは索引の `read_meta.dropped_tags` に記録される。`zstd -d` でそのまま伸長できる（末尾の位置の表は読み飛ばされる）。
+- リードの実体は入力の GAF そのままではない。行単位で取り出せるように zstd の独立した塊へ詰め直し、表示に使わないタグ（既定で塩基クオリティ `bq:Z`）を落としてある。何を落としたかは索引の `read_meta.dropped_tags` に記録される。`zstd -d` でそのまま伸長できる（末尾の位置の表は読み飛ばされる）。行は GAF の順ではなく、Linear の横軸の位置の順に並ぶ（[リードの索引](#リードの索引)）。
 - `.tiled` は必須。無い・古い形式（v4 より前）・空のときは閲覧できない（`amipa prep add-tiled` で作り直す）。
 - 本体の名前は `<name>.db`。古い DB の `<name>.layered.db` もそのまま読める。
 
@@ -276,6 +276,26 @@ Min anchors を既定から変えたとき、Hidden copies を出すとき、レ
 ## セグメント名
 
 `graph.db.segnames`。SQLite。`segs(id, name)` が内部の番号（葉の名前 `n<id>` の数字）と元のグラフのセグメント名の対応で、`name` に索引がある。セグメント id がすべて整数のグラフでは作らない（内部の名前 `n<id>` の `n` を外したものが元の id）。閲覧側は表示・検索・書き出しのときだけ引く。
+
+## リードの索引
+
+`graph.db.reads`。SQLite。リードの実体（`reads/<サンプル>.gaf.zst`）の行を引くための索引で、実体そのものは持たない。
+
+| 表 | 中身 |
+|---|---|
+| `read_src(sample_no, sample_id, path, container, …)` | サンプルと実体のファイル |
+| `read_chunk(chunk_no, sample_no, base_aln_id, n_aln, n_visits)` | チャンク（構築のときのメモリの単位。サンプルの中で閉じる）。チャンクのアラインメントの番号は `base_aln_id + 1` から `base_aln_id + n_aln` |
+| `read_aln(aln_id, sample_no, voff, read_name)` | アラインメント → 実体の中の行の位置。`read_name` は名前の検索用（`--reads-no-names` では無い） |
+| `node_reads_blk(k INTEGER PRIMARY KEY, data BLOB)` | ノード → そのノードを通るアラインメント（形式 3、下記） |
+| `edge_reads(a, b, support)`・`leaf_cov(gfa_id, depth, cov_bases)` | 辺ごとのリードの支持、ノードごとの深さ |
+| `read_meta(key, value)` | 形式と作り方の記録 |
+
+アラインメントの番号は、サンプルの順、その中では Linear の横軸の位置の順（`read_meta.sorted` が `linear`。Linear の索引が無いときは `leaf`＝ノードの番号の順、以前の形は `input`＝GAF の行の順）。実体の行も同じ順に並ぶ。
+
+ノード → アラインメントの表は、`read_meta.node_reads_format` が形式を表す。
+
+- 形式 3（`node_blk` = B）: 番号の続いた B 個のノード（塊）× チャンクを 1 行にする。`k` = 塊 × 2^20 + チャンクの番号、塊 = ノードの番号 ÷ B（切り捨て）。`data` は塊の中のノードの番号の昇順に、[ノードの番号 − 塊 × B、続く項目のバイト数、項目] を可変長整数（LEB128）で並べたもの。項目は、そのノードを通るチャンクの中のアラインメントの番号（`base_aln_id` からの差）を昇順の差分にして可変長整数で並べたもの。B は 1 行の中身がページの大きさの 16 分の 1 前後になるように決める（`read_meta.blk_bytes`）。ノードの範囲は `k` の範囲 1 回で引ける。
+- 形式 2（以前の形）: `node_reads(gfa_id, chunk_no, postings)` とその索引 `idx_node_reads`。ノード × チャンクごとに 1 行で、`postings` は形式 3 の項目と同じ。閲覧側はどちらも読む。`amipa prep upgrade --only reads3` で形式 3 に作り直せる。
 
 ## リードのラベル
 

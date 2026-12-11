@@ -54,7 +54,7 @@ Terms:
 - Rename a DB with `amipa prep rename` (renaming only the files leaves the locations recorded in `.reads` and elsewhere out of date).
 - `.distill` must be a real directory, not a symbolic link; a link breaks as soon as the DB is moved to another machine.
 - Read records (`reads/`) are located relative to the index, so they follow when the DB is moved.
-- Read records are not the input GAF as is. They are repacked into independent zstd blocks so that single lines can be extracted, and tags not used for display (base qualities `bq:Z` by default) are dropped. Dropped tags are recorded in the index as `read_meta.dropped_tags`. `zstd -d` decompresses them directly (the trailing position table is skipped).
+- Read records are not the input GAF as is. They are repacked into independent zstd blocks so that single lines can be extracted, and tags not used for display (base qualities `bq:Z` by default) are dropped. Dropped tags are recorded in the index as `read_meta.dropped_tags`. `zstd -d` decompresses them directly (the trailing position table is skipped). Lines are not in GAF order but sorted by position on the Linear horizontal axis (see [Read index](#read-index)).
 - `.tiled` is required. If it is missing, older than v4 or empty, the DB cannot be viewed (rebuild with `amipa prep add-tiled`).
 - The main DB is named `<name>.db`. Older DBs named `<name>.layered.db` are still supported.
 
@@ -276,6 +276,26 @@ With a different Min anchors setting, the hidden-copies overlay, or a window nar
 ## Segment names
 
 `graph.db.segnames`. SQLite. `segs(id, name)` maps the internal number (the digits of the leaf name `n<id>`) to the original segment name, with an index on `name`. Not built when all segment ids are integers (then the original id is the internal name `n<id>` without the `n`). The viewer uses it only for display, search and export.
+
+## Read index
+
+`graph.db.reads`. SQLite. The index used to fetch lines of the stored reads (`reads/<sample>.gaf.zst`); it does not hold the reads themselves.
+
+| Table | Contents |
+|---|---|
+| `read_src(sample_no, sample_id, path, container, …)` | Samples and their stored read files |
+| `read_chunk(chunk_no, sample_no, base_aln_id, n_aln, n_visits)` | Chunks (the memory unit while building; a chunk never spans samples). Alignment numbers of a chunk run from `base_aln_id + 1` to `base_aln_id + n_aln` |
+| `read_aln(aln_id, sample_no, voff, read_name)` | Alignment → position of its line in the stored reads. `read_name` is for name search (absent with `--reads-no-names`) |
+| `node_reads_blk(k INTEGER PRIMARY KEY, data BLOB)` | Node → alignments passing the node (format 3, below) |
+| `edge_reads(a, b, support)`, `leaf_cov(gfa_id, depth, cov_bases)` | Read support per edge, depth per node |
+| `read_meta(key, value)` | Format and build record |
+
+Alignment numbers follow the sample order and, within a sample, position on the Linear horizontal axis (`read_meta.sorted` is `linear`; `leaf` = node number order when there is no Linear index; the older layout is `input` = the order of lines in the GAF). The lines of the stored reads are in the same order.
+
+`read_meta.node_reads_format` gives the layout of the node → alignment table.
+
+- Format 3 (`node_blk` = B): one row per block of B consecutive node numbers × chunk. `k` = block × 2^20 + chunk number, block = node number ÷ B (rounded down). `data` lists, in ascending node number within the block, [node number − block × B, byte length of the entry, entry] as variable-length integers (LEB128). An entry is the alignment numbers (relative to `base_aln_id`) of the chunk that pass the node, ascending and delta-encoded as variable-length integers. B is chosen so that a row holds about a sixteenth of the page size (`read_meta.blk_bytes`). A range of nodes is read with one range of `k`.
+- Format 2 (older layout): `node_reads(gfa_id, chunk_no, postings)` with its index `idx_node_reads`, one row per node × chunk; `postings` is the same as a format 3 entry. The viewer reads both. `amipa prep upgrade --only reads3` rebuilds an index in format 3.
 
 ## Read labels
 
