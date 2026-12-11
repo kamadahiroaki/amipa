@@ -1609,15 +1609,31 @@ def main():
     #   全体を「1個の箱」として major と同じ packing に投入(下に別置きするとアスペクトが崩れるため)。
     deb = np.where(~cls.is_major_elem)[0]
     if len(deb):
-        debcomps = sorted(set(lab[deb].tolist()), key=lambda c: -int((lab == c).sum()))
+        # 成分ごとにグラフ全体を走査すると O(成分数×n) になり、小さな成分が多いグラフで終わらない。
+        # 先にノードと辺を成分の番号で 1 回だけ並べ、成分ごとには自分の分だけ切り出す。
+        # ノードは番号の昇順、辺は元の並びの順、成分は大きい順（同数は set の反復順）で、以前と同じ結果になる。
+        dlab = lab[deb]
+        dord = np.argsort(dlab, kind="stable")
+        dcomp, dstart, dcount = np.unique(dlab[dord], return_index=True, return_counts=True)
+        dpos = {int(c): k for k, c in enumerate(dcomp)}
+        debcomps = sorted(set(dlab.tolist()), key=lambda c: -int(dcount[dpos[c]]))
+        is_deb = np.zeros(n, bool); is_deb[deb] = True
+        eidx = np.flatnonzero(is_deb[ei] & (lab[ei] == lab[ej]))
+        eidx = eidx[np.argsort(lab[ei[eidx]], kind="stable")]
+        elab = lab[ei[eidx]]
+        del is_deb
+        g2l = -np.ones(n, np.int64)                   # 1 本を使い回す（使った所は -1 に戻す）
         blobs = []
         for ci in debcomps:
-            idx = np.where(lab == ci)[0]; subn = len(idx)
+            k = dpos[ci]
+            idx = deb[dord[dstart[k]:dstart[k] + dcount[k]]]; subn = len(idx)
             if subn == 1:
                 blobs.append((idx, np.zeros((1, 2)), 0.0, 0.0)); continue
-            g2l = -np.ones(n, np.int64); g2l[idx] = np.arange(subn)
-            em = (lab[ei] == ci) & (lab[ej] == ci)
-            Xp = layout_component(subn, g2l[ei[em]], g2l[ej[em]],
+            es = eidx[np.searchsorted(elab, ci, side="left"):np.searchsorted(elab, ci, side="right")]
+            g2l[idx] = np.arange(subn)
+            sei, sej = g2l[ei[es]], g2l[ej[es]]
+            g2l[idx] = -1
+            Xp = layout_component(subn, sei, sej,
                                   args.pivots, args.epochs, args.seed, engine, 0, args.init,
                                   short_h=args.short, short_cap=args.short_cap,
                                   pivot_mem_gib=args.pivot_mem_gib / max(args.jobs, 1),
