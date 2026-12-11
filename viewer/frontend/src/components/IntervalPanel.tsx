@@ -33,7 +33,7 @@ export function IntervalSections({ db, f, refHap, getExt, onGoLinear, onRoute }:
       <KV rows={[
         ['作り方', `${ORIGIN[f.origin] ?? f.origin}${f.note ? `（${f.note}）` : ''}`],
         ['株', f.hap, f.hap], ['コンティグ', iv.ctg, iv.ctg], ['範囲', `${iv.range}（1 始まり・両端を含む）`, `${iv.ctg}:${f.start + 1}-${f.end}`], ['長さ', `${len.toLocaleString()} bp`],
-        ...(f.x0 != null && f.x1 != null && f.x0 >= 0 ? [['横軸', `${f.x0.toLocaleString()}–${f.x1.toLocaleString()}`, `x:${f.x0}-${f.x1}`] as [string, string, string]] : []),
+        ...(f.x0 != null && f.x1 != null && f.x0 >= 0 ? [['Linear の横軸', `${f.x0.toLocaleString()}–${f.x1.toLocaleString()}`, `x:${f.x0}-${f.x1}`] as [string, string, string]] : []),
         ...(ref ? [['参照の位置', ref, ref.replace(/（.*$/, '').replace(/,/g, '')] as [string, string, string]] : []),
         ...(genes && genes.length ? [['遺伝子', genes.slice(0, 20).join('、') + (genes.length > 20 ? ` ほか ${genes.length - 20}` : ''), genes.join(', ')] as [string, string, string]] : []),
       ]} />
