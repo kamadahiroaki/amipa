@@ -72,6 +72,17 @@ sys.exit(0 if n > 0 and need <= arrs and nsup > 0 else 1)
 PYEOF
 echo "  OK"
 
+echo "-- nodescale（既定のノードの長さ。work/nodescale.json と manifest の display）"
+"$PY" - "$OUT" <<'PYEOF' || { echo "NG  nodescale の結果が無い"; exit 1; }
+import json, sys, pathlib
+o = pathlib.Path(sys.argv[1]); r = json.loads((o / "work" / "nodescale.json").read_text()); m = json.loads((o / "manifest.json").read_text())
+d = (m.get("display") or {}).get("node_scale")
+print(f"  倍率 {r['node_scale']}  窓 {r['windows']}/{r['windows_planned']}  {r['secs']} 秒  manifest {d}")
+ok = r["windows"] > 0 and r["node_scale"] is not None and not r["partial"] and (d == r["node_scale"] if r["node_scale"] < 1 else d is None)
+sys.exit(0 if ok else 1)
+PYEOF
+echo "  OK"
+
 echo "-- 再開の判定（もう一度走らせて、全段が「変更なし」で飛ぶか）"
 if [ "$RUNNER" = host ]; then
   "$PY" "$REPO/prep/amipa_prep/cli.py" run --gfa "$GFA" --out "$OUT" --name "$NAME" \
@@ -79,9 +90,9 @@ if [ "$RUNNER" = host ]; then
   # bundle は毎回作り直す仕様なので、それ以外が飛べば正しい
   # ★「[段] 変更なし → 飛ばす」の行も同じ形なので、それを除いた上で段の行が残るかを見る
   #   （以前は除いていなかったので、全段が正しく飛んでも NG と出ていた）。tiled も対象に含める。
-  if grep -E "^\[amipa .*\] \[(distill|decompose|lod|layout|emit|trav|tiled)\]" "$TMP/again.log" | grep -qv "変更なし"; then
+  if grep -E "^\[amipa .*\] \[(distill|decompose|lod|layout|emit|trav|tiled|nodescale)\]" "$TMP/again.log" | grep -qv "変更なし"; then
     echo "NG  変えていないのに走り直した段がある:"
-    grep -E "\[(distill|decompose|lod|layout|emit|trav|tiled)\]" "$TMP/again.log" | grep -v "変更なし"; exit 1
+    grep -E "\[(distill|decompose|lod|layout|emit|trav|tiled|nodescale)\]" "$TMP/again.log" | grep -v "変更なし"; exit 1
   fi
   echo "  OK  全段「変更なし」で飛んだ"
 fi

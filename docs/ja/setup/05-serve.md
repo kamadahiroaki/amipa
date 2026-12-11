@@ -61,6 +61,10 @@ hprc-v1.0-mc-grch38
 hprc-v2.0-mc-grch38
 ```
 
+### 既定のノードの長さ（`display.node_scale`）
+
+DB を開いたときのノードの長さの倍率は、その DB の `manifest.json` の `display.node_scale` に従う（無ければ 1）。前処理の `nodescale` 工程が、画面の窓の中で棒どうしが重なる割合から決めて書く。既存の DB には `amipa prep upgrade --out DIR --only nodescale` で後から入れられ、自分で決めるときは `amipa prep relabel --out DIR --node-scale 0.5`（`auto` で測った値に戻す）。閲覧者は設定の「ノードの長さ」で変えられ、数字を押すとこの既定に戻る。
+
 ### ディスクとメモリ
 
 閲覧時のアクセスは細かいランダム読みが中心で、シーク回数と IOPS がそのまま体感の速さになる。

@@ -13,7 +13,7 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
                                                                                     │
                             trav (Linear), genes, ann, annot, reads, rlabel, xdepth ◀─┤
                                                                                     │
-                                                         tiled (tile index) ─ bundle (inventory)
+                                tiled (tile index) ─ nodescale (node length) ─ bundle (inventory)
 ```
 
 | Step | What it does | When it runs |
@@ -33,6 +33,7 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
 | `xdepth` | Count read depth | when reads and the Linear index exist |
 | `tiled` | Build the tile index for drawing | always (without it, via `--no-tiled`, the DB cannot be viewed) |
 | `homol` | Find homologous pairs near each other in the layout | `--homol` (or `prep upgrade --only homol` on an existing DB) |
+| `nodescale` | Choose the default node length | when the tile index exists (or `prep upgrade --only nodescale` on an existing DB) |
 | `bundle` | Write the inventory | always (rebuilt last) |
 
 ## Loading the GFA
@@ -167,6 +168,14 @@ Only with `--homol`. Finds pairs of nodes that share sequence and lie near each 
 The step is not run by default. Built-in Rust code does the counting in parallel (`--threads`); without it, an equivalent Python implementation gives the same output, more slowly. The prep container always uses the Rust code.
 
 Measured on HPRC v1.0 Minigraph-Cactus (GRCh38): chr20–22 (4.8 million nodes) took 61 s and 9.5 GB of memory with 16 threads; the whole genome (81 million nodes) took 7 to 12 minutes and 18 GB. Compared with the known segmental duplications of GRCh38 (used for evaluation only), with the default settings 95% of the duplicated pairs less than 1 Mb apart and 97% of those farther apart on the same chromosome were linked in some layer. Pairs on different chromosomes are laid out far apart and are mostly not linked (32%).
+
+## Choosing the default node length
+
+Step: `nodescale`
+
+The viewer draws each node as a bar along the node's direction. In dense graphs the bars overlap and cannot be told apart, so this step chooses the length factor used when the DB is opened (the default of "node length" in the settings). For each layer it picks 12 square windows the size of one screen where nodes are, reads them from the tile index, and for each factor 1, 0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0.15 and 0.1 computes the fraction of bars in the window that cross another bar. The default is the largest factor for which the median of this fraction over all windows is at most 0.05. It is written to `display.node_scale` in `manifest.json` (nothing is written when it is 1).
+
+Only one row of statistics from the main DB and the windows of the tile index are read, never the whole DB: 30 seconds on a whole genome (HPRC v2.0, tile index 108 GB). After 15 minutes the windows measured so far decide. A value given with `--node-scale`, or one written by hand into `manifest.json` (without the `node_scale_basis` field), is kept.
 
 ## Writing the inventory
 
