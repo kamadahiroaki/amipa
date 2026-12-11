@@ -41,13 +41,32 @@ Vertical ticks inside a gene mark the differences.
 
 Faint ticks are differences carried by most haplotypes (the reference is the minority). Hover to see counts by kind and the first few positions (such as `p.R267*`).
 
-## List genes that differ in presence (Gene PAV)
+## List the genes in range (Genes)
 
-Press Gene PAV in the bar to list genes in range whose presence or copy number differs between haplotypes. Columns: haplotypes spanning the range, haplotypes lacking the gene, with two or more copies, with only part of it, and with a loss-of-function flag. Click a haplotype name at the right to go to that gene.
+Press Genes in the bar to open a list of the genes in the displayed range on the right. It helps where genes are too dense to make out the names on the gene models, and where the range is too wide for gene models in a database with many haplotypes (several Mb, hundreds of genes). Each row is one gene: the projections and annotations of all haplotypes are grouped by the reference gene they correspond to.
 
-![The Gene PAV table](../../images/guide/gene-pav.png)
+![The gene list](../../images/guide/gene-list.png)
 
-This list always counts the reference annotation mapped onto the nodes each haplotype traverses (the projection).
+| Column | Content |
+|---|---|
+| Gene | Gene name. Bold for protein-coding genes, grey for pseudogenes |
+| Type | Kind (GFF type or biotype; coding means protein-coding) |
+| Position | Start of the reference annotation (contig:position). For a gene absent from the reference, the position on the contig of a haplotype that has it |
+| Str | Strand of the reference annotation |
+| Haps | Haplotypes with the gene / haplotypes spanning the gene's range |
+| Diff | Haplotypes that span the range but lack the gene (red −), carry two or more copies (blue ×), or carry only part of it (orange ~; under 80% identity to the reference) |
+| LoF | Haplotypes with a loss-of-function flag (the same call as the red and dotted frames on gene models) |
+
+Counts use the haplotypes shown in Linear: narrowing the rows with 選んだ株だけ (selected only) or Only haplotypes in table under Haplotypes recounts them. The set of genes counted follows Source under Tracks › Genes (the annotation set when Source is Both).
+
+- Click a column header to sort; click again to reverse.
+- Filter with the boxes at the top: part of the name, locus or product; the type; and Show (All, With differences = with Diff or LoF, Loss of function).
+- Annotations found on a single haplotype with no match to other haplotypes or to the reference (such as new genes in a haplotype's own annotation) are hidden by default. Tick the box below the filters to show them.
+- Hover a row to overlay the gene's range on Linear in yellow (in Consensus). Rest on it for details, including the names of the haplotypes counted.
+- Click a row to go to the gene. Moving the range rebuilds the list.
+- TSV saves the table with the current filters and order, with columns naming the haplotypes that lack the gene, carry two or more copies, carry part of it, or have a loss-of-function flag.
+
+When the range holds too many projections (over 800,000), no list is made and you are asked to narrow the range. The list opens in the same place on the right as the dot plot, so opening one closes the other.
 
 ## Switch between annotation and projection
 

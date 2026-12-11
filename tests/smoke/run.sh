@@ -7,7 +7,7 @@ HERE=$(cd "$(dirname "$0")" && pwd); DIST=${AMIPA_DIST:-$HERE/../../viewer/front
 [ -f "$DIST/trav.html" ] || { echo "dist が無い: $DIST（viewer/frontend で npx vite build）" >&2; exit 2; }
 [ -d "$HERE/node_modules/jsdom" ] && [ -d "$HERE/node_modules/puppeteer-core" ] || ( cd "$HERE" && npm i --no-audit --no-fund >/dev/null )
 fail=0
-for t in trav pin grp virt wl wl2 homol; do
+for t in trav pin grp virt wl wl2 homol genelist; do
   echo "== $t"
   if AMIPA_DIST="$DIST" AMIPA_BASE="http://${1:?host:port}" AMIPA_DB="${2:-ecoli50.db}" timeout 900 node "$HERE/$t.mjs" > "$HERE/.last_$t.log" 2>&1; then tail -1 "$HERE/.last_$t.log"
   else fail=1; grep -v '^\s*at ' "$HERE/.last_$t.log" | tail -5; fi

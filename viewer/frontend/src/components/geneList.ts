@@ -38,7 +38,7 @@ function shortType(t: string): string { if (t === 'protein_coding') return 'codi
 const LOFK: Record<string, string> = { fs: 'frameshift', trunc: 'truncated', nostart: 'no start', stop_gained: 'stop gained', start_lost: 'start lost', stop_lost: 'stop lost', lof: 'loss of function' }
 
 export function mountGeneList(el: HTMLElement, ctx: GeneListCtx) {
-  el.innerHTML = `<div class="gl-head"><b>Genes</b><span class="gl-cnt"></span><span style="flex:1"></span>` +
+  el.innerHTML = `<div class="gl-grip" title="ドラッグで一覧の幅を変える（ダブルクリックで既定の幅）"></div><div class="gl-head"><b>Genes</b><span class="gl-cnt"></span><span style="flex:1"></span>` +
     `<button class="ui-btn ui-btn-sm gl-tsv" title="今の絞り込みと並びのまま、表の行を TSV で保存する（株の名前の列つき）">TSV</button><button class="gl-x" title="閉じる" aria-label="閉じる">×</button></div>` +
     `<div class="gl-filt"><input type="search" class="ui-input ui-select-sm gl-q" placeholder="Filter name / product" title="名前・locus・産物の部分一致（大文字小文字は区別しない）">` +
     `<select class="ui-select ui-select-sm gl-type" title="種類（GFF の type・biotype）"><option value="">All types</option></select>` +
@@ -150,6 +150,16 @@ export function mountGeneList(el: HTMLElement, ctx: GeneListCtx) {
         g.lofk ? Object.entries(g.lofk).map(([k, v]) => `${k}:${v}`).join(',') : '', nm(r.absent), nm(r.multi), nm(r.partial), nm(r.lof), (g.product ?? '').replace(/[\t\n]/g, ' ')].join('\t')) }
     saveFile(`${ctx.fileBase()}_genes.tsv`, out.join('\n') + '\n'); setNote(`書き出した: ${fmt(view.length)} 遺伝子（今の絞り込みと並び。株の数は Linear に出している株で数えた）`)
   }
+  // 幅（左端のつまみをドラッグ。ブラウザに残す）
+  const W_KEY = 'amipa.genelist.width', W_DEF = 470
+  const setW = (w: number) => { const v = Math.round(Math.max(340, Math.min(Math.max(360, window.innerWidth - 400), w))); el.style.width = v + 'px'; return v }
+  try { const w = Number(localStorage.getItem(W_KEY)); if (w) setW(w) } catch { /* 保存できない環境 */ }
+  const grip = q('.gl-grip')
+  grip.addEventListener('mousedown', e => { e.preventDefault(); const x0 = e.clientX, w0 = el.getBoundingClientRect().width
+    const mv = (ev: MouseEvent) => { setW(w0 + (x0 - ev.clientX)) }
+    const up = () => { window.removeEventListener('mousemove', mv); window.removeEventListener('mouseup', up); try { localStorage.setItem(W_KEY, String(Math.round(el.getBoundingClientRect().width))) } catch { /* */ } paint() }
+    window.addEventListener('mousemove', mv); window.addEventListener('mouseup', up) })
+  grip.addEventListener('dblclick', () => { setW(W_DEF); try { localStorage.removeItem(W_KEY) } catch { /* */ } })
   // 操作
   body.addEventListener('scroll', () => paint())
   rowsEl.addEventListener('mousemove', e => { const d = (e.target as HTMLElement).closest('.gl-r') as HTMLElement | null; const r = d ? view[Number(d.dataset.i)] : null; const k = r ? r.g.k : null
@@ -176,7 +186,9 @@ export function mountGeneList(el: HTMLElement, ctx: GeneListCtx) {
   return api
 }
 export const GENE_LIST_CSS = `
-.tvpanel .tv-glist { flex-shrink:0; width:520px; display:flex; flex-direction:column; border-left:1px solid var(--ui-border, #ddd); background:#fff; font:12px system-ui; min-height:0; }
+.tvpanel .tv-glist { flex-shrink:0; width:470px; display:flex; flex-direction:column; position:relative; border-left:1px solid var(--ui-border, #ddd); background:#fff; font:12px system-ui; min-height:0; }
+.tvpanel .tv-glist .gl-grip { position:absolute; left:-3px; top:0; bottom:0; width:6px; cursor:ew-resize; z-index:5; }
+.tvpanel .tv-glist .gl-grip:hover { background:rgba(31,99,198,.25); }
 .tvpanel .tv-glist .gl-head { display:flex; align-items:center; gap:8px; padding:4px 8px; border-bottom:1px solid var(--ui-border, #eee); }
 .tvpanel .tv-glist .gl-cnt { color:var(--ui-muted, #666); }
 .tvpanel .tv-glist .gl-x { border:none; background:none; font-size:16px; cursor:pointer; color:#666; }
@@ -185,7 +197,7 @@ export const GENE_LIST_CSS = `
 .tvpanel .tv-glist .gl-type { max-width:150px; }
 .tvpanel .tv-glist .gl-solo { padding:0 8px 2px; color:var(--ui-muted, #555); cursor:pointer; }
 .tvpanel .tv-glist .gl-note { padding:0 8px 4px; color:var(--ui-muted, #666); font-size:11px; min-height:14px; }
-.tvpanel .tv-glist .gl-th, .tvpanel .tv-glist .gl-r { display:grid; grid-template-columns: minmax(80px,1fr) 64px 122px 22px 60px 70px 30px; gap:4px; padding:0 8px; align-items:center; }
+.tvpanel .tv-glist .gl-th, .tvpanel .tv-glist .gl-r { display:grid; grid-template-columns: minmax(70px,1fr) 58px 116px 20px 58px 64px 28px; gap:4px; padding:0 8px; align-items:center; }
 .tvpanel .tv-glist .gl-th { border-bottom:1px solid #ccc; font-weight:600; height:20px; }
 .tvpanel .tv-glist .gl-th span { cursor:pointer; white-space:nowrap; user-select:none; }
 .tvpanel .tv-glist .gl-th span[data-dir]:not([data-dir=""])::after { content:attr(data-dir); font-size:9px; margin-left:2px; }
