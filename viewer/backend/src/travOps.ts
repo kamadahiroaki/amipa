@@ -13,6 +13,7 @@ import { travContigPair } from './contigPair'
 import Database from 'better-sqlite3'
 import { isRawObj, rawClose } from './msaNative'
 import { genesPathOf } from './trav'
+import { travGeneList } from './geneList'
 import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange } from './trav'
 
 export interface OpResult { status: number; json: any }
@@ -91,6 +92,8 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   // 11-23: 2 本の直接の対応（共有ノードの対角線。contigPair.ts）。tgt=path:<コンティグ>|hap:<株>、par=ref|hap:<株>|path:<コンティグ>、x0/x1＝窓、win=1＝コンティグも窓の中だけ
   pair: q => withT(q, t => { if (!q.tgt) return { error: 'tgt が要る' }; const n = (v: any) => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined
     return travContigPair(t, { tgt: String(q.tgt), par: q.par ? String(q.par) : undefined, wx0: n(q.x0), wx1: n(q.x1), win: q.win === '1', gap: n(q.gap), minrun: n(q.minrun), rchrom: q.rchrom ? String(q.rchrom) : undefined, rs: n(q.rs), re: n(q.re) }) }),
+  // 12-11: 表示範囲の遺伝子の一覧（株ごとの写しを遺伝子ごとに束ねた 1 行ずつ。geneList.ts）
+  genelist: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withStale(withT(q, t => travGeneList(t, r[0], r[1], q.gset ? String(q.gset) : 'annot', minanch(q))), q) },
   genelof: q => withT(q, t => travGeneLof(t, (Array.isArray(q.gids) ? q.gids : []).filter((x: unknown) => Number.isInteger(x)))),
   genedensity: q => withT(q, t => travGeneDensity(t, Number(q.x0) || 0, Number(q.x1) || 1e12, Number(q.nbin) || 300, minanch(q), q.gset ? String(q.gset) : 'annot')),
 }

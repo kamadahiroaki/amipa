@@ -123,7 +123,7 @@ export function loadTrav(dbFile: string): Trav | null {
 }
 
 // 座標 x の累積 bp（11-12: 索引があれば配列ファイルから 1 値）
-function bpOf(t: Trav, x: number): number { if (t.tx) return bpAt(t.tx, x) ?? 0; return t.xbp.length ? t.xbp[Math.max(0, Math.min(t.xbp.length - 1, x))] : 0 }
+export function bpOf(t: Trav, x: number): number { if (t.tx) return bpAt(t.tx, x) ?? 0; return t.xbp.length ? t.xbp[Math.max(0, Math.min(t.xbp.length - 1, x))] : 0 }
 // 根: メタ・ハプロタイプ・原子・境界（持続度つき）・コンティグの関係の要約
 export function travRoot(t: Trav): any {
   const perHap = t.haps.map((hap, hid) => { const ps = t.hapPaths[hid]; return { hid, hap, ncontig: ps.length, nexcl: ps.filter(pid => t.paths[pid].excluded).length, bp: ps.reduce((a, pid) => a + t.paths[pid].bp, 0) } })

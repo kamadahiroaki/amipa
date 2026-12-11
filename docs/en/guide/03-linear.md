@@ -18,6 +18,7 @@ Linear lays all haplotypes, one row each, on [the horizontal axis shared by all 
 - Double-click a block in the top strip to go to it; double-click elsewhere to see everything.
 - Fit shows everything, Back returns to the previous range and level, Zoom out widens 3× around the center.
 - Type a gene name in the Gene box and press Enter to go to it.
+- Genes opens a list of the genes in the displayed range; click a row to go to that gene ([Genes and variants](04-genes-variants.md)).
 - From graph marks, as peaks on the overview, where the nodes currently visible in the graph fall on the shared axis. With a single peak it moves there.
 
 ## Levels (Blocks › Anchors › Nodes › Bases)

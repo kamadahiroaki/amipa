@@ -9,7 +9,7 @@
 | `image` | 焼いたイメージでバブル分解器が起動し、依存と共有ライブラリが揃うか | — | ビルド時に自動 |
 | `db` | 出来た DB の中身に各機能の材料が揃っているか（表・列・索引・値） | DB 1 個 | 数秒〜（WG は `--fast`） |
 | `e2e` | GFA → DB → `amipa check` が全部 ok になるか。段の連結と再開の判定 | 小さい GFA（chrY） | 2〜4 分 |
-| `api` | 生きた backend が空でない応答を返すか（34 項目） | 起動中の viewer と DB | 分 |
+| `api` | 生きた backend が空でない応答を返すか（35 項目） | 起動中の viewer と DB | 分 |
 
 ```bash
 tests/run.sh format
@@ -53,3 +53,8 @@ WG には必ず `--fast` を付ける（素の `COUNT(*)` は 270 GB を cold ra
 `tests/smoke/homol.mjs`（run.sh から呼ばれる）はグラフ画面の Homology を画面なしの Chromium（puppeteer-core、WebGL はソフトウェア描画）で動かす。
 OFF の間は `/api/homol` を要求しないこと、ON で線と札が出ること、線に重ねると詳細、クリックで遠い端へ移ること、
 `homolcap=5` で間引きの札が出ること、OFF に戻すと要求が止まることを確かめる。Chromium が見つからなければ SKIP（`AMIPA_CHROME` で指定）。
+
+`tests/smoke/genelist.mjs`（run.sh から呼ばれる）は Linear の遺伝子の一覧（Genes）を同じく画面なしの Chromium で動かす。
+横軸の中ほど（全体の 1/20、30 万まで）に絞って Genes を開き、一覧が出ること、見出しの並べ替え、Show と名前の絞り込み、
+行のホバーで Linear の重ね（`#tv_ov`）に範囲が描かれること、クリックでその遺伝子へ移って一覧が追従することを確かめる。
+遺伝子の無い DB・写しが多すぎる範囲では、理由が出て例外が無いことだけを見る。

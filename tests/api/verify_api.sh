@@ -180,6 +180,7 @@ PYEOF
   if get "trav/genes?db=$DB&x0=$TX0&x1=$TX1&minanch=50" | grep -q '.genes サイドカーが無い'; then echo "  SKIP /trav/genes, genedensity, findgene（.genes 無し）"
   else
     hit "/trav/genes"            "trav/genes?db=$DB&x0=$WX0&x1=$WX1&minanch=50" allow-empty
+    hit "/trav/genelist"         "trav/genelist?db=$DB&x0=$WX0&x1=$WX1&minanch=50" allow-empty   # 12-11: Linear の遺伝子の一覧（株ごとの写しを遺伝子ごとに束ねた行）
     hit "/trav/genedensity"      "trav/genedensity?db=$DB&x0=0&x1=$TRN&nbin=200" allow-empty
     hit "/trav/findgene"         "trav/findgene?db=$DB&q=a" allow-empty
     # 1 株の GFF の書き出し（株の名前はパス名の # の前、# の無い GRCh38.chr1 は最初の . の前＝genes_build.py と同じ。遺伝子の検索結果のパスから取る）
