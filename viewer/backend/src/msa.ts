@@ -324,26 +324,69 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     ;(baseRow.seq as string[]).forEach((n, i) => { if (invNodes.has(n) && !seg_pos.has(n)) seg_pos.set(n, i) })
     let nseg = seg_pos.size; for (const r of craw) for (const n of r.seq) if (invNodes.has(n) && !seg_pos.has(n)) seg_pos.set(n, nseg++)
   }
-  const keyof = new Map<string, [number, number]>(); const setk = (n: string, v: [number, number]) => { if (!keyof.has(n)) keyof.set(n, v) }
-  for (const r of craw) {
+  // 列の鍵 =（骨格の位置, 相, 枝の順位, 骨格からの bp）。相 0 = 最初の骨格より前、1 = 骨格のノード、2 = 骨格の後ろ（12-11）。
+  //   骨格でない連なり（行の中で、隣り合う骨格の間）を、ノードを共有する連なりどうしで 1 つの枝にまとめ、枝ごとに続けて置く
+  //   （以前は鍵が（骨格, bp）だけで、別々の経路のノードが bp で交互に並んだ）。枝の中は以前と同じく bp の順。
+  //   どの行でも同じノード列（＝長さの並びも同じ）の枝どうしは 1 つの組にして列を分け合う（SNP など同じ長さの置き換えが 1 列に揃う）。
+  //   組の順は 通る行の数の多い順 → 最小の行番号 → 組の番号。骨格のノードの相対順は変えない。Rust 版（native/msa_core）と同じ手順
+  const keyof = new Map<string, [number, number, number]>(); const krun = new Map<string, number>()
+  const setk = (n: string, v: [number, number, number], run: number) => { if (!keyof.has(n)) { keyof.set(n, v); if (run >= 0) krun.set(n, run) } }
+  const runRows: number[] = [], runSeg: [number, number][] = [], runNodes: string[][] = []
+  craw.forEach((r, ci) => {
     const sq: string[] = r.seq
     if (colof && colof.size) {
+      const addRun = (ns: string[], seg: [number, number]) => { runRows.push(ci); runSeg.push(seg); runNodes.push(ns); return runNodes.length - 1 }
       const first = sq.findIndex(n => invNodes.has(n))
-      if (first >= 0) { let back = 0; for (let i = first - 1; i >= 0; i--) { back += L(sq[i]); setk(sq[i], [seg_pos.get(sq[first])!, -1 - back]) } }
+      if (first > 0) { const sp = seg_pos.get(sq[first])!; const run = addRun(sq.slice(0, first).reverse(), [sp, 0]); let back = 0; for (let i = first - 1; i >= 0; i--) { back += L(sq[i]); setk(sq[i], [sp, 0, -1 - back], run) } }
       const sidx: number[] = []; sq.forEach((n, i) => { if (invNodes.has(n)) sidx.push(i) })
-      for (const i of sidx) setk(sq[i], [seg_pos.get(sq[i])!, -1])
+      for (const i of sidx) setk(sq[i], [seg_pos.get(sq[i])!, 1, -1], -1)
       for (let z = 0; z + 1 < sidx.length; z++) { const a_ = sidx[z], b_ = sidx[z + 1]; const mid = sq.slice(a_ + 1, b_); if (!mid.length) continue
         const A_ = sq[a_], B_ = sq[b_]; let base_: string, seq_: string[]; if (seg_pos.get(A_)! <= seg_pos.get(B_)!) { base_ = A_; seq_ = mid } else { base_ = B_; seq_ = [...mid].reverse() }
-        let off2 = L(base_); for (const n of seq_) { setk(n, [seg_pos.get(base_)!, off2]); off2 += L(n) } }
-      if (sidx.length) { const last = sidx[sidx.length - 1]; const seg = seg_pos.get(sq[last])!; let off2 = L(sq[last]); for (const n of sq.slice(last + 1)) { setk(n, [seg, off2]); off2 += L(n) } }
-      else { let off2 = 0; for (const n of sq) { setk(n, [-1, off2]); off2 += L(n) } }
-      continue
+        const sp = seg_pos.get(base_)!; const run = addRun(seq_, [sp, 2]); let off2 = L(base_); for (const n of seq_) { setk(n, [sp, 2, off2], run); off2 += L(n) } }
+      if (sidx.length) { const last = sidx[sidx.length - 1]; if (last + 1 < sq.length) { const seg = seg_pos.get(sq[last])!; const ns = sq.slice(last + 1); const run = addRun(ns, [seg, 2]); let off2 = L(sq[last]); for (const n of ns) { setk(n, [seg, 2, off2], run); off2 += L(n) } } }
+      else if (sq.length) { const run = addRun([...sq], [-1, 2]); let off2 = 0; for (const n of sq) { setk(n, [-1, 2, off2], run); off2 += L(n) } }
+      return
     }
     let seg = -1, off2 = 0
-    for (const n of sq) { const l = L(n); if (invNodes.has(n)) { seg = seg_pos.get(n)!; off2 = 0; setk(n, [seg, -1]); off2 += l; continue } setk(n, [seg, off2]); off2 += l }
+    for (const n of sq) { const l = L(n); if (invNodes.has(n)) { seg = seg_pos.get(n)!; off2 = 0; setk(n, [seg, 0, -1], -1); off2 += l; continue } setk(n, [seg, 0, off2], -1); off2 += l }
+  })
+  // 骨格の後ろの連なりのノードの bp は、連なりをつないだ有向グラフの最長路で決め直す（12-11）。行ごとに入り口が違う 1 本の鎖
+  //   （例: 長さの違う単純反復）でも、鎖の順に並ぶ（以前は入った行の bp で決まり、鎖の途中のノードが先頭に来て交互に並んだ）。閉路は (bp, id) の小さいノードで切る
+  { const is2 = (n: string) => krun.has(n) && keyof.get(n)![1] === 2
+    const inn = new Set<string>(), nodes2: string[] = [], outs2 = new Map<string, string[]>(), indeg2 = new Map<string, number>(), eset2 = new Set<string>()
+    runNodes.forEach((ns, k) => { if (runSeg[k][1] !== 2) return
+      for (const n of ns) if (is2(n) && !inn.has(n)) { inn.add(n); nodes2.push(n); outs2.set(n, []); indeg2.set(n, 0) }
+      for (let i = 0; i + 1 < ns.length; i++) { const a = ns[i], b = ns[i + 1]; const e = a + '>' + b; if (a !== b && inn.has(a) && inn.has(b) && !eset2.has(e)) { eset2.add(e); outs2.get(a)!.push(b); indeg2.set(b, indeg2.get(b)! + 1) } } })
+    const off = new Map<string, number>(); for (const n of nodes2) off.set(n, keyof.get(n)![2])
+    const done = new Set<string>(); const st = nodes2.filter(n => indeg2.get(n) === 0).reverse()
+    while (done.size < nodes2.length) {
+      if (!st.length) { let mm: string | null = null; for (const n of nodes2) { if (done.has(n)) continue; if (mm == null || off.get(n)! < off.get(mm)! || (off.get(n)! === off.get(mm)! && idn(n) < idn(mm))) mm = n } st.push(mm!) }
+      const u = st.pop()!; if (done.has(u)) continue; done.add(u)
+      const ou = off.get(u)! + L(u)
+      for (const v of outs2.get(u)!) { if (done.has(v)) continue; if (ou > off.get(v)!) off.set(v, ou); indeg2.set(v, indeg2.get(v)! - 1); if (indeg2.get(v) === 0) st.push(v) }
+    }
+    for (const n of nodes2) keyof.get(n)![2] = off.get(n)! }
+  // 枝 = ノードを共有する連なりの集まり（union-find）→ 組 → 順位
+  const crank: number[] = new Array(runNodes.length).fill(0)
+  if (runNodes.length) {
+    const par = new Map<string, string>(); const find = (x: string): string => { let r = x; while (par.get(r) !== r) r = par.get(r)!; let y = x; while (par.get(y) !== r) { const nx = par.get(y)!; par.set(y, r); y = nx } return r }
+    for (const ns of runNodes) for (const n of ns) if (!par.has(n)) par.set(n, n)
+    for (const ns of runNodes) for (let i = 0; i + 1 < ns.length; i++) { const a = find(ns[i]), b = find(ns[i + 1]); if (a !== b) par.set(b, a) }
+    const compOfRun: string[] = [], cfirst = new Map<string, number>(), cuni = new Map<string, boolean>()
+    const sameSeq = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i])
+    runNodes.forEach((ns, k) => { const c = find(ns[0]); compOfRun.push(c); const f = cfirst.get(c); if (f == null) { cfirst.set(c, k); cuni.set(c, true) } else if (!sameSeq(runNodes[f], ns)) cuni.set(c, false) })
+    const clsKey = new Map<string, number>(), clsOfComp = new Map<string, number>(); let ncls = 0
+    runNodes.forEach((_, k) => { const c = compOfRun[k]; if (clsOfComp.has(c)) return; const f = cfirst.get(c)!
+      let id: number; if (cuni.get(c)) { const key = runSeg[f][0] + '|' + runSeg[f][1] + '|' + runNodes[f].map(n => L(n)).join(','); const v = clsKey.get(key); if (v != null) id = v; else { id = ncls++; clsKey.set(key, id) } } else id = ncls++
+      clsOfComp.set(c, id) })
+    const crow: Set<number>[] = Array.from({ length: ncls }, () => new Set<number>()); const cmin: number[] = new Array(ncls).fill(Infinity)
+    runNodes.forEach((_, k) => { const cl = clsOfComp.get(compOfRun[k])!; crow[cl].add(runRows[k]); cmin[cl] = Math.min(cmin[cl], runRows[k]) })
+    const ord = Array.from({ length: ncls }, (_, i) => i).sort((a, b) => (crow[b].size - crow[a].size) || (cmin[a] - cmin[b]) || (a - b))
+    const rank: number[] = new Array(ncls).fill(0); ord.forEach((cl, r) => { rank[cl] = r })
+    runNodes.forEach((_, k) => { crank[k] = rank[clsOfComp.get(compOfRun[k])!] })
   }
-  const bykey = new Map<string, { key: [number, number]; ns: string[] }>()
-  for (const n of alln) { const key = keyof.get(n) ?? [-2, idn(n)]; const ks = key[0] + '|' + key[1]; if (!bykey.has(ks)) bykey.set(ks, { key, ns: [] }); bykey.get(ks)!.ns.push(n) }
+  const bykey = new Map<string, { key: number[]; ns: string[] }>()
+  for (const n of alln) { const k3 = keyof.get(n); const key = k3 ? [k3[0], k3[1], krun.has(n) ? crank[krun.get(n)!] : 0, k3[2]] : [-2, 0, 0, idn(n)]; const ks = key.join('|'); if (!bykey.has(ks)) bykey.set(ks, { key, ns: [] }); bykey.get(ks)!.ns.push(n) }
   const groups: string[][] = []
   for (const { ns } of [...bykey.values()].sort((a, b) => cmpPy(a.key, b.key))) {
     const members = [...ns].sort((a, b) => present.get(b)!.size - present.get(a)!.size)
