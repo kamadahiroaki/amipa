@@ -9,14 +9,15 @@
   画面の列は x の範囲なので（viewer は原子の中を bp で比例配分して列を x に戻す）、ビンを x で切ると列と片の描き方がずれない。割合は位置の bp で重み付ける。
   レベルが 1 つ上がるごとに幅を 2 倍にし、1 ビンになるまで。1 株・1 ビンのレコード（2 バイト）:
     b0 = qd << 6 | u2 << 3 | u3   qd＝欠失のレベル 0 のビンの割合を 4 段（floor(·4)）、u2・u3＝2 回以上・3 回以上の bp の割合を 7 段で切り上げ（ceil(f·7)）
-    b1 = dl << 7 | qn << 4 | cnhi dl＝このビンの中に、DLAG（7）レベル下（レベル 0 より下には行かない）で欠失（qd ≥ 2）のビンがある、
+    b1 = dl << 7 | qn << 4 | cnhi dl＝このビンの中に、DLAG（7）レベル下（レベル 0 より下には行かない）のビンで、足りない bp（欠失のレベル 0 のビンの M − P の和）が
+                                  そのビンの M の和の半分以上、かつこのビンの横軸の bp の 2^-7 以上のものがある、
                                   qn＝届いていないレベル 0 のビンの割合を 8 段（floor(·8)、最大 7）、
                                   cnhi＝その株がこのビンで「T（0.25）以上の bp を k 回以上通る」最大の k（0〜15、15 は 15 以上）
   レベル 0 の欠失と「届いていない」: 株がビンで通る bp（1 回以上）を present とし、ビンにその株の通過（.trav の行・除外コンティグの通過）の
-    横軸の範囲が掛かる株を「範囲内」とする。範囲内の株の present の中央値を M として、範囲内で present < M/2 なら欠失、範囲外で present < M/2 なら
+    横軸の範囲が掛かる株を「範囲内」とする（同じコンティグの続く 2 つの通過の間、R·0.001 位置までも。大きな欠失はコンティグが跳ぶので）。範囲内の株の present の中央値を M として、範囲内で present < M/2 なら欠失、範囲外で present < M/2 なら
     届いていない（コンティグの切れ目・アセンブリの穴）。M = 0 のビン（大半の株が通らない少数派の位置ばかり）はどちらにもしない。
   粗いレベルは子の 2 ビンから: qd・qn＝レベル 0 のビンの数での正確な平均、u2・u3・cnhi＝最大。2 回以上の区間は粗いレベルでも消えない
-    （ビンの中の最も重複の多い所の割合が残る）。欠失は dl で、ビンの 2^-7 ほどの幅（を半分以上覆う）より大きいものだけが残る
+    （ビンの中の最も重複の多い所の割合が残る）。欠失は dl で、ビンの bp の 2^-7 より大きいものだけが残る
     （最大にすると、小さな欠失がどの株にもあるので全景が欠失で埋まる。平均にすると全景では巨大な欠失しか残らない）。
 
 ファイル（SQLite）:
@@ -120,6 +121,7 @@ def main():
     ap.add_argument("--threads", type=int, default=0, help="株を並べて数えるスレッドの数（0 = 環境変数 AMIPA_CNV_THREADS、無ければ 4）。出力は数に依らず同じ")
     ap.add_argument("--w0", type=int, default=0, help="レベル 0 のビンの幅（横軸の位置の数、0 で自動）")
     ap.add_argument("--gap-frac", type=float, default=0.0002); ap.add_argument("--min-anch", type=int, default=10)
+    ap.add_argument("--span-frac", type=float, default=0.001, help="同じコンティグの続く通過の間を範囲内にする長さの上限（R に対する割合）")
     a = ap.parse_args()
     nthr = a.threads or int(os.environ.get("AMIPA_CNV_THREADS", "4") or 4)
     tr = sqlite3.connect(f"file:{a.trav}?mode=ro", uri=True)
@@ -181,23 +183,34 @@ def main():
             done += 1; stat["tok"] += ntok
             if done % max(1, H // 20) == 0 or done == H: log(f"株 {done}/{H}  トークン {stat['tok']:,}")
     # 範囲内（ビンにその株の通過の横軸の範囲が掛かる）。.trav の行と除外コンティグの通過
-    span = np.zeros((H, nb0), np.bool_); sp = {}
-    for hid, x0, x1 in tr.execute("SELECT hid, x0, x1 FROM trav"): sp.setdefault(hid, []).append((x0, x1))
+    #   同じコンティグの続く 2 つの通過（トークンの順、同じ向き、横軸で前へ進む）の間も範囲内にする（大きな欠失ではコンティグが欠失を跳んで
+    #   通過が切れるので、そこを「届いていない」にしないため）。間の長さは R·span_frac（既定 0.001）まで
+    span = np.zeros((H, nb0), np.bool_); sp = {}; bypid = {}; LJ = max(gap, int(R * a.span_frac))
+    for pid, hid, i0, x0, x1, d in tr.execute("SELECT pid, hid, i0, x0, x1, dir FROM trav"): sp.setdefault(hid, []).append((x0, x1)); bypid.setdefault(pid, []).append((i0, x0, x1, d, hid))
     for rs in xrows:
-        for r in rs: sp.setdefault(r[1], []).append((r[4], r[5]))
+        for r in rs: sp.setdefault(r[1], []).append((r[4], r[5])); bypid.setdefault(r[0], []).append((r[2], r[4], r[5], r[6], r[1]))
+    nj = 0
+    for pid, rs in bypid.items():
+        rs.sort()
+        for (ia, xa0, xa1, da, h), (ib, xb0, xb1, db_, _) in zip(rs, rs[1:]):
+            if da != db_: continue
+            if da > 0 and xa1 < xb0 <= xa1 + LJ: sp[h].append((xa1, xb0)); nj += 1
+            elif da < 0 and xb1 < xa0 <= xb1 + LJ: sp[h].append((xb1, xa0)); nj += 1
+    log(f"範囲: 同じコンティグの通過の間 {nj:,} 箇所（{LJ:,} 位置まで）")
     for h, rs in sp.items():
         if not (0 <= h < H): continue
         dd = np.zeros(nb0 + 1, np.int32); v = np.array(rs, np.int64)
         np.add.at(dd, v[:, 0] // W0, 1); np.add.at(dd, np.minimum(v[:, 1] // W0 + 1, nb0), -1)
         span[h] = np.cumsum(dd[:nb0]) > 0
     dcnt = np.zeros((H, nb0), np.uint32); ncnt = np.zeros((H, nb0), np.uint32)
+    miss0 = np.zeros((H, nb0), np.float32); Mb0 = np.zeros(nb0, np.float64)   # 欠失のビンの足りない bp（M − P）と M
     for c0 in range(0, nb0, 65536):
         c1 = min(nb0, c0 + 65536); P = pres[:, c0:c1]; S = span[:, c0:c1]
         with np.errstate(all="ignore"):
             M = np.nanmedian(np.where(S, P, np.nan), axis=0)
         M = np.nan_to_num(M, nan=0.0); low = (M > 0)[None, :] & (P < 0.5 * M[None, :])
         dl = S & low; nd = (~S) & low
-        dcnt[:, c0:c1] = dl; ncnt[:, c0:c1] = nd
+        dcnt[:, c0:c1] = dl; ncnt[:, c0:c1] = nd; Mb0[c0:c1] = M; miss0[:, c0:c1] = np.where(dl, np.maximum(M[None, :] - P, 0), 0)
         rec0[:, c0:c1, 0] |= dl.astype(np.uint8) * (3 << 6); rec0[:, c0:c1, 1] |= nd.astype(np.uint8) * (7 << 4)
     del pres, span
     log(f"欠失・範囲: 欠失のビン {int(dcnt.sum()):,}・届いていないビン {int(ncnt.sum()):,}（株 × ビン {H * nb0:,}）")
@@ -207,13 +220,22 @@ def main():
     db.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT)")
     db.execute("CREATE TABLE lv(id INTEGER PRIMARY KEY, z BLOB)")
     db.execute("CREATE TABLE xpass(id INTEGER PRIMARY KEY, pid INTEGER, hid INTEGER, i0 INTEGER, i1 INTEGER, x0 INTEGER, x1 INTEGER, dir INTEGER, nanch INTEGER, bp INTEGER, c0 INTEGER, c1 INTEGER)")
-    cur = rec0; nbytes = 0; n0 = np.ones(nb0, np.int64); dc, nc = dcnt, ncnt; qd2 = []
+    def pair(v):   # 最後の軸で隣の 2 つを足す（粗いレベル）
+        n = v.shape[-1]; m = -(-n // 2); o = np.zeros(v.shape[:-1] + (m,), v.dtype); o[..., :n // 2] = v[..., 0:2 * (n // 2):2] + v[..., 1:2 * (n // 2):2]
+        if n % 2: o[..., m - 1] = v[..., n - 1]
+        return o
+    bb = np.diff(xbp[np.minimum(np.arange(nb0 + 1) * W0, R)]).astype(np.float64)   # ビンの横軸の bp
+    MS, BS, MB = [miss0], [bb], [Mb0]   # レベルごとの 足りない bp・ビンの bp・M の合計
+    cur = rec0; nbytes = 0; n0 = np.ones(nb0, np.int64); dc, nc = dcnt, ncnt
     for lv in range(nlev):
         n = cur.shape[1]
-        qd2.append((cur[:, :, 0] >> 6) >= 2)   # このレベルで欠失（ビンの半分以上）
-        src = max(0, lv - DLAG); f = 1 << (lv - src); b = qd2[src]
-        if f > 1:   # DLAG 下のレベルのビンの OR
-            bb = np.zeros((H, n * f), np.bool_); bb[:, :b.shape[1]] = b; b = bb.reshape(H, n, f).any(2)
+        if lv > 0: MS.append(pair(MS[-1])); BS.append(pair(BS[-1])); MB.append(pair(MB[-1]))
+        # dl: DLAG 下のレベルのビンで、足りない bp が その M の合計の半分以上 かつ このレベルのビンの bp の 2^-DLAG 以上
+        src = max(0, lv - DLAG); f = 1 << (lv - src); ms = MS[src]; ns = ms.shape[1]
+        thr = np.repeat(BS[lv] / (1 << DLAG), f)[:ns]
+        b = (ms >= 0.5 * MB[src][None, :]) & (ms > 0) & (ms >= thr[None, :])
+        if f > 1:   # その OR
+            b2 = np.zeros((H, n * f), np.bool_); b2[:, :ns] = b; b = b2.reshape(H, n, f).any(2)
         cur[:, :, 1] |= b.astype(np.uint8) << 7
         for ck in range(0, -(-n // CHUNK)):
             z = zlib.compress(np.ascontiguousarray(cur[:, ck * CHUNK:(ck + 1) * CHUNK, :]).tobytes(), 6); nbytes += len(z)
@@ -223,7 +245,7 @@ def main():
             nxt = np.zeros((H, m, 2), np.uint8); dco = np.zeros((H, m), np.uint32); nco = np.zeros((H, m), np.uint32); n0o = np.zeros(m, np.int64)
             _up(cur, dc, nc, n0, nxt, dco, nco, n0o)
             cur, dc, nc, n0 = nxt, dco, nco, n0o
-        if lv >= DLAG: qd2[lv - DLAG] = None
+        if lv >= DLAG: MS[lv - DLAG] = None
     xr = sorted((r for rs in xrows for r in rs), key=lambda r: (r[4], r[5], r[0], r[2]))
     db.executemany("INSERT INTO xpass(pid, hid, i0, i1, x0, x1, dir, nanch, bp, c0, c1) VALUES (?,?,?,?,?,?,?,?,?,?,?)", xr)
     db.execute("CREATE INDEX xpass_x ON xpass(x0, x1)"); db.execute("CREATE INDEX xpass_hx ON xpass(hid, x0)")

@@ -3096,7 +3096,7 @@ $('minanch').addEventListener('change', () => { loadAtoms().then(loadRange) }); 
 for (const id of ['showcopies', 'showbounds', 'showreps', 'mode', 'showlines', 'showctg', 'showclip']) $(id).addEventListener('change', draw)
 $('mode').addEventListener('change', () => { if (summ || ($('mode') as HTMLSelectElement).value === 'coord') scheduleRange(0) })   // 11-25: 要約は合意座標の並びだけ。各行の並びは全行を取り直す
 $('showdup').addEventListener('change', () => scheduleRange(0))
-$('cnexp').addEventListener('change', () => scheduleRange(0))   // 12-14: 除外コンティグの通過を取り直す
+$('cnexp').addEventListener('change', () => { if (base) { restoreRung = base.mode || 'node'; closeBase() } scheduleRange(0) })   // 12-14: 除外コンティグの通過を取り直す（Nodes・Bases なら、取り直した列で開き直す）
 $('cnband').addEventListener('change', () => { cnvColsMemo = null; if (chkOn('tv_cnband')) void loadCnv().then(() => draw()); else draw() })   // 紫の印はサーバで計算するので取り直す（11-11: 既定では計算しない）
 $('order').addEventListener('change', () => { reorder(); draw() })
 $('onlysel').addEventListener('change', () => { onlySelBadge(); reorder(); draw() }); $('onlyattr').addEventListener('change', () => { reorder(); draw() })

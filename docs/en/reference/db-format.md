@@ -254,18 +254,22 @@ With a different Min anchors setting, the hidden-copies overlay, or a window nar
 
 `graph.db.cnv`. Data for the Linear copy-number bands ([Viewing Linear](../guide/03-linear.md#copy-number)). Built at the end of the trav stage. Add it to an existing output with `amipa prep upgrade --only cnv` (also after rebuilding `.trav`; the viewer ignores the file if `meta.trav_size` does not match the size of `.trav`).
 
-For each haplotype, the number of times all its contigs (including excluded contigs) pass each position of the shared axis (one position = one node) is counted, and positions are grouped `W0` at a time (a power of two, the smallest giving at most 2^20 segments) into level-0 segments. Each next level merges two segments, up to a single segment. Each haplotype and segment takes 2 bytes:
+For each haplotype, the number of times all its contigs (including excluded contigs) pass each position of the shared axis (one position = one node) is counted, and positions are grouped `W0` at a time (a power of two, the smallest giving at most 2^20 segments) into level-0 segments. Each next level merges two segments, up to a single segment.
 
-- Byte 1: top 2 bits = fraction of bp passed 0 times (4 steps, floor), middle 3 bits = fraction passed 2 or more times (7 steps, ceiling), low 3 bits = fraction passed 3 or more times (same). Fractions are weighted by the bp of each position
-- Byte 2: the largest k such that at least a quarter of the segment's bp is passed k or more times (0 to 15; 15 means 15 or more)
+Deletion and no data at level 0: let P be the bp a haplotype passes (once or more) in a segment. A haplotype is in range when the shared-axis range of one of its traversals overlaps the segment (rows of `.trav` and traversals of excluded contigs; also between two consecutive traversals of the same contig, up to R·0.001 positions). With M the median of P over haplotypes in range, P < M/2 is a deletion if the haplotype is in range and no data if not. Segments with M = 0 are neither.
 
-Coarser levels take the mean of the 0-times fraction and the maximum of the others.
+Each haplotype and segment takes 2 bytes:
+
+- Byte 1: top 2 bits = fraction of level-0 segments that are deletions (4 steps, floor), middle 3 bits = fraction of bp passed 2 or more times (7 steps, ceiling), low 3 bits = fraction passed 3 or more times (same). Fractions of bp are weighted by the bp of each position
+- Byte 2: top bit = this segment contains a segment 7 levels down (not below level 0) whose missing bp (the sum of M − P over its level-0 deletion segments) is at least half the sum of M over it and at least 1/128 of this segment's axis bp. Next 3 bits = fraction of level-0 segments with no data (8 steps, floor). Low 4 bits = the largest k such that at least a quarter of the segment's bp is passed k or more times (0 to 15; 15 means 15 or more)
+
+Coarser levels take the mean over level-0 segments for the deletion and no-data fractions, and the maximum of the children for the others.
 
 | Table | Content |
 |---|---|
 | `lv` | `id` = level·2^32 + chunk number. `z` = zlib of (haplotypes × 256 segments × 2 bytes, haplotype outermost) |
 | `xpass` | Traversals of excluded contigs (path, haplotype, token range `i0`–`i1`, range on the shared axis, orientation, anchor count, bp, position on the contig), cut the same way as `.excl`. Drawn as rows by Expand copies |
-| `meta` | `format`, `W0`, number of levels, `B` (axis length in bp), number of haplotypes, `R`, `chunk`, threshold `T`, `trav_size`, build time |
+| `meta` | `format` (2), `W0`, number of levels, `B` (axis length in bp), number of haplotypes, `R`, `chunk`, threshold `T`, `dlag` (7), `trav_size`, build time |
 
 ## Insertion classification
 
