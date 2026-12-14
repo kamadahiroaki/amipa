@@ -117,6 +117,7 @@ function attachTiled(db: Database.Database, dbPath: string): void {
       if (!fs.existsSync(p)) continue
       db.prepare('ATTACH DATABASE ? AS tl').run(p)
       attachTiledX(db, p)
+      attachTiledCn(db, p)
       return
     } catch (e) {
       console.warn('tiled attach failed (この DB は表示できない):', p, String(e))
@@ -136,6 +137,29 @@ function attachTiledX(db: Database.Database, tiledPath: string): void {
     const m = db.prepare("SELECT value FROM tq.meta WHERE key='tiled_size'").get() as { value: string } | undefined
     if (!m || m.value !== String(fs.statSync(tiledPath).size)) { console.warn('tiledx は .tiled と合わない（作り直しが要る）:', p); db.prepare('DETACH DATABASE tq').run() }
   } catch (e) { console.warn('tiledx attach failed:', p, String(e)) }
+}
+// 12-14: タイルと同じ鍵 (layer, mkey, id) で「ハプロタイプの間のコピー数のばらつき」を持つサイドカー `<db>.tiledcn`
+//   （prep/amipa_prep/cn_var.py）を tc として ATTACH。グラフの Copy number ▸ Variation の塗りに使う。
+//   /nodes は nx に 'cn' があるときだけ相乗りさせる（他の表示では読まない）。.tiled と大きさが合わなければ付けない。AMIPA_TILEDCN=0 で付けない
+function attachTiledCn(db: Database.Database, tiledPath: string): void {
+  if ((process.env.AMIPA_TILEDCN ?? '1') === '0') return
+  const p = tiledPath.replace(/\.tiled$/, '.tiledcn'); if (!fs.existsSync(p)) return
+  try {
+    db.prepare('ATTACH DATABASE ? AS tc').run(p)
+    const m = db.prepare("SELECT value FROM tc.meta WHERE key='tiled_size'").get() as { value: string } | undefined
+    if (!m || m.value !== String(fs.statSync(tiledPath).size)) { console.warn('tiledcn は .tiled と合わない（作り直しが要る）:', p); db.prepare('DETACH DATABASE tc').run() }
+  } catch (e) { console.warn('tiledcn attach failed:', p, String(e)) }
+}
+export function hasTiledCn(db: Database.Database): boolean {
+  try { return !!db.prepare("SELECT 1 FROM pragma_database_list WHERE name='tc'").get() } catch { return false }
+}
+/** tiledcn の meta（ハプロタイプの数・書いた行の下限など）。無ければ null */
+export function tiledCnMeta(db: Database.Database): Record<string, string> | null {
+  if (!hasTiledCn(db)) return null
+  const c = (db as any).__tcmeta; if (c) return c
+  let m: Record<string, string> | null = null
+  try { m = Object.fromEntries((db.prepare('SELECT key, value FROM tc.meta').all() as { key: string; value: string }[]).map(r => [r.key, r.value])) } catch { m = null }
+  ;(db as any).__tcmeta = m; return m
 }
 /** tiledx に逆位のマスク（im0, im1）があるか（11-12） */
 export function hasTiledXInv(db: Database.Database): boolean {

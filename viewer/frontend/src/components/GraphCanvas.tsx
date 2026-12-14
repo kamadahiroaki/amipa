@@ -4,7 +4,7 @@ import { segName, onSegNames } from '../segNames'
 import { useEffect, useRef, forwardRef, useImperativeHandle } from 'react'
 import * as PIXI from 'pixi.js'
 import { fetchNodes, fetchEdges, fetchPickLayer, fetchCtgPath, fetchProgress, newPid, NodeData, EdgeData, Rect, CtgPathNode, CtgPathStep, RefContig, EditGesture, fetchBlockNodemap, fetchBlockSubgraph, fetchBlockNames, fetchBlockBbox, blockSelKey, type BlockSubgraph, type BlockSel, fetchHomol, type HomolLink } from '../api/client'
-import { stainToColor, GIE_COLORS, GENE_DENSITY_LOW, GENE_DENSITY_HIGH } from '../annotColors'
+import { stainToColor, GIE_COLORS, GENE_DENSITY_LOW, GENE_DENSITY_HIGH, CNV_GAIN, CNV_LOSS, CNV_BOTH, CNV_NONE, CNV_FAINT, CNV_SAT, cnHistText } from '../annotColors'
 // §8.2 Phase 3: 図版の幾何＋SVG 直列化は backend の純粋モジュールを共有する(ヘッドレス CLI と一本化)。
 import { buildGraphFigure, drawListToSvg, FIG_SCALE } from '../../../backend/src/figure/svgSerialize'
 import type { FigNodeIn, FigEdgeIn, FigLabel, FigMark, LegendSection } from '../../../backend/src/figure/svgSerialize'
@@ -75,6 +75,18 @@ function geneCountToColor(gc: number | undefined | null,
   return lerpColor(0xd0bfff, 0x5f3dc4, Math.min(Math.max(t, 0), 1))
 }
 
+// 12-14: コピー数のばらつき（<db>.tiledcn の g・l、千分率）。増＝赤、減＝青、両方＝紫。濃さは密度（√ で 0..CNV_SAT を伸ばす）。
+//   行が無い（NULL）＝書く下限未満＝薄い灰
+const CN_W_MAX = 8   // リボンの太さ＝コピー数の上限の倍率
+function cnVarColor(g: number | null | undefined, l: number | null | undefined): number {
+  const gg = g ?? 0, ll = l ?? 0
+  if (gg <= 0 && ll <= 0) return CNV_NONE
+  const t = Math.min(1, Math.sqrt(Math.max(gg, ll) / CNV_SAT))
+  const both = Math.min(gg, ll) >= 0.5 * Math.max(gg, ll)
+  const hi = both ? CNV_BOTH : gg >= ll ? CNV_GAIN : CNV_LOSS
+  return lerpColor(CNV_FAINT, hi, 0.15 + 0.85 * t)
+}
+
 // A2 ルーラ: 目標間隔 raw(bp) 以上で最も近い「丸い」1/2/5×10ⁿ ステップを返す。
 function niceStep(raw: number): number {
   if (!(raw > 0)) return 1
@@ -142,6 +154,8 @@ interface Props {
   cnvNodes: Map<string, number[]>      // node_name → 選択ユニット順の cn(0=非通過)
   cnvColors: number[]                  // 選択ユニット順の色(リボン同色)
   onCnvSuppress?: (suppressed: boolean) => void  // 可視ラベルが閾値超で描画抑制中か(トグルの⚠用)
+  cnVarMode?: boolean                  // 12-14: 全ハプロタイプでのコピー数のばらつきでノードを塗る（<db>.tiledcn）
+  cnRibbonWidth?: boolean              // 12-14: 選んだパスのリボンの太さをノードごとのコピー数に比例させる（cnvNodes を使う）
   seqMode: boolean                     // 配列表示: 画面内の小さい葉(1bp)の塩基をノード内描画
   baseMap: Map<string, string>         // node_name → 塩基配列(viewport の小さい葉のみ)
   coverageMin: number
@@ -323,7 +337,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
   { maxLayer, dbFile, editMode, softDragMode, softDragHops, softDragSoftness, alignPickMode, nodeGreyMode, coverageTextMode,
     breadthMode, maxHb, bandMode, regionMode, geneMode, maxGeneCount, bandDict, regionDict,
     showBandLabels, showRegionMarks, showGeneLabels, geneFeatures, selectedGene, selectedGeneExons,
-    cnvMode, cnvNodes, cnvColors, onCnvSuppress, seqMode, baseMap, coverageMin,
+    cnvMode, cnvNodes, cnvColors, onCnvSuppress, cnVarMode = false, cnRibbonWidth = false, seqMode, baseMap, coverageMin,
     nodeScale, edgeMin, mapMapq, hapSel, maxRows, onLodClamp, detailDepthMode, maxEdgePx, maxEdgeReads, showNodeNames, showNodeBp, labelScale, labelColor, labelOffset, showRefPos, refContigs, nodeColors,
     selectedPaths, ribbons, layerZoom, zoomWindow, worldBbox, layerOffset, suppressHeavyWarning,
     floodMode, floodResult, floodSeedComp, floodMaxHop, msaHighlight, msaHoverNodes, msaHoverColor, blockColors, onVisibleAtoms,
@@ -426,6 +440,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     if (bandMode) need.push('band')
     if (regionMode) need.push('region')
     if (geneMode) need.push('gene')
+    if (cnVarMode) need.push('cn')
     let grew = false
     for (const g of need) if (!fetchedNxRef.current.has(g)) { fetchedNxRef.current.add(g); grew = true }
     const needEx: string[] = []
@@ -433,7 +448,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     if (detailDepthMode) needEx.push('rs')
     for (const g of needEx) if (!fetchedExRef.current.has(g)) { fetchedExRef.current.add(g); grew = true }
     if (grew) reloadRef.current?.()   // 新しい列が要る → キャッシュを取り直す(mapq 変更と同じ扱い)
-  }, [breadthMode, bandMode, regionMode, geneMode, detailDepthMode])
+  }, [breadthMode, bandMode, regionMode, geneMode, detailDepthMode, cnVarMode])
 
   // `fast` は上の nx 群と **極性が逆**の宣言: 「幾何だけあれば描ける」＝ backend は
   // `nodes` 表を読まず R-Tree の補助列だけで返す（WG cold 実測で /nodes が 7.5-9.3x、
@@ -471,8 +486,10 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
   }, [showNodeBp, coverageTextMode, floodMode, floodResult, floodSeedComp])
   useEffect(() => { maxHbRef.current = maxHb; renderRef.current?.() }, [maxHb])
   useEffect(() => { cnvModeRef.current = cnvMode; renderRef.current?.() }, [cnvMode])
-  useEffect(() => { cnvNodesRef.current = cnvNodes; renderRef.current?.() }, [cnvNodes])
+  useEffect(() => { cnvNodesRef.current = cnvNodes; renderRef.current?.(); if (cnRibbonWidthRef.current) renderRibbonsRef.current?.() }, [cnvNodes])
   useEffect(() => { cnvColorsRef.current = cnvColors; renderRef.current?.() }, [cnvColors])
+  useEffect(() => { cnVarModeRef.current = cnVarMode; renderRef.current?.() }, [cnVarMode])
+  useEffect(() => { cnRibbonWidthRef.current = cnRibbonWidth; renderRibbonsRef.current?.() }, [cnRibbonWidth])
   useEffect(() => { seqModeRef.current = seqMode; renderRef.current?.() }, [seqMode])
   useEffect(() => { baseMapRef.current = baseMap; renderRef.current?.() }, [baseMap])
 
@@ -575,6 +592,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
   const cnvModeRef          = useRef(cnvMode)
   const cnvNodesRef         = useRef(cnvNodes)
   const cnvColorsRef        = useRef(cnvColors)
+  const cnVarModeRef        = useRef(cnVarMode)
+  const cnRibbonWidthRef    = useRef(cnRibbonWidth)
   const seqModeRef          = useRef(seqMode)
   const baseMapRef          = useRef(baseMap)
   const onCnvSuppressRef    = useRef(onCnvSuppress)
@@ -857,6 +876,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
             bandModeRef.current   ? bandToColor(n.band_id, bandDictRef.current)
           : regionModeRef.current ? regionToColor(n.region_class, regionDictRef.current)
           : geneModeRef.current   ? geneCountToColor(n.gene_count, n.ref_bp, n.ref_bp_end)
+          : cnVarModeRef.current  ? cnVarColor(n.cn_g, n.cn_l)
           : null
         // ノードの既定色（アノテ着色が無いとき）。以前はここで `nodes.haplotype` を見て
         // a/b/m を塗り分けていたが、その列は emitter が is_bubble を letter で書き直しただけの
@@ -958,6 +978,12 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         if (items.length) legendSecs.push({ caption: 'region class', items })
       } else if (geneModeRef.current) {
         legendSecs.push({ caption: 'gene density (genes/Mb)', items: [], gradient: { lo: hex(GENE_DENSITY_LOW), hi: hex(GENE_DENSITY_HIGH) } })
+      } else if (cnVarModeRef.current) {
+        legendSecs.push({ caption: 'copy-number variation among haplotypes', items: [
+          { color: hex(CNV_GAIN), stroke: hex(darken(CNV_GAIN)), label: 'more copies than most' },
+          { color: hex(CNV_LOSS), stroke: hex(darken(CNV_LOSS)), label: 'fewer copies than most' },
+          { color: hex(CNV_BOTH), stroke: hex(darken(CNV_BOTH)), label: 'both' },
+          { color: hex(CNV_NONE), stroke: hex(darken(CNV_NONE)), label: 'no variation' }] })
       }
       {
         const ribItems = (ribbonsRef.current || [])
@@ -1341,6 +1367,41 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       'font:12px/1.5 system-ui,sans-serif;color:#212529;background:#fff;border:1px solid #ced4da;border-radius:4px;padding:4px 8px;box-shadow:0 2px 6px rgba(0,0,0,0.12)'
     homolNote.dataset.amipa = 'homol-note'; homolTip.dataset.amipa = 'homol-tip'
     el.appendChild(homolNote); el.appendChild(homolTip)
+    // 12-14: Copy number ▸ Variation のときだけ、ノードに重ねるとコピー数の分布を出す
+    const cnTip = document.createElement('div')
+    cnTip.style.cssText = homolTip.style.cssText; cnTip.dataset.amipa = 'cn-tip'
+    el.appendChild(cnTip)
+    let cnTipNode: string | null = null
+    const pct = (v: number | null | undefined) => v == null ? '<1%' : (v / 10).toFixed(v >= 100 ? 0 : 1) + '%'
+    const kb = (v: number) => v >= 1e6 ? (v / 1e6).toFixed(1) + ' Mb' : v >= 1e3 ? (v / 1e3).toFixed(1) + ' kb' : Math.round(v) + ' bp'
+    function cnTipAt(sx: number, sy: number) {
+      const n = cnVarModeRef.current ? findNodeAt(sx, sy) : null
+      if (!n) { if (cnTipNode) { cnTipNode = null; cnTip.style.display = 'none' } return }
+      if (cnTipNode !== n.node_name) {
+        cnTipNode = n.node_name
+        const h = cnHistText(n.cn_h)
+        const esc = (t: string) => t.replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' } as any)[c])
+        let html = `<div><b>${esc(segName(n.node_name))}</b></div>`
+        if (n.cn_g == null && n.cn_l == null) html += `<div style="color:#868e96">copy-number variation below 1%</div>`
+        else {
+          html += `<div><span style="color:#e03131">more copies ${pct(n.cn_g)}</span> · <span style="color:#1971c2">fewer ${pct(n.cn_l)}</span></div>` +
+            `<div style="color:#868e96">share of the sequence where haplotypes differ from the most common copy number</div>`
+          if (n.cn_v) html += `<div>per haplotype, ${kb(n.cn_v)} differs on average</div>`
+        }
+        if (h) {
+          const lab = ['×0', '×1', '×2', '×3', '×4+']
+          const isMode = (i: number) => i === h.mode || (i === 4 && h.mode >= 4)
+          const parts = h.counts.map((c, i) => c > 0 ? `${isMode(i) ? '<b>' : ''}${lab[i]} ${c}${isMode(i) ? '</b>' : ''}` : '').filter(Boolean)
+          html += `<div style="margin-top:3px">${h.leaf === n.node_name ? 'this node' : `most variable segment ${esc(segName(h.leaf))}`} (${h.E} haplotypes with sequence here):</div>` +
+            `<div>${parts.join(' · ')}${h.max >= 4 ? ` (max ×${h.max})` : ''}</div>`
+        }
+        cnTip.innerHTML = html
+      }
+      cnTip.style.display = ''
+      const W = el.clientWidth, H = el.clientHeight
+      const tw = cnTip.offsetWidth || 260, th = cnTip.offsetHeight || 80
+      cnTip.style.left = Math.min(W - tw - 4, sx + 14) + 'px'; cnTip.style.top = (sy + 16 + th > H ? sy - th - 10 : sy + 16) + 'px'
+    }
     const covers = (a: Rect, b: Rect) => a.x1 <= b.x1 && a.x2 >= b.x2 && a.y1 <= b.y1 && a.y2 >= b.y2
     const homolStrength = (best: number, minScore: number) => Math.max(0, Math.min(1, Math.log10(Math.max(1, best / Math.max(1e-9, minScore))) / 3))
     const fmtNum = (v: number) => v >= 1e5 ? v.toExponential(1) : v >= 100 ? Math.round(v).toLocaleString('en-US') : v.toFixed(1)
@@ -1802,6 +1863,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
             bandModeRef.current   ? bandToColor(n.band_id, bandDictRef.current)
           : regionModeRef.current ? regionToColor(n.region_class, regionDictRef.current)
           : geneModeRef.current   ? geneCountToColor(n.gene_count, n.ref_bp, n.ref_bp_end)
+          : cnVarModeRef.current  ? cnVarColor(n.cn_g, n.cn_l)
           : null
         const fillColor = isHovN ? hovCol
                         : floodFill != null ? floodFill
@@ -2535,12 +2597,16 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
           if (!edgeVisible(sx, sy, ex, ey)) continue
           const a = ooA(e.su), b = ooB(e.tv); addSeg(sx + a[0], sy + a[1], ex + b[0], ey + b[1])
         }
+        // 12-14: リボンの太さ＝コピー数（Copy number ▸ Ribbon width）。/cnv の cns はリボンと同じ順（ribbonSel の順）。
+        //   ノードの上だけ太くする（辺は 1 本ずつ通るので 1 倍のまま）。上限 CN_W_MAX 倍
+        const cnW = cnRibbonWidthRef.current ? cnvNodesRef.current : null
         for (const n of rib.nodes) {
           if (!nodeVisible(n)) continue
           // ノード本体長も scale 倍（中心 n.x,n.y の周りで拡縮＝ノード矩形の拡大に一致）。
           const nb = n.r * scale
           const dx = Math.cos(n.a) * nb, dy = Math.sin(n.a) * nb
-          const o = ooA(n.id); addSeg(n.x - dx + o[0], n.y - dy + o[1], n.x + dx + o[0], n.y + dy + o[1])
+          const cn = cnW ? (cnW.get(n.name)?.[ri] ?? 1) : 1
+          const o = ooA(n.id); addSeg(n.x - dx + o[0], n.y - dy + o[1], n.x + dx + o[0], n.y + dy + o[1], cn > 1 ? half * Math.min(cn, CN_W_MAX) : half)
         }
         rl.endFill()
         // 逆位（11-05）: 黒い上塗りをやめ、リボンの色のまま「暗い縁（本体の下に敷く）＋参照と反対向きの矢羽根」で示す。
@@ -3913,8 +3979,10 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         if (homolOnRef.current && homol) { const inside = sx >= 0 && sy >= 0 && sx <= el.clientWidth && sy <= el.clientHeight && e.target === canvas
           const on = inside && homolHoverAt(sx, sy); canvas.style.cursor = on ? 'pointer' : (alignPickModeRef.current ? 'crosshair' : 'grab')
           if (!on && homolHover) { homolHover = null; homolDraw() } }
+        if (cnVarModeRef.current) cnTipAt(sx, sy); else if (cnTipNode) { cnTipNode = null; cnTip.style.display = 'none' }
         return
       }
+      if (cnTipNode) { cnTipNode = null; cnTip.style.display = 'none' }
       if (homolHover) { homolHover = null; homolTip.style.display = 'none'; homolDraw() }
       world.position.x += e.clientX - lastMouse.x
       world.position.y += e.clientY - lastMouse.y
@@ -4208,7 +4276,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       homolToggleRef.current = null
       if (homolTimer) clearTimeout(homolTimer)
       if (homolCtrl) homolCtrl.abort()
-      homolNote.remove(); homolTip.remove()
+      homolNote.remove(); homolTip.remove(); cnTip.remove()
       app.destroy(true)
       // DB 切替/アンマウント: 実行中の取得を全部 abort してから clearCache。
       // abort しても **backend で既に走り出したクエリは止まらない**（同期 API）が、

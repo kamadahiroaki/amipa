@@ -24,6 +24,7 @@ graph.amipa/
   graph.db.refx        optional, built with .trav: anchor points between path coordinates and positions on the shared axis (coordinate jumps, BED export)
   graph.db.excl        optional, built with .trav: intervals on the shared axis of excluded (redundant) contigs (drawn as overlaps in the dot plot panel)
   graph.db.tiledx      optional: positions of nodes on the shared axis, in the same order as .tiled (when Linear exists)
+  graph.db.tiledcn     optional: copy-number variation among haplotypes, in the same order as .tiled (Graph › Copy number › Color by variation)
   graph.db.xdepth      optional: read depth per position on the shared axis (with reads and .trav)
   graph.db.genes       optional: per-strain genes; keeps the input GFF complete (below)
   graph.db.genex       optional, built with .genes: gene model index and loss-of-function indications
@@ -151,6 +152,17 @@ The old spatial index (`nodes_rtree`) and haplotype-filter index (`.hapidx`) are
 ## Tile index
 
 `graph.db.tiled`. Nodes and edges of each layer reordered by tile (Z-order), with masks for haplotype filtering. Edge rows also carry haplotype counts and read support, so edge widths can be drawn without looking up the main DB or `.reads` per edge. `schema` in `meta` is the format version.
+
+
+### Copy-number variation
+
+`graph.db.tiledcn` (step `cnvar`). Table `cn(layer, mkey, id, g, l, v, h)` has the same key as `nodes_t` in `.tiled` (rows of `nodes_big` have `mkey` −1); the viewer reads the same ranges only when `/nodes` is called with `nx=cn`.
+
+- `g`, `l`: the color values, the share of sequence with more or fewer copies than the mode (per mille). For nodes of 5 kb or more, the maximum over their parts of 5 kb or more down to 2 layers below (`meta.peak_depth`); shorter nodes take the value of the nearest ancestor of 5 kb or more
+- `v`: bp per haplotype differing from the mode in the node itself (gain plus loss)
+- `h`: the most variable leaf below, `n<id>|E|mode|counts of ×0,×1,×2,×3,×4+|max` (E is the number of haplotypes counted)
+- Nodes whose `g` and `l` are both below `meta.store_min` (default 10‰) have no row
+- If `meta.tiled_size` does not match the size of `.tiled`, the viewer does not use it. A file with `meta.skipped` (DB without copy numbers) is empty and the viewer does not offer the coloring
 
 ## Genes
 

@@ -29,6 +29,9 @@ export interface NodeData {
   // 11-12: Traversals の合意座標（<db>.tiledx がある DB の /nodes だけ）。/trav/locate と同じ値: tx 座標（無ければ -1）・tk 種類（−2 スーパーノード、6 錨でない葉）・
   //   tf 多数派の割合・ta/tb 子孫の座標の張り（スーパーノードのみ）
   tx?: number | null; tk?: number | null; tf?: number | null; ta?: number | null; tb?: number | null
+  // 12-14: コピー数のばらつき（<db>.tiledcn がある DB の /nodes で nx=cn のときだけ）。NULL＝ばらつきが書く下限未満。
+  //   cn_g・cn_l 増・減の密度（千分率）、cn_v 自分の可変 bp（1 ハプロタイプあたり）、cn_h 代表の葉の分布 "n<id>|E|最頻|×0,×1,×2,×3,×4+|最大"
+  cn_g?: number | null; cn_l?: number | null; cn_v?: number | null; cn_h?: string | null
 }
 
 export interface EdgeData {
@@ -93,6 +96,7 @@ export interface StatsResult {
   refpos?: boolean  // 参照座標トラック（ref_meta あり; ノードに参照上の概算 bp 位置ラベルを出せる）
   hbAvail?: boolean   // A-2: node_contig_cov.hb 列あり（breadth ヒートマップ/エッジ太さを出せる）
   multAvail?: boolean // A-2: node_contig_mult 表あり（通過多重度ヒートマップを出せる）
+  cnVar?: { nHap: number; minBp: number; ctxBp: number; storeMin: number } | null   // 12-14: <db>.tiledcn あり（Copy number ▸ Variation）
   bandAvail?: boolean   // アノテ: node_attr.band_id あり（color-by バンド）
   regionAvail?: boolean // アノテ: node_attr.region_class あり（color-by 領域）
   geneAvail?: boolean   // アノテ: node_attr.gene_count あり（遺伝子密度）

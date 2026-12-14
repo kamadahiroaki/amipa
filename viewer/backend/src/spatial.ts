@@ -51,11 +51,11 @@ export function spatialSource(d: Database.Database, L: number, rect: Rect,
   const xs = (tx ? ', q.tx AS tx, q.tk AS tk, q.tf AS tf, q.ta AS ta, q.tb AS tb' : ', NULL AS tx, NULL AS tk, NULL AS tf, NULL AS ta, NULL AS tb') + (inv ? Array.from({ length: Math.max(2, tiledXInvWords(d)) }, (_, i) => `, q.im${i} AS im${i}`).join('') : ', NULL AS im0, NULL AS im1')   // 11-20: 語数は DB による
   const xj = (mk: string) => tx ? ` LEFT JOIN tq.nx q ON q.layer=n.layer AND q.mkey=${mk} AND q.id=n.id` : ''
   const from = `(${rangesCte(rg.length)}
-    SELECT ${T_COLS('n')}${xs}
+    SELECT ${T_COLS('n')}, n.mkey AS mk${xs}
     FROM rg CROSS JOIN tl.nodes_t n ON n.layer=? AND n.mkey BETWEEN rg.a AND rg.b${xj('n.mkey')}
     WHERE ${T_RECT('n')}${mw.sql}
     UNION ALL
-    SELECT ${T_COLS('n')}${xs}
+    SELECT ${T_COLS('n')}, -1 AS mk${xs}
     FROM tl.nodes_big n${xj('-1')}
     WHERE n.layer=? AND ${T_RECT('n')}${mw.sql}) ${alias}`
   const rp = [rect.x1, rect.x2, rect.y1, rect.y2]
