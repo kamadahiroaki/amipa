@@ -3,6 +3,7 @@
 そこを通る」を、distill を読まずに引くため。
 
 使い方: trav_excl.py <db>.trav <db>.distill <out>.excl [--gap-frac 0.0002] [--min-anch 10]
+続けて trav_cnv.py で <out の .excl を .cnv に替えた名前> を作る（AMIPA_CNV=0 で作らない）。
 
 .trav の paths で excluded=1 のパスごとに、トークンを順にたどって錨（kind 1・2 で x を持つトークン）の合意座標 x を並べ、隣の錨との x の差が
 gap（全体の座標数 R × gap-frac、下限 50）を超える所で区切った連続区間を 1 行にする（向き＝区間の x の始まりと終わりの大小）。錨が min-anch 未満の区間は捨てる。
@@ -55,3 +56,7 @@ db.execute("CREATE INDEX excl_hx ON excl(hid, x0)")
 db.executemany("INSERT INTO meta VALUES (?, ?)", [("format", "1"), ("gap", str(gap)), ("min_anch", str(a.min_anch)), ("trav_size", str(os.path.getsize(a.trav))), ("built", time.strftime("%Y-%m-%d %H:%M:%S"))])
 db.commit(); db.close(); os.replace(tmp, a.out)
 log(f"済: 行 {nrow:,}（トークン {ntok:,}）  {os.path.getsize(a.out) / 1e6:.2f} MB → {a.out}")
+# 12-14（cnv-linear）: 続けて Linear のコピー数 <db>.cnv（trav_cnv.py。段の鍵を変えないためここで呼ぶ。既存の出力一式は upgrade --only cnv）
+if a.out.endswith(".excl") and os.environ.get("AMIPA_CNV", "1") != "0":
+    import subprocess
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "trav_cnv.py"), a.trav, a.distill, a.out[:-len(".excl")] + ".cnv"], check=True)

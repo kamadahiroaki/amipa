@@ -18,7 +18,12 @@ class NpyRange:
     """1 次元の .npy から区間を pread で読む（mmap しない。scale, 11-21）。np.load(mmap_mode="r") は配列全体を仮想メモリに写すので、
     p_tok（v2WG で 164 GB）・p_ori（41 GB）を開くだけで s_vmem（仮想メモリの上限）をその分食っていた。読む値は mmap のスライスと同じ"""
     def __init__(self, path):
-        m = np.load(path, mmap_mode="r"); self.dtype = m.dtype; self.off = m.offset; self.n = int(m.shape[0]); del m
+        # 12-14: 頭だけ読む（np.load(mmap_mode) は配列全体を仮想メモリに写すので、v2 の p_tok 153 GB では s_vmem 64 GB のジョブで ENOMEM になった）
+        with open(path, "rb") as f:
+            ver = np.lib.format.read_magic(f)
+            shape, fortran, dtype = np.lib.format.read_array_header_1_0(f) if ver == (1, 0) else np.lib.format.read_array_header_2_0(f)
+            self.off = f.tell()
+        self.dtype = np.dtype(dtype); self.n = int(shape[0])
         self.fd = os.open(path, os.O_RDONLY)
     def __len__(self):
         return self.n

@@ -304,6 +304,7 @@ class Bundle:
         self.xtiles = Path(str(self.db) + ".xtiles")   # 通過のトークンのタイル（trav_xtiles.py、11-12）
         self.refx = Path(str(self.db) + ".refx")       # パスの座標 → 合意座標の索引（trav_refx.py、11-16。Linear の地点の一覧の go）
         self.excl = Path(str(self.db) + ".excl")       # 除外コンティグの通過（trav_excl.py、11-22。Linear のコンティグの道筋で重なりを出す）
+        self.cnv = Path(str(self.db) + ".cnv")         # Linear のコピー数（trav_cnv.py、12-14。trav 段の中で trav_excl.py が呼ぶ／upgrade --only cnv）
         self.anc = Path(str(self.db) + ".anc")         # 葉 → 各層の祖先（anc_build.py、11-12）
         self.xdepth = Path(str(self.db) + ".xdepth")   # 座標ごとのリードの深さ（reads_xdepth.py）
         self.segnames = Path(str(self.db) + ".segnames")   # 内部名 n<整数> ↔ 元のセグメント名（segnames_build.py。整数でない id のグラフだけ）
@@ -1382,6 +1383,7 @@ def cmd_upgrade(a) -> None:
       restamp … 以前の analyze で目印がずれた .genex・.gsearch・.gdens を直す（差が統計の頁の分のときだけ。既定には入らない）
       readsaln … 整列 id → (サンプル, voff) の固定幅の配列 <db>.reads.aln（reads_alnidx.py。塩基の段のリードの行の位置を引く。.reads は変えない）
       refxthin … 全体表示の参照の位置の点の間引き <db>.refx.thin（trav_refx_thin.py。.refx は変えない）
+      cnv     … Linear のコピー数 <db>.cnv（trav_cnv.py、12-14。既定には入らない。.trav と合わなければ作り直す）
     atoms・analyze・linlod・gdens・readsaln・refxthin は既にあれば飛ばす（--force でやり直す）。viewer はどれが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
     import sqlite3
     sys.path.insert(0, str(PKG)); import trav_atoms
@@ -1471,6 +1473,20 @@ def cmd_upgrade(a) -> None:
         upgrade_homol(b, a)
     if "nodescale" in want:   # 12-11: 既定のノードの長さ（段 nodescale と同じもの。段の鍵を記録し、manifest の display を書き直す）
         upgrade_nodescale(b, a)
+    if "cnv" in want:   # 12-14（cnv-linear）: Linear のコピー数 <db>.cnv（trav_cnv.py）。.trav と合わない（作り直した後）ものも作り直す
+        if not (b.trav.exists() and b.distill.exists()): log("cnv: .trav か .distill が無いので飛ばす")
+        else:
+            cur = False
+            if b.cnv.exists():
+                try:
+                    c = sqlite3.connect(f"file:{b.cnv}?mode=ro", uri=True); m = dict(c.execute("SELECT key, value FROM meta").fetchall()); c.close()
+                    cur = m.get("format") == "1" and m.get("trav_size") == str(b.trav.stat().st_size)
+                except Exception: cur = False
+            if cur and not a.force: log("cnv: 既にある（.trav と合う）")
+            else:
+                t0 = time.time(); env = {**os.environ, **thread_env(1), "NUMBA_NUM_THREADS": "1", "AMIPA_CNV_THREADS": str(max(1, getattr(a, "threads", 0) or 4))}
+                subprocess.run([sys.executable, str(PKG / "trav_cnv.py"), str(b.trav), str(b.distill), str(b.cnv)], check=True, env=env)
+                log(f"cnv: {b.cnv.name}（{b.cnv.stat().st_size / 1e6:.1f} MB）{time.time() - t0:.1f} s")
     if "linlod" in want:
         if not (b.travx.exists() and b.trav.exists()): log("linlod: .travx か .trav が無いので飛ばす")
         else:
@@ -2138,7 +2154,7 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、"
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,genes6,cnv のどれか（cnv＝Linear のコピー数 <db>.cnv（既定に入らない）、カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、"
                       "genes6＝.genes を format 6 に変換（GFF の行の数値の列を遺伝子の順の塊に。中身は同じで小さく、閲覧側は 5・6 のどちらも読める））")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
     p_up.add_argument("--tmp", default=os.environ.get("AMIPA_TMP"), help="genes6 の変換の作業場所（速い手元のディスク。既定は .genes と同じ場所）")

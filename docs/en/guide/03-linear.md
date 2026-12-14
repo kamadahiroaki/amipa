@@ -178,6 +178,19 @@ The result window:
 - The slots are kept in the URL as `cmpA=` and `cmpB=` (same syntax as `focus=`), and the orientation as `cmpo=fwd|rcB`. Pasted sequences are not put in the URL.
 - 比べる (compare) in the dot plot panel's table puts the segment's target and partner in A and B and opens the same window.
 
+## Copy number
+
+Copy number under Tracks (on by default) shows, for each haplotype, how many times that haplotype passes each segment of the shared axis. All contigs of the haplotype are counted, including contigs that are not shown as rows because they follow nearly the same path as another contig of the same haplotype (excluded contigs).
+
+- A thin band under each row: grey = 0 (absent from that haplotype: a deletion, or the assembly does not reach it), no color = 1, blue = 2, dark blue = 3 or more (darker for more). Hover over the band to see "copy number ×N" and the contigs whose traversals overlap that segment (with positions, and whether a contig is excluded).
+- The summary band under the header (copy number): for each screen column, the fraction of shown haplotypes that pass 0, 2, or 3+ times, stacked (grey, blue, dark blue). Even in the Fit view, places where copy number differs between haplotypes show up as peaks. Click the band to go to the peak containing that column.
+- The segment size depends on the width of the range. The finest segments are about 128 nodes (whole human genome; finer in small graphs), and wider ranges merge segments. A merged segment keeps the highest count inside it (where it is 2 or more), so small duplications do not disappear in the whole view. A deletion is grey only when at least half of the merged segment passes 0 times.
+- A segment counts as 2 or more when at least a quarter of its bp is passed 2 or more times. Repeats (satellites and so on) also count.
+
+Expand copies under Tracks (off by default) draws overlapping traversals of the same haplotype (second and later ones) and the traversals of excluded contigs in lanes under that haplotype's row. Lanes are packed in order of start on the shared axis (the number of lanes is the largest number of overlapping traversals in the range), and named like "haplotype copy 2/3". Pieces of excluded contigs have a dashed purple outline. In Blocks and Anchors they are split into lanes; in Nodes and Bases each traversal is a row (rows for excluded contigs are included). Up to 8 lanes per haplotype and 400 lanes in total. Narrow traversals that are not drawn individually in wide ranges are not split into lanes.
+
+Copy number comes from `.cnv`, built by the trav stage. Add it to an older output with `amipa prep upgrade --out <output> --only cnv`. Without `.cnv`, Copy number is greyed out and no band is drawn.
+
 ## Insertion classes
 
 When the database includes insertion classification ([how to build it](../setup/03-your-data.md#classifying-strain-side-insertions-optional)), Tracks › Insertions draws boxes and labels under the pieces of each row (for example `LTR12C 83%`, or `chr22:42.14M の写し` = a copy of chr22:42.14M).
@@ -254,6 +267,8 @@ Press Tracks at the right edge to open the list of bands drawn under the rows.
 | Clips | Where contigs were cut during graph construction (grey dashed lines) |
 | Insertions | Insertion classes (above) |
 | Hidden copies | Second traversals not shown as rows (purple under the row) |
+| Copy number | Per-haplotype copy-number band and the summary band under the header (above) |
+| Expand copies | Second and later traversals and excluded contigs in lanes under the haplotype (above) |
 | Copies | Red bands for haplotypes passing twice or more |
 | Repeats | Marks for repeat bodies and revisits |
 | Boundaries | Vertical lines at block boundaries |
