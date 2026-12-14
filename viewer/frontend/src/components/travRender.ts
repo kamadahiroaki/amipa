@@ -1972,14 +1972,15 @@ function paintL2(y0: number, W: number) {
   for (let c = 0; c < n; c++) { f0[c] /= hs.length; f2[c] /= hs.length; f3[c] /= hs.length }
   l2Cnt = { f0, f2, f3, nh: hs.length }
   g.fillStyle = '#f4f6f9'; g.fillRect(LAB, y0, W - LAB, L2H - 2); const hh = L2H - 4
-  for (let c = 0; c < n; c++) { let yb = y0 + L2H - 2; const seg = (k: number, col: string) => { if (k <= 0) return; const h = Math.min(yb - y0 - 1, Math.max(1, hh * k)); g.fillStyle = col; g.fillRect(LAB + c, yb - h, 1, h); yb -= h }
+  // 高さは割合の平方根（1 割でも 3 割ほどの高さ。小さな山も見えるように）。中の積み上げは割合に比例
+  for (let c = 0; c < n; c++) { const tot = f0[c] + f2[c] + f3[c]; if (tot <= 0) continue; const sc = hh * Math.sqrt(Math.min(1, tot)) / tot; let yb = y0 + L2H - 2; const seg = (k: number, col: string) => { if (k <= 0) return; const h = Math.min(yb - y0 - 1, Math.max(1, sc * k)); g.fillStyle = col; g.fillRect(LAB + c, yb - h, 1, h); yb -= h }
     seg(f3[c], cnColor(3)); seg(f2[c], cnColor(2)); seg(f0[c], cnColor(0)) }
   g.fillStyle = '#666'; g.font = '10px system-ui'; const lbl = 'コピー数'; g.fillText(lbl, LAB - g.measureText(lbl).width - 4, y0 + 12)
 }
 const pct = (f: number) => `${Math.round(f * 100)}%`
 function l2Tip(px: number): string | null {
   const L = l2Cnt; if (!L) return null; const c = Math.floor(px - LAB); if (c < 0 || c >= L.f0.length) return null
-  return `コピー数（表示中の ${L.nh} 株）: 欠失 ${pct(L.f0[c])}・2 回 ${pct(L.f2[c])}・3 回以上 ${pct(L.f3[c])}\n灰＝欠失、青＝2 回、濃い青＝3 回以上。区画は ${fmt(cnvD!.W)} 座標ずつ${cnvD!.lv ? '（粗いレベル: 2 回以上は区画の中の最も多い回数、欠失は区画の 1/128 ほどより大きいもの）' : ''}\nクリック: この山の区間へ`
+  return `コピー数（表示中の ${L.nh} 株）: 欠失 ${pct(L.f0[c])}・2 回 ${pct(L.f2[c])}・3 回以上 ${pct(L.f3[c])}\n灰＝欠失、青＝2 回、濃い青＝3 回以上（帯の高さは割合の平方根）。区画は ${fmt(cnvD!.W)} 座標ずつ${cnvD!.lv ? '（粗いレベル: 2 回以上は区画の中の最も多い回数、欠失は区画の 1/128 ほどより大きいもの）' : ''}\nクリック: この山の区間へ`
 }
 // L2 のクリック: その列を含む「2 回以上か欠失の株がいる」列の連なりへ（両側に 2 割の余白）
 function l2Go(px: number): boolean {
