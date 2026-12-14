@@ -80,7 +80,8 @@ if DEFAULT_DECOMPOSER not in DECOMPOSERS:
 # insann（株の側の挿入配列を RepeatMasker＋Dfam と minimap2 で手元で分類、Linear の札）は --insann-lib のときだけ（既定は作らない）。
 # tiled は reads の後: 葉層のリード支持(rs)を edges_t に焼き込むため。reads を後から足したら tiled も作り直す
 # homol（レイアウトで近い相同な組、homol.py、11-27）は --homol のときだけ。.tiled の格子を使うので tiled の後
-STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "refxthin", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "readsaln", "tiled", "homol", "nodescale", "bundle"]
+# cnvar（ハプロタイプの間のコピー数のばらつき、cn_var.py、12-14）は .tiled と同じ鍵で書くので tiled の後
+STAGES = ["distill", "collapse", "decompose", "lod", "layout", "emit", "trav", "refxthin", "genes", "ann", "insann", "annot", "reads", "rlabel", "xdepth", "rcompact", "readsaln", "tiled", "cnvar", "homol", "nodescale", "bundle"]
 
 STATE_VERSION = 1
 PREP_REV = prov.prep_version()   # 段の記録と manifest の provenance に残す（分からなければ None）
@@ -297,6 +298,7 @@ class Bundle:
         self.annot = Path(str(self.db) + ".annot")
         self.tiled = Path(str(self.db) + ".tiled")     # 描画用タイル索引（tile_index.py）
         self.tiledx = Path(str(self.db) + ".tiledx")   # タイルと同じ鍵のノードの合意座標（tiled_x.py、11-12）
+        self.tiledcn = Path(str(self.db) + ".tiledcn") # タイルと同じ鍵のコピー数のばらつき（cn_var.py、12-14）
         self.nodescale = self.work / "nodescale.json"  # 既定のノードの長さの倍率の測定（node_scale.py、manifest の display.node_scale へ）
         self.trav = Path(str(self.db) + ".trav")       # Traversals の錨・座標・通過（trav_build.py ほか）
         self.travx = Path(str(self.db) + ".travx")     # 範囲の索引と配列ファイル .travx.arr（trav_xindex.py、11-12）
@@ -493,6 +495,43 @@ def homol_stage(b: Bundle, a, py: str) -> "Stage":
                  inputs=[b.db, b.distill, b.ncol, b.tiled], outputs=[b.homol],
                  env={**thread_env(1), "NUMBA_NUM_THREADS": "1"}, key_exclude=["--threads"], cleanup=[tmp],
                  note="レイアウトで近い相同な組（葉の中の k-mer の共有、層ごと。viewer の Homology）")
+
+
+def cnvar_stage(b: Bundle, py: str) -> "Stage":
+    """cnvar 段（build_stages と upgrade --only cnvar が共用）。葉のコピー数（node_hap_mult・.ncov）を層ごとにまとめ、
+    .tiled と同じ鍵でサイドカー <db>.tiledcn に書く（グラフの Copy number ▸ Color by variation）。
+    コピー数を持たない DB（パスが無い等）では「無い」と記した空のサイドカーを書く（閲覧側はその塗りを出さない）"""
+    tmp = str(b.tiledcn) + ".tmp"
+    return Stage("cnvar", [[py, str(PKG / "cn_var.py"), str(b.db), "--out", tmp], ["mv", "-f", tmp, str(b.tiledcn)]],
+                 inputs=[b.db, b.tiled], outputs=[b.tiledcn], env=thread_env(1), cleanup=[tmp],
+                 note="ハプロタイプの間のコピー数のばらつき（.tiled と同じ鍵のサイドカー。グラフの Copy number ▸ Color by variation）")
+
+
+def upgrade_cnvar(b: Bundle, a) -> None:
+    """upgrade --only cnvar: 既存の DB に <db>.tiledcn を足す（入力が変わっていなければ飛ばす）。manifest を書き直す"""
+    b.mkdirs()
+    s = cnvar_stage(b, sys.executable)
+    miss = s.missing_inputs()
+    if miss:
+        log(f"cnvar: 入力が無いので飛ばす（{', '.join(miss)}）。.tiled が無ければ amipa prep add-tiled"); return
+    state = b.load_state()
+    rec = state.setdefault("stages", {}).get("cnvar", {})
+    if rec.get("status") == "done" and rec.get("key") == s.key() and s.outputs_ok() and not a.force:
+        log("cnvar: 既にある（入力が変わっていない）"); return
+    log(f"[cnvar] {s.note}"); t0 = time.time(); usage = {}
+    try:
+        for c in s.cmds:
+            u = run_cmd(c, b.logs / "cnvar.log", s.env, False)
+            for k, v in u.items(): usage[k] = round(usage.get(k, 0) + v, 2) if k.endswith("_s") else max(usage.get(k, 0), v)
+    except SystemExit:
+        for f in s.cleanup: Path(f).unlink(missing_ok=True)
+        raise
+    state["stages"]["cnvar"] = {"status": "done", "key": s.key(), "secs": round(time.time() - t0, 1), "usage": usage,
+                                "finished_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "prep_rev": PREP_REV,
+                                "outputs": [str(o) for o in s.outputs], "cmds": [[str(x) for x in c] for c in s.cmds], "via": "upgrade"}
+    b.save_state(state)
+    if (b.root / "manifest.json").exists(): write_manifest(b, a.hash_limit_gb, None)
+    log(f"cnvar: {b.tiledcn.name}（{b.tiledcn.stat().st_size / 1e6:.1f} MB）{time.time() - t0:.1f} s")
 
 
 def nodescale_stage(b: Bundle, py: str) -> "Stage":
@@ -931,6 +970,10 @@ def build_stages(b: Bundle, a) -> dict:
             watch={"reads": Path(str(b.db) + ".reads")},
             note="描画用タイル索引（Z-order clustered サイドカー。空間索引・hap マスク・辺の hb/rs）",
         )
+
+    # コピー数のばらつき（12-14）: .tiled と同じ鍵で <db>.tiledcn。材料は本体の node_hap_mult と .ncov・.ncol・.distill（パスのトークンは読まない）
+    if "tiled" in st or b.tiled.exists():
+        st["cnvar"] = cnvar_stage(b, py)
 
     # 相同な組（--homol のとき。11-27）: 葉の中の k-mer の共有から、レイアウトで近いスーパーノードの対を層ごとに出す。
     #   注釈もパスも使わない。.tiled の格子（g_L）でタイル順に並べるので tiled の後。--threads は出力を変えない（Rust core の並列）
@@ -1469,6 +1512,8 @@ def cmd_upgrade(a) -> None:
             else: trav_refx_thin.build(str(b.refx), out, log=log)
     if "homol" in want:   # 11-27: 相同な組の索引（段 homol と同じもの。段の鍵を state.json に記録し、manifest を書き直す）
         upgrade_homol(b, a)
+    if "cnvar" in want:   # 12-14: コピー数のばらつき <db>.tiledcn（段 cnvar と同じもの）
+        upgrade_cnvar(b, a)
     if "nodescale" in want:   # 12-11: 既定のノードの長さ（段 nodescale と同じもの。段の鍵を記録し、manifest の display を書き直す）
         upgrade_nodescale(b, a)
     if "linlod" in want:
@@ -2138,7 +2183,7 @@ def main():
 
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
-    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、"
+    p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,cnvar,genes6 のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、cnvar＝ハプロタイプの間のコピー数のばらつき <db>.tiledcn（グラフの Copy number ▸ Color by variation。既定に入らない）、"
                       "genes6＝.genes を format 6 に変換（GFF の行の数値の列を遺伝子の順の塊に。中身は同じで小さく、閲覧側は 5・6 のどちらも読める））")
     p_up.add_argument("--force", action="store_true", help="既にあってもやり直す")
     p_up.add_argument("--tmp", default=os.environ.get("AMIPA_TMP"), help="genes6 の変換の作業場所（速い手元のディスク。既定は .genes と同じ場所）")
@@ -2240,7 +2285,7 @@ def main():
         # リード支持は edges_t に焼き込んであるので、タイル索引も作り直す（無ければ作る）
         # reads-fast（11-26）: 座標の深さ（xdepth）も作り直す（以前は追記したサンプルが .xdepth に入らなかった）。
         #   前のサンプルは work/xdepth_cache の控えを使うので、数え直すのは足したサンプルだけ
-        execute(b, a, ["reads", "xdepth", "rcompact", "readsaln", "tiled", "nodescale", "bundle"])
+        execute(b, a, ["reads", "xdepth", "rcompact", "readsaln", "tiled", "cnvar", "nodescale", "bundle"])
         return
     if a.cmd == "add-read-labels":
         if not getattr(a, "read_labels", None):
@@ -2248,7 +2293,7 @@ def main():
         execute(b, a, ["rlabel", "bundle"])
         return
     if a.cmd == "add-tiled":
-        execute(b, a, ["tiled", "nodescale", "bundle"])
+        execute(b, a, ["tiled", "cnvar", "nodescale", "bundle"])
         return
 
     # run

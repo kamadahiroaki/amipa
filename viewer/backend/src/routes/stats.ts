@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { covKind } from '../covStore'
 import type Database from 'better-sqlite3'
 import { hapIdxInfo, hapIdxEdgeOk } from '../hapidx'
-import { getDb, dbBytes, HUGE_DB_BYTES, readsSchema } from '../db'
+import { getDb, dbBytes, HUGE_DB_BYTES, readsSchema, tiledCnMeta } from '../db'
 import { startPrewarm, prewarmState, PREWARM_ON_OPEN } from '../prewarm'
 import { tiledInfo, tiledProblem } from '../tiled'
 
@@ -125,8 +125,10 @@ statsRouter.get('/stats', (req, res) => {
 
   // layer_nodes は stats.data 由来のみ尊重（無い旧 DB は GROUP BY 全走査せず frontend の pow フォールバック）。
   const tiled = true   // 互換のため残す（表示できる DB は必ず .tiled を持つ）
+  // 12-14: コピー数のばらつき（<db>.tiledcn）。あれば Copy number ▸ Variation を出す
+  const cnVar = (() => { const m = tiledCnMeta(d); return m && !m.skipped ? { nHap: Number(m.n_hap) || 0, minBp: Number(m.min_bp) || 0, ctxBp: Number(m.ctx_bp) || 0, storeMin: Number(m.store_min) || 0 } : null })()
   res.json({ spec, maxLayer, ...data, world, hapcov, contigcov, refpos, hbAvail, multAvail,
-    bandAvail, geneAvail, regionAvail, hapidx, tiled })
+    bandAvail, geneAvail, regionAvail, hapidx, tiled, cnVar })
 })
 
 // coverage ヒートマップの最大値。nodes 全走査（数秒・イベントループを塞ぐ）なので、

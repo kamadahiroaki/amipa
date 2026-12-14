@@ -13,7 +13,7 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
                                                                                     │
                             trav (Linear), genes, ann, annot, reads, rlabel, xdepth ◀─┤
                                                                                     │
-                                tiled (tile index) ─ nodescale (node length) ─ bundle (inventory)
+                                tiled (tile index) ─ cnvar (copy-number variation) ─ nodescale (node length) ─ bundle (inventory)
 ```
 
 | Step | What it does | When it runs |
@@ -32,6 +32,7 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
 | `rlabel` | Label reads | `--read-labels` |
 | `xdepth` | Count read depth | when reads and the Linear index exist |
 | `tiled` | Build the tile index for drawing | always (without it, via `--no-tiled`, the DB cannot be viewed) |
+| `cnvar` | Summarise copy-number variation among haplotypes for each layer | when the tile index exists (or `prep upgrade --only cnvar` on an existing DB) |
 | `homol` | Find homologous pairs near each other in the layout | `--homol` (or `prep upgrade --only homol` on an existing DB) |
 | `nodescale` | Choose the default node length | when the tile index exists (or `prep upgrade --only nodescale` on an existing DB) |
 | `bundle` | Write the inventory | always (rebuilt last) |
@@ -168,6 +169,20 @@ Only with `--homol`. Finds pairs of nodes that share sequence and lie near each 
 The step is not run by default. Built-in Rust code does the counting in parallel (`--threads`); without it, an equivalent Python implementation gives the same output, more slowly. The prep container always uses the Rust code.
 
 Measured on HPRC v1.0 Minigraph-Cactus (GRCh38): chr20–22 (4.8 million nodes) took 61 s and 9.5 GB of memory with 16 threads; the whole genome (81 million nodes) took 7 to 12 minutes and 18 GB. Compared with the known segmental duplications of GRCh38 (used for evaluation only), with the default settings 95% of the duplicated pairs less than 1 Mb apart and 97% of those farther apart on the same chromosome were linked in some layer. Pairs on different chromosomes are laid out far apart and are mostly not linked (32%).
+
+## Summarising copy-number variation
+
+Step: `cnvar`
+
+Builds the data for Graph › Copy number › Color by variation. It reads `node_hap_mult` from the main DB (per-haplotype copy number, only values of 2 or more), `<db>.ncov` (number of haplotypes passing each node), `<db>.ncol` (layers and parents) and `.distill` (leaf lengths), and writes the sidecar `<db>.tiledcn` with the same key as `.tiled`. Path tokens are not read. The copy number of a haplotype is the sum over all its contigs, including the redundant contigs hidden in Linear.
+
+1. For each leaf node, the distribution of copy numbers among haplotypes (×0, ×1, ×2, …) is taken. Only haplotypes passing the smallest ancestor of 1 Mb or more that contains the leaf are counted, so haplotypes lacking the whole region are not counted as ×0.
+2. The mode is chosen (ties prefer ×1, then ×0, then values of 2 or more). The shares of haplotypes above and below the mode, multiplied by the leaf length, are summed up to the parents.
+3. The value of each node is the largest length-normalised value among the nodes of 5 kb or more down to 2 layers below it (itself included), so CNVs are not lost in coarse layers. Looking deeper would let small changes colour the whole zoomed-out view. Nodes shorter than 5 kb take the value of their smallest ancestor of 5 kb or more. Rows below 1% for both directions are not written.
+
+The tile key of each node is computed from its coordinates with the same formula as the tile index; only the list of large nodes is read from the tile index. For DBs without copy numbers (e.g. no paths), an empty sidecar recording the reason is written.
+
+Measured on HPRC v2.0 Minigraph-Cactus (GRCh38, 464 haplotypes, 245 million nodes): 9 min 33 s with 1 thread, 39 GB peak resident memory, 2.6 GB output (43.6 million rows). Known CNVs (AMY1, LPA, SMN1 and SMN2, UGT2B17) rank in the top 4% (mostly the top 1%) of node values in every layer from 4 to 14.
 
 ## Choosing the default node length
 

@@ -32,7 +32,7 @@
 | `add-tiled` | 描画用のタイル索引を作り直す（本体は作り直さない） | tiled, bundle |
 | `relabel --out DIR` | 表示名と出所（`manifest.json` の `label`・`provenance`）だけを書き換える。DB とサイドカーには触らない。`--show` で今の値を表示する | — |
 | `rename --out DIR --name NEW` | DB の名前を付け替える（下記） | — |
-| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲を描くための粗い詳細度の表 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、`.genex`・`.gsearch` が `.genes` と合わないと判定されて使われていないときに、その目印を付け直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数。既定の組には入らない）。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 工程。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す。`--only nodescale` は既定のノードの長さを測り（`nodescale` 工程。既定の組には入らない）、`manifest.json` の `display.node_scale` だけを書き直す | homol（`--only homol` のとき）・nodescale（`--only nodescale` のとき） |
+| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲を描くための粗い詳細度の表 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、`.genex`・`.gsearch` が `.genes` と合わないと判定されて使われていないときに、その目印を付け直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数。既定の組には入らない）。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 工程。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す。`--only nodescale` は既定のノードの長さを測り（`nodescale` 工程。既定の組には入らない）、`manifest.json` の `display.node_scale` だけを書き直す。`--only cnvar` はグラフの Copy number › Color by variation の材料 `<db>.tiledcn`（`cnvar` 工程。既定の組には入らない）を作る | homol（`--only homol` のとき）・nodescale（`--only nodescale` のとき）・cnvar（`--only cnvar` のとき） |
 
 `status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる工程に関係しない選択肢は効かない。工程の中身は [前処理の各工程](pipeline.md) にある。
 
@@ -101,7 +101,7 @@
 | `--homol-rmult X` | `homol` の距離の上限。各層のノードの典型的な間隔の何倍か（既定 300） |
 | `--homol-min-score X` | `homol` で残す組の値（−log10 p）の下限（既定 10） |
 
-`STEP` に書ける工程の名前: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`homol`、`nodescale`、`bundle`（[前処理の各工程](pipeline.md)）。
+`STEP` に書ける工程の名前: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`cnvar`、`homol`、`nodescale`、`bundle`（[前処理の各工程](pipeline.md)）。
 
 ### 表示名と出所
 

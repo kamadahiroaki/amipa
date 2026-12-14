@@ -18,11 +18,26 @@ The number of nodes drawn on screen is capped (the [display budget](glossary.md#
 
 - Edge width: Fixed, Haplotypes (number of haplotypes using the edge), or Reads (number of reads spanning the edge)
 - Node labels: Node ID, Length (bp), Bases (bases of short nodes), Ref position (approximate position on the reference), Read depth
-- Copy number: per-node copy number of the selected haplotypes. All shows all; Differences shows only nodes where the selected haplotypes differ
+- Copy number:
+  - Color by variation: colors nodes by how much the copy number varies among all haplotypes, without selecting paths (below)
+  - Numbers: per-node copy number of the selected haplotypes, written as numbers. All shows all; Differences shows only nodes where the selected haplotypes differ
+  - Ribbon width = copy number: draws the ribbons of the selected haplotypes with a width proportional to the copy number at each node (twice as wide where a haplotype passes twice, up to 8 times; leaf and bubble nodes only, cluster nodes of coarse layers stay at 1)
 - Dim unselected: draw nodes not used by the selected haplotypes faintly
 - 表示を初期値に戻す (reset view): restore coloring and overlays to the defaults. The selected haplotypes stay
 
 Length (bp) makes deep zooms of large graphs slow. A Slow view chip appears in the top bar; press its Off to go back.
+
+
+### Coloring by copy-number variation
+
+Copy number › Color by variation shows, for each node, the share of its sequence where haplotypes have a copy number different from that of most haplotypes (the mode). Red means more copies than the mode, blue fewer (including haplotypes that lack the sequence), purple both in similar amounts. Grey is below 1%. It cannot be combined with the annotation colors (Annotations › Color): choosing one turns the other off.
+
+- Only haplotypes that have sequence in the surrounding region of about 1 Mb are counted. Haplotypes missing the whole region, such as on sex chromosomes or at assembly gaps, are not counted as "fewer".
+- Sequence length is used as the weight, so single-base SNP alleles have almost no effect; long presence/absence differences and different numbers of repeat copies stand out.
+- So that CNVs are not lost when zoomed out, a node of a coarse layer takes the color of its densest part of 5 kb or more in slightly finer layers (down to 2 layers below). Nodes shorter than 5 kb take the color of the region of 5 kb or more that contains them.
+- Hovering over a node shows the shares of more and fewer copies, how many bp per haplotype differ from the mode on average, and the copy-number distribution of the most variable leaf node below it (how many haplotypes have ×0, ×1, …; the mode in bold).
+
+This needs the sidecar `<db>.tiledcn` written by the `cnvar` preprocessing step. Without it the item is not shown (add it to an existing DB with `amipa prep upgrade --only cnvar`).
 
 ## Overlay haplotype routes (ribbons)
 
@@ -45,7 +60,7 @@ Whether you select in the Paths list, on a Linear row name, or in the Inspector'
 - × on a chip removes that haplotype. すべて解除 (clear all) removes all.
 - Click a chip's name to jump to that haplotype's row in Linear.
 - When the bar is narrow, only the first few chips are shown; +k opens the full list.
-- The selected haplotypes drive the ribbons in the graph, the colored dots before Linear row names, Linear's 選んだ株だけ (selected only) and Selected first, and Copy number.
+- The selected haplotypes drive the ribbons in the graph, the colored dots before Linear row names, Linear's 選んだ株だけ (selected only) and Selected first, and Copy number's Numbers and Ribbon width.
 - They are stored in the URL as `haps=`, so a shared link selects the same haplotypes.
 
 ## Color by annotations (Annotations ▾)

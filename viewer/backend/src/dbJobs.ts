@@ -7,7 +7,7 @@ import type { Database, Statement } from 'better-sqlite3'
 import { guardedAll, guardedFold, FETCH_MS, PROBE_CAP, HARD_ROW_CAP, type GuardResult } from './fetchGuard'
 import { buildSelection, maskWhere, exactFilterRowids, type Selection } from './hapidx'
 import { covKind, hasEdgeCov } from './covStore'
-import { readsSchema, hasTiledX } from './db'
+import { readsSchema, hasTiledX, hasTiledCn } from './db'
 import { spatialSource, spatialCount } from './spatial'
 import { tiledInfo, zranges, buildTiledNodesSql, tiledNodesParams, tiledNodeMask,
          buildTiledEdgesSql, rangesParams } from './tiled'
@@ -240,14 +240,18 @@ function nodesViewport(d: Database, job: Extract<QueryJob, { kind: 'nodes' }>, c
       const rg = zranges(job.x1, job.x2, job.y1, job.y2, ti.g[L])
       const tm = tiledNodeMask(sel)
       const fa = (wantAttr.band || wantAttr.region || wantAttr.gene) ? fastAnnotSel(d, wantAttr, 'n', 'id') : null
-      const g = ctx.guard(d.prepare(buildTiledNodesSql(rg.length, tm.sql, fa && fa.sel ? fa : null, hasTiledX(d))),
+      const g = ctx.guard(d.prepare(buildTiledNodesSql(rg.length, tm.sql, fa && fa.sel ? fa : null, hasTiledX(d), nx.has('cn') && hasTiledCn(d))),
         tiledNodesParams(rg, L, job.x1, job.x2, job.y1, job.y2, tm.params), gopt)
       return done(g, post(g.rows as any[]))
     }
   }
 
   const ex = nodeExtraSel(d, nx.has('hb'))
-  const attr = nodeAttrSel(d, wantAttr)
+  const attr0 = nodeAttrSel(d, wantAttr)
+  // 12-14: コピー数のばらつき（<db>.tiledcn）。spatialSource の mk（タイルの鍵）で同じ並びの行を引く
+  const attr = nx.has('cn') && hasTiledCn(d)
+    ? { sel: attr0.sel + ', c.g AS cn_g, c.l AS cn_l, c.v AS cn_v, c.h AS cn_h', join: attr0.join + ' LEFT JOIN tc.cn c ON c.layer = rt.min_layer AND c.mkey = rt.mk AND c.id = rt.rowid' }
+    : attr0
   const refsel = refPosSel(d) + compSel(d) + kindSel(d)
 
   // リード深度トラック: rd.read_cov(サイドカー) or 本体 read_cov があれば coverage をそちらへ差し替える。

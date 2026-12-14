@@ -9,7 +9,7 @@ import { IntervalSections, PairPick, IntervalForm, refSpecies as refSpeciesOf } 
 import { contigOf } from './pathNames'
 import GraphCanvas, { GraphCanvasHandle, PATH_COLORS, RibbonData , BlockColorMap } from './components/GraphCanvas'
 import Minimap from './components/Minimap'
-import { stainToColor, hexCss, GENE_DENSITY_LOW, GENE_DENSITY_HIGH, EXON_COLOR, INTRON_COLOR } from './annotColors'
+import { stainToColor, hexCss, GENE_DENSITY_LOW, GENE_DENSITY_HIGH, EXON_COLOR, INTRON_COLOR, CNV_GAIN, CNV_LOSS, CNV_BOTH, CNV_NONE, CNV_FAINT } from './annotColors'
 import AlignmentView, { AlignRow, MoveDest } from './components/AlignmentView'
 import { naReason, naTag, AvailMap } from './avail'
 import TravPanel from './components/TravPanel'
@@ -324,6 +324,11 @@ export default function App() {
   // A-2 CNV(per-haplotype コピー数): off / all=選択ユニット全ての cn / diff=cn が食い違うノードのみ。
   // 選択リボン(ribbonSel)のユニットを流用し、ノードにリボン同色でコピー数テキストを重畳。
   const [cnvMode, setCnvMode] = useState<'off' | 'all' | 'diff'>('off')
+  // 12-14: Copy number ▸ Variation（全ハプロタイプでのコピー数のばらつきでノードを塗る。<db>.tiledcn）。ノードの塗りなので注釈の塗り（band/region/gene）と排他
+  const [cnVarMode, setCnVarMode] = useState(false)
+  const [cnVarAvail, setCnVarAvail] = useState(false)
+  // 12-14: 選んだパスのリボンの太さをコピー数に比例させる（/cnv を使う）
+  const [cnRibbonWidth, setCnRibbonWidth] = useState(false)
   // 配列表示モード: 画面内の小さい葉(現状 1bp のみ)の塩基をノード内に描画。それより長い葉はノード選択時のみ。
   const [seqMode, setSeqMode] = useState(false)
   const [baseMap, setBaseMap] = useState<Map<string, string>>(new Map())
@@ -896,7 +901,7 @@ export default function App() {
   // A-2 CNV 取得: cnvMode!=off かつ選択リボン群があれば、各ユニットの contig レンジで per-node cn を取得。
   // ユニット順=色順(ribbonSel)。bbox はリボンと同じ現ビューポート50%拡張。
   const fetchCnvNow = useCallback(() => {
-    if (!selectedDb || cnvMode === 'off' || ribbonSel.size === 0) { setCnvNodes(new Map()); setCnvColors([]); return () => {} }
+    if (!selectedDb || (cnvMode === 'off' && !cnRibbonWidth) || ribbonSel.size === 0) { setCnvNodes(new Map()); setCnvColors([]); return () => {} }
     let cancelled = false
     const sels = [...ribbonSel.values()]
     const units = sels.map(s => [Math.min(...s.gids), Math.max(...s.gids)] as [number, number])
@@ -911,7 +916,7 @@ export default function App() {
       setCnvNodes(m); setCnvColors(colors)
     }).catch(() => { if (!cancelled) { setCnvNodes(new Map()); setCnvColors([]) } })
     return () => { cancelled = true }
-  }, [selectedDb, cnvMode, ribbonSel, mapLayer])
+  }, [selectedDb, cnvMode, cnRibbonWidth, ribbonSel, mapLayer])
   const fetchCnvRef = useRef(fetchCnvNow)
   fetchCnvRef.current = fetchCnvNow
   useEffect(() => fetchCnvNow(), [fetchCnvNow])
@@ -1007,7 +1012,7 @@ export default function App() {
       v: 1,
       db: selectedDb,
       view: { cx: (vp.x1 + vp.x2) / 2, cy: (vp.y1 + vp.y2) / 2, vw: vp.x2 - vp.x1 },
-      graph: { nodeGreyMode, coverageTextMode, edgeWidthMode, cnvMode, showNodeNames, showNodeBp, showAlignColors, showRefPos,
+      graph: { nodeGreyMode, coverageTextMode, edgeWidthMode, cnvMode, cnVarMode, cnRibbonWidth, showNodeNames, showNodeBp, showAlignColors, showRefPos,
                maxHb, coverageMin, nodeScale, edgeMin, mapMapq, maxEdgePx, maxEdgeReads, labelScale, labelColor, labelOffset },
       paths: [...selectedPaths.entries()],
       trav: trvH > 0 ? (travApiRef.current?.getState?.() ?? null) : null,   // Traversals パネル（範囲・段・並び・絞り込みなど）
@@ -1030,6 +1035,7 @@ export default function App() {
     else if (g.breadthMode) setEdgeWidthMode('paths')
     else if (g.detailDepthMode) setEdgeWidthMode('reads')
     if (g.cnvMode === 'all' || g.cnvMode === 'diff' || g.cnvMode === 'off') setCnvMode(g.cnvMode)
+    setCnVarMode(!!g.cnVarMode); setCnRibbonWidth(!!g.cnRibbonWidth)
     if (typeof g.maxHb === 'number' && g.maxHb > 0) setMaxHb(g.maxHb)
     setCoverageTextMode(!!g.coverageTextMode); setShowNodeNames(!!g.showNodeNames); setShowNodeBp(!!g.showNodeBp)
     setShowAlignColors(!!g.showAlignColors)
@@ -1193,6 +1199,7 @@ export default function App() {
   const resetGraphView = useCallback(() => {
     setTrvRange(null); setTrvFilter(null); setTrvColors(null); setTrvHov(null)
     setFloodMode(false); setFloodResult(null); setNodeGreyMode(false); setBandMode(false); setRegionMode(false); setGeneMode(false); setEdgeWidthMode('off'); setShowAlignColors(false)
+    setCnVarMode(false); setCnRibbonWidth(false)
     setSelectedPaths(new Map())   // 11-25: 選んだ株は残す（塗りと重ね表示を戻すだけ）
     travApiRef.current?.resetLinks?.()
     showHint('グラフの塗りと重ね表示を初期値に戻しました')
@@ -1308,6 +1315,7 @@ export default function App() {
     setShowBandLabels(false); setShowRegionMarks(false); setShowGeneLabels(false); setGeneFeatures([])
     setSelectedGene(null); setSelectedGeneExons([]); setSelectedNodeFeatures([]); setSearchQuery(''); setFindScope('node')
     setHbAvail(false); setMultAvail(false)   // A-2 表示ソース可否は DB ごとに再判定
+    setCnVarAvail(false); setCnVarMode(false)
     setPendingEdits([])   // DB切替で未保存編集は破棄
     fetchStats(selectedDb).then(s => {
       // 現行仕様の適合レベルで分岐。incompatible は表示せず通知、legacy は警告バナー付きで表示。
@@ -1332,6 +1340,7 @@ export default function App() {
       // A-2 パス多重度(breadth=hb 列)/CNV(node_hap_mult)可否。トグルの表示条件に使う。
       setHbAvail(!!s.hbAvail)
       setMultAvail(!!s.multAvail)
+      setCnVarAvail(!!s.cnVar)
       // アノテーション(band/gene/region)可否。あれば辞書と gene 密度スケールを取得。
       // ★ここでは **可否フラグだけ** 立てる。辞書と gene features の取得は
       //   「トラックを ON にした時」まで遅らせる（下の遅延取得 effect）。
@@ -1604,7 +1613,7 @@ export default function App() {
       <span className="ui-check">{on ? '✓' : ''}</span><span>{label}</span>
     </button>
   )
-  const anyGraphLabelOn = (homolOn && !naHomol) || showNodeNames || showNodeBp || seqMode || showRefPos || coverageTextMode || cnvMode !== 'off'
+  const anyGraphLabelOn = (homolOn && !naHomol) || showNodeNames || showNodeBp || seqMode || showRefPos || coverageTextMode || cnvMode !== 'off' || cnVarMode || cnRibbonWidth
   const anyAnnotOn = bandMode || regionMode || geneMode || showBandLabels || showRegionMarks || showGeneLabels
 
   if (error) return (
@@ -1732,15 +1741,22 @@ export default function App() {
                 {seqAvail && menuCheck('Bases', seqMode, () => setSeqMode(v => !v), '画面内の短いノード（1bp）の塩基をノードの中に書く')}
                 {refposAvail && menuCheck(`Ref position${refKey ? ` (${refKey})` : ''}`, showRefPos, () => setShowRefPos(v => !v), '参照上のおおよその bp 位置を代表のノードの近くに書く')}
                 {menuCheck('Read depth', coverageTextMode, () => setCoverageTextMode(m => !m), '拡大したとき、ノードの上にリードの数を書く', naReads)}
-                {multAvail && (<>
+                {(multAvail || cnVarAvail) && (<>
                   <div className="ui-menu-title">Copy number{cnvMode !== 'off' && cnvSuppressed ? ' ⚠' : ''}</div>
+                  {cnVarAvail && menuCheck('Color by variation', cnVarMode, () => setCnVarMode(v => { const nv = !v; if (nv) { setBandMode(false); setRegionMode(false); setGeneMode(false) } return nv }),
+                    'パスを選ばずに、全ハプロタイプでのコピー数のばらつきでノードを塗る（赤＝多くのハプロタイプより多い、青＝少ない、紫＝両方）。重ねると分布。注釈の塗りとは同時に使えない')}
+                  {multAvail && (<>
                   <div className="ui-menu-row" title={ribbonSel.size === 0 ? '左のパスの一覧で、比べたいサンプル／ハプロタイプを選ぶと使える' : '選んだパスの、ノードごとのコピー数をリボンと同じ色で書く'}>
+                    <span style={{ color: 'var(--ui-muted)', marginRight: 8 }}>Numbers</span>
                     <div className="ui-seg" role="radiogroup" aria-label="コピー数">
                       {([['off', 'Off', '書かない'], ['all', 'All', '選んだパスすべての、ノードごとのコピー数'], ['diff', 'Differences', '選んだパスの間でコピー数が違うノードだけ（隠れた CNV）']] as const).map(([k, lab, t]) => (
                         <button key={k} role="radio" aria-checked={cnvMode === k} className={(cnvMode === k ? 'is-on' : '') + (k !== 'off' && ribbonSel.size === 0 ? ' is-na' : '')} title={k !== 'off' && ribbonSel.size === 0 ? '左のパスの一覧でパスを選ぶと使える' : t}
                           onClick={() => { if (k !== 'off' && ribbonSel.size === 0) { showHint('コピー数: 左のパスの一覧で、比べたいサンプル／ハプロタイプを選ぶ'); return } setCnvMode(k) }}>{lab}</button>))}
                     </div>
                   </div>
+                  {menuCheck('Ribbon width = copy number', cnRibbonWidth, () => { if (!cnRibbonWidth && ribbonSel.size === 0) showHint('コピー数: 左のパスの一覧でパスを選ぶと、そのリボンが 2 回通るノードで 2 倍の太さになる'); setCnRibbonWidth(v => !v) },
+                    '選んだパスのリボンを、ノードごとのコピー数に比例した太さで描く（2 回通るノードで 2 倍、上限 8 倍）')}
+                  </>)}
                 </>)}
                 <div className="ui-menu-sep" />
                 {menuCheck('Homology', homolOn, () => setHomolOn(v => { const nv = !v; const p = new URLSearchParams(window.location.search); if (nv) p.set('homol', '1'); else p.delete('homol'); window.history.replaceState(null, '', '?' + p.toString()); return nv }),
@@ -1804,7 +1820,7 @@ export default function App() {
                       <Fragment key={r.k}>
                         <span>{r.name}</span>
                         <input type="radio" name="annot-color" checked={r.col} title={r.tc} aria-label={`${r.name}: color`}
-                          onChange={() => { setBandMode(r.k === 'band'); setRegionMode(r.k === 'region'); setGeneMode(r.k === 'gene') }} />
+                          onChange={() => { setBandMode(r.k === 'band'); setRegionMode(r.k === 'region'); setGeneMode(r.k === 'gene'); setCnVarMode(false) }} />
                         <input type="checkbox" checked={r.lab} title={r.tl} aria-label={`${r.name}: label`} onChange={() => r.setLab((v: boolean) => !v)} />
                       </Fragment>))}
                     <span style={{ color: 'var(--ui-muted)' }}>None</span>
@@ -2232,6 +2248,8 @@ export default function App() {
                   cnvNodes={cnvNodes}
                   cnvColors={cnvColors}
                   onCnvSuppress={onCnvSuppress}
+                  cnVarMode={cnVarMode && cnVarAvail}
+                  cnRibbonWidth={cnRibbonWidth}
                   seqMode={seqMode}
                   baseMap={baseMap}
                   coverageMin={coverageMin}
@@ -2328,7 +2346,7 @@ export default function App() {
                   onFastPath={setFastPath}
                 />
                 {/* アノテ凡例(色キー): アクティブなモードのみ。左下オーバーレイ。 */}
-                {showOverlays && (bandMode || regionMode || geneMode || selectedGene) && (
+                {showOverlays && (bandMode || regionMode || geneMode || selectedGene || (cnVarMode && cnVarAvail)) && (
                   <div style={{
                     position: 'absolute', bottom: 8, left: 8, zIndex: 10, pointerEvents: 'none',
                     background: 'rgba(255,255,255,0.92)', border: '1px solid #dee2e6', borderRadius: 4,
@@ -2367,6 +2385,24 @@ export default function App() {
                               </span>
                             )
                           })}
+                        </div>
+                      </div>
+                    )}
+                    {cnVarMode && cnVarAvail && (
+                      <div>
+                        <div style={{ fontWeight: 600, marginBottom: 2 }}>Copy number vs. most haplotypes</div>
+                        {([[CNV_GAIN, 'more copies'], [CNV_LOSS, 'fewer (incl. absent)'], [CNV_BOTH, 'both']] as const).map(([c, lab]) => (
+                          <div key={lab} style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                            <span style={{ width: 70, height: 10, borderRadius: 2, background: `linear-gradient(90deg, ${hexCss(CNV_FAINT)}, ${hexCss(c)})` }} />
+                            <span>{lab}</span>
+                          </div>))}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <span style={{ width: 70, display: 'flex', justifyContent: 'space-between', color: '#868e96' }}><span>1%</span><span>≥40%</span></span>
+                          <span style={{ color: '#868e96' }}>of the sequence</span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                          <span style={{ width: 12, height: 12, background: hexCss(CNV_NONE), border: '1px solid #ced4da', borderRadius: 2 }} />
+                          <span>below 1%</span>
                         </div>
                       </div>
                     )}
