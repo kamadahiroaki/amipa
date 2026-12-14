@@ -14,7 +14,8 @@ import Database from 'better-sqlite3'
 import { isRawObj, rawClose } from './msaNative'
 import { genesPathOf } from './trav'
 import { travGeneList } from './geneList'
-import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange } from './trav'
+import { cnvOf, cnvWhy, travCnv, travCnvAt, xpassInRange } from './cnv'
+import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange, effFloor, txRowsAny } from './trav'
 
 export interface OpResult { status: number; json: any }
 type Q = Record<string, any>
@@ -52,6 +53,7 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
     const T1 = Date.now(); const r: any = travRoot(t); const T2 = Date.now()
     try { const base = path.join(getDbDir(), path.basename(String(q.db))); r.hasReads = fs.existsSync(base + '.reads') || (() => { try { return fs.existsSync(fs.realpathSync(base) + '.reads') } catch { return false } })(); r.hasAnn = !!annPathOf(String(q.db)); r.hasInsann = !!insannPathOf(String(q.db)); if (r.hasReads) r.readSamples = travReadSamples(t) } catch { /* */ }
     try { r.avail = dataAvail(String(q.db)); if (r.hasReads && !r.avail.reads.ok) r.hasReads = false } catch { /* 無くても従来どおり */ }
+    try { const C = cnvOf(t); r.hasCnv = !!C; if (C) r.cnv = { W0: C.W0, nlev: C.nlev, T: C.T }; else r.cnvWhy = cnvWhy(t) } catch { /* 12-14: 無ければコピー数の帯を出さない */ }
     const T3 = Date.now(); if (T3 - T0 > 500) console.log(`[trav/root] ${q.db} 開く ${T1 - T0} ms・根 ${T2 - T1} ms・付属の確認 ${T3 - T2} ms`)   // 11-25: cold の内訳
     return r
   }) },
@@ -59,6 +61,8 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
     const o = travRange(t, Math.floor(r[0]), Math.floor(r[1]), { minOverlap: Number(q.min) || 0, minAnchors: minanch(q), hid, dups: q.dups === '1', pxw: q.pxw != null ? Number(q.pxw) : undefined, bx: q.bx ? String(q.bx).split(',').map(Number).filter(Number.isFinite) : null, lod: q.lod !== '0' })
     // 11-27（linear-redmark）: 行頭の印の材料（範囲に掛かる冗長コンティグ。.excl から 1 ms 未満）
     if (o && hid == null) { try { o.redund = redundInRange(t, Math.floor(r[0]), Math.floor(r[1])) } catch (e) { console.warn('[trav/range] redund', e) } }
+    // 12-14（cnv-linear）: コピーを展開するとき、範囲に掛かる除外コンティグの通過（.cnv の xpass。行の床と同じ錨の床）
+    if (o && q.xp === '1') { try { o.xpass = xpassInRange(t, Math.floor(r[0]), Math.floor(r[1]), effFloor(minanch(q), Math.floor(r[0]), Math.floor(r[1])), hid) } catch (e) { console.warn('[trav/range] xpass', e) } }
     return o }) },
   path: q => withT(q, t => { const pid = Number(q.pid); return { path: t.paths[pid], trav: travOfPath(t, pid), reps: repsOfRange(t, [pid]) } }),
   atoms: q => withT(q, t => { const raw = travAtomStatsRaw(t, minanch(q)); return raw != null ? { __raw: raw } : travAtomStats(t, minanch(q)) }),   // 11-25: 前計算があれば文字列のまま
@@ -68,8 +72,11 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   refpts: q => { const r = range(q); if (!r) return bad('bad x0/x1'); const ids = String(q.ids || '').split(',').map(Number).filter(Number.isInteger); return withT(q, t => travRefPts(t, ids, r[0], r[1], Math.max(16, Math.min(8192, Number(q.n) || 2048)))) },
   chroms: q => withT(q, t => { const t0 = Date.now(); const bands = travChroms(t); return { bands, ms: Date.now() - t0 } }),
   nodes: q => withT(q, t => ({ names: nodeNamesForRange(t, Math.floor(Number(q.x0)), Math.floor(Number(q.x1)), Number(q.max) || 5000) })),
-  cols: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => { const o: any = travCols(t, r[0], r[1], Number(q.ncol) || 1000, minanch(q)); if (o.nleaf == null) o.nleaf = travNLeaf(t, r[0], r[1]); return o }) },
+  cols: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => { const o: any = travCols(t, r[0], r[1], Number(q.ncol) || 1000, minanch(q), q.xp === '1'); if (o.nleaf == null) o.nleaf = travNLeaf(t, r[0], r[1]); return o }) },
   nleaf: q => withT(q, t => ({ nleaf: travNLeaf(t, Number(q.x0), Number(q.x1)) })),
+  // 12-14（cnv-linear）: コピー数の帯（株ごと・ビンごと）と、株の区間のコピー数の内訳
+  cnv: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travCnv(t, r[0], r[1], Number(q.ncol) || 1000)) },
+  cnvat: q => { const r = range(q); if (!r) return bad('bad x0/x1'); const hid = Number(q.hid); if (!Number.isInteger(hid)) return bad('bad hid'); return withT(q, t => travCnvAt(t, hid, Math.floor(r[0]), Math.ceil(r[1]), (a, b, h) => txRowsAny(t, a, b, h))) },
   reads: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travReads(t, Math.floor(r[0]), Math.floor(r[1]), Number(q.ncol) || 600, Number(q.max) || 4000, q.samples ? String(q.samples).split(',').filter(Boolean) : null)) },
   genes: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withStale(withT(q, t => travGenes(t, r[0], r[1], minanch(q), q.nodes === '1', q.gset || 'annot')), q) },
   nodeset: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travNodeSet(t, r[0], r[1], minanch(q), Math.max(100, Math.min(120000, Number(q.max) || 20000)))) },

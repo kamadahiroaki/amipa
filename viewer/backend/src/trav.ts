@@ -24,6 +24,7 @@ import { FeatStore } from './featStore'
 import { summarize, SUM_MIN, bpOfXAtoms } from './travSummary'
 import { lodRange, linlodRoot, linlodCacheBytes } from './travLod'
 import { sharedArray, onEvict } from './sharedState'
+import { xpassInRange } from './cnv'
 
 export const TRAV_SUFFIX = '.trav'
 
@@ -539,6 +540,11 @@ function pieceOverlaps(rows: TravRow[]): Dup[] {
 }
 
 // 錨でないトークンも含めた「このコンティグのトークン区間 [i0, i1] が座標のどこに当たるか」は trav 表から引く
+// 12-14（cnv-linear）: 株 hid の範囲に掛かる行（床なし）。索引 .travx があればそれを、無ければ .trav の表を引く
+export function txRowsAny(t: Trav, x0: number, x1: number, hid: number): TravRow[] {
+  if (t.tx) return txRows(t, x0, x1, hid, 0)
+  return t.db.prepare('SELECT * FROM trav WHERE x0 <= ? AND x1 >= ? AND hid = ?').all(x1, x0, hid) as TravRow[]
+}
 export function travOfPath(t: Trav, pid: number): TravRow[] {
   return t.db.prepare('SELECT * FROM trav WHERE pid = ? ORDER BY i0').all(pid) as TravRow[]
 }
@@ -805,17 +811,43 @@ function windowSource(t: Trav, x0: number, x1: number, minAnchors: number): WinS
     const pi = (dist.names[r.pid] === t.paths[r.pid].path) ? r.pid : dist.pidx.get(t.paths[r.pid].path); if (pi == null) return 0
     const wt = windowTokens(t, r, pi, x0, x1); forEachWindowToken(r, wt.toks, wt.s0, x0, x1, X, K, (d, isA, xa, ti) => fn(d, isA, xa, ti, BP[d])); return wt.nread } }
 }
-export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAnchors = 50): any {
+// 12-14（cnv-linear）: 除外コンティグの通過（<db>.cnv の xpass）の窓のトークン。.xtiles があれば、窓のタイルの全トークン（.trav の行のもの）から
+//   ノード → 座標・錨か・bp の表を作り、除外コンティグのトークン（distill の p_tok を区間だけ読む）をそれで歩く（全ゲノムの配列を載せない）。
+//   除外コンティグは同じ株のほかのコンティグと 9 割以上を共有するので、ほとんどのノードは表にある。表に無いノードは錨でない（bp 0）として扱う
+type EachFn = (r: TravRow, fn: (d: number, isA: boolean, xa: number, ti: number, bpd: number) => void) => number
+function xpassEach(t: Trav, x0: number, x1: number): EachFn | null {
+  const dir = distillFor(path.join(getDbDir(), path.basename(t.dbFile))); if (!dir) return null
+  const pidx = (dist: Distill, r: TravRow) => (dist.names[r.pid] === t.paths[r.pid].path) ? r.pid : dist.pidx.get(t.paths[r.pid].path)
+  const MAXTOK = 2_000_000
+  if (!t.xt) { if (!ensureCols(t)) return null
+    const X = t.xOfDense!, K = t.kindOfDense!, BP = t.bpOfDense!, dist = t.dist!
+    return (r, fn) => { const pi = pidx(dist, r); if (pi == null) return 0; const wt = windowTokens(t, r, pi, x0, x1); forEachWindowToken(r, wt.toks, wt.s0, x0, x1, X, K, (d, isA, xa, ti) => fn(d, isA, xa, ti, BP[d])); return wt.nread } }
+  const xt = t.xt; const dist = t.dist ?? openDistill(dir); const mask = (1 << xt.S) - 1
+  let mx: Map<number, number> | null = null, mb: Map<number, number> | null = null
+  const build = () => { mx = new Map(); mb = new Map(); const tA = x0 >> xt.S; readTiles(xt, tA, x1 >> xt.S).forEach((T, k) => { const tb = (tA + k) << xt.S
+    for (let j = 0; j < T.d.length; j++) { const d = T.d[j], f = T.xf[j]; if ((f >> 13) & 1) mx!.set(d, tb + (f & mask)); else if (!mx!.has(d)) mx!.set(d, -1); mb!.set(d, T.bp[j]) } }) }
+  return (r, fn) => {
+    const pi = pidx(dist, r); if (pi == null || r.i1 - r.i0 + 1 > MAXTOK) return 0
+    if (!mx) build(); const MX = mx!, MB = mb!
+    const toks = dist.read(pi, r.i0, r.i1 + 1); const n = toks.length; const step = r.dir >= 0 ? 1 : -1; let k = r.dir >= 0 ? 0 : n - 1; let curX = -1; let pend: number[] = []
+    for (; k >= 0 && k < n; k += step) { const d = toks[k]; const xx = MX.get(d) ?? -1; const bpd = MB.get(d) ?? 0
+      if (xx >= 0) { if (xx >= x0 && xx <= x1) { if (pend.length) { for (const q of pend) fn(q, false, xx, -1, MB.get(q) ?? 0); pend = [] } curX = xx; fn(d, true, xx, r.i0 + k, bpd) } else { curX = -1; pend = [] } }
+      else if (curX >= 0) fn(d, false, curX, -1, bpd); else pend.push(d) }
+    return n }
+}
+export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAnchors = 50, xp = false): any {
   const T00 = Date.now()
   x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1)); const W = x1 - x0 + 1; if (W <= 0) return { error: 'empty' }
   ncol = Math.max(1, Math.min(W, Math.floor(ncol) || 1))
   const src0 = windowSource(t, x0, x1, minAnchors); if ('error' in src0) return { error: src0.error }
-  const src = src0; const rows = src.rows
+  const src = src0; let rows = src.rows; let each: EachFn = src.each
+  if (xp) { const xr = xpassInRange(t, x0, x1, effFloor(minAnchors, x0, x1)); const xe = xr.length ? xpassEach(t, x0, x1) : null
+    if (xe) { rows = [...rows, ...xr]; const base = src.each; each = (r, fn) => (r as any).xp ? xe(r, fn) : base(r, fn) } }
   const ntok = colsScanTok(rows, x0, x1)
   if (ntok > COLS_SCAN_MAX) return { tooBig: true, ntok, max: COLS_SCAN_MAX, x0, x1 }
   const colOf = (x: number) => Math.min(ncol - 1, Math.floor((x - x0) * ncol / W))
   const nanch = new Uint16Array(ncol); for (let c = 0; c < ncol; c++) { const a = Math.ceil(c * W / ncol), b = Math.ceil((c + 1) * W / ncol); nanch[c] = Math.min(65535, Math.max(0, b - a)) }
-  type RowOut = { id: number; pid: number; hid: number; dir: number; copy: number; rep?: boolean; tw0: number; tw1: number; pres: Uint8Array; cls: Uint8Array; ins: Uint16Array; bpc: Uint32Array; h1: Uint32Array; h2: Uint32Array; has: Uint8Array; frq: Uint8Array }
+  type RowOut = { id: number; pid: number; hid: number; dir: number; copy: number; rep?: boolean; xp?: number; tw0: number; tw1: number; pres: Uint8Array; cls: Uint8Array; ins: Uint16Array; bpc: Uint32Array; h1: Uint32Array; h2: Uint32Array; has: Uint8Array; frq: Uint8Array }
   const outs: RowOut[] = []
   const T0 = Date.now(); const tRead = 0; let tMix = 0, nread = 0
   const leafSeen = new Set<number>(); let nleafW = 0
@@ -823,7 +855,7 @@ export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAncho
     const pres = new Uint8Array(ncol), cls = new Uint8Array(ncol).fill(255), ins = new Uint16Array(ncol), h1 = new Uint32Array(ncol), h2 = new Uint32Array(ncol), has = new Uint8Array(ncol); const cnt = new Uint16Array(ncol); const insb = new Float64Array(ncol); const bpcf = new Float64Array(ncol)   // bpcf = この行のトークンの bp の合計（錨も錨でないノードも。各行の並びの幅）
     let tw0 = -1, tw1 = -1
     const tm0 = Date.now()
-    nread += src.each(r, (d, isA, xa, ti, bpd) => {
+    nread += each(r, (d, isA, xa, ti, bpd) => {
       if (!leafSeen.has(d)) { leafSeen.add(d); nleafW++ }   // 窓の中で通過が通る異なるノード＝塩基の段が集める葉（段の自動切替に使う）
       const c = Math.min(ncol - 1, Math.floor((xa - x0) * ncol / W)); has[c] = 1
       h1[c] = Math.imul(h1[c] ^ d, 0x01000193) >>> 0; h2[c] = (Math.imul(h2[c], 0x9E3779B1) + d + 1) >>> 0
@@ -832,7 +864,7 @@ export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAncho
     })
     tMix += Date.now() - tm0
     const bpc = new Uint32Array(ncol); for (let c = 0; c < ncol; c++) { pres[c] = nanch[c] ? Math.min(255, Math.round(255 * cnt[c] / nanch[c])) : 0; ins[c] = Math.min(65535, Math.round(insb[c])); bpc[c] = Math.min(0xffffffff, Math.round(bpcf[c])) }
-    outs.push({ id: r.id, pid: r.pid, hid: r.hid, dir: r.dir, copy: r.copy, rep: (r as any).rep, tw0, tw1, pres, cls, ins, bpc, h1, h2, has, frq: new Uint8Array(ncol) })
+    outs.push({ id: r.id, pid: r.pid, hid: r.hid, dir: r.dir, copy: r.copy, rep: (r as any).rep, xp: (r as any).xp, tw0, tw1, pres, cls, ins, bpc, h1, h2, has, frq: new Uint8Array(ncol) })
   }
   // 列ごとにトークン列（ハッシュ）の種類を数え、多い順に番号を振る
   const ncls = new Uint8Array(ncol), nrow = new Uint16Array(ncol), major = new Uint16Array(ncol)
@@ -845,7 +877,7 @@ export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAncho
   }
   const ms = Date.now() - T0; if (ms > 2000) console.log(`[trav/cols] ${rows.length} rows, read ${nread} tok (${tRead} ms), mix ${tMix} ms, total ${ms} ms`)
   return { x0, x1, ncol, ntok, nread, nleaf: nleafW, ms, msPre: T0 - T00, msRead: tRead, nrows: rows.length, cols: { nanch: b64(nanch), ncls: b64(ncls), nrow: b64(nrow), major: b64(major) },
-    rows: outs.map(o => ({ id: o.id, pid: o.pid, hid: o.hid, dir: o.dir, copy: o.copy, rep: o.rep, tw0: o.tw0, tw1: o.tw1, pres: b64(o.pres), cls: b64(o.cls), ins: b64(o.ins), bpc: b64(o.bpc), frq: b64(o.frq) })) }
+    rows: outs.map(o => ({ id: o.id, pid: o.pid, hid: o.hid, dir: o.dir, copy: o.copy, rep: o.rep, xp: o.xp, tw0: o.tw0, tw1: o.tw1, pres: b64(o.pres), cls: b64(o.cls), ins: b64(o.ins), bpc: b64(o.bpc), frq: b64(o.frq) })) }
 }
 
 // ---- 遺伝子レーン: 表示範囲に掛かる通過ごとに、その株の遺伝子（<db>.genes の gene × gene_tok）を座標 x に写す ----
