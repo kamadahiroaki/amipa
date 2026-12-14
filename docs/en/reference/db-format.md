@@ -30,6 +30,7 @@ graph.amipa/
   graph.db.gdens       optional, built with .genes: gene density (the gene band of the Linear overview)
   graph.db.gsearch     optional, built with .genes: gene search index (one entry per reference gene; haplotype genes
                        without a reference counterpart are grouped by the gene they were annotated from, CAT source_gene)
+  graph.db.gfunc       optional: gene full names and functional classes (from NCBI Gene and GO; with --gene-func-taxon; Genes list in the viewer)
   graph.db.insann      optional: classification of strain-side insertions (RepeatMasker + Dfam, minimap2, with sources)
   graph.db.ann         optional: annotations in reference coordinates (RepeatMasker repeats, sample variants and benchmark regions)
   graph.db.homol       optional: homologous node pairs near each other in the layout, per layer (with --homol; the viewer's Homology lines)
@@ -213,6 +214,16 @@ Newer indexes also have these columns. `gs` holds gene-set bits (1 = Annotation,
 | 6 | `refdiff` | Differs from the source (one of 1–3), but at least 90% (and at least 5) of assessable projections share the same difference; the source (reference) is likely the outlier |
 
 A projection is compared with the same transcript of the source gene. Transcripts are chosen by `MANE_Select`, then `Ensembl_canonical`, then CDS length; `protein_coding_LoF`, `nonsense_mediated_decay` and `cds_start_NF` / `cds_end_NF` transcripts are avoided when others exist. Transcripts with Sec in `transl_except` or a `stop_codon_redefined_as_selenocysteine` line do not treat TGA as a stop. Genes with `transl_table=11` also accept CTG, ATT, ATC and ATA as start codons.
+
+### Gene full names and functional classes
+
+`graph.db.gfunc` (the `gfunc` step). Reference-annotation genes matched to NCBI Gene genes. A few MB for a whole human genome.
+
+| Table | Columns |
+|---|---|
+| `info` | `geneid` (NCBI Gene id, primary key), `symbol`, `full_name` (full name; NCBI Gene description if absent; empty if that equals the symbol), `cat` (index of the displayed class in `meta.categories`; NULL without GO annotations), `cats` (bit set of all matching classes), `nterm` (number of GO terms annotated) |
+| `gname` | `key` (lower-case name or locus of a reference-annotation gene; the locus also without its version suffix) → `geneid`. Keys that hit two or more genes are left out |
+| `meta` | `format` (`gfunc-1`), `taxon`, `categories` (JSON: class key, label, GO terms), `not_in_slim`, `relations` (GO relations followed), `sources` (JSON: names, sizes, dates, versions and licenses of the files used), `stats` (JSON: matched counts, by method, by type, class breakdown), `built`, `genes_size` |
 
 ## Linear index
 

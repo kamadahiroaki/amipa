@@ -32,7 +32,7 @@
 | `add-tiled` | 描画用のタイル索引を作り直す（本体は作り直さない） | tiled, bundle |
 | `relabel --out DIR` | 表示名と出所（`manifest.json` の `label`・`provenance`）だけを書き換える。DB とサイドカーには触らない。`--show` で今の値を表示する | — |
 | `rename --out DIR --name NEW` | DB の名前を付け替える（下記） | — |
-| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲を描くための粗い詳細度の表 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、`.genex`・`.gsearch` が `.genes` と合わないと判定されて使われていないときに、その目印を付け直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数。既定の組には入らない）。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 工程。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す。`--only nodescale` は既定のノードの長さを測り（`nodescale` 工程。既定の組には入らない）、`manifest.json` の `display.node_scale` だけを書き直す。`--only reads3` はリードを今の形（Linear の横軸の位置の順に並べた実体と、形式 3 の索引。[DB の形式](db-format.md#リードの索引)）に作り直す。入力は DB の中の実体で、元の GAF は要らない。サンプルごとのアラインメントの数が前と同じことを確かめてから入れ替え、アラインメントの番号を持つ `.rlabel`（記録にあるラベルの表から）と `.reads.aln` も作り直す。リードの深さとタイル索引はそのまま使える。`--threads`・`--tmp` が効く。既定の組には入らない | homol（`--only homol` のとき）・nodescale（`--only nodescale` のとき） |
+| `upgrade --out DIR` | 既存の DB に、画面を速くする前計算だけを足す: `.travx` の原子ごとの集計（Linear を開くときの原子の表）、`.genes` の索引の統計（`ANALYZE`）、Linear の広い範囲を描くための粗い詳細度の表 `.linlod`、遺伝子の密度のピラミッド `.gdens`。`--only atoms,analyze,linlod,gdens` のうち選んだものだけ、`--force` でやり直す。`.linlod` は `.trav`・`.travx` と合わなくなっていれば作り直す。`--only restamp` は、`.genex`・`.gsearch` が `.genes` と合わないと判定されて使われていないときに、その目印を付け直す。`--only genes6` は format 5 の `.genes` を format 6 に変換する（中身は同じで大きさは約 6 分の 1。`--tmp DIR` は速い作業場所、`--threads N` は圧縮のスレッド数。既定の組には入らない）。どれも無くても画面は動く（その場で計算する）。`--only homol` は `<db>.homol`（`homol` 工程。既定の組には入らない）を `--threads`・`--homol-rmult`・`--homol-min-score` で作り、`state.json` に記録して `manifest.json` を書き直す。`--only nodescale` は既定のノードの長さを測り（`nodescale` 工程。既定の組には入らない）、`manifest.json` の `display.node_scale` だけを書き直す。`--only reads3` はリードを今の形（Linear の横軸の位置の順に並べた実体と、形式 3 の索引。[DB の形式](db-format.md#リードの索引)）に作り直す。入力は DB の中の実体で、元の GAF は要らない。サンプルごとのアラインメントの数が前と同じことを確かめてから入れ替え、アラインメントの番号を持つ `.rlabel`（記録にあるラベルの表から）と `.reads.aln` も作り直す。リードの深さとタイル索引はそのまま使える。`--threads`・`--tmp` が効く。既定の組には入らない。`--only gfunc` は遺伝子の正式名と機能の分類 `<db>.gfunc`（`gfunc` 工程。既定の組には入らない）を `--gene-func-taxon`・`--gene-info`・`--gene2go`・`--go-obo`・`--goslim` で作り、`manifest.json` を書き直す | homol（`--only homol` のとき）・nodescale（`--only nodescale` のとき）・gfunc（`--only gfunc` のとき） |
 
 `status`・`relabel`・`rename`・`upgrade` 以外のサブコマンドは同じ選択肢の組を受け取る。サブコマンドが走らせる工程に関係しない選択肢は効かない。工程の中身は [前処理の各工程](pipeline.md) にある。
 
@@ -65,6 +65,11 @@
 | `--gene-ref-path SAMPLE` | 参照 | `--gene` をノードに対応付けるときにたどるパスのサンプル |
 | `--region FILE` | — | 領域の BED（セントロメアなど） |
 | `--region-ref SAMPLE` | `chm13` | `--region` の座標のサンプル |
+| `--gene-func-taxon N` | — | 遺伝子の正式名と機能の分類 `<db>.gfunc` を作る生物の NCBI Taxonomy の id（例 9606）。`--gene-info` と組で（[遺伝子の正式名と機能の分類](../setup/03-your-data.md#遺伝子の正式名と機能の分類任意)） |
+| `--gene-info FILE` | — | NCBI Gene の `gene_info`（`.gz` 可。全生物のものでも生物ごとのものでもよい） |
+| `--gene2go FILE` | — | NCBI Gene の `gene2go`（`.gz` 可）。渡すと機能の分類も付ける（`--go-obo` が要る） |
+| `--go-obo FILE` | — | GO の `go-basic.obo` |
+| `--goslim FILE` | — | GO slim generic（`goslim_generic.obo`。省略可。分類の項を確かめ、版を記録する） |
 | `--ann-rmsk FILE` | — | RepeatMasker の表（UCSC の `rmsk.txt`、参照の座標）。`<db>.ann` に入る |
 | `--ann-vcf SAMPLE=VCF` | — | サンプルの変異（参照の座標）。複数可 |
 | `--ann-bed SAMPLE=BED` | — | サンプルのベンチマーク領域（この外の変異は判定されていない）。複数可 |
@@ -101,7 +106,7 @@
 | `--homol-rmult X` | `homol` の距離の上限。各層のノードの典型的な間隔の何倍か（既定 300） |
 | `--homol-min-score X` | `homol` で残す組の値（−log10 p）の下限（既定 10） |
 
-`STEP` に書ける工程の名前: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`homol`、`nodescale`、`bundle`（[前処理の各工程](pipeline.md)）。
+`STEP` に書ける工程の名前: `distill`、`collapse`、`decompose`、`lod`、`layout`、`emit`、`trav`、`genes`、`gfunc`、`ann`、`annot`、`reads`、`rlabel`、`xdepth`、`tiled`、`homol`、`nodescale`、`bundle`（[前処理の各工程](pipeline.md)）。
 
 ### 表示名と出所
 

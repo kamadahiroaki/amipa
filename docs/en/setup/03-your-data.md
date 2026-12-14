@@ -214,6 +214,62 @@ Labels (per allele):
 | no copy in the reference (`参照に写しなし`) | 200 bp or longer and none of the above |
 | no label | Shorter than 200 bp with no hit (minimap2 rarely reports hits for short sequences, so this is not called "no copy") |
 
+## Gene full names and functional classes (optional)
+
+Adds two columns to the Genes list in Linear: each gene's full name (for example MAPT → microtubule associated protein tau) and a coarse functional class (olfactory receptor, immune, transcription regulator and about ten others). GFF files such as GENCODE have no description field, so otherwise only gene symbols are shown. The step uses only local files and queries no external service. It is off by default.
+
+Resources (download them beforehand):
+
+| File | Content | Source | License |
+|---|---|---|---|
+| `gene_info` | NCBI Gene symbols, full names, synonyms and external ids | https://ftp.ncbi.nlm.nih.gov/gene/DATA/GENE_INFO/ (per organism) or https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene_info.gz (all organisms) | public domain (NCBI) |
+| `gene2go` | GO annotations of NCBI Gene genes (all organisms, about 1.4 GB) | https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene2go.gz | CC BY 4.0 (GO annotations) |
+| `go-basic.obo` | GO terms and their relations | https://current.geneontology.org/ontology/go-basic.obo | CC BY 4.0 |
+| `goslim_generic.obo` (optional) | GO slim generic (checks the class terms and records the version) | https://current.geneontology.org/ontology/subsets/goslim_generic.obo | CC BY 4.0 |
+
+```bash
+curl -O https://ftp.ncbi.nlm.nih.gov/gene/DATA/GENE_INFO/Mammalia/Homo_sapiens.gene_info.gz
+curl -O https://ftp.ncbi.nlm.nih.gov/gene/DATA/gene2go.gz
+curl -O https://current.geneontology.org/ontology/go-basic.obo
+curl -O https://current.geneontology.org/ontology/subsets/goslim_generic.obo
+amipa prep upgrade --out graph.amipa --only gfunc --gene-func-taxon 9606 \
+    --gene-info Homo_sapiens.gene_info.gz --gene2go gene2go.gz --go-obo go-basic.obo --goslim goslim_generic.obo
+```
+
+Passing the same options to `run` builds it as the `gfunc` step after `genes`. The organism is given with `--gene-func-taxon` (an NCBI Taxonomy id: 9606 human, 7227 Drosophila melanogaster, 511145 E. coli K-12 MG1655, and so on); it is never guessed from chromosome names or the like. `gene_info` may be the all-organism file or a per-organism one; only rows for `--gene-func-taxon` are used. Without `--gene2go`, only full names are added.
+
+Genes of the reference annotation (the original genes, not projections of a haplotype annotation) are matched to NCBI Gene genes in this order. The first rule that gives exactly one gene wins; symbols or synonyms that match two or more genes are not used.
+
+1. `GeneID:` in the GFF `Dbxref` (RefSeq GFF)
+2. HGNC id (GENCODE `hgnc_id`)
+3. External gene id (`gene_id`, `ID`, without the version suffix) against the external ids in `gene_info` (Ensembl, FlyBase and others)
+4. `locus_tag`
+5. Gene symbol (`Name`, `gene_name`, `gene`) against `gene_info` symbols (case-sensitive)
+6. Gene symbol against `gene_info` synonyms
+
+The counts and rates are kept in `meta.stats` of `<db>.gfunc` and printed in the step log. For HPRC v2.0 (GRCh38 GENCODE annotation plus per-haplotype CAT), 97% of protein-coding reference genes were matched. Genes found only in a haplotype's own annotation (such as `unknown_likely_coding`) are not in NCBI Gene and get neither a name nor a class.
+
+The functional class follows each GO annotation of the gene (annotations with `NOT` are ignored) up the GO relations (is_a, part_of, regulates) and checks which of the terms below it reaches. A gene can fall into several classes. The list shows one: Olfactory receptor if it matches, otherwise the class reached by the most GO terms (ties go to the class higher in the table). Genes whose GO annotations reach none of them are Other; genes without GO annotations have no class.
+
+| Class | GO terms (* = not in GO slim generic) |
+|---|---|
+| Olfactory receptor | olfactory receptor activity* |
+| Immune / defense | immune system process, defense response to other organism, inflammatory response, antigen binding* |
+| Transcription regulator | transcription regulator activity, regulation of DNA-templated transcription, general transcription initiation factor activity |
+| Chromatin / DNA | chromatin organization, histone binding, DNA replication, DNA repair, DNA recombination, catalytic activity, acting on DNA, telomere organization |
+| RNA processing / translation | mRNA metabolic process, tRNA metabolic process, snRNA metabolic process, ribosome biogenesis, cytoplasmic translation, translation regulator activity, catalytic activity, acting on RNA, mitochondrial gene expression |
+| Cell cycle / division | mitotic cell cycle, chromosome segregation, meiotic nuclear division, mitotic nuclear division, cytokinesis |
+| Signaling / receptor | molecular transducer activity, receptor ligand activity, signaling |
+| Transport / channel | transporter activity, transmembrane transport, vesicle-mediated transport, intracellular protein transport, nucleocytoplasmic transport, molecular carrier activity |
+| Enzyme / metabolism | catalytic activity, carbohydrate, lipid and amino acid metabolic process, generation of precursor metabolites and energy, nucleobase-containing small molecule metabolic process |
+| Cytoskeleton / adhesion | cytoskeleton organization, structural molecule activity, cytoskeletal protein binding, cell adhesion, cell adhesion mediator activity, extracellular matrix organization, cell junction organization, cytoskeletal motor activity |
+| Nervous system | nervous system process |
+| Development | anatomical structure development, cell differentiation, reproductive process |
+| Protein folding / turnover | protein folding, protein catabolic process, protein maturation, protein folding chaperone, autophagy |
+| Other | only GO annotations that reach none of the above |
+
+The terms were picked from GO slim generic (GO's own subset for summarizing annotations) at a size where the classes are distinguishable at a glance, and grouped. Only two terms are not in GO slim generic; they were added so that the several hundred human olfactory receptors and the immunoglobulin and T cell receptor segments each form one class. The order (used for ties) puts narrow, distinctive classes first and broad ones (Enzyme / metabolism and so on) last. Olfactory receptor wins regardless of counts because these genes have few GO terms and would otherwise lose to other classes.
+
 ## Reads (GAF) and labels
 
 ### Reads
@@ -274,6 +330,8 @@ amipa prep add-reads --out graph.amipa --reads HG002=HG002.gaf.gz
 amipa prep add-read-labels --out graph.amipa --read-labels HG002=HG002.labels.tsv
 amipa prep run --out graph.amipa --only genes --gff-dir gff/        # per-strain genes
 amipa prep run --out graph.amipa --only genes --gff-dir gff/ --gff-index gff/index.tsv --gff-index-ref hg38   # per-haplotype genes from an index
+amipa prep upgrade --out graph.amipa --only gfunc --gene-func-taxon 9606 --gene-info Homo_sapiens.gene_info.gz \
+    --gene2go gene2go.gz --go-obo go-basic.obo                      # gene full names and functional classes
 amipa prep run --out graph.amipa --only ann --ann-rmsk rmsk.txt.gz  # reference annotations
 amipa prep run --out graph.amipa --only trav                        # Linear index
 amipa prep run --out graph.amipa --only xdepth                      # read depth

@@ -11,7 +11,7 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
                                     │
                         resolution hierarchy ─ layout ─▶ coordinates ─ emit ─▶ multi-layer SQLite (main DB)
                                                                                     │
-                            trav (Linear), genes, ann, annot, reads, rlabel, xdepth ◀─┤
+                     trav (Linear), genes, gfunc, ann, annot, reads, rlabel, xdepth ◀─┤
                                                                                     │
                                 tiled (tile index) ─ nodescale (node length) ─ bundle (inventory)
 ```
@@ -26,6 +26,7 @@ GFA ─ distill ─▶ array intermediate ─ decompose ─▶ bubble tree
 | `emit` | Write the multi-layer DB | always |
 | `trav` | Build the Linear index | when the graph has paths (off with `--no-trav`) |
 | `genes` | Map per-strain genes onto the nodes each strain traverses | `--gff-dir` |
+| `gfunc` | Add full names and functional classes to genes | `--gene-func-taxon` and `--gene-info` (or `prep upgrade --only gfunc` on an existing DB) |
 | `ann` | Store reference annotations | `--ann-rmsk`, `--ann-vcf`, `--ann-bed` |
 | `annot` | Map reference annotations onto nodes | `--band`, `--gene`, `--region` (graphs with paths) |
 | `reads` | Import reads | `--reads` |
@@ -111,6 +112,16 @@ The reference path's order determines the orientation of the shared axis and the
 Step: `genes`
 
 Streams the per-strain GFFs (GFF3/GTF) and maps lines whose seqid is a contig of a graph path onto the nodes that path traverses (memory depends on the number of lines in the graph, not on the GFF size). When there are several annotation files, `--threads` processes load one file each in parallel and a single writer writes `<db>.genes` once. Memory is needed for each file loaded at the same time (about 10 GB per file for HPRC whole-genome per-haplotype annotations); lower `--threads` if it does not fit. For paths without annotation, genes of annotated paths are mapped onto the nodes those paths traverse, using shared nodes (projection). Then the gene search index and, for each projected gene, a loss-of-function indication (from assembling and translating the CDS) are precomputed ([DB format](db-format.md#genes)). This precomputation also uses `--threads`: CDS assembly and alignment to the reference run in parallel per path.
+
+## Adding full names and functional classes to genes
+
+Step: `gfunc`
+
+Only with `--gene-func-taxon` and `--gene-info`. Matches the genes of the reference annotation to NCBI Gene genes and writes their full names and a coarse functional class derived from GO annotations to `<db>.gfunc` (the Description and Class columns of the Genes list in the viewer). It reads only the reference-annotation gene rows of `<db>.genes` and their GFF attributes, and the local `gene_info`, `gene2go` and `go-basic.obo`; nothing is queried externally. The matching order and the classes are described in [Gene full names and functional classes](../setup/03-your-data.md#gene-full-names-and-functional-classes-optional).
+
+The viewer looks genes up by name and locus (lower case, also without the version suffix), so the file stays usable when `.genes` is rebuilt.
+
+Measured on HPRC v2.0 (GRCh38 GENCODE plus per-haplotype CAT, 260,000 reference-annotation genes): about 7 minutes (mostly reading GFF attributes from `.genes`), 0.8 GB of memory, 5 to 6 MB of output.
 
 ## Storing reference annotations
 

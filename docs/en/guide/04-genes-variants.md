@@ -50,7 +50,10 @@ Press Genes in the bar to open a list of the genes in the displayed range on the
 
 | Column | Content |
 |---|---|
+| ⓘ | Opens details of the gene below the list (see below) |
 | Gene | Gene name. Bold for protein-coding genes, grey for pseudogenes |
+| Description | Full name (NCBI Gene), or the GFF product name. Not shown when the DB has neither |
+| Class | Coarse functional class (decided from GO annotations during preprocessing). Not shown when the DB has no classes |
 | Type | Kind (GFF type or biotype; coding means protein-coding) |
 | Position | Start of the reference annotation (contig:position). For a gene absent from the reference, the position on the contig of a haplotype that has it |
 | Str | Strand of the reference annotation |
@@ -61,11 +64,25 @@ Press Genes in the bar to open a list of the genes in the displayed range on the
 Counts use the haplotypes shown in Linear: narrowing the rows with 選んだ株だけ (selected only) or Only haplotypes in table under Haplotypes recounts them. The set of genes counted follows Source under Tracks › Genes (the annotation set when Source is Both).
 
 - Click a column header to sort; click again to reverse.
-- Filter with the boxes at the top: part of the name, locus or product; the type; and Show (All, With differences = with Diff or LoF, Loss of function).
+- Filter with the boxes at the top: part of the name, locus, full name or product; the type; Show (All, With differences = with Diff or LoF, Loss of function); and the class.
+- When the DB has classes, a line below the filters gives the class breakdown of the genes in the range (for example `Olfactory receptor 12 · Immune / defense 8 · Other 5`). Click a class to show only that class; click it again to clear. The breakdown counts rows after the other filters.
 - Annotations found on a single haplotype with no match to other haplotypes or to the reference (such as new genes in a haplotype's own annotation) are hidden by default. Tick the box below the filters to show them.
 - Hover a row to overlay the gene's range on Linear in yellow (in Consensus). Rest on it for details, including the names of the haplotypes counted.
 - Click a row to go to the gene. Moving the range rebuilds the list.
-- TSV saves the table with the current filters and order, with columns naming the haplotypes that lack the gene, carry two or more copies, carry part of it, or have a loss-of-function flag.
+- TSV saves the table with the current filters and order, with columns naming the haplotypes that lack the gene, carry two or more copies, carry part of it, or have a loss-of-function flag. When the DB has classes, the full name, class, all matching classes and NCBI Gene id are added.
+
+Full names and classes come from local NCBI Gene and GO files during preprocessing ([Gene full names and functional classes](../setup/03-your-data.md#gene-full-names-and-functional-classes-optional)). A class is a coarse grouping of GO annotations into about a dozen groups; when a gene falls into several, the one reached by the most GO terms is shown (the others appear in the tooltip and details). Genes without GO annotations have no class (No GO annotation in the breakdown).
+
+### Gene details
+
+Click the ⓘ at the left of a row to show details of the gene below the list (unlike clicking elsewhere on the row, it does not move). The details are queried directly from your browser; the AMIPA server does not relay them. A query is sent only when you click ⓘ, and the results stay in that browser's memory.
+
+| Service | What is sent | What is shown |
+|---|---|---|
+| MyGene.info (mygene.info) | NCBI Gene id (or the gene symbol and the organism's taxon id; for a DB without an organism, that is without full names and classes, a symbol alone is not sent) | Full name, function summary (NCBI Gene RefSeq summary), main GO terms (biological process, molecular function, cellular location; terms with experimental evidence first) |
+| UniProt (rest.uniprot.org) | The Swiss-Prot accession returned by MyGene.info | Function text (when there is no RefSeq summary) and associated diseases (UniProt disease notes with OMIM numbers) |
+
+Without network access, or when a service does not answer, the panel just says the details could not be retrieved; the full names and classes in the list still work. External resources used and their citations can be saved with External resources + citations under Export ([Exporting figures and data](07-export.md)).
 
 When the range holds too many projections (over 800,000), no list is made and you are asked to narrow the range. The list opens in the same place on the right as the dot plot, so opening one closes the other.
 

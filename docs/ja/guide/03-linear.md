@@ -209,6 +209,7 @@ DB に挿入配列の分類が入っていると（[作り方](../setup/03-your-
 
 - BLAST と BLAT の結果はこの画面に戻らない。BLAST の結果をファイルに保存して「BLAST の結果を読む」で読み込むと、札に足される。
 - Dfam は混んでいると返事に時間がかかる（30 分で打ち切る）。
+- 遺伝子の機能の詳細（要約・GO・関連疾患）は、Genes の一覧の行の ⓘ から MyGene.info と UniProt に問い合わせる（[遺伝子の詳細](04-genes-variants.md#遺伝子の詳細)）。
 - 使った外部資源と引用は、Export の External resources + citations で書き出せる（[図とデータを持ち出す](07-export.md)）。
 
 ## 行を選ぶ・並べる

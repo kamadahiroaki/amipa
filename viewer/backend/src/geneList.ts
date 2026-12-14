@@ -8,6 +8,7 @@ import { checkCancel } from './travCancel'
 import { openGeneX, genexCount, type GeneX } from './genex'
 import { contigOf } from './pathNames'
 import { type Trav, type TravRow, genesPathOf, gsetMask, travGenes, txRows, effFloor, refHidOf, bpOf } from './trav'
+import { openGeneFunc, funcOf, type FuncRow } from './geneFunc'
 
 const ROWS_MAX = Number(process.env.AMIPA_GENELIST_ROWS) || 800_000
 const GROUPS_MAX = Number(process.env.AMIPA_GENELIST_GROUPS) || 20_000
@@ -83,6 +84,8 @@ export function travGeneList(t: Trav, x0: number, x1: number, gset = 'annot', mi
   const H = t.H; const coverDict = new Map<string, number>(); const covers: string[] = []
   const hl = (a: number[]): number[] | string => a.length > 24 ? bits(a, H) : a   // 株の一覧: 短ければ hid の配列、長ければビット列（base64）
   const out: any[] = []; let gi = 0
+  // 12-11: 正式名と機能の分類（<db>.gfunc。無ければ付けない）。鍵は代表の locus → 名前 → 群の他の写しの名前
+  const GF = openGeneFunc(t.dbFile); const fmemo = new Map<number, FuncRow | null>()
   for (const G0 of groups) { if ((++gi & 255) === 0) checkCancel()
     const m = G0.m
     // 代表（名前・種類・向き・参照の座標）: 元の遺伝子そのもの → 参照の株の写し → 最初
@@ -110,11 +113,15 @@ export function travGeneList(t: Trav, x0: number, x1: number, gset = 'annot', mi
     const cb = bits(cover, H); let ci = coverDict.get(cb); if (ci == null) { ci = covers.length; covers.push(cb); coverDict.set(cb, ci) }
     const path = t.paths[rep.pid]?.path || ''
     const pseudo = m.some(g => !!g.pseudo) && m.every(g => !!g.pseudo)
+    let fx: FuncRow | null = null
+    if (GF) { const ks = new Set<string>([rep.locus || '', rep.name || '']); for (const g of m) { if (ks.size >= 8) break; if (g.locus) ks.add(g.locus); if (g.name) ks.add(g.name) } ks.delete(''); fx = funcOf(GF, [...ks], fmemo) }   // 名前の違う写し（株の注釈の別名）も 8 個まで
     out.push({ k: G0.key, name: rep.name || rep.locus || '', locus: rep.locus && rep.locus !== rep.name ? rep.locus : undefined, type: rep.type || '', product: rep.product || undefined, pseudo: pseudo || undefined,
       x0: gx0, x1: gx1, strand: rep.strand || '.', ref: { hid: rep.hid, path, chrom: contigOf(path), start: rep.start, end: rep.end },
       nhap: per.size, n: seen.size, ci, absent: hl(absent), multi: hl(multi), partial: hl(partial), extra: hl(extra), lof: hl([...lofH].sort((p, q) => p - q)), lofk: lofK.size ? Object.fromEntries(lofK) : undefined, refdiff: refdH.size ? hl([...refdH].sort((p, q) => p - q)) : undefined,
-      linked: G0.src != null, other: other || undefined, spread: spread || undefined })
+      linked: G0.src != null, other: other || undefined, spread: spread || undefined,
+      ...(fx ? { fn: fx.fn || undefined, cat: fx.cat ?? undefined, cats: fx.cats ?? undefined, eid: fx.eid, fsym: fx.sym !== (rep.name || '') ? fx.sym : undefined } : {}) })
   }
   out.sort((a, b) => a.x0 - b.x0 || a.x1 - b.x1)
-  return { x0, x1, source, n: insts.length, ng: out.length, H, refHid, covers, genes: out, ms: Date.now() - T0, msRead: T1 - T0 }
+  const func = GF ? { taxon: GF.taxon, cats: GF.cats.map(c => ({ key: c.key, label: c.label })), sources: GF.sources.map(x => ({ name: x.name, version: x.version, mtime: x.mtime, license: x.license, url: x.url })) } : undefined
+  return { x0, x1, source, n: insts.length, ng: out.length, H, refHid, covers, genes: out, func, ms: Date.now() - T0, msRead: T1 - T0 }
 }

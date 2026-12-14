@@ -244,6 +244,12 @@ def collect(root: Path, name: str, state: dict, db_meta: dict | None = None) -> 
         tools.append({"kind": kind, "name": nm, "version": ver, "license": lic, "url": url})
     if tools:
         ann["insann_sources"] = tools
+    # 12-11: 遺伝子の正式名と機能の分類（<db>.gfunc の meta.sources。NCBI Gene・GO）
+    for (v,) in _sqlite_rows(Path(str(db) + ".gfunc"), "SELECT value FROM meta WHERE key = 'sources'"):
+        try:
+            ann["gfunc_sources"] = [{k: x.get(k) for k in ("name", "version", "mtime", "license", "url") if x.get(k)} for x in json.loads(v)]
+        except Exception:
+            pass
     prov["annotations"] = ann
 
     reads = []
@@ -295,6 +301,16 @@ TOOL_CREDITS = {
         "name": "Dfam", "url": "https://www.dfam.org/", "license": "CC0 1.0",
         "citation": [{"text": "Storer J, Hubley R, Rosen J, Wheeler TJ, Smit AF. The Dfam community resource of transposable element families, sequence models, and genome annotations. Mob DNA 12, 2 (2021).",
                       "doi": "10.1186/s13100-020-00230-y"}]},
+    "ncbigene": {
+        "name": "NCBI Gene", "url": "https://www.ncbi.nlm.nih.gov/gene/", "license": "Public domain (NCBI)",
+        "citation": [{"text": "Brown GR, Hem V, Katz KS, et al. Gene: a gene-centered information resource at NCBI. Nucleic Acids Res 43, D36-D42 (2015).",
+                      "doi": "10.1093/nar/gku1055"}]},
+    "go": {
+        "name": "Gene Ontology", "url": "https://geneontology.org/", "license": "CC BY 4.0",
+        "citation": [{"text": "Ashburner M, Ball CA, Blake JA, et al. Gene Ontology: tool for the unification of biology. Nat Genet 25, 25-29 (2000).",
+                      "doi": "10.1038/75556"},
+                     {"text": "The Gene Ontology Consortium. The Gene Ontology knowledgebase in 2023. Genetics 224, iyad031 (2023).",
+                      "doi": "10.1093/genetics/iyad031"}]},
     "minimap2": {
         "name": "minimap2", "url": "https://github.com/lh3/minimap2", "license": "MIT",
         "citation": [{"text": "Li H. Minimap2: pairwise alignment for nucleotide sequences. Bioinformatics 34, 3094-3100 (2018).",
@@ -435,6 +451,21 @@ def default_credits(prov: dict) -> list[dict]:
                 d[k_dst] = t[k_src]
         if not any(x["key"] == d["key"] for x in out):
             out.append(d)
+    # 12-11: 遺伝子の正式名と機能の分類（gfunc 工程）の参照データ
+    for t in (prov.get("annotations") or {}).get("gfunc_sources") or []:
+        nm = t.get("name") or ""
+        if nm.startswith("NCBI Gene"):
+            k, base = "gene-function:ncbi-gene", TOOL_CREDITS["ncbigene"]
+        elif "GO" in nm or "Ontology" in nm:
+            k, base = "gene-function:go", TOOL_CREDITS["go"]
+        else:
+            continue
+        ver = t.get("version") or t.get("mtime")
+        if any(x["key"] == k for x in out):
+            d = next(x for x in out if x["key"] == k)
+            if ver and ver not in (d.get("version") or ""): d["version"] = ((d.get("version") + "; ") if d.get("version") else "") + f"{nm} {ver}"
+            continue
+        out.append({"key": k, "role": "annotation", **base, **({"version": f"{nm} {ver}"} if ver else {})})
     return out
 
 

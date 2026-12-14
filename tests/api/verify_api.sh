@@ -181,6 +181,18 @@ PYEOF
   else
     hit "/trav/genes"            "trav/genes?db=$DB&x0=$WX0&x1=$WX1&minanch=50" allow-empty
     hit "/trav/genelist"         "trav/genelist?db=$DB&x0=$WX0&x1=$WX1&minanch=50" allow-empty   # 12-11: Linear の遺伝子の一覧（株ごとの写しを遺伝子ごとに束ねた行）
+    # 12-11: 正式名と機能の分類（<db>.gfunc のある DB だけ）。分類の番号が func.cats の範囲・正式名か分類の付いた遺伝子がある・無い DB では列を付けない
+    GF=$(get "trav/genelist?db=$DB&x0=$WX0&x1=$WX1&minanch=50" | "$PY" -c 'import sys,json
+d=json.load(sys.stdin); g=d.get("genes") or []; f=d.get("func")
+if d.get("tooMany"): print("SKIP 範囲の遺伝子が多すぎる"); sys.exit()
+if not f:
+    print("OK .gfunc 無し（列なし）" if not any("cat" in x or "fn" in x for x in g) else "NG .gfunc が無いのに分類の列がある"); sys.exit()
+n=len(f.get("cats") or []); bad=[x["name"] for x in g if "cat" in x and not (0 <= x["cat"] < n)]
+k=sum(1 for x in g if x.get("fn") or "cat" in x)
+print(("NG 分類の番号が範囲外: " + ",".join(bad[:5])) if bad else ("OK taxon %s・分類 %d 種・正式名か分類のある遺伝子 %d / %d" % (f.get("taxon"), n, k, len(g)) if (k or not g) else "NG 正式名も分類も付いた遺伝子が無い"))' 2>&1)
+    if [[ "$GF" == OK* ]]; then PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "/trav/genelist（func）" "${GF#OK }"
+    elif [[ "$GF" == SKIP* ]]; then printf "  SKIP %-30s %s\n" "/trav/genelist（func）" "${GF#SKIP }"
+    else FAIL=$((FAIL+1)); FAILED+=("/trav/genelist（func）"); printf "  NG   %-30s %s\n" "/trav/genelist（func）" "${GF#NG }"; fi
     hit "/trav/genedensity"      "trav/genedensity?db=$DB&x0=0&x1=$TRN&nbin=200" allow-empty
     hit "/trav/findgene"         "trav/findgene?db=$DB&q=a" allow-empty
     # 1 株の GFF の書き出し（株の名前はパス名の # の前、# の無い GRCh38.chr1 は最初の . の前＝genes_build.py と同じ。遺伝子の検索結果のパスから取る）
