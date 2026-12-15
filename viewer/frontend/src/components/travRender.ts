@@ -1085,7 +1085,7 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   // 中央に置く列: 株の組を変えて開き直したときは列の番号がずれるので、前の中央の列のノード（と位置）で引き直す
   let centerCi: number | null = typeof centerAt === 'number' ? centerAt : null
   if (centerAt && typeof centerAt === 'object' && d.cols) { const { node, off } = centerAt; let best = -1; d.cols.forEach((c, i) => { if (c.nodes?.includes(node) && (best < 0 || (off != null && c.off === off))) best = i }); centerCi = best >= 0 ? best : null }
-  const t1 = performance.now(); applyBase(d, ranges, label, mode, centerCi, keep); const t2 = performance.now()
+  const t1 = performance.now(); dropBaseHeavy(d); applyBase(d, ranges, label, mode, centerCi, keep); const t2 = performance.now()
   // 計測用（11-22）: 要求から画面までの内訳。fetch＝サーバの計算＋転送＋JSON の解釈、apply＝applyBase（描画 1 回を含む）。d.ms＝サーバの計算時間。reads＝リードを後から取るか
   try { (window as any).__amipaBaseTiming = { fetch: Math.round(t1 - tq), server: (d as any).ms ?? null, apply: Math.round(t2 - t1), rows: d.rows?.length ?? 0, cols: d.cols?.length ?? 0, reads: !!(wantReads && !d.error), haps: keep ? keep.size : (root?.haps.length ?? 0), ranges: ranges.length } } catch { /* */ }
   if (!wantReads || d.error || !base) return
@@ -1095,9 +1095,21 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   $('busy').style.display = 'none'
   if (d2.error || !d2.cols || !d2.rows) { $('info').textContent = `リードの行: ${d2.error || '応答が空'}`; return }
   const t4 = performance.now()
-  if (snap() === s0) applyBase(d2, ranges, label, mode, centerCi, keep)   // 間に操作が無い: 以前と同じ引数で
-  else { const ci = baseCenterCi(); const z = B0.z, nw = B0.nw, sortCi = B0.sortCi; applyBase(d2, ranges, label, B0.mode || 'node', ci, keep); if (base && base !== B0) { base.z = z; base.nw = nw; base.sortCi = sortCi.filter(c => c < base!.cols.length); baseCenterOn(Math.min(ci, base.cols.length - 1)); draw() } }
+  const same = snap() === s0; const ciNow = same ? 0 : baseCenterCi()   // 中央の列は捨てる前に（捨てると列の配置が無い）
+  dropBaseHeavy(d2)
+  if (same) applyBase(d2, ranges, label, mode, centerCi, keep)   // 間に操作が無い: 以前と同じ引数で
+  else { const ci = ciNow; const z = B0.z, nw = B0.nw, sortCi = B0.sortCi; applyBase(d2, ranges, label, B0.mode || 'node', ci, keep); if (base && base !== B0) { base.z = z; base.nw = nw; base.sortCi = sortCi.filter(c => c < base!.cols.length); baseCenterOn(Math.min(ci, base.cols.length - 1)); draw() } }
   try { (window as any).__amipaBaseTimingReads = { fetch: Math.round(t4 - t3), server: (d2 as any).ms ?? null, apply: Math.round(performance.now() - t4), rows: d2.rows?.length ?? 0, cols: d2.cols?.length ?? 0, total: Math.round(performance.now() - tq) } } catch { /* */ }
+}
+// 12-15（mem）: 新しい応答を反映する直前に、今の段の重い派生物（遺伝子・効果・正規化した配列・列の配置・ホバーの写しなど）を捨てる。
+//   applyBase は新しい段を作り直すので、前の段と新しい段が同時に生きる時間を短くする（開き直し・リード込みの取り直しの最大を下げる）。
+//   応答が使えない（エラー・列が無い）ときは捨てない（前の段の表示を残す）。前の段の行・列の配列そのものは、足し合わせた応答が参照していれば残る
+function dropBaseHeavy(d: BubbleMsaResp) {
+  const B = base; if (!B || d.error || !d.cols || !d.rows || !d.cols.length) return
+  hoverSnaps.length = 0
+  B.genes = []; B.genesByHid = new Map(); B.eff = null; B.lofr = undefined; B.lofNav = undefined; B.norm = []; B.inv = []; B.brk = []; B.blk = new Map(); B.byNode = new Map()
+  B.items = []; B.xs = new Float64Array(0); B.colItem = new Int32Array(0); B.lines = []; B.rowTree = null; B.covCache = undefined; B.ann = undefined; B.groups = []
+  B.rows = []; B.cols = []; B.rowsOf = new Map(); B.hidOfRow = new Map(); B.M = { cols: [], rows: [] }
 }
 // 11-28: 塩基の段の遺伝子・注釈の応答を、同じ範囲を開いている間は使い回す（リードの行を後から差し替えるとき、同じ要求をもう一度出さない）
 const baseJson = new Map<string, Promise<any>>()
