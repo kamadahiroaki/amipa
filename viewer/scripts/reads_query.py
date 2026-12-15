@@ -105,8 +105,11 @@ def attach_sidecar(con, db_path, sidecar=None):
     """read 索引サイドカー(<db>.reads 既定)を rd として ATTACH。無ければ base 自身に read 表がある
     レガシー単一 DB とみなし、rd を base の別名として使う(後方互換)。"""
     if sidecar is None:
-        cand = db_path + ".reads"
-        sidecar = cand if os.path.exists(cand) else None
+        # 12-15: DB_DIR に .db のリンクだけを置く配信（公開デモ）では、サイドカーはリンク先の実体の隣にある
+        for cand in dict.fromkeys((db_path + ".reads", os.path.realpath(db_path) + ".reads")):
+            if os.path.exists(cand):
+                sidecar = cand
+                break
     if sidecar and os.path.exists(sidecar):
         con.execute("ATTACH DATABASE ? AS rd", (sidecar,))
         return True
@@ -189,8 +192,8 @@ def resolve_read_file(db_path, recorded):
       （バンドル規約では reads/ 直下に置く）
     """
     base = os.path.basename(recorded)
-    d = os.path.dirname(os.path.abspath(db_path))
-    for cand in (os.path.join(d, "reads", base), os.path.join(d, base), recorded):
+    dirs = dict.fromkeys((os.path.dirname(os.path.abspath(db_path)), os.path.dirname(os.path.realpath(db_path))))   # 12-15: リンクの隣と実体の隣
+    for cand in [c for d in dirs for c in (os.path.join(d, "reads", base), os.path.join(d, base))] + [recorded]:
         if os.path.exists(cand):
             return cand
     return recorded          # 見つからなければ記録どおり（エラーメッセージに元パスを出したいので）
