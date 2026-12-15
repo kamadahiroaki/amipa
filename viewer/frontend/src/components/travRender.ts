@@ -184,11 +184,13 @@ const isBad = (gn: Gene) => { const k = lofKind(gn); return k === 'solid' || k =
 function vevText(e: VEvt): string { const [ty, , pos, r, a] = e; const c = (n: number) => n > 0 ? String.fromCharCode(n) : '?'
   switch (ty) { case 0: return `p.${c(r)}${pos}=`; case 1: return `p.${c(r)}${pos}${c(a)}`; case 2: return `p.${c(r)}${pos}*`; case 3: return `p.*${pos}${c(a)}ext`; case 4: return `p.M1?（${c(a)}）`
     case 5: return `p.${pos}ins${a % 3 === 0 ? `${a / 3}aa` : `${a}nt`}`; case 6: return `p.${pos}del${r % 3 === 0 ? `${r / 3}aa` : `${r}nt`}`; case 7: return `p.${pos}fs${a > 0 ? `*${a}` : ''}（${r > 0 ? '+' : ''}${r} nt）`; default: return '' } }
+// 12-15（lof-cause-fix）: 開始喪失の原因の位置の印（genevar の ev_fl のビット 2・4・8）。原因のノードが遺伝子の外（上流の欠失の継ぎ目・パスの端）にあることを添える
+function vevWhere(e: VEvt): string { const f = e[5] | 0; return f & 2 ? '（上流の欠失の継ぎ目: 参照の開始コドンを含む区間がこの株に無い）' : f & 4 ? '（上流がこのパスに無い＝判定しない）' : f & 8 ? '（株は参照の開始コドンのノードを通る）' : '' }
 function vfxLines(gn: Gene): string[] { const v = gn.vfx; if (!v) return []; const out: string[] = []
   if (v.cnt && v.a && v.a !== 'partial') { const parts = v.cnt.map((n, i) => n ? `${VEV_NAME[i]} ${n}` : '').filter(Boolean)
     out.push(`  参照の転写産物と比べた配列の違い${gn.proj == null ? '（この注釈の CDS で）' : '（参照を写した CDS で）'}: ${parts.length ? parts.join('・') : '違いなし'}${v.ref ? `（参照 ${v.ref} aa）` : ''}`)
     const ev = (v.ev || []).filter(e => e[0] !== 0); const lofFirst = ev.filter(e => e[0] === 2 || e[0] === 4 || e[0] === 7); const show = [...lofFirst, ...ev.filter(e => !lofFirst.includes(e))].slice(0, 6)
-    if (show.length) out.push('    ' + show.map(e => vevText(e) + (e[5] & 1 ? '（9 割以上の株が同じ）' : '')).join('  ') + (ev.length > show.length ? `  ほか ${ev.length - show.length}` : '')) }
+    if (show.length) out.push('    ' + show.map(e => vevText(e) + (e[5] & 1 ? '（9 割以上の株が同じ）' : '') + vevWhere(e)).join('  ') + (ev.length > show.length ? `  ほか ${ev.length - show.length}` : '')) }
   if (v.a === 'lof') out.push(`  ★配列では機能喪失: ${v.aty === 'fs' ? 'フレームシフト' : v.aty === 'start_lost' ? '開始喪失' : '終止獲得'}（参照の ${v.aaa} 番目）${v.b === 'ok' || v.b === 'exondiff' ? (gn.proj == null ? '。ただし注釈の CDS は読み枠を保つ（別の indel・エキソンの境界で戻している。点線の枠）' : '。ただし株自身の注釈は読み枠を保つ（点線の枠）') : ''}`)
   else if (v.a === 'refdiff') out.push(`  ☆機能喪失の事象を 9 割以上の株が持つ（参照の側が外れ値の見込み）`)
   else if (v.a === 'partial') out.push('  （配列の違いは判定しない: 写しが部分的・CDS の端が決まらない・参照が擬似／部分）')
@@ -1234,7 +1236,7 @@ function baseLofNext(B: BaseState, mi: number): string {
   const tgt = red.length ? red : v.cols; baseCenterOn(tgt[Math.floor(tgt.length / 2)]); B.flash = { mi, cols: tgt }; const F = B.flash
   setTimeout(() => { if (base === B && B.flash === F) { B.flash = null; draw() } }, 2500)
   draw()
-  return `${lab}: ${v.gene} ${vevText(v.e)}（${VEV_NAME[v.e[0]]}）· 原因のノード ${v.node ? segName(v.node) : '?'}（${k + 1}/${list.length}${lofEv.length ? '' : '・機能喪失の種類の事象は範囲に無いので他の事象'}）`
+  return `${lab}: ${v.gene} ${vevText(v.e)}（${VEV_NAME[v.e[0]]}）· 原因のノード ${v.node ? segName(v.node) : '?'}${vevWhere(v.e)}（${k + 1}/${list.length}${lofEv.length ? '' : '・機能喪失の種類の事象は範囲に無いので他の事象'}）`
 }
 let baseLofMarks: { x0: number; x1: number; y0: number; y1: number; mi: number }[] = []
 ;(window as any).__amipaLofMarks = () => baseLofMarks.map(m => ({ label: base?.rows[m.mi]?.label, kind: base?.lofr?.get(m.mi)?.kind, evs: (base?.lofr?.get(m.mi)?.evs || []).map(v => [v.gene, vevText(v.e), v.node, v.cols.length]), x: (m.x0 + m.x1) / 2, y: (m.y0 + m.y1) / 2 - winTop }))   // 撮影・検証用（offset 座標）   // 12-15（mem）: 以前は drawBaseCore の中で定義していて、その関数の文脈（const B）ごと、閉じた後の塩基段を持ち続けた（v2 の 52.7 kb で閉じた後も renderer 約 180 MB）
@@ -1242,7 +1244,7 @@ const baseLofMarkAt = (px: number, py: number) => !base || px >= LAB ? undefined
 const LOF_MARK_TEXT = { solid: '機能喪失の目安（赤の実線の枠）', dotted: '配列では機能喪失・株自身の注釈は読み枠を保つ（赤の点線の枠）', refdiff: '参照の側が外れ値の見込み（橙の点線の枠）' } as const
 function baseLofTip(B: BaseState, mi: number): string[] { const r = B.lofr?.get(mi); if (!r) return []; const out: string[] = []
   for (const bg of r.genes) { const k = lofKind(bg.g)!; out.push(`遺伝子 ${bg.g.name || bg.g.locus}: ${LOF_MARK_TEXT[k]}`); for (const l of vfxLines(bg.g)) out.push(l) }
-  const ev = r.evs.filter(v => VEV_LOF(v.e[0])); if (ev.length) out.push(`  原因のノード: ${ev.slice(0, 6).map(v => `${vevText(v.e)} → ${v.node ? segName(v.node) : '（範囲外）'}${v.node && !v.cols.length ? '（この窓に無い）' : ''}`).join('  ')}${ev.length > 6 ? `  ほか ${ev.length - 6}` : ''}`)
+  const ev = r.evs.filter(v => VEV_LOF(v.e[0])); if (ev.length) out.push(`  原因のノード: ${ev.slice(0, 6).map(v => `${vevText(v.e)} → ${v.node ? segName(v.node) : '（範囲外）'}${v.node && !v.cols.length ? '（この窓に無い）' : ''}${vevWhere(v.e)}`).join('  ')}${ev.length > 6 ? `  ほか ${ev.length - 6}` : ''}`)
   return out }
 function baseUngapped(B: BaseState, mi: number): { posOf: Int32Array; colOf: number[] } { const seq = B.rows[mi].seq || ''; const n = seq.length; const posOf = new Int32Array(n).fill(-1); const colOf: number[] = []; for (let i = 0; i < n; i++) { const ch = seq[i]; if (ch && ch !== '-' && ch !== '~' && ch !== '.') { posOf[i] = colOf.length; colOf.push(i) } } return { posOf, colOf } }
 // ノード名と（格納向きの）オフセット → 列。列に off があればそれで、無ければノードの列の並びの中の位置で
@@ -3242,7 +3244,7 @@ function baseHover(e: MouseEvent) {
     for (const [ci2, side, isq, lab] of ((row as any).rins || []) as [number, number, string, string?][]) { const x = baseInsX(ci2, side); if (x != null && Math.abs(x - px) <= 4) head.push(lab ? `${lab} ${fmt(isq.length)} bp: ${isq.length > 60 ? isq.slice(0, 60) + '…' : isq}` : `リードだけの挿入 ${fmt(isq.length)} bp: ${isq.length > 60 ? isq.slice(0, 60) + '…' : isq}`) }
     { const cix = it.kind === 'col' ? it.ci : it.ci0; const bk = (B.brk[ln.mi] || []).find(b => Math.abs(b.ci - cix) <= 1); if (bk) head.push('  継ぎ目: 同じコンティグの離れた範囲をここで繋いだ') }
     { const lr = B.lofr?.get(ln.mi); if (lr) { const c0 = it.kind === 'col' ? it.ci : it.ci0, c1 = it.kind === 'col' ? it.ci : it.ci1   // 11-28: 事象の原因のノードの列
-      for (const v of lr.evs) if (v.cols.some(c => c >= c0 && c <= c1)) head.push(`  ★${v.gene} ${vevText(v.e)}（${VEV_NAME[v.e[0]]}${v.e[5] & 1 ? '・9 割以上の株が同じ' : ''}）· 原因のノード ${v.node ? segName(v.node) : '?'}`) } }
+      for (const v of lr.evs) if (v.cols.some(c => c >= c0 && c <= c1)) head.push(`  ★${v.gene} ${vevText(v.e)}（${VEV_NAME[v.e[0]]}${v.e[5] & 1 ? '・9 割以上の株が同じ' : ''}）· 原因のノード ${v.node ? segName(v.node) : '?'}${vevWhere(v.e)}`) } }
     const BE = ensureEffects(); if (BE) { const EC = BE.code.get(ln.mi); const ec = EC ? (it.kind === 'col' ? EC[it.ci] : effMaxIn(EC, it.ci0, it.ci1)) : 0; const EI = BE.info.get(ln.mi)?.get(ci)
       if (ec) head.push(`  ${EFF[ec]}${EI ? ` p.${AA3[EI.ac] || EI.ac}${EI.k + 1}${AA3[EI.ar] || EI.ar}（${EI.gene}）` : ''}`)
       for (const L of BE.loci) { if (ci < L.cA || ci > L.cB) continue; const S = L.rows.get(ln.mi); if (!S || S.absent) continue; const cnt = ([['非同義', S.mis], ['終止獲得', S.nonsense], ['終止喪失', S.stopLost], ['開始喪失', S.startLost], ['フレームシフト', S.fs], ['インフレーム indel', S.inframe]] as [string, number][]).filter(([, n]) => n > 0).map(([t, n]) => `${t} ${n}`).join('・'); head.push(`  ${L.name}: ${S.lof ? '★機能喪失の目安・' : ''}${cnt || '同義のみ'}`) } } }

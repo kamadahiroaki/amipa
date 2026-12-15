@@ -1073,8 +1073,18 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
         }
         // 11-20: 配列の違いの事象 → 座標（トークン → x。子と同じ toX）。[種類, x, 参照のアミノ酸位置, ref, alt, 印]
         // 11-28: nodes=1 のときは 7 番目に原因のノード名（そのトークンのノード。names の範囲＝t0..t1 の外なら null）。塩基の段で事象の列に印を描き、寄せるため
-        const ev = decodeVev(g.vev); if (ev) { vx = []; for (let i = 0; i + 5 < ev.length && vx.length < VEV_MAX; i += 6) { const tk = ev[i + 4]; if (tk < g.s0 - 2 || tk > g.e0 + 2) continue; const e6: any[] = [ev[i], Math.round(toX(tk)), ev[i + 1], ev[i + 2], ev[i + 3], ev[i + 5]]
-            if (nodesOut) e6.push(tk >= nodesOut.t0 && tk < nodesOut.t1 ? (nodesOut.names[tk - nodesOut.t0] || null) : null)
+        // 12-15（lof-cause-fix）: 開始喪失の原因を遺伝子の外（上流の欠失の継ぎ目・パスの端）に置いた事象（印 2・4・8、genevar_build.py の stl_fix）は、
+        //   遺伝子の範囲の外のトークンを持つ。窓のタイルにある行のトークンのうち、そのトークン（行に入っていなければ遺伝子の側へ最も近いもの）の座標とノード名で返す
+        const outTok = (tk: number): { x: number; name: string } | null => {
+          let k = lb(tk); if (tk >= g.e0) { if (k >= A.n || A.ti[k] !== tk) k-- } if (k < 0 || k >= A.n) return null
+          if (Math.abs(A.ti[k] - tk) > 64) return null
+          let x = -1; for (let j = k; j >= 0 && j > k - 4096 && x < 0; j--) if (A.anchor[j]) x = A.x[j]
+          for (let j = k + 1; j < A.n && j < k + 4096 && x < 0; j++) if (A.anchor[j]) x = A.x[j]
+          return x < 0 ? null : { x, name: 'n' + idf(A.d[k]) } }
+        const ev = decodeVev(g.vev); if (ev) { vx = []; for (let i = 0; i + 5 < ev.length && vx.length < VEV_MAX; i += 6) { const tk = ev[i + 4]
+            const ot = (tk < g.s0 - 2 || tk > g.e0 + 2) ? ((ev[i + 5] & 14) ? outTok(tk) : null) : null; if ((tk < g.s0 - 2 || tk > g.e0 + 2) && !ot) continue
+            const e6: any[] = [ev[i], Math.round(ot ? ot.x : toX(tk)), ev[i + 1], ev[i + 2], ev[i + 3], ev[i + 5]]
+            if (nodesOut) e6.push(ot ? ot.name : tk >= nodesOut.t0 && tk < nodesOut.t1 ? (nodesOut.names[tk - nodesOut.t0] || null) : null)
             vx.push(e6) } }
         if (per.size) { ch = []; for (const [kind, iv] of per) { iv.sort((u, v) => u[0] - v[0]); let cur: [number, number] | null = null; for (const [lo, hi] of iv) { if (cur && lo <= cur[1] + 1) cur[1] = Math.max(cur[1], hi); else { if (cur) ch.push([kind, cur[0], cur[1]]); cur = [lo, hi] } } if (cur) ch.push([kind, cur[0], cur[1]]) } }
       }

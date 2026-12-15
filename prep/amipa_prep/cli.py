@@ -1454,6 +1454,7 @@ def cmd_upgrade(a) -> None:
       refxthin … 全体表示の参照の位置の点の間引き <db>.refx.thin（trav_refx_thin.py。.refx は変えない）
       reads3  … リードを今の形（位置の順の実体・形式 3 の転置索引）に作り直す（既定には入らない。upgrade_reads3）
       cnv     … Linear のコピー数 <db>.cnv（trav_cnv.py、12-14。既定には入らない。.trav と合わなければ作り直す）
+      genevar … 配列の違いの効果（genevar_build.py）と <db>.genex を今の規則で作り直す（12-15。既定には入らない。upgrade_genevar）
     atoms・analyze・linlod・gdens・readsaln・refxthin は既にあれば飛ばす（--force でやり直す）。viewer はどれが無くても動く（その場で計算・問い合わせ側で索引を選ぶ）"""
     import sqlite3
     sys.path.insert(0, str(PKG)); import trav_atoms
@@ -1545,6 +1546,8 @@ def cmd_upgrade(a) -> None:
         upgrade_homol(b, a)
     if "gfunc" in want:   # 12-11: 遺伝子の正式名と機能の分類（工程 gfunc と同じもの。段の鍵を記録する）
         upgrade_gfunc(b, a)
+    if "genevar" in want:   # 12-15（lof-cause-fix）: 配列の違いの効果（genevar）と .genex を今の規則で作り直す。既定には入らない
+        upgrade_genevar(b, a)
     if "cnvar" in want:   # 12-14: コピー数のばらつき <db>.tiledcn（段 cnvar と同じもの）
         upgrade_cnvar(b, a)
     if "nodescale" in want:   # 12-11: 既定のノードの長さ（段 nodescale と同じもの。段の鍵を記録し、manifest の display を書き直す）
@@ -1694,6 +1697,31 @@ def upgrade_homol(b: Bundle, a) -> None:
     b.save_state(state)
     write_manifest(b, a.hash_limit_gb, None)
     log(f"homol: {b.homol.name}（{b.homol.stat().st_size / 1e6:.1f} MB）{time.time() - t0:.1f} s")
+
+
+def upgrade_genevar(b: Bundle, a) -> None:
+    """upgrade --only genevar（12-15 lof-cause-fix）: genes 段のうち genevar_build.py と genex_build.py だけを流し直し、<db>.genex を置き換える。
+    .genes・.gsearch・.gdens・genelof は変えない（genes 段の注釈ファイルが手元に無くても .genes から作り直せる）。
+    gcol（遺伝子の列ファイル）は work/genes.gcol があればそれを、無ければ .genes から作って終わったら消す。work/genelof.npz が無ければ genelof も流す。
+    出力は genes 段を同じ版で流したときの genevar・genex と同じ"""
+    for p in (b.genes, b.distill, b.trav):
+        if not p.exists(): log(f"genevar: {p.name} が無いので飛ばす"); return
+    b.mkdirs(); tmp = Path(getattr(a, "tmp", None) or b.work); th = max(1, int(getattr(a, "threads", 1) or 1))
+    env = {**thread_env(1)}; lg = b.logs / "genevar.log"; py = sys.executable
+    gcol_p = b.work / "genes.gcol"; made_gcol = not gcol_p.exists(); lof = b.work / "genelof.npz"; var_new = b.work / "genevar.new.npz"
+    t0 = time.time()
+    cmds = ([[py, str(PKG / "gcol.py"), str(b.genes), str(gcol_p)]] if made_gcol else []) \
+        + ([[py, str(PKG / "genelof_build.py"), str(b.genes), str(b.distill), str(lof), "--gcol", str(gcol_p), "--threads", str(th)]] if not lof.exists() else []) \
+        + [[py, str(PKG / "genevar_build.py"), str(b.genes), str(b.distill), str(var_new), "--gcol", str(gcol_p), "--threads", str(th)],
+           [py, str(PKG / "genex_build.py"), str(b.genes), str(b.trav), str(b.genex) + ".tmp", "--lof", str(lof), "--vfx", str(var_new), "--gcol", str(gcol_p), "--tmp", str(tmp), "--threads", str(th)],
+           ["mv", "-f", str(b.genex) + ".tmp", str(b.genex)],
+           ["mv", "-f", str(var_new), str(b.work / "genevar.npz")]]
+    try:
+        for c in cmds: run_cmd(c, lg, env, False)
+    finally:
+        if made_gcol: gcol_p.unlink(missing_ok=True)
+        Path(str(b.genex) + ".tmp").unlink(missing_ok=True)
+    log(f"genevar: {b.genex.name} を作り直した（{time.time() - t0:.0f} s、記録 {lg}）")
 
 
 def upgrade_gfunc(b: Bundle, a) -> None:
@@ -2354,6 +2382,7 @@ def main():
     p_up = sub.add_parser("upgrade", help="既存の出力一式に viewer を速くする前計算だけを足す（.travx の原子の集計、.genes の索引の統計、Linear の詳細度の段 .linlod。作り直さない）")
     p_up.add_argument("--out", required=True, type=Path, help="出力一式（ディレクトリ）")
     p_up.add_argument("--only", default=None, help="atoms,analyze,linlod,gdens,readsaln,refxthin,restamp,homol,nodescale,genes6,reads3,gfunc,cnvar,cnv のどれか（カンマ区切り、既定は atoms,analyze,linlod,gdens,readsaln,refxthin。readsaln＝<db>.reads.aln（整列 id → サンプル・GAF の位置）、refxthin＝<db>.refx.thin（全体表示の参照の位置の点の間引き）、gdens＝遺伝子の密度のピラミッド、restamp＝analyze でずれた .genex・.gsearch・.gdens の目印を直す、homol＝相同な組の索引 <db>.homol（既定に入らない）、reads3＝リードを Linear の横軸の位置の順の実体と形式 3 の転置索引に作り直す（出力一式の中の実体から。既定に入らない）、nodescale＝既定のノードの長さを測って manifest の display.node_scale に書く（既定に入らない。利用者の値は上書きしない）、"
+                      "genevar＝配列の違いの効果（genevar）と .genex を今の規則で作り直す（genes 段の注釈ファイルは要らない。既定に入らない）、"
                       "genes6＝.genes を format 6 に変換（GFF の行の数値の列を遺伝子の順の塊に。中身は同じで小さく、閲覧側は 5・6 のどちらも読める）、"
                       "gfunc＝遺伝子の正式名と機能の分類 <db>.gfunc（既定に入らない。--gene-func-taxon・--gene-info・--gene2go・--go-obo を渡す）、"
                       "cnvar＝ハプロタイプの間のコピー数のばらつき <db>.tiledcn（グラフの Copy number ▸ Color by variation。既定に入らない）、"
