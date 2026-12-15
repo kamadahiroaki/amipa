@@ -782,12 +782,14 @@ export interface MsaRow {
 export interface BubbleMsaResp {
   name?: string; bp?: number | null; refname?: string | null; nrow?: number; nallele?: number
   cols?: MsaCol[]; rows?: MsaRow[]; error?: string
+  ncol?: number; colsig?: string; readsOnly?: boolean; zr?: number[]; ha?: number[]   // 12-15: 列の数と署名（列の JSON の FNV-1a 64）。readsOnly＝リードの行だけ（cols は空）、zr＝全部の並びでのリードの行の位置、ha＝株の行のアレル番号
 }
 // Traversals の塩基の段: 各行（パス）のトークン範囲で塩基レベル MSA
 // xwin: 窓の合意座標 [x0, x1]（11-12）。あればサーバは通過のトークンを窓のタイルから読む
-export async function fetchBubbleMsaRanges(dbFile: string, ranges: (string | number)[][], label: string, flank = 0, cap?: number, maxLeaves?: number, reads?: { max: number; samples?: string[]; include?: number[] }, xwin?: [number, number]): Promise<BubbleMsaResp> {
+// readsOnly（12-15）: リードの行だけを頼む（reads があるときだけ意味を持つ）。応じたサーバは readsOnly・colsig を返す
+export async function fetchBubbleMsaRanges(dbFile: string, ranges: (string | number)[][], label: string, flank = 0, cap?: number, maxLeaves?: number, reads?: { max: number; samples?: string[]; include?: number[] }, xwin?: [number, number], readsOnly = false): Promise<BubbleMsaResp> {
   try {
-    const res = await fetch('/api/bubble_msa/ranges', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(reads ? { reads } : {}), ...(xwin ? { xwin } : {}), db: dbFile, ranges, label, flank, ...(cap != null ? { cap } : {}), ...(maxLeaves != null ? { maxLeaves } : {}) }) })
+    const res = await fetch('/api/bubble_msa/ranges', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...(reads ? { reads } : {}), ...(reads && readsOnly ? { readsOnly: true } : {}), ...(xwin ? { xwin } : {}), db: dbFile, ranges, label, flank, ...(cap != null ? { cap } : {}), ...(maxLeaves != null ? { maxLeaves } : {}) }) })
     if (!res.ok) return { error: 'request failed (' + res.status + ')' }
     return res.json()
   } catch (e) { return { error: String(e) } }

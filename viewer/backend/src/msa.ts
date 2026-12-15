@@ -219,7 +219,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   prof('塩基と参照位置')
   // 11-27（msa-rust）: ここから先（cs を歩く〜応答の JSON）は Rust 版（msaNative.ts）で計算できる。出力は同じバイト列。
   //   opt.raw（OPS.msa）のときだけ。応答は JSON のバイト列のまま返す（msaNative.ts の RawObj）。Rust 版が null を返したら下の JS 版で続ける
-  if (opt.raw) { const nat = msaNative(); if (nat) { const o = nativeTail(nat, C, con, runs, seqleaf, refbp, refcid, leaves, RDIR, { label, nContigs: pis.length, ntokAll, cap: CAP, maxCols: opt.cap === 0 ? 0 : MAX_COLS, prof: PROF }); prof('Rust 版'); if (o != null) return o } }
+  if (opt.raw) { const nat = msaNative(); if (nat) { const o = nativeTail(nat, C, con, runs, seqleaf, refbp, refcid, leaves, RDIR, { label, nContigs: pis.length, ntokAll, cap: CAP, maxCols: opt.cap === 0 ? 0 : MAX_COLS, prof: PROF, readsOnly: !!(req.readsOnly && req.reads) }); prof('Rust 版'); if (o != null) return o } }
   // リードの行のノードごとの文字列（格納向き）。パス座標で cs を歩き、ノード [off, off+seg) に一致・置換・欠失・挿入を落とす
   for (const r of runs) {
     const rm = r.rd; if (!rm) continue
@@ -553,15 +553,24 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   for (const x of anc) if (minA == null || cmpPy(x, minA) < 0) minA = x
   if (minA) { const n_ = (minA[1] as string[]).find(n => refcid.has(n)); if (n_ != null) { const rr = con.prepare('SELECT name FROM ref_contigs WHERE contig_id=?').get(refcid.get(n_)) as { name: string } | undefined; refname = rr ? rr.name : null } }
   prof('並べ替え・アレル'); const pick = (c: any) => { const o: any = {}; for (const k of ['kind', 'nodes', 'g', 'rb', 'variant', 'off', 'bp', 'so', 'nl', 'cp', 'ri']) if (k in c) o[k] = c[k]; return o }
+  // 12-15（mem）: 列の署名 colsig（列の JSON の FNV-1a 64、Rust 版と同じ式）と、readsOnly（リードの行だけ。列と株の行を省く）
+  const colsOut = cols.map(pick); const colsig = fnv64hex(JSON.stringify(colsOut).slice(1, -1)); const RO = !!(req.readsOnly && req.reads)
   return { name: label, bp: minA ? minA[0] : null, refname, nrow: rows2.length, nallele: nu, scan: { leaves: leaves.length, contigs: pis.length, tokens: ntokAll },
-    cols: cols.map(pick),
-    rows: rows2.map(r => ({ pi: r.pi ?? null, samp: r.samp, label: r.label, path: r.path, strand: r.strand, seq: r.seq, isref: r.isref, allele: r.allele, inv: invmaj(r), invc: r.cflip ? ctgInvCols(r) : invcols(r), cinv: !!r.cflip, hseq: r.hseq ?? '', read: r.rdinfo,
+    ncol: colsOut.length, colsig, ...(RO ? { readsOnly: true, zr: rows2.flatMap((r, z) => (r.rdinfo ? [z] : [])), ha: rows2.filter(r => !r.rdinfo).map(r => r.allele) } : {}),
+    cols: RO ? [] : colsOut,
+    rows: (RO ? rows2.filter(r => r.rdinfo) : rows2).map(r => ({ pi: r.pi ?? null, samp: r.samp, label: r.label, path: r.path, strand: r.strand, seq: r.seq, isref: r.isref, allele: r.allele, inv: invmaj(r), invc: r.cflip ? ctgInvCols(r) : invcols(r), cinv: !!r.cflip, hseq: r.hseq ?? '', read: r.rdinfo,
       rins: r.rdinfo ? (((r.rins || []).concat(r.rext || [])).length ? (r.rins || []).concat(r.rext || []) : null) : null, seqt: r.seqt !== r.seq ? r.seqt : null, ends: r.ends ?? [false, false], brk: r.brk ?? [] })) }
 }
 
+/** FNV-1a 64（UTF-8 のバイト列）を 16 桁の 16 進で。Rust 版（msa_core の colsig）と同じ値 */
+export function fnv64hex(str: string): string {
+  const b = Buffer.from(str, 'utf8'); let lo = 0x84222325, hi = 0xcbf29ce4
+  for (let i = 0; i < b.length; i++) { lo = (lo ^ b[i]) >>> 0; const a = lo * 0x1b3; const nlo = a >>> 0; const carry = Math.floor(a / 4294967296); hi = (Math.imul(hi, 0x1b3) + carry + ((lo << 8) >>> 0)) >>> 0; lo = nlo }
+  return hi.toString(16).padStart(8, '0') + lo.toString(16).padStart(8, '0')
+}
 // Rust 版に渡す材料を作り、結果の JSON を組み立てる。材料が想定外（型が違う等）なら null（JS 版で続ける）
 function nativeTail(nat: NonNullable<ReturnType<typeof msaNative>>, C: MsaCtx, con: Database.Database, runs: any[], seqleaf: Map<string, string>, refbp: Map<string, number>, refcid: Map<string, number>, leaves: string[], RDIR: Map<number, number>,
-  o: { label: string; nContigs: number; ntokAll: number; cap: number; maxCols: number; prof: boolean }): RawObj | null {
+  o: { label: string; nContigs: number; ntokAll: number; cap: number; maxCols: number; prof: boolean; readsOnly: boolean }): RawObj | null {
   const t0 = Date.now(); const isInt = (x: unknown) => typeof x === 'number' && Number.isSafeInteger(x)
   let n = 0; for (const r of runs) n += r.ids.length
   const gid = new Float64Array(n), ordv = new Float64Array(n), ors = new Uint8Array(n)
@@ -584,7 +593,7 @@ function nativeTail(nat: NonNullable<ReturnType<typeof msaNative>>, C: MsaCtx, c
   const seqIds: number[] = [], seqs: string[] = []; for (const [k, v] of seqleaf) { if (typeof v !== 'string') return null; seqIds.push(idn(k)); seqs.push(v) }
   const rbIds: number[] = [], rbV: number[] = []; for (const [k, v] of refbp) { rbIds.push(idn(k)); rbV.push(v) }
   const meta = { label: o.label, nLeaves: leaves.length, nContigs: o.nContigs, ntokAll: o.ntokAll, cap: o.cap, maxCols: o.maxCols, hasOrder: !!(C.orderOf || C.order), leaves: leaves.map(idn),
-    runs: mr, seqIds, seqs, rbIds, rbV, rcIds: [...refcid.keys()].map(idn), prof: o.prof }
+    runs: mr, seqIds, seqs, rbIds, rbV, rcIds: [...refcid.keys()].map(idn), prof: o.prof, readsOnly: o.readsOnly }
   const tA = Date.now(); const ms = JSON.stringify(meta); const tB = Date.now()
   const out = nat.msaCompute(ms, gid, ordv, ors); if (o.prof) console.error(`[msa] Rust 版: 材料 ${tB - t0} ms（うち JSON ${tB - tA} ms、${ms.length} 字）・呼び出し ${Date.now() - tB} ms`); if (!out) return null
   let refname: string | null = null

@@ -68,11 +68,13 @@ bubbleMsaRouter.post('/bubble_msa/ranges', (req, res) => {
     let real = ''; try { real = fs.realpathSync(dbPath) } catch { /* */ }
     const sp = ['.trav', '.synteny'].flatMap(sfx => [dbPath + sfx, real ? real + sfx : '']).find(f => f && fs.existsSync(f)) || ''; if (sp) argv.push('--synteny', sp) }
   if (b.cap != null && Number.isFinite(Number(b.cap))) argv.push('--cap', String(Math.max(0, Math.floor(Number(b.cap)))))   // 0 = 畳まない（画面側で畳む）
+  // 12-15（mem）: readsOnly＝リード込みの取り直しで、リードの行だけを返す（列と株の行は省き、列の署名 colsig を付ける）。.trav の経路（TS・Rust 版）だけが応じ、python 版は全部を返す（画面は colsig が無ければ全部として扱う）。
+  //   古い画面は readsOnly を付けない・新しい画面は readsOnly を無視するサーバの応答を全部として使うので、API 段階（API_LEVEL）は上げない
   if (b.maxLeaves != null && Number.isFinite(Number(b.maxLeaves))) argv.push('--max-leaves', String(Math.max(1, Math.min(20000, Math.floor(Number(b.maxLeaves))))))   // 葉の上限（既定 400）。12-15: 12,000 → 20,000（画面の NODE_MAX 15,000 に余裕を持たせる。v2 の 50 株・葉 20,112 でサーバ 0.9–1.4 s）
   // 11-04: .trav があれば Traversals の worker の TS 版（msa.ts）で計算する（python 版と 4 グラフ×8 窓で出力同一、5〜10 倍速い）。
   //   .trav が無い古い DB と AMIPA_MSA_TS=0 のときだけ常駐の python（bubble_msa.py）
   if ((process.env.AMIPA_MSA_TS ?? '1') !== '0' && argv.includes('--synteny') && argv[argv.indexOf('--synteny') + 1].endsWith('.trav')) {
-    sendTrav(res, 'msa', { db, req: { ranges, label: b.label ?? 'Traversals', ...(b.reads && typeof b.reads === 'object' ? { reads: b.reads } : {}), ...(Array.isArray(b.xwin) ? { xwin: b.xwin } : {}) }, label: String(b.label ?? 'Traversals'), flank: Number(flank),
+    sendTrav(res, 'msa', { db, req: { ranges, label: b.label ?? 'Traversals', ...(b.reads && typeof b.reads === 'object' ? { reads: b.reads } : {}), ...(Array.isArray(b.xwin) ? { xwin: b.xwin } : {}), ...(b.readsOnly === true && b.reads ? { readsOnly: true } : {}) }, label: String(b.label ?? 'Traversals'), flank: Number(flank),
       cap: argv.includes('--cap') ? Number(argv[argv.indexOf('--cap') + 1]) : null, maxLeaves: argv.includes('--max-leaves') ? Number(argv[argv.indexOf('--max-leaves') + 1]) : null })
     return
   }

@@ -1090,8 +1090,22 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   try { (window as any).__amipaBaseTiming = { fetch: Math.round(t1 - tq), server: (d as any).ms ?? null, apply: Math.round(t2 - t1), rows: d.rows?.length ?? 0, cols: d.cols?.length ?? 0, reads: !!(wantReads && !d.error), haps: keep ? keep.size : (root?.haps.length ?? 0), ranges: ranges.length } } catch { /* */ }
   if (!wantReads || d.error || !base) return
   const B0 = base; const snap = () => JSON.stringify([B0.mode, B0.z, B0.nw ?? null, B0.sx, B0.sortCi, ($('order') as HTMLSelectElement).value]); const s0 = snap()
-  const t3 = performance.now(); const d2 = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, NODE_MAX, rq, xw)
+  // 12-15（mem）: リードの行だけを頼み、今の段の株の行に足す。列は 1 回目と同じはず（リードの行は株の行の列に載る）なので、列の署名（colsig）と数で確かめ、
+  //   違えば全部を受け直す。応じないサーバ（python 版・古い版）は readsOnly を付けずに全部を返すので、そのまま全部として使う。
+  //   以前は株の行も全部受け直していた（v2 の 52.7 kb で 8,420 万文字。解釈前の文字列・解釈後・前の段が重なって renderer の最大が 800 MB を超えた）
+  const t3 = performance.now(); let d2 = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, NODE_MAX, rq, xw, true)
   if (my !== loading || base !== B0) return
+  let merged = false
+  if (!d2.error && d2.readsOnly && d2.rows) {
+    const hr = B0.rows.filter(r => !(r as any).read), zr = d2.zr, ha = d2.ha
+    if (d2.colsig && d2.colsig === B0.M.colsig && d2.ncol === B0.cols.length && zr && ha && zr.length === d2.rows.length && ha.length === hr.length && d2.nrow === hr.length + zr.length) {
+      // 全部を受けたときと同じ並びに組み直す（株の行どうしの順は変わらない。アレル番号はリードも数えて振り直したもの）
+      const all: MsaRow[] = new Array(d2.nrow); zr.forEach((z, k) => { all[z] = d2.rows![k] }); let k = 0
+      for (let z = 0; z < all.length; z++) if (!all[z]) { all[z] = { ...hr[k], allele: ha[k] } as MsaRow; k++ }
+      const { readsOnly: _ro, zr: _zr, ha: _ha, ...hd } = d2; d2 = { ...hd, cols: B0.cols, rows: all }; merged = k === hr.length }
+    if (merged) { /* そのまま */ }
+    else { d2 = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, NODE_MAX, rq, xw); if (my !== loading || base !== B0) return }
+  }
   $('busy').style.display = 'none'
   if (d2.error || !d2.cols || !d2.rows) { $('info').textContent = `リードの行: ${d2.error || '応答が空'}`; return }
   const t4 = performance.now()
@@ -1099,7 +1113,7 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   dropBaseHeavy(d2)
   if (same) applyBase(d2, ranges, label, mode, centerCi, keep)   // 間に操作が無い: 以前と同じ引数で
   else { const ci = ciNow; const z = B0.z, nw = B0.nw, sortCi = B0.sortCi; applyBase(d2, ranges, label, B0.mode || 'node', ci, keep); if (base && base !== B0) { base.z = z; base.nw = nw; base.sortCi = sortCi.filter(c => c < base!.cols.length); baseCenterOn(Math.min(ci, base.cols.length - 1)); draw() } }
-  try { (window as any).__amipaBaseTimingReads = { fetch: Math.round(t4 - t3), server: (d2 as any).ms ?? null, apply: Math.round(performance.now() - t4), rows: d2.rows?.length ?? 0, cols: d2.cols?.length ?? 0, total: Math.round(performance.now() - tq) } } catch { /* */ }
+  try { (window as any).__amipaBaseTimingReads = { fetch: Math.round(t4 - t3), server: (d2 as any).ms ?? null, apply: Math.round(performance.now() - t4), rows: d2.rows?.length ?? 0, cols: d2.cols?.length ?? 0, total: Math.round(performance.now() - tq), merged } } catch { /* */ }
 }
 // 12-15（mem）: 新しい応答を反映する直前に、今の段の重い派生物（遺伝子・効果・正規化した配列・列の配置・ホバーの写しなど）を捨てる。
 //   applyBase は新しい段を作り直すので、前の段と新しい段が同時に生きる時間を短くする（開き直し・リード込みの取り直しの最大を下げる）。

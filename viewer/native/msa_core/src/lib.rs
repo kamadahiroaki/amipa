@@ -62,6 +62,9 @@ struct Meta {
   rc_ids: Vec<f64>,
   #[serde(default)]
   prof: bool,
+  // 12-15（mem）: リード込みの取り直しで、リードの行だけを返す（株の行と列は省く。列の署名 colsig で画面が前の応答と同じ列か確かめる）
+  #[serde(default)]
+  reads_only: bool,
 }
 
 // ---------------------------------------------------------------- 文字列の置き場（逆相補を覚える）
@@ -733,7 +736,7 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
   let est: usize = rows.iter().map(|r| 3 * ncols + r.hseq.len() + 200).sum::<usize>() + ncols * 80;
   let mut o = String::with_capacity(est);
   o.push_str(",\"nrow\":"); js_int(&mut o, nr as i64); o.push_str(",\"nallele\":"); js_int(&mut o, nallele as i64);
-  o.push_str(",\"scan\":{\"leaves\":"); js_num(&mut o, m.n_leaves); o.push_str(",\"contigs\":"); js_num(&mut o, m.n_contigs); o.push_str(",\"tokens\":"); js_num(&mut o, m.ntok_all); o.push_str("},\"cols\":[");
+  o.push_str(",\"scan\":{\"leaves\":"); js_num(&mut o, m.n_leaves); o.push_str(",\"contigs\":"); js_num(&mut o, m.n_contigs); o.push_str(",\"tokens\":"); js_num(&mut o, m.ntok_all); o.push('}');
   let write_cols = |rg: std::ops::Range<usize>, o: &mut String| { for ci in rg {
     let c = &cols[lo + ci]; let (g, key, _) = &fin[c.fi as usize]; let f = &fm[c.fi as usize];
     if ci > 0 { o.push(',') }
@@ -746,9 +749,22 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
     o.push_str(",\"nl\":"); js_int(o, f.w); o.push_str(",\"cp\":"); o.push(if matches!(key, Key::C(..)) { '1' } else { '0' });
     o.push_str(",\"ri\":"); match f.ri { Some(v) => js_int(o, v as i64), None => o.push_str("null") } o.push('}');
   } };
-  par_concat(ncols, if ncols >= 20_000 { nt } else { 1 }, &mut o, &write_cols);
+  // 12-15（mem）: 列の JSON を別に作り、その FNV-1a 64 を colsig として出す（readsOnly のときは列を省く。株の行の内容は列と同じ材料から決まる）
+  let mut oc = String::with_capacity(ncols * 80);
+  par_concat(ncols, if ncols >= 20_000 { nt } else { 1 }, &mut oc, &write_cols);
+  let colsig = { let mut h: u64 = 0xcbf29ce484222325; for &b in oc.as_bytes() { h ^= b as u64; h = h.wrapping_mul(0x100000001b3) } h };
+  o.push_str(",\"ncol\":"); js_int(&mut o, ncols as i64); o.push_str(",\"colsig\":\""); o.push_str(&format!("{:016x}", colsig)); o.push('"');
+  if m.reads_only {
+    // 全部の並び（ord）の中でのリードの行の位置 zr と、株の行のアレル番号 ha（株の行の並びの順）。画面はこれで全部を受けたときと同じ行の並び・アレル番号に組み直す
+    o.push_str(",\"zr\":["); let mut first = true; for (z, &i) in ord.iter().enumerate() { if rows[i].is_read { if !first { o.push(',') } first = false; js_int(&mut o, z as i64) } } o.push(']');
+    o.push_str(",\"ha\":["); let mut first = true; for &i in ord.iter() { if !rows[i].is_read { if !first { o.push(',') } first = false; js_int(&mut o, rows[i].allele as i64) } } o.push(']');
+  }
+  if m.reads_only { o.push_str(",\"readsOnly\":true,\"cols\":[") } else { o.push_str(",\"cols\":["); o.push_str(&oc) }
+  drop(oc);
+  let ordw: Vec<usize> = if m.reads_only { ord.iter().cloned().filter(|&i| rows[i].is_read).collect() } else { ord.clone() };
+  let nw = ordw.len();
   o.push_str("],\"rows\":[");
-  let write_rows = |rg: std::ops::Range<usize>, o: &mut String| { for z in rg { let i = ord[z];
+  let write_rows = |rg: std::ops::Range<usize>, o: &mut String| { for z in rg { let i = ordw[z];
     let r = &rows[i]; if z > 0 { o.push(',') }
     o.push_str("{\"pi\":"); match r.pi { Some(v) => js_num(o, v), None => o.push_str("null") }
     o.push_str(",\"samp\":"); js_str(o, &r.samp); o.push_str(",\"label\":"); js_str(o, &r.label); o.push_str(",\"path\":"); js_str(o, &r.path);
@@ -784,7 +800,7 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
     for (z2, &(a, b, n)) in r.brk.iter().enumerate() { if z2 > 0 { o.push(',') } o.push('['); js_str(o, &cx.name[a as usize]); o.push(','); js_str(o, &cx.name[b as usize]); o.push(','); js_num(o, n); o.push(']') }
     o.push_str("]}");
   } };
-  par_concat(nr, if nr * ncols >= 200_000 { nt } else { 1 }, &mut o, &write_rows);
+  par_concat(nw, if nw * ncols >= 200_000 { nt } else { 1 }, &mut o, &write_rows);
   o.push(']');
   pf("JSON");
   Some(Out { head, tail: o, ref_node })
