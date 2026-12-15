@@ -43,7 +43,7 @@ export function distillFor(dbPath: string): string | null {
 
 // Traversals の塩基の段（ノード段・塩基段）: 各行（パス）のトークン範囲を stdin の JSON で渡し、その範囲の塩基レベル MSA を返す（11-02 にノード集合で選ぶ GET /bubble_msa と Blocks パネルを外した）。
 //   POST /api/bubble_msa/ranges  body {db, ranges:[[path, s0, e0, dir?], …], label, flank}   dir（任意）＝コンティグの主な向き ±1（行の表示の向き）
-//   S（列）は範囲内のトークンの葉集合、行は与えたパスの範囲だけ。葉の上限は maxLeaves（既定 400、ここで 12,000 まで。画面は 1 遺伝子分〜を一度に出す）。
+//   S（列）は範囲内のトークンの葉集合、行は与えたパスの範囲だけ。葉の上限は maxLeaves（既定 400、ここで 20,000 まで。画面は 1 遺伝子分〜を一度に出す）。
 // 11-17: パスの無いグラフの塩基段。選んだノードを通るリードから局所的な歩み（代わりのパス）を作り、/bubble_msa/ranges と同じ形で返す（walks.ts）
 //   POST /api/walks/msa  body {db, node: 'n123' か 123, radius?: bp（既定 10,000、上限 30,000）, reads?: {max, samples?}}
 bubbleMsaRouter.post('/walks/msa', (req, res) => {
@@ -68,7 +68,7 @@ bubbleMsaRouter.post('/bubble_msa/ranges', (req, res) => {
     let real = ''; try { real = fs.realpathSync(dbPath) } catch { /* */ }
     const sp = ['.trav', '.synteny'].flatMap(sfx => [dbPath + sfx, real ? real + sfx : '']).find(f => f && fs.existsSync(f)) || ''; if (sp) argv.push('--synteny', sp) }
   if (b.cap != null && Number.isFinite(Number(b.cap))) argv.push('--cap', String(Math.max(0, Math.floor(Number(b.cap)))))   // 0 = 畳まない（画面側で畳む）
-  if (b.maxLeaves != null && Number.isFinite(Number(b.maxLeaves))) argv.push('--max-leaves', String(Math.max(1, Math.min(12000, Math.floor(Number(b.maxLeaves))))))   // 葉の上限（既定 400。画面は 12,000 を渡す: 1,200 列 ≈ 13 kb を一度に。3,000 列で計算 2 秒・5 MB）
+  if (b.maxLeaves != null && Number.isFinite(Number(b.maxLeaves))) argv.push('--max-leaves', String(Math.max(1, Math.min(20000, Math.floor(Number(b.maxLeaves))))))   // 葉の上限（既定 400）。12-15: 12,000 → 20,000（画面の NODE_MAX 15,000 に余裕を持たせる。v2 の 50 株・葉 20,112 でサーバ 0.9–1.4 s）
   // 11-04: .trav があれば Traversals の worker の TS 版（msa.ts）で計算する（python 版と 4 グラフ×8 窓で出力同一、5〜10 倍速い）。
   //   .trav が無い古い DB と AMIPA_MSA_TS=0 のときだけ常駐の python（bubble_msa.py）
   if ((process.env.AMIPA_MSA_TS ?? '1') !== '0' && argv.includes('--synteny') && argv[argv.indexOf('--synteny') + 1].endsWith('.trav')) {

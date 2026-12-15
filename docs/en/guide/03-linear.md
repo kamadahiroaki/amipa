@@ -29,14 +29,18 @@ The narrower the range, the finer the level you can open. Click a level name in 
 |---|---|
 | Blocks | The range cut into [blocks](glossary.md#block); which blocks each haplotype passes, in what order and orientation |
 | Anchors | Columns of [anchors](glossary.md#anchor) cut to screen width; the [allele](glossary.md#allele) of each column (majority or minority), deletions and insertions |
-| Nodes | The nodes in range as columns. Opens when the range has at most 6,000 nodes and haplotypes × bp is at most 25 million |
+| Nodes | The nodes in range as columns. Opens when the range has at most 15,000 nodes and haplotypes × bp is at most 25 million |
 | Bases | Base-level alignment. Same limits as Nodes |
 
 In the Nodes and Bases columns, nodes traversed by many haplotypes form the frame. Where routes split between them, each route's nodes are kept together (the route taken by more haplotypes first). Substitutions of equal length (SNPs and the like) share one column.
 
 ### Open Nodes or Bases over a wider range
 
-The limit on haplotypes × bp counts only the haplotypes shown. With all 464 haplotypes of the HPRC release 2 graph, Bases opens up to about 54 kb; with 50 haplotypes, haplotypes × bp allows about 500 kb. The range must also have at most 6,000 nodes, and in most places of the HPRC release 2 graph this limit is reached first, at about 150 kb. To see the whole of a long gene at the Bases level, narrow the haplotypes first:
+The limit on haplotypes × bp counts only the haplotypes shown as rows. With all 464 haplotypes of the HPRC release 2 graph, Bases opens up to about 54 kb; with 50 haplotypes, haplotypes × bp allows about 500 kb. The range must also have at most 15,000 nodes, which in the HPRC release 2 graph is reached at about 300 kb. Narrowing the haplotypes does not reduce the number of nodes. To see the whole of a long gene at the Bases level, narrow the haplotypes or collapse similar ones first.
+
+To collapse similar haplotypes, set Order to Tree in Haplotypes ▾ and move the Collapse similar slider to the left. Only the representative of each collapsed group is read, and the limit counts only those. For example, the whole of MAPT in the HPRC release 2 graph (about 140 kb) does not open with all 464 haplotypes, but with the slider at 75 about 105 haplotypes remain and it opens. Collapsed rows are drawn as their representative at Nodes and Bases too, with `+n` before the name. If you move the slider after opening and a haplotype that was not read has to be shown, Linear reopens the level (or, if that would exceed the limit, keeps the current rows and says why).
+
+To narrow by selection:
 
 1. Select the haplotypes you want to compare: click row names, click a branch of the tree to take a whole group, or select haplotypes in the Paths panel of the graph (see [Select and order rows](#select-and-order-rows)).
 2. In Haplotypes ▾, turn on 選んだ株だけ (selected only). Linear now shows only the selected haplotypes.
@@ -239,7 +243,7 @@ Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 - Load…: load an attribute table (TSV or CSV; first column is the sample or haplotype name). The file is not sent to the server. Its columns then appear under Group by to group rows. Only haplotypes in table shows only haplotypes listed in the table.
 - Group by: Selected first (selected haplotypes first), Emphasized first (haplotypes outlined by the Inspector's Linear で表示), a column of the attribute table, or gene presence.
 - Order: Tree or Name.
-- Collapse similar: merge close branches of the tree and show one representative (`+n` before the name). Useful with many rows.
+- Collapse similar: merge close branches of the tree and show one representative (`+n` before the name). Useful with many rows. Works only when Order is Tree. At Nodes and Bases only the representatives are read, so the haplotypes × bp limit is reached later.
 
 The tree is a UPGMA tree built from the differences between haplotypes within the current range (not a phylogenetic inference) and is rebuilt when the range changes.
 

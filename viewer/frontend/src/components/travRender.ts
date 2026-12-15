@@ -201,6 +201,7 @@ let ogroups: OGroup[] = []; let srcPres: { name: string; type: string; x0: numbe
 const OGH = 11                              // 見出しの遺伝子トラックの高さ（11-17: 16 → 11。太すぎた）
 let treeCut: number | null = null          // 系統樹のまとめ: 併合の高さがこれ（根の高さに対する割合）以下の枝を代表 1 株に（null＝まとめない）
 let groupOf = new Map<number, number[]>()  // 代表 hid → まとめた枝の hid 一覧
+let cutExpand: Map<number, number[]> | null = null   // 12-15: 代表だけで作った木の葉 → 開いたときのまとまりの株
 let located: number[] = []                 // グラフから来た座標（縦線の印）
 // 11-28（ui-fix）: 縦線の印は 5 秒で消す（以前は次の検索まで残った）
 let locatedTimer: ReturnType<typeof setTimeout> | null = null
@@ -276,7 +277,7 @@ const FOLD_W = 28                          // 変異の無い群を畳んだと�
 type BGroup = { g: number; from: number; to: number; nodes: string[]; rb?: number | null; hasEll: boolean; n: number; bp: number; variant: boolean; foldable: boolean; x0: number; x1: number }
 type BItem = { kind: 'col'; ci: number; g: number } | { kind: 'blk'; ci0: number; ci1: number; n: number; g: number; w: number }
 type BaseAnn = { refPos: Int32Array; rep: Int32Array; reps: { s: number; e: number; strand: string; name: string; cls: string; fam: string; div: number }[]; samples: string[]; varAt: Map<string, Map<number, { pos: number; ref: string; alt: string; gt: string; first: boolean }>>; inBench: Map<string, Uint8Array>; contig: string }
-type BaseState = { mode?: 'node' | 'base'; nw?: number | null; req?: { ranges: number[][]; label: string }; ann?: BaseAnn; M: BubbleMsaResp; cols: MsaCol[]; rows: MsaRow[]; groups: BGroup[]; label: string; z: number | null; sx: number; rowsOf: Map<number, number[]>; hidOfRow: Map<number, number>; rowTree: { key: string; root: Clade; order: number[] } | null; lines: { pin?: boolean; hid: number; mi: number; pack?: number[]; cov?: string; sm?: string }[]; readMode?: string; covCache?: Map<string, { dep: Uint16Array; mis: Uint16Array; del: Uint16Array; top: string[]; n: number }>
+type BaseState = { mode?: 'node' | 'base'; nw?: number | null; req?: { ranges: number[][]; label: string; keep?: Set<number> | null; grp0?: Map<number, number[]> | null }; ann?: BaseAnn; M: BubbleMsaResp; cols: MsaCol[]; rows: MsaRow[]; groups: BGroup[]; label: string; z: number | null; sx: number; rowsOf: Map<number, number[]>; hidOfRow: Map<number, number>; rowTree: { key: string; root: Clade; order: number[] } | null; lines: { pin?: boolean; hid: number; mi: number; pack?: number[]; cov?: string; sm?: string }[]; readMode?: string; covCache?: Map<string, { dep: Uint16Array; mis: Uint16Array; del: Uint16Array; top: string[]; n: number }>
   norm: string[]; brk: { ci: number; n: number }[][]; inv: Set<number>[]; refRow: number | null; major?: string[]; blk: Map<number, { per: number[]; n: number; counts: number[] }>; items: BItem[]; xs: Float64Array; colItem: Int32Array; cw: number; zEff: number; fullW: number; vOnly: boolean; autoVar: boolean; hoverCi: number | null; sortCi: number[]
   byNode: Map<string, number[]>; genes: BGene[]; genesByHid: Map<number, BGene[]>; eff?: EffResult | null; lofr?: Map<number, LofRow>; lofNav?: Map<number, number>; flash?: { mi: number; cols: number[] } | null }   // 塩基の段の遺伝子（列に写したもの）、変異の効果。lofr＝行（mi）ごとの機能喪失の目安と事象の列、lofNav＝印のクリックで次に寄せる事象、flash＝寄せた列の一時的な強調
 // 11-28: 塩基の段の行ごとの機能喪失の目安（Blocks の lofKind と同じ判定）と、事象の原因のノードの列（その行が通る列だけ）
@@ -932,7 +933,11 @@ async function openHapRoute(hap: string, axis?: string) {
 const RUNG_ORDER = ['blocks', 'cols', 'node', 'base'] as const; type Rung = typeof RUNG_ORDER[number]
 const RUNG_NAME: Record<Rung, string> = { blocks: 'Blocks', cols: 'Anchors', node: 'Nodes', base: 'Bases' }
 const RUNG_SHORT: Record<Rung, string> = { blocks: 'Blk', cols: 'Anc', node: 'Nod', base: 'Bas' }   // 幅が足りないとき（fitBar）
-const NODE_AUTO = 600, NODE_AUTO_BP = 25_000, NODE_MAX = 6000   // NODE_AUTO・NODE_AUTO_BP＝ノード段へ自動で降りる上限（11-22 に計測から。葉 1,500 は 5 秒を超えた）。NODE_MAX は 12-11 に 3,000 → 6,000（下の CELL_MAX の計測）
+const NODE_AUTO = 600, NODE_AUTO_BP = 25_000, NODE_MAX = 15000   // NODE_AUTO・NODE_AUTO_BP＝ノード段へ自動で降りる上限（11-22 に計測から。葉 1,500 は 5 秒を超えた）。NODE_MAX は 12-11 に 3,000 → 6,000（下の CELL_MAX の計測）
+// 12-15（linear-collapse-base）: NODE_MAX 6,000 → 15,000。株 × bp を 2,300 万前後に揃えて葉だけを増やすと（v2、MAPT の周り、株を選んで）、
+//   葉 2,045 → 10,189 → 15,098 → 20,112 で最初の絵まで 1.6 → 1.9 → 2.1 → 2.4 s（CPU 等倍）、サーバ 0.5 → 0.6 → 0.8 → 0.9 s、applyBase は 0.6–0.7 s で変わらない。
+//   GC 後のヒープ 131 → 237 → 251 → 323 MB、renderer の RSS の最大 0.8 → 1.0 → 1.1–1.3 → 1.4–1.5 GB。CPU 4 倍遅いと葉 15,098 で 5.0 s・20,112 で 6.0 s。
+//   12-11 に受け入れた 2,500 万・葉 2,000（CPU 4 倍で 5.9 s、RSS 1.0–1.1 GB）を超えない所で 15,000 にした。サーバの葉の上限（routes/bubbleMsa.ts）は 20,000
 // 株数 × 範囲の bp の上限（11-16）。葉の上限だけでは株数を見ないので、株が増えると同じ範囲でも重くなる。
 //   実測（chr202122v2・全ゲノム、90 株、APOL1 の周り）: 100 kb で葉 1,855–2,478・サーバ 1.2 s・応答 30 MB・画面のヒープ +170 MB・開くまで 5.4 s。
 //   応答 ≈ bp × (120 + 2 × 株) バイト、ヒープ ≈ 19 バイト／（株 × bp）。900 万 → 1,200 万を上限に
@@ -941,13 +946,22 @@ const NODE_AUTO = 600, NODE_AUTO_BP = 25_000, NODE_MAX = 6000   // NODE_AUTO・N
 //   GC 後のヒープ 140–160 MB、renderer の RSS の最大 1.0–1.1 GB（v1 90 株・葉 6,700・290 kb でも同程度）。CPU 4 倍遅いと applyBase 3.3 s。
 //   描き直しは画面の大きさで決まり範囲の幅に依らない。数値と台本は functions/base-limit/（NOTES.md）
 const CELL_MAX = 25e6
-/** 塩基段に送る株（表にある株だけ・選択した株だけで絞っているときはその株だけ） */
-function baseHidSet(): Set<number> | null { return root && (onlyAttr() || onlySel()) ? new Set(orderBase()) : null }
+/** 表にある株だけ・選択した株だけで絞っているときはその株（遺伝子の一覧の数え方にも使う。畳みは見ない） */
+function filterHidSet(): Set<number> | null { return root && (onlyAttr() || onlySel()) ? new Set(orderBase()) : null }
+// 12-15（linear-collapse-base）: Collapse similar で畳んでいるときは、塩基段に送る株を行に出す株（各まとまりの代表と畳まれていない株）にする。
+//   以前は見た目だけをまとめ、サーバには全株を頼み、上限（CELL_MAX）も全株で数えていた（v2 の 464 株で MAPT の全体が開けなかった）。
+//   行に出す株（hapOrder）は orderBase() から作るので、表にある株だけ・選んだ株だけの絞り込みとの積になる。参照の株は畳まれていても足す（基準の行・VEP に使う。行には出さない）
+const collapsedNow = () => !!root && ($('order') as HTMLSelectElement).value === 'tree' && treeCut != null && [...groupOf.values()].some(g => g.length > 1)
+/** 塩基段に送る株（null＝全株） */
+function baseHidSet(): Set<number> | null {
+  if (!root) return null
+  if (collapsedNow()) { const s = new Set(hapOrder); const rh = (root as any).refHid as number | undefined; if (rh != null && rh >= 0 && orderBase().includes(rh)) s.add(rh); return s }
+  return filterHidSet() }
 function baseCells(): { H: number; bp: number; cells: number } {
   if (!root || !cols) return { H: 0, bp: 0, cells: 0 }; const keep = baseHidSet()
   const H = new Set(cols.rows.filter(r => r.tw0 >= 0 && (!keep || keep.has(r.hid))).map(r => r.hid)).size; const bp = Math.max(0, bpOfX(view[1] + 1) - bpOfX(view[0]))
   return { H, bp, cells: H * bp } }
-const cellsWhy = () => { const c = baseCells(); return c.cells > CELL_MAX ? `株 × 範囲が上限を超えます（約 ${fmtbp(CELL_MAX / Math.max(1, c.H))} 以下に狭めるか、Haplotypes で株を絞ると開けます）` : null }
+const cellsWhy = () => { const c = baseCells(); return c.cells > CELL_MAX ? `株 × 範囲が上限を超えます（株 ${fmt(c.H)}。約 ${fmtbp(CELL_MAX / Math.max(1, c.H))} 以下に狭めるか、Haplotypes で株を絞るか、Order を Tree にして Collapse similar で似た株を畳むと開けます。畳むと代表の株だけを読みます）` : null }
 let pendingMode: 'node' | 'base' = 'node', navKey = '', navNoAuto = false
 const viewKey = () => `${db}|${Math.floor(view[0])}:${Math.ceil(view[1])}`
 function curRung(): Rung { if (base) return base.mode === 'base' ? 'base' : 'node'; return (cols && wantCols()) ? 'cols' : 'blocks' }
@@ -957,7 +971,7 @@ function rungWhy(r: Rung): string | null {
   if (r === 'cols') return null
   if (!cols) return $('busy').style.display !== 'none' ? '読み込み中' : 'Anchors レベルを開ける範囲まで狭めてください'
   const bp = Math.max(0, bpOfX(view[1] + 1) - bpOfX(view[0]))
-  if (cols.nleaf != null && cols.nleaf > NODE_MAX) return `範囲が広すぎます（ノード ${fmt(cols.nleaf)} 個。約 ${fmtbp(bp * NODE_MAX / cols.nleaf)} 以下で開けます）`
+  if (cols.nleaf != null && cols.nleaf > NODE_MAX) return `範囲が広すぎます（ノード ${fmt(cols.nleaf)} 個。約 ${fmtbp(bp * NODE_MAX / cols.nleaf)} 以下で開けます。ノードの数は株を絞っても畳んでも減りません）`
   { const w = cellsWhy(); if (w) return w }
   if (!cols.rows.some(r2 => r2.tw0 >= 0)) return '範囲に通過がありません'
   return null
@@ -1020,7 +1034,7 @@ function goRung(t: Rung) {
   pendingMode = t; if (cols) { ($('base') as HTMLButtonElement).disabled = false; $('base').click() } else loadRange()
 }
 // 塩基の段を同じ範囲・同じ段・同じ位置で取り直す（リードの有無・本数を変えたとき）
-function reopenBase() { if (walkMode && walkNode) { void openWalks(walkNode); return } const B = base; if (!B || !B.req) return; const ci = baseCenterCi(); void openBase(B.req.ranges, B.req.label, B.mode || 'node', ci) }
+function reopenBase() { if (walkMode && walkNode) { void openWalks(walkNode); return } const B = base; if (!B || !B.req) return; const ci = baseCenterCi(); void openBase(B.req.ranges, B.req.label, B.mode || 'node', ci, B.req.keep) }
 // ---- 塩基へ: 錨の列の各行（通過）の窓の中のトークン範囲を塩基レベル MSA に渡す。葉（ノード）の見積もり＝範囲の bp ÷ ノードあたりの bp ----
 const bpPerNode = () => (root && root.meta && root.meta.N) ? Math.max(1, root.total_bp / Number(root.meta.N)) : 10
 function updateBase() {
@@ -1032,12 +1046,28 @@ function updateBase() {
 $('base').addEventListener('click', () => {
   if (!root || !cols) return
   // 4 つ目＝コンティグの主な向き（通過の dir を錨数で重み付け）。bubble_msa はこれで行の表示の向きを決める（窓が反転ブロックに偏っても両側配列が逆向きにならない）
-  const domOf = new Map<number, number>(); for (const r of rows) domOf.set(r.pid, (domOf.get(r.pid) || 0) + r.dir * r.nanch)
-  const keep = baseHidSet(); const ranges = cols.rows.filter(r => r.tw0 >= 0 && (!keep || keep.has(r.hid))).map(r => [r.pid, r.tw0, r.tw1 + 1, (cdirOf(r.pid) ?? domOf.get(r.pid) ?? r.dir) >= 0 ? 1 : -1] as number[]); const label = `通過 ${fmt(Math.floor(view[0]))}–${fmt(Math.ceil(view[1]))}`
-  const md = pendingMode; pendingMode = 'node'; void openBase(ranges, label, md); cb.onBaseMsa?.(ranges, label)
+  const keep = baseHidSet(); const ranges = baseRanges(keep); const label = `通過 ${fmt(Math.floor(view[0]))}–${fmt(Math.ceil(view[1]))}`
+  const md = pendingMode; pendingMode = 'node'; void openBase(ranges, label, md, null, keep); cb.onBaseMsa?.(ranges, label)
 })
+function baseRanges(keep: Set<number> | null): number[][] {
+  if (!cols) return []
+  const domOf = new Map<number, number>(); for (const r of rows) domOf.set(r.pid, (domOf.get(r.pid) || 0) + r.dir * r.nanch)
+  return cols.rows.filter(r => r.tw0 >= 0 && (!keep || keep.has(r.hid))).map(r => [r.pid, r.tw0, r.tw1 + 1, (cdirOf(r.pid) ?? domOf.get(r.pid) ?? r.dir) >= 0 ? 1 : -1] as number[])
+}
+// 12-15: 畳み方・並び・絞り込みを変えた後、塩基段に無い株を行に出すことになったら開き直す（同じ段・同じ列を中央に）。
+//   要る株が開いたときの株に含まれるなら開き直さない（行を減らすだけ）。開き直すと上限を超えるときは今の行のまま理由を出す
+function ensureBaseRows() {
+  const B = base; if (!B || !B.req || walkMode || !cols || !root) return
+  const have = B.req.keep; if (!have) return
+  const need = baseHidSet(); const inRange = new Set(cols.rows.filter(r => r.tw0 >= 0).map(r => r.hid))
+  const lack = need ? [...need].filter(h => inRange.has(h) && !have.has(h)).length : [...inRange].filter(h => !have.has(h)).length
+  if (!lack) return
+  const why = cellsWhy() || rungWhy('node'); if (why) { $('info').textContent = `Nodes・Bases は開いたときの株 ${fmt(have.size)} だけを出しています（足りない株 ${fmt(lack)}）: ${why}`; return }
+  const ci = baseCenterCi(); const nm = B.cols[ci]?.nodes?.[0]; const off = B.cols[ci]?.off
+  void openBase(baseRanges(need), B.req.label, B.mode || 'node', nm ? { node: nm, off } : ci, need)
+}
 // ---- 塩基の段 ----
-async function openBase(ranges: number[][], label: string, mode: 'node' | 'base' = 'node', centerCi: number | null = null) {
+async function openBase(ranges: number[][], label: string, mode: 'node' | 'base' = 'node', centerAt: number | { node: string; off?: number } | null = null, keep: Set<number> | null = null) {
   if (!root) return
   const my = ++loading; $('busy').style.display = 'inline'; baseJson.clear()
   const wantReads = !!(root as any)?.hasReads && (($('breads') as HTMLInputElement | null)?.checked !== false)
@@ -1049,9 +1079,12 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   const tq = performance.now(); const d = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, NODE_MAX, undefined, xw)   // cap 0＝畳まない（画面側で畳む）、葉の上限は NODE_MAX
   if (my !== loading) return
   if (!wantReads || d.error) $('busy').style.display = 'none'
-  const t1 = performance.now(); applyBase(d, ranges, label, mode, centerCi); const t2 = performance.now()
+  // 中央に置く列: 株の組を変えて開き直したときは列の番号がずれるので、前の中央の列のノード（と位置）で引き直す
+  let centerCi: number | null = typeof centerAt === 'number' ? centerAt : null
+  if (centerAt && typeof centerAt === 'object' && d.cols) { const { node, off } = centerAt; let best = -1; d.cols.forEach((c, i) => { if (c.nodes?.includes(node) && (best < 0 || (off != null && c.off === off))) best = i }); centerCi = best >= 0 ? best : null }
+  const t1 = performance.now(); applyBase(d, ranges, label, mode, centerCi, keep); const t2 = performance.now()
   // 計測用（11-22）: 要求から画面までの内訳。fetch＝サーバの計算＋転送＋JSON の解釈、apply＝applyBase（描画 1 回を含む）。d.ms＝サーバの計算時間。reads＝リードを後から取るか
-  try { (window as any).__amipaBaseTiming = { fetch: Math.round(t1 - tq), server: (d as any).ms ?? null, apply: Math.round(t2 - t1), rows: d.rows?.length ?? 0, cols: d.cols?.length ?? 0, reads: !!(wantReads && !d.error) } } catch { /* */ }
+  try { (window as any).__amipaBaseTiming = { fetch: Math.round(t1 - tq), server: (d as any).ms ?? null, apply: Math.round(t2 - t1), rows: d.rows?.length ?? 0, cols: d.cols?.length ?? 0, reads: !!(wantReads && !d.error), haps: keep ? keep.size : (root?.haps.length ?? 0), ranges: ranges.length } } catch { /* */ }
   if (!wantReads || d.error || !base) return
   const B0 = base; const snap = () => JSON.stringify([B0.mode, B0.z, B0.nw ?? null, B0.sx, B0.sortCi, ($('order') as HTMLSelectElement).value]); const s0 = snap()
   const t3 = performance.now(); const d2 = await fetchBubbleMsaRanges(db, ranges, label, 0, 0, NODE_MAX, rq, xw)
@@ -1059,15 +1092,15 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   $('busy').style.display = 'none'
   if (d2.error || !d2.cols || !d2.rows) { $('info').textContent = `リードの行: ${d2.error || '応答が空'}`; return }
   const t4 = performance.now()
-  if (snap() === s0) applyBase(d2, ranges, label, mode, centerCi)   // 間に操作が無い: 以前と同じ引数で
-  else { const ci = baseCenterCi(); const z = B0.z, nw = B0.nw, sortCi = B0.sortCi; applyBase(d2, ranges, label, B0.mode || 'node', ci); if (base && base !== B0) { base.z = z; base.nw = nw; base.sortCi = sortCi.filter(c => c < base!.cols.length); baseCenterOn(Math.min(ci, base.cols.length - 1)); draw() } }
+  if (snap() === s0) applyBase(d2, ranges, label, mode, centerCi, keep)   // 間に操作が無い: 以前と同じ引数で
+  else { const ci = baseCenterCi(); const z = B0.z, nw = B0.nw, sortCi = B0.sortCi; applyBase(d2, ranges, label, B0.mode || 'node', ci, keep); if (base && base !== B0) { base.z = z; base.nw = nw; base.sortCi = sortCi.filter(c => c < base!.cols.length); baseCenterOn(Math.min(ci, base.cols.length - 1)); draw() } }
   try { (window as any).__amipaBaseTimingReads = { fetch: Math.round(t4 - t3), server: (d2 as any).ms ?? null, apply: Math.round(performance.now() - t4), rows: d2.rows?.length ?? 0, cols: d2.cols?.length ?? 0, total: Math.round(performance.now() - tq) } } catch { /* */ }
 }
 // 11-28: 塩基の段の遺伝子・注釈の応答を、同じ範囲を開いている間は使い回す（リードの行を後から差し替えるとき、同じ要求をもう一度出さない）
 const baseJson = new Map<string, Promise<any>>()
 function baseJsonGet(url: string): Promise<any> { let p = baseJson.get(url); if (!p) { p = getJson(url).then(r => r.json()); p.catch(() => baseJson.delete(url)); baseJson.set(url, p) } return p }
 /** 塩基段の応答を画面に反映（11-17: パスの無いグラフの歩みの段からも使う） */
-function applyBase(d: BubbleMsaResp, ranges: number[][], label: string, mode: 'node' | 'base' = 'node', centerCi: number | null = null) {
+function applyBase(d: BubbleMsaResp, ranges: number[][], label: string, mode: 'node' | 'base' = 'node', centerCi: number | null = null, keep: Set<number> | null = null) {
   if (!root) return
   if (d.error || !d.cols || !d.rows || !d.cols.length) { $('info').textContent = `Bases レベル: ${d.error || '列が無い'}`; $('info').style.color = '#c0392b'; return }
   const hidOf = new Map(root.haps.map(h => [h.hap, h.hid])); const rowsOf = new Map<number, number[]>()
@@ -1090,8 +1123,9 @@ function applyBase(d: BubbleMsaResp, ranges: number[][], label: string, mode: 'n
   base = { M: d, cols: d.cols, rows: d.rows, groups: baseGroups(d.cols, d.rows), label, z: null, sx: 0, rowsOf, hidOfRow, rowTree: null, lines: [], norm, brk, inv, refRow: ri >= 0 ? ri : (d.rows.length ? 0 : null), blk: new Map(), items: [], xs: new Float64Array(0), colItem: new Int32Array(0), cw: 0, zEff: 0, fullW: 0, vOnly: false, autoVar: false, hoverCi: null, sortCi: [], byNode, genes: [], genesByHid: new Map() }
   if (showGenes()) void loadBaseGenes(base)
   if ((root as any)?.hasAnn && annOn()) void loadBaseAnn(base)
+  base.req = { ranges, label, keep, grp0: keep ? new Map(groupOf) : null }   // 12-15: keep＝頼んだ株（null＝全株）、grp0＝開いたときのまとまり（代表だけで木を作り直すときに広げる）
   if (($('order') as HTMLSelectElement).value === 'tree' && reclusterOn()) hapOrder = treeOrder()   // 木を塩基の違いで作り直す（11-28: Re-cluster のときだけ。既定は上の段の木と行の順のまま）
-  base.mode = mode; base.nw = null; base.req = { ranges, label }; if (mode === 'base') base.z = BASE_LETTER_Z
+  base.mode = mode; base.nw = null; if (mode === 'base') base.z = BASE_LETTER_Z
   { const bz = Number(PARAMS.get('bz')); if (bz > 0) { base.z = bz; base.mode = 'base' } }   // URL で倍率まで再現（撮影用）
   if (centerCi != null) baseCenterOn(Math.min(centerCi, base.cols.length - 1)); else if (mode === 'base') baseCenterOn(Math.floor(base.cols.length / 2))
   $('basegrp').style.display = ''; $('info').style.color = ''; draw()
@@ -1609,7 +1643,10 @@ function treeOrder(): number[] {
   treeRoot = null
   if (!root || !blocks.length) return nameOrder()
   const H = root.haps.length, nb = blocks.length
-  const ids = orderBase(); const n = ids.length
+  let ids = orderBase(); cutExpand = null
+  // 12-15: 代表の株だけで開いた塩基段で木を作り直すときは、行のある株だけで作り、まとめは開いたときのまとまり（grp0）で広げる
+  if (base && reclusterOn() && base.req?.keep) { const B = base; const t = ids.filter(h => B.rowsOf.has(h)); if (t.length) { ids = t; cutExpand = B.req!.grp0 ?? null } }
+  const n = ids.length
   let dist: (i: number, j: number) => number
   if (base && reclusterOn()) {   // 塩基の段（11-28: Re-cluster のときだけ。既定は上の段と同じ木＝下の錨の列・ブロックの距離）: 変異のある列（行で塩基が違う列）の塩基の不一致率（ハミング）。株の代表は最初の行。両方が塩基を持つ列だけ数える
     // 向き（10-27）: 逆向きに通った列（inv）も「塩基が違う」と同じく 1 列として数える（逆位の株どうしがまとまるように）。対象の列＝変異のある列 ∪ どれかの行が逆向きの列
@@ -1657,13 +1694,17 @@ function treeOrder(): number[] {
 }
 /** 系統樹のまとめ（treeCut）を 1 本の木に掛けて、行に出す株（代表）の並びを返す。groupOf に代表 → 枝の株を足す */
 function cutClade(top: Clade, hd: (a: number, b: number) => number, hRef = top.h): number[] {
-  if (treeCut == null) return top.leaves.slice()
+  const ex = (hs: number[]) => cutExpand ? hs.flatMap(h => cutExpand!.get(h) ?? [h]) : hs.slice()
+  if (treeCut == null) { if (cutExpand) for (const h of top.leaves) { const g = cutExpand.get(h); if (g && g.length > 1) groupOf.set(h, g.slice()) } return top.leaves.slice() }
   const cutH = treeCut * Math.max(1e-9, hRef); const reps: number[] = []
   const visit = (c: Clade) => {
     if (!c.kids.length || c.h <= cutH) {
       let rep = c.leaves[0]
-      if (c.leaves.length > 1) { const cand = c.leaves.filter(h => (perHap[h] || 0) > 0); rep = medoid(cand.length ? cand : c.leaves, c.leaves, hd) }   // 代表はこの範囲に通過を持つ株から（持たない株が代表になると行が空）
-      c.rep = rep; c.collapsed = c.leaves.length > 1; reps.push(rep); groupOf.set(rep, c.leaves.slice())
+      if (c.leaves.length > 1) { let cand = c.leaves.filter(h => (perHap[h] || 0) > 0)   // 代表はこの範囲に通過を持つ株から（持たない株が代表になると行が空）
+        // 12-15: 代表だけで開いた塩基段があるときは、その段に行のある株から選ぶ（畳みを強めても開き直さずに済む。行の無い株が代表になると行が空）
+        const B = base; if (B && B.req?.keep) { const t = cand.filter(h => B.rowsOf.has(h)); if (t.length) cand = t }
+        rep = medoid(cand.length ? cand : c.leaves, c.leaves, hd) }
+      const mem = ex(c.leaves); c.rep = rep; c.collapsed = mem.length > 1; reps.push(rep); groupOf.set(rep, mem)
     } else c.kids.forEach(visit)
   }
   visit(top); return reps
@@ -3099,8 +3140,8 @@ $('mode').addEventListener('change', () => { if (summ || ($('mode') as HTMLSelec
 $('showdup').addEventListener('change', () => scheduleRange(0))
 $('cnexp').addEventListener('change', () => { if (base) { restoreRung = base.mode || 'node'; closeBase() } scheduleRange(0) })   // 12-14: 除外コンティグの通過を取り直す（Nodes・Bases なら、取り直した列で開き直す）
 $('cnband').addEventListener('change', () => { cnvColsMemo = null; if (chkOn('tv_cnband')) void loadCnv().then(() => draw()); else draw() })   // 紫の印はサーバで計算するので取り直す（11-11: 既定では計算しない）
-$('order').addEventListener('change', () => { reorder(); draw() })
-$('onlysel').addEventListener('change', () => { onlySelBadge(); reorder(); draw() }); $('onlyattr').addEventListener('change', () => { reorder(); draw() })
+$('order').addEventListener('change', () => { reorder(); draw(); ensureBaseRows() })
+$('onlysel').addEventListener('change', () => { onlySelBadge(); reorder(); draw(); ensureBaseRows() }); $('onlyattr').addEventListener('change', () => { reorder(); draw(); ensureBaseRows() })
 $('selclear').addEventListener('click', () => selStore.clearStrains())
 $('rung').addEventListener('change', () => { if (rungSel() !== 'blocks' && !cols) loadRange(); else draw() })
 // 11-29: Tracks の Reads と、塩基の段のバーの Reads は同じ切り替え（片方を変えるともう片方も）。以前は別々で、塩基の段では Tracks の Reads が「出ない」と薄くなっていた
@@ -3134,7 +3175,8 @@ $('genes').addEventListener('change', () => { if (base) { if (showGenes() && !ba
 $('insann').addEventListener('change', () => { if (!base && showIns() && !insItems.length) void loadIns(loading); else draw() })   // 11-29: 以前は受ける処理が無く、次に描き直すまで反映されなかった（切ったときは描き直す、入れたときは取りに行く）
 $('sync').addEventListener('change', () => loadRange())
 $('gfilter').addEventListener('change', () => loadRange())
-$('cut').addEventListener('input', () => { const v = Number(($('cut') as HTMLInputElement).value); treeCut = v >= 100 ? null : Math.pow(1 - v / 100, 2); if (($('order') as HTMLSelectElement).value === 'tree') { hapOrder = treeOrder(); draw() } })   // 棒の位置は木の横軸（平方根の尺度）
+$('cut').addEventListener('input', () => { const v = Number(($('cut') as HTMLInputElement).value); treeCut = v >= 100 ? null : Math.pow(1 - v / 100, 2); if (($('order') as HTMLSelectElement).value === 'tree') { hapOrder = treeOrder(); draw(); updateNav(); updateBase() } })   // 棒の位置は木の横軸（平方根の尺度）
+$('cut').addEventListener('change', () => ensureBaseRows())   // 12-15: 棒を離したとき。足りない株があれば塩基段を開き直す
 $('graphrange').addEventListener('click', () => { if (cb.onGraphRange) cb.onGraphRange(); else $('info').textContent = 'グラフの範囲を開く: 主画面でだけ使える' })
 $('lgd').addEventListener('click', () => { const l = $('legend'); l.style.display = l.style.display === 'none' ? '' : 'none'; draw() })
 // ---- 11-06 UI 見直し: バーの開くメニュー（株・グラフ連動）、並びの切り替え、表示する帯の欄 ----
@@ -3255,7 +3297,7 @@ function glHover(r: [number, number] | null) {
   og.fillStyle = 'rgba(255,193,7,.2)'; og.fillRect(a - (w === 3 ? 1 : 0), y0, w, y1 - y0); og.strokeStyle = 'rgba(214,137,16,.9)'; og.lineWidth = 1.5; og.strokeRect(a - (w === 3 ? 1 : 0), y0, w, y1 - y0); og.lineWidth = 1
 }
 glRef.gl = mountGeneList($('glist'), {
-  db: () => db, view: () => [view[0], view[1]], hapName: h => root?.haps[h]?.hap ?? `#${h}`, nHaps: () => root?.haps.length ?? 0, shown: () => baseHidSet(),
+  db: () => db, view: () => [view[0], view[1]], hapName: h => root?.haps[h]?.hap ?? `#${h}`, nHaps: () => root?.haps.length ?? 0, shown: () => filterHidSet(),
   gsetQ: () => gsetQ(), minAnchors: () => numOf('minanch', 50), fetchT: (u, i) => fetchT(u, i), fileBase: () => expBase(),
   go: (x0, x1, label) => { void goTarget({ kind: 'x', x0, x1 }, { label }) }, hover: glHover, onToggle: on => { if (on) closeRoute(); $('gpres').classList.toggle('is-on', on) },
 })
@@ -3421,6 +3463,9 @@ $('wlnote').addEventListener('change', () => { if (!wl || wl.pos < 0) return; wl
     const pc = pcs[0]; return { label: { x: r.left + TREEW + 20, y }, piece: pc ? { x: r.left + (pc.px0 + pc.px1) / 2, y, pn: pc.tr.pn } : null, below: { x: r.left + LAB + 40, y: r.top + rowsBottom() - winTop + 12 } } },
   spanBp: () => spanC?.d ?? null,   // 12-11: 試験用（表示範囲の長さの応答）
   state: () => getState(), rung: () => curRung(), emph: () => emph ? emph.hids.size : 0,   // 11-25 改: 試験用
+  // 12-15（linear-collapse-base）: 試験・計測用。株の選択を置き換える（名前の並び）、塩基段に送る株の数・株 × bp・畳みの代表数
+  selectHaps: (names: string[]) => selStore.replace(names), hapNames: () => root ? root.haps.map(h => h.hap) : [],
+  baseInfo: () => ({ cells: baseCells(), keep: baseHidSet()?.size ?? null, reps: hapOrder.length, groups: [...groupOf.values()].filter(g => g.length > 1).length, collapsed: collapsedNow(), open: base ? { haps: base.req?.keep?.size ?? null, rows: base.rows.length, cols: base.cols.length } : null, why: rungWhy('node') }),
   rowsShown: () => base ? base.lines.filter(l => !l.pin && l.hid >= 0 && !(base!.rows[l.mi] as any)?.read && !l.cov).length : rowHids.length - nPinRows,
   readMode: () => base?.readMode ?? null,
   covRowClient: () => { if (!base) return null; const k = base.lines.findIndex(l => !!l.cov); if (k < 0 || rowTop[k] == null) return null; const w = $('wrap'); w.scrollTop = Math.max(0, rowTop[k] - TOP - 40); const r = cv.getBoundingClientRect(); return { x: r.left + LAB + 60, y: r.top + rowTop[k] - winTop + rowHgt[k] / 2, k } },   // 11-25: 試験用（要約の行）
