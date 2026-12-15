@@ -283,7 +283,10 @@ type BaseState = { mode?: 'node' | 'base'; nw?: number | null; req?: { ranges: n
 // 11-28: 塩基の段の行ごとの機能喪失の目安（Blocks の lofKind と同じ判定）と、事象の原因のノードの列（その行が通る列だけ）
 type LofEv = { e: VEvt; gene: string; node: string | null; cols: number[] }
 type LofRow = { kind: 'solid' | 'dotted' | 'refdiff'; genes: BGene[]; evs: LofEv[] }
-type BGene = { g: Gene; c0: number; c1: number; cols: Uint8Array; kindOf: Uint8Array; mi: number }   // cols = この遺伝子が持つ列、kindOf = 列ごとの種類（1 CDS, 2 エキソン, 3 その他の遺伝子内）、mi = その株の行
+type BGene = { g: Gene; c0: number; c1: number; k: Uint8Array; mi: number }   // k＝列 c0..c1 だけの 1 バイト（下位 2 ビット＝種類 1 CDS, 2 エキソン, 3 その他の遺伝子内、4＝この遺伝子が持つ列）、mi＝その株の行。
+//   12-15（mem）: 以前は列数ぶんの Uint8Array 2 本（cols・kindOf）を遺伝子 × 行ごとに持ち、v2 の 52.7 kb で 4,640 本・235 MB を確保していた
+const gCol = (bg: BGene, ci: number) => ci >= bg.c0 && ci <= bg.c1 && (bg.k[ci - bg.c0] & 4) !== 0
+const gKind = (bg: BGene, ci: number) => ci >= bg.c0 && ci <= bg.c1 ? bg.k[ci - bg.c0] & 3 : 0   // cols = この遺伝子が持つ列、kindOf = 列ごとの種類（1 CDS, 2 エキソン, 3 その他の遺伝子内）、mi = その株の行
 // ---- 変異の効果（Blocks の computeEffectsCore の移植。座位ごとのモデル＝最も多くの株が同じ区間に持つ CDS の注釈の読み枠で全行のコドンを読み、基準（多数派か参照）のコドンと比べる）----
 const AA64 = 'FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG'; const NT_IDX: Record<string, number> = { T: 0, C: 1, A: 2, G: 3, U: 0 }
 const START_CODONS = new Set(['ATG', 'GTG', 'TTG']); const COMP: Record<string, string> = { A: 'T', C: 'G', G: 'C', T: 'A', N: 'N' }
@@ -1163,12 +1166,15 @@ async function loadBaseGenes(B: BaseState) {
   const j = await baseJsonGet(`/api/trav/genes?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&minanch=${numOf('minanch', 50)}&nodes=1${gsetQ(true)}`)
   if (my !== baseGenesReq || base !== B || !Array.isArray(j.genes)) return
   const ncol = B.cols.length; const out: BGene[] = []
-  for (const g of j.genes as Gene[]) { if (!g.nodes || !srcOk(g)) continue; const cols = new Uint8Array(ncol), kindOf = new Uint8Array(ncol); let c0 = ncol, c1 = -1
-    for (const nm of g.nodes.names) for (const ci of (B.byNode.get(nm) || [])) { cols[ci] = 1; kindOf[ci] = 3; if (ci < c0) c0 = ci; if (ci > c1) c1 = ci }
-    for (const ex of g.nodes.exon) for (const nm of ex) for (const ci of (B.byNode.get(nm) || [])) kindOf[ci] = 2
-    for (const cd of g.nodes.cds) for (const nm of cd.names) for (const ci of (B.byNode.get(nm) || [])) kindOf[ci] = 1
-    if (c1 < 0) continue; let mi = -1, best = -1; for (const m2 of (B.rowsOf.get(g.hid) || [])) { let cnt = 0; const sq = B.rows[m2].seq; for (let ci = c0; ci <= c1; ci++) if (cols[ci] && sq[ci] && sq[ci] !== '-' && sq[ci] !== '.' && sq[ci] !== '~') cnt++; if (cnt > best) { best = cnt; mi = m2 } }
-    if (mi < 0) continue; out.push({ g, c0, c1, cols, kindOf, mi }) }
+  const cols = new Uint8Array(ncol), kindOf = new Uint8Array(ncol)
+  for (const g of j.genes as Gene[]) { if (!g.nodes || !srcOk(g)) continue; let c0 = ncol, c1 = -1, t0 = ncol, t1 = -1; const tch = (ci: number) => { if (ci < t0) t0 = ci; if (ci > t1) t1 = ci }
+    if (t1 >= 0) { cols.fill(0, t0, t1 + 1); kindOf.fill(0, t0, t1 + 1) }
+    for (const nm of g.nodes.names) for (const ci of (B.byNode.get(nm) || [])) { cols[ci] = 1; kindOf[ci] = 3; if (ci < c0) c0 = ci; if (ci > c1) c1 = ci; tch(ci) }
+    for (const ex of g.nodes.exon) for (const nm of ex) for (const ci of (B.byNode.get(nm) || [])) { kindOf[ci] = 2; tch(ci) }
+    for (const cd of g.nodes.cds) for (const nm of cd.names) for (const ci of (B.byNode.get(nm) || [])) { kindOf[ci] = 1; tch(ci) }
+    const reset = () => { if (t1 >= 0) { cols.fill(0, t0, t1 + 1); kindOf.fill(0, t0, t1 + 1) } }
+    if (c1 < 0) { reset(); continue } let mi = -1, best = -1; for (const m2 of (B.rowsOf.get(g.hid) || [])) { let cnt = 0; const sq = B.rows[m2].seq; for (let ci = c0; ci <= c1; ci++) if (cols[ci] && sq[ci] && sq[ci] !== '-' && sq[ci] !== '.' && sq[ci] !== '~') cnt++; if (cnt > best) { best = cnt; mi = m2 } }
+    if (mi < 0) { reset(); continue } const k = new Uint8Array(c1 - c0 + 1); for (let ci = c0; ci <= c1; ci++) k[ci - c0] = kindOf[ci] | (cols[ci] ? 4 : 0); reset(); out.push({ g, c0, c1, k, mi }) }
   B.eff = undefined
   B.genes = out; B.genesByHid = new Map(); for (const bg of out) { if (!B.genesByHid.has(bg.g.hid)) B.genesByHid.set(bg.g.hid, []); B.genesByHid.get(bg.g.hid)!.push(bg) }
   B.lofr = baseLofRows(B); B.lofNav = new Map(); B.flash = null
@@ -1205,6 +1211,7 @@ function baseLofNext(B: BaseState, mi: number): string {
   return `${lab}: ${v.gene} ${vevText(v.e)}（${VEV_NAME[v.e[0]]}）· 原因のノード ${v.node ? segName(v.node) : '?'}（${k + 1}/${list.length}${lofEv.length ? '' : '・機能喪失の種類の事象は範囲に無いので他の事象'}）`
 }
 let baseLofMarks: { x0: number; x1: number; y0: number; y1: number; mi: number }[] = []
+;(window as any).__amipaLofMarks = () => baseLofMarks.map(m => ({ label: base?.rows[m.mi]?.label, kind: base?.lofr?.get(m.mi)?.kind, evs: (base?.lofr?.get(m.mi)?.evs || []).map(v => [v.gene, vevText(v.e), v.node, v.cols.length]), x: (m.x0 + m.x1) / 2, y: (m.y0 + m.y1) / 2 - winTop }))   // 撮影・検証用（offset 座標）   // 12-15（mem）: 以前は drawBaseCore の中で定義していて、その関数の文脈（const B）ごと、閉じた後の塩基段を持ち続けた（v2 の 52.7 kb で閉じた後も renderer 約 180 MB）
 const baseLofMarkAt = (px: number, py: number) => !base || px >= LAB ? undefined : baseLofMarks.find(m => px >= m.x0 && px <= m.x1 && py >= m.y0 && py <= m.y1)
 const LOF_MARK_TEXT = { solid: '機能喪失の目安（赤の実線の枠）', dotted: '配列では機能喪失・株自身の注釈は読み枠を保つ（赤の点線の枠）', refdiff: '参照の側が外れ値の見込み（橙の点線の枠）' } as const
 function baseLofTip(B: BaseState, mi: number): string[] { const r = B.lofr?.get(mi); if (!r) return []; const out: string[] = []
@@ -1222,7 +1229,7 @@ function colOfNodeOff(B: BaseState, name: string, off: number): number {
 }
 function computeEffects(B: BaseState): EffResult {
   const t0 = Date.now(); const ncol = B.cols.length; const rows = B.rows; const cmp = baseCmpSeq(); const cmpSeq: ArrayLike<string> = cmp.seq || []
-  const code = new Map<number, Uint8Array>(), info = new Map<number, Map<number, EffInfo>>(); rows.forEach((_, mi) => { code.set(mi, new Uint8Array(ncol)); info.set(mi, new Map()) })
+  const code = new Map<number, Uint8Array>(), info = new Map<number, Map<number, EffInfo>>(); rows.forEach((r, mi) => { if (!(r as any).read) code.set(mi, new Uint8Array(ncol)); info.set(mi, new Map()) })   // 12-15（mem）: リードの行は効果を読まないので確保しない（読む側は無いとき何も描かない）
   const refRow = B.refRow
   // 候補: CDS の片を持つ遺伝子（列の区間）。転写の向きは注釈の開始の列と終了の列の大小で決める（strand に頼らない）
   const cands: any[] = []
@@ -1498,7 +1505,7 @@ function drawBaseCore() {
   // 遺伝子: 見出しのトラック（遺伝子ごとに矢印、CDS の列は濃く）と、行の下の帯（その株の遺伝子: CDS 濃い・エキソン薄い・他は細い線）
   if (gOn) {
     const y0 = BH_A + AH; const xOfCol = (ci: number): [number, number] | null => { const kk = B.colItem[ci]; if (kk < 0) return null; return [B.xs[kk], B.xs[kk + 1]] }
-    const span = (bg: BGene): [number, number] | null => { let lo = Infinity, hi = -Infinity; for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!bg.cols[ci]) continue; const r = xOfCol(ci); if (!r) continue; if (r[0] < lo) lo = r[0]; if (r[1] > hi) hi = r[1] } return hi > lo ? [lo, hi] : null }
+    const span = (bg: BGene): [number, number] | null => { let lo = Infinity, hi = -Infinity; for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!gCol(bg, ci)) continue; const r = xOfCol(ci); if (!r) continue; if (r[0] < lo) lo = r[0]; if (r[1] > hi) hi = r[1] } return hi > lo ? [lo, hi] : null }
     g.fillStyle = '#f3f6f7'; g.fillRect(B.sx, y0, Wb, OGH)
     const seen = new Set<number>()
     for (const bg of B.genes) { if (seen.has(bg.g.gid)) continue; seen.add(bg.g.gid); const sp = span(bg); if (!sp || sp[1] < B.sx || sp[0] > B.sx + Wb) continue; const col = geneColor(bg.g); const right = bg.g.fwd
@@ -1509,7 +1516,7 @@ function drawBaseCore() {
       //   端が画素の途中にある（ノードの幅が 1.6 px など）ときは、端の画素は一部しか覆わず重ねるたびに少しずつ変わるので、従来どおり全部描く
       const tf = g.getTransform(); const fullPx = (a0: number, b0: number) => { const u = tf.a * a0 + tf.e, v = tf.a * b0 + tf.e; return tf.b === 0 && tf.c === 0 && Number.isInteger(tf.d) && Number.isInteger(tf.f) && Number.isInteger(y0) && Math.abs(u - Math.round(u)) < 1e-9 && Math.abs(v - Math.round(v)) < 1e-9 }
       let lastK = -1, lastKd = 0, run = 0
-      for (let ci = bg.c0; ci <= bg.c1; ci++) { const kd = bg.kindOf[ci]; if (kd !== 1 && kd !== 2) { lastK = -1; continue } const kk = B.colItem[ci]; const r = xOfCol(ci); if (!r) { lastK = -1; continue }
+      for (let ci = bg.c0; ci <= bg.c1; ci++) { const kd = gKind(bg, ci); if (kd !== 1 && kd !== 2) { lastK = -1; continue } const kk = B.colItem[ci]; const r = xOfCol(ci); if (!r) { lastK = -1; continue }
         if (kk === lastK && kd === lastKd) { run++; if (fullPx(r[0], r[1]) && (kd === 1 || run >= 8)) continue } else { lastK = kk; lastKd = kd; run = 0 }
         g.fillStyle = col; g.globalAlpha = kd === 1 ? 1 : .7; g.fillRect(r[0], y0 + (kd === 1 ? 1 : 4), Math.max(1, r[1] - r[0]), kd === 1 ? OGH - 2 : OGH - 8); g.globalAlpha = 1 }
       const w = sp[1] - sp[0]; if (w >= 10) { g.fillStyle = '#fff'; g.beginPath(); if (right) { g.moveTo(sp[1] - 5, y0 + 2); g.lineTo(sp[1] - 1, y0 + OGH / 2); g.lineTo(sp[1] - 5, y0 + OGH - 2) } else { g.moveTo(sp[0] + 5, y0 + 2); g.lineTo(sp[0] + 1, y0 + OGH / 2); g.lineTo(sp[0] + 5, y0 + OGH - 2) } g.fill() }
@@ -1518,13 +1525,13 @@ function drawBaseCore() {
       // 1 つの区画（畳んだ群・俯瞰の群）に複数の列が入るので、区画ごとに 1 回だけ、区画の中で最も強い種類（CDS > エキソン > イントロン）で描く
       // （10-28: 列ごとに同じ区画を重ね塗りしていたので、変異の無い群＝区画だけ濃く（以前は太く）見えた）
       for (const bg of gs) { const col = geneColor(bg.g); const best = new Map<number, number>()
-        for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!bg.cols[ci]) continue; const kk = B.colItem[ci]; if (kk < 0) continue; const kd = bg.kindOf[ci] || 3; const cur = best.get(kk); if (cur == null || kd < cur) best.set(kk, kd) }
+        for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!gCol(bg, ci)) continue; const kk = B.colItem[ci]; if (kk < 0) continue; const kd = gKind(bg, ci) || 3; const cur = best.get(kk); if (cur == null || kd < cur) best.set(kk, kd) }
         for (const [kk, kd] of best) { const x0 = B.xs[kk], x1 = B.xs[kk + 1]; if (x1 < B.sx || x0 > B.sx + Wb) continue
           g.fillStyle = col; g.globalAlpha = kd === 1 ? 1 : kd === 2 ? .55 : .25; g.fillRect(x0, y + (kd === 1 ? 0 : kd === 2 ? .5 : 1), Math.max(1, x1 - x0), kd === 1 ? 3 : kd === 2 ? 2 : 1) } }   // CDS 3 px・エキソン 2 px・イントロン 1 px
       g.globalAlpha = 1
       // 11-28: 機能喪失の目安の枠（Blocks と同じ色・線種）。その遺伝子を持つ行（bg.mi）にだけ
       for (const bg of gs) { if (bg.mi !== ln.mi) continue; const lk = lofKind(bg.g); if (!lk) continue; let lo = Infinity, hi = -Infinity
-        for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!bg.cols[ci]) continue; const kk = B.colItem[ci]; if (kk < 0) continue; if (B.xs[kk] < lo) lo = B.xs[kk]; if (B.xs[kk + 1] > hi) hi = B.xs[kk + 1] }
+        for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!gCol(bg, ci)) continue; const kk = B.colItem[ci]; if (kk < 0) continue; if (B.xs[kk] < lo) lo = B.xs[kk]; if (B.xs[kk + 1] > hi) hi = B.xs[kk + 1] }
         if (!(hi > lo) || hi < B.sx || lo > B.sx + Wb) continue; const a = Math.max(lo, B.sx - 4), b = Math.min(hi, B.sx + Wb + 4)
         g.strokeStyle = lk === 'refdiff' ? '#f39c12' : '#d62728'; g.lineWidth = lk === 'refdiff' ? 1 : 1.2; if (lk !== 'solid') g.setLineDash([2, 2]); g.strokeRect(a + .5, y - 1.5, Math.max(2, b - a - 1), 6); g.setLineDash([]); g.lineWidth = 1 } })
     // 11-28: 事象の原因のノードの列に印（機能喪失の目安を持つ行だけ）。終止獲得・終止喪失・開始喪失・フレームシフト＝赤、ミスセンス＝橙、読み枠を保つ indel＝青。
@@ -1560,7 +1567,7 @@ function drawBaseCore() {
   hl()
   g.restore()
   const post = () => {   // 強調の後に描くもの（ラベル欄・木・リードの枠）。ホバーの描き直しでも同じ順に描く
-  baseLofMarks = []; (window as any).__amipaLofMarks = () => baseLofMarks.map(m => ({ label: base?.rows[m.mi]?.label, kind: base?.lofr?.get(m.mi)?.kind, evs: (base?.lofr?.get(m.mi)?.evs || []).map(v => [v.gene, vevText(v.e), v.node, v.cols.length]), x: (m.x0 + m.x1) / 2, y: (m.y0 + m.y1) / 2 - winTop }))   // 撮影・検証用（offset 座標）
+  baseLofMarks = [];
   { g.font = '8px system-ui'; g.fillStyle = '#495057'; g.textAlign = 'right'; g.textBaseline = 'middle'
     g.fillText('ノード', LAB - 4, BH_BOX + BH_BOXH / 2 + 0.5); if (BH_REF >= 0) g.fillText('基準', LAB - 4, BH_REF + BH_REFH / 2 + 0.5); g.fillText('参照／変異', LAB - 4, BH_MARK + BH_MARKH / 2 + 0.5)
     g.textBaseline = 'alphabetic'; g.textAlign = 'left' }
@@ -1775,6 +1782,7 @@ let rowColPx: Float64Array | null = null   // 各行の並びの列の画面位�
 type RedundItem = { pid: number; path: string; x0: number; x1: number; c0?: number; c1?: number; dir?: number; bp: number }
 let redund = new Map<number, { n: number; items: RedundItem[] }>()
 let redMarks: { hid: number; x0: number; y0: number; x1: number; y1: number }[] = []
+;(window as any).__amipaRedMarks = () => redMarks.map(m => ({ hap: root?.haps[m.hid]?.hap, n: redund.get(m.hid)?.n ?? 0, x: (m.x0 + m.x1) / 2, y: (m.y0 + m.y1) / 2 - winTop }))   // 撮影・検証用（offset 座標）。12-15: 描く関数の外で 1 回だけ定義（関数の文脈を握らない）
 const redMarkAt = (px: number, py: number) => base || px >= LAB ? undefined : redMarks.find(m => px >= m.x0 && px <= m.x1 && py >= m.y0 && py <= m.y1)
 let rowBreaks = new Map<number, { px: number; text: string }[]>()   // 各行の並びの「同じコンティグの跳び」（11-23）
 let lastPieces = new Map<number, Piece[]>(); let mrowsByHap = new Map<number, Trav[]>()   // 表示用（繰り返し通過をまとめた通過）
@@ -2291,7 +2299,7 @@ function drawCore() {
   let colBlk: Int32Array | null = null
   if (summOn && blocks.length) { const sx = wPx() / summ!.pxw; colBlk = new Int32Array(summ!.N); for (let c = 0; c < summ!.N; c++) colBlk[c] = blocks[blockAt(xOfPx(LAB + (c + .5) * sx))].id }
   const genesByTr = new Map<number, Gene[]>(); if (genes.length && showGenes()) for (const gn of genes) { if (!genesByTr.has(gn.tr)) genesByTr.set(gn.tr, []); genesByTr.get(gn.tr)!.push(gn) }
-  redMarks = []; (window as any).__amipaRedMarks = () => redMarks.map(m => ({ hap: root?.haps[m.hid]?.hap, n: redund.get(m.hid)?.n ?? 0, x: (m.x0 + m.x1) / 2, y: (m.y0 + m.y1) / 2 - winTop }))   // 撮影・検証用（offset 座標）
+  redMarks = []
   rowHids.forEach((hid, k) => {
     if (rowTop[k] + rowHgt[k] < curOff - 40 || rowTop[k] > curY1 + 40) return   // 窓の外の行は描かない（11-16）
     const y = rowTop[k]; const hap = root!.haps[hid]
@@ -3113,8 +3121,8 @@ function baseHover(e: MouseEvent) {
       lines.push(v ? `GIAB ${sm}: ${v.ref.length > 1 && !v.first ? '欠失の範囲' : `${v.ref}>${v.alt}`}（${/^1[/|]1$/.test(v.gt) ? 'ホモ' : 'ヘテロ'}）  ${A.contig}:${fmt(v.pos + 1)}` : (inb ? `GIAB ${sm}: 変異なし` : `GIAB ${sm}: 判定の範囲外`)) } } } }
   if (B.genes.length && showGenes()) {   // 遺伝子: 見出しのトラック（58..58+OGH）か、この行の遺伝子
     const inTrack = oy(e) >= BH_A + annH(B) && oy(e) < BH_A + annH(B) + OGH; const hid = kr >= 0 && kr < B.lines.length ? B.lines[kr].hid : -1
-    const gs = inTrack ? B.genes : (B.genesByHid.get(hid) || []); const hit = gs.filter(bg => bg.cols[ci]); const seenG = new Set<number>()
-    for (const bg of hit) { if (seenG.has(bg.g.gid)) continue; seenG.add(bg.g.gid); const kd = bg.kindOf[ci]; lines.push(`遺伝子 ${bg.g.name || bg.g.locus}${bg.g.pseudo ? '（擬似）' : ''}: ${kd === 1 ? 'CDS' : kd === 2 ? 'エキソン' : 'イントロン・UTR'}  ${root!.haps[bg.g.hid].hap}`)
+    const gs = inTrack ? B.genes : (B.genesByHid.get(hid) || []); const hit = gs.filter(bg => gCol(bg, ci)); const seenG = new Set<number>()
+    for (const bg of hit) { if (seenG.has(bg.g.gid)) continue; seenG.add(bg.g.gid); const kd = gKind(bg, ci); lines.push(`遺伝子 ${bg.g.name || bg.g.locus}${bg.g.pseudo ? '（擬似）' : ''}: ${kd === 1 ? 'CDS' : kd === 2 ? 'エキソン' : 'イントロン・UTR'}  ${root!.haps[bg.g.hid].hap}`)
       if (!inTrack && lofKind(bg.g)) { lines.push(`  ${LOF_MARK_TEXT[lofKind(bg.g)!]}`); for (const l of vfxLines(bg.g)) lines.push(l) } }   // 11-28: 機能喪失の目安の行は内訳（Blocks のホバーと同じ）
   }
   const lnH = kr >= 0 && kr < B.lines.length ? hoverLine(B, B.lines[kr], it, head) : null
