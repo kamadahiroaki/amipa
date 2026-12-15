@@ -277,7 +277,7 @@ const FOLD_W = 28                          // 変異の無い群を畳んだと�
 type BGroup = { g: number; from: number; to: number; nodes: string[]; rb?: number | null; hasEll: boolean; n: number; bp: number; variant: boolean; foldable: boolean; x0: number; x1: number }
 type BItem = { kind: 'col'; ci: number; g: number } | { kind: 'blk'; ci0: number; ci1: number; n: number; g: number; w: number }
 type BaseAnn = { refPos: Int32Array; rep: Int32Array; reps: { s: number; e: number; strand: string; name: string; cls: string; fam: string; div: number }[]; samples: string[]; varAt: Map<string, Map<number, { pos: number; ref: string; alt: string; gt: string; first: boolean }>>; inBench: Map<string, Uint8Array>; contig: string }
-type BaseState = { mode?: 'node' | 'base'; nw?: number | null; req?: { ranges: number[][]; label: string; keep?: Set<number> | null; grp0?: Map<number, number[]> | null }; ann?: BaseAnn; M: BubbleMsaResp; cols: MsaCol[]; rows: MsaRow[]; groups: BGroup[]; label: string; z: number | null; sx: number; rowsOf: Map<number, number[]>; hidOfRow: Map<number, number>; rowTree: { key: string; root: Clade; order: number[] } | null; lines: { pin?: boolean; hid: number; mi: number; pack?: number[]; cov?: string; sm?: string }[]; readMode?: string; covCache?: Map<string, { dep: Uint16Array; mis: Uint16Array; del: Uint16Array; top: string[]; n: number }>
+type BaseState = { layKey?: string; layGroups?: BGroup[]; layTxt?: string; layZdis?: boolean; mode?: 'node' | 'base'; nw?: number | null; req?: { ranges: number[][]; label: string; keep?: Set<number> | null; grp0?: Map<number, number[]> | null }; ann?: BaseAnn; M: BubbleMsaResp; cols: MsaCol[]; rows: MsaRow[]; groups: BGroup[]; label: string; z: number | null; sx: number; rowsOf: Map<number, number[]>; hidOfRow: Map<number, number>; rowTree: { key: string; root: Clade; order: number[] } | null; lines: { pin?: boolean; hid: number; mi: number; pack?: number[]; cov?: string; sm?: string }[]; readMode?: string; covCache?: Map<string, { dep: Uint16Array; mis: Uint16Array; del: Uint16Array; top: string[]; n: number }>
   norm: string[]; brk: { ci: number; n: number }[][]; inv: Set<number>[]; refRow: number | null; major?: string[]; blk: Map<number, { per: number[]; n: number; counts: number[] }>; items: BItem[]; xs: Float64Array; colItem: Int32Array; cw: number; zEff: number; fullW: number; vOnly: boolean; autoVar: boolean; hoverCi: number | null; sortCi: number[]
   byNode: Map<string, number[]>; genes: BGene[]; genesByHid: Map<number, BGene[]>; eff?: EffResult | null; lofr?: Map<number, LofRow>; lofNav?: Map<number, number>; flash?: { mi: number; cols: number[] } | null }   // 塩基の段の遺伝子（列に写したもの）、変異の効果。lofr＝行（mi）ごとの機能喪失の目安と事象の列、lofNav＝印のクリックで次に寄せる事象、flash＝寄せた列の一時的な強調
 // 11-28: 塩基の段の行ごとの機能喪失の目安（Blocks の lofKind と同じ判定）と、事象の原因のノードの列（その行が通る列だけ）
@@ -1122,7 +1122,7 @@ function dropBaseHeavy(d: BubbleMsaResp) {
   const B = base; if (!B || d.error || !d.cols || !d.rows || !d.cols.length) return
   hoverSnaps.length = 0
   B.genes = []; B.genesByHid = new Map(); B.eff = null; B.lofr = undefined; B.lofNav = undefined; B.norm = []; B.inv = []; B.brk = []; B.blk = new Map(); B.byNode = new Map()
-  B.items = []; B.xs = new Float64Array(0); B.colItem = new Int32Array(0); B.lines = []; B.rowTree = null; B.covCache = undefined; B.ann = undefined; B.groups = []
+  B.items = []; B.xs = new Float64Array(0); B.colItem = new Int32Array(0); B.layKey = undefined; B.lines = []; B.rowTree = null; B.covCache = undefined; B.ann = undefined; B.groups = []
   B.rows = []; B.cols = []; B.rowsOf = new Map(); B.hidOfRow = new Map(); B.M = { cols: [], rows: [] }
 }
 // 11-28: 塩基の段の遺伝子・注釈の応答を、同じ範囲を開いている間は使い回す（リードの行を後から差し替えるとき、同じ要求をもう一度出さない）
@@ -1338,6 +1338,10 @@ function baseFitZ(groups: BGroup[], W: number) { let lo = 0, hi = 14; for (let i
 // 配置: 見せる群（変異のある群だけ: 手動か、全群が 1 px ずつでも入らないときは自動）、z（無ければ画面に収まる最大）、項目（セルの列か 1 区画）、x 位置
 function baseLayout(W: number) {
   const B = base!; const groups = B.groups; const bvar = false   // 11-12: 手動の「変異のある列だけ」は廃止（塩基段は群が画面の幅を超えるとき自動で変異の列だけ: autoVar）
+  // 12-15（linear-scroll）: 入力（幅・段・倍率・畳み・群）が前と同じなら配置を作り直さない（横に動かすたびに列数ぶんの配列を作っていた）。sx の丸めだけ
+  const lkey = `${W}|${B.mode}|${B.nw}|${B.z}|${foldOn()}`
+  if (B.layKey === lkey && B.layGroups === groups && B.items.length) { B.sx = Math.max(0, Math.min(B.sx, Math.max(0, B.fullW - W))); $('ztxt').textContent = B.layTxt ?? ''; ($('zbase') as HTMLButtonElement).disabled = !!B.layZdis; return }
+  B.layKey = lkey; B.layGroups = groups
   if (B.mode === 'node') {   // ノード段（10-30）: 見せる群（ノード）を 1 区画ずつ同じ幅で。幅 nw は既定で画面に収まる幅（1〜28 px）、収まらなければ横に動かす
     const shown = bvar ? groups.filter(gr => gr.variant) : groups; const nw = B.nw ?? Math.max(1, Math.min(28, W / Math.max(1, shown.length)))
     const items: BItem[] = shown.map(gr => ({ kind: 'blk', ci0: gr.from, ci1: gr.to, n: gr.bp, g: gr.g, w: nw }))
@@ -1346,7 +1350,7 @@ function baseLayout(W: number) {
     const gOf = new Map(groups.map(g2 => [g2.g, g2])); for (const gr of groups) { gr.x0 = 0; gr.x1 = 0 } items.forEach((it, k) => { const gr = gOf.get(it.g); if (gr) { gr.x0 = xs[k]; gr.x1 = xs[k + 1] } })
     B.items = items; B.xs = xs; B.colItem = colItem; B.cw = 0; B.zEff = 0; B.fullW = x; B.vOnly = bvar; B.autoVar = false
     B.sx = Math.max(0, Math.min(B.sx, Math.max(0, B.fullW - W)))
-    $('ztxt').textContent = `Nodes レベル ${fmt(shown.length)} ノード · ${nw >= 2 ? Math.round(nw) : nw.toFixed(1)} px/ノード${bvar ? ' · 変異のあるノードだけ' : ''} · 列 ${fmt(B.cols.length)}`; return
+    $('ztxt').textContent = B.layTxt = `Nodes レベル ${fmt(shown.length)} ノード · ${nw >= 2 ? Math.round(nw) : nw.toFixed(1)} px/ノード${bvar ? ' · 変異のあるノードだけ' : ''} · 列 ${fmt(B.cols.length)}`; B.layZdis = ($('zbase') as HTMLButtonElement).disabled; return
   }
   // 11-22: 「変異のある群だけ」に自動で絞るのはやめた（ユーザ要望: 変異の無い群も含めて全部を出す）。群が画面に 1 px ずつでも入らないときは 1 px で並べて横に動かす
   const autoVar = false; const vOnly = bvar; const shown = groups
@@ -1358,8 +1362,8 @@ function baseLayout(W: number) {
   const gx = new Map<number, { x0: number; x1: number }>(); items.forEach((it, k) => { const e = gx.get(it.g) || { x0: xs[k], x1: xs[k + 1] }; e.x1 = xs[k + 1]; gx.set(it.g, e) }); for (const gr of groups) { const e = gx.get(gr.g); gr.x0 = e ? e.x0 : 0; gr.x1 = e ? e.x1 : 0 }
   B.items = items; B.xs = xs; B.colItem = colItem; B.cw = cw; B.zEff = z; B.fullW = x; B.vOnly = vOnly; B.autoVar = autoVar
   B.sx = Math.max(0, Math.min(B.sx, Math.max(0, B.fullW - W)))
-  $('ztxt').textContent = (z >= BASE_LETTER_Z ? `${cw} px/塩基（文字）` : z >= BASE_CELL_Z ? `${cw} px/塩基` : z > 0 ? `俯瞰 ${z.toFixed(2)} px/塩基` : '俯瞰（群ごとに 1 px・横に動かす）') + (vOnly ? (autoVar ? ' · 変異のある群だけ（自動）' : ' · 変異のある群だけ') : '') + ` · 列 ${fmt(B.cols.length)} ノード ${fmt(groups.length)}`
-  ;($('zbase') as HTMLButtonElement).disabled = z >= BASE_LETTER_Z
+  $('ztxt').textContent = B.layTxt = (z >= BASE_LETTER_Z ? `${cw} px/塩基（文字）` : z >= BASE_CELL_Z ? `${cw} px/塩基` : z > 0 ? `俯瞰 ${z.toFixed(2)} px/塩基` : '俯瞰（群ごとに 1 px・横に動かす）') + (vOnly ? (autoVar ? ' · 変異のある群だけ（自動）' : ' · 変異のある群だけ') : '') + ` · 列 ${fmt(B.cols.length)} ノード ${fmt(groups.length)}`
+  ;($('zbase') as HTMLButtonElement).disabled = B.layZdis = z >= BASE_LETTER_Z
 }
 // 比較の基準: 多数派（列ごとの最頻）か参照パスの行（無ければ先頭の行）
 function baseCmpSeq(): { seq: string[] | string | null; row: number | null } {
@@ -1400,6 +1404,13 @@ function baseZoomStep(dir: number, anchorPx: number | null) {
 }
 function baseZoomToCols(i0: number, i1: number) { const B = base!; const W = bodyPx(); const groups = (B.vOnly ? B.groups.filter(gr => gr.variant) : B.groups).filter(gr => gr.to >= i0 && gr.from <= i1); if (!groups.length) return; let z = baseFitZ(groups, W); if (z >= BASE_LETTER_Z) z = Math.min(14, Math.floor(z)); else if (z >= BASE_CELL_Z) z = Math.floor(z); B.z = z; baseLayout(W); const k = B.colItem[i0]; if (k >= 0) B.sx = Math.max(0, Math.min(B.xs[k], Math.max(0, B.fullW - W))); draw() }
 let baseVisKey = ''
+// 12-15（linear-scroll）: 内容の座標 a..b に掛かる項目（xs[k+1] ≥ a かつ xs[k] ≤ b）の番号の範囲。無ければ [0, −1]
+function baseItemsIn(a: number, b: number): [number, number] { const B = base!; const xs = B.xs; const n = B.items.length; if (!n || b < a) return [0, -1]; let lo = 0, hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (xs[m + 1] < a) lo = m + 1; else hi = m } const k0 = lo; hi = n; while (lo < hi) { const m = (lo + hi) >> 1; if (xs[m] <= b) lo = m + 1; else hi = m } return [k0, lo - 1] }
+// 項目 kA..kB が持つ列の範囲（項目は列の順に並ぶ）
+function baseItemCols(kA: number, kB: number): [number, number] { const B = base!; if (kB < kA) return [1, 0]; const a = B.items[kA], b = B.items[kB]; return [a.kind === 'col' ? a.ci : a.ci0, b.kind === 'col' ? b.ci : b.ci1] }
+// 遺伝子の見出しの端（列の配置 xs ごと）
+const spanCaches = new WeakMap<Float64Array, Map<BGene, [number, number] | null>>()
+function baseSpanCache(B: BaseState) { let m = spanCaches.get(B.xs); if (!m) { m = new Map(); spanCaches.set(B.xs, m) } return m }
 function baseEmitVisible(W: number) {
   if (!(cb.onVisible || cb.onRange) || !base || !($('sync') as HTMLInputElement).checked) return
   const [k0, k1] = baseVisible(W); if (k1 < k0) return; const set = new Set<string>(); for (let k = k0; k <= k1; k++) { const it = base.items[k]; const c = base.cols[it.kind === 'col' ? it.ci : it.ci0]; for (const n of (c.nodes || [])) set.add(n) }
@@ -1420,6 +1431,7 @@ function drawReadCov(B: BaseState, sm: string, y: number, h: number, k0: number,
 }
 // リードの行（10-29）: 展開＝1 本 1 行、詰める＝サンプルごとに列の範囲が重ならないリードを同じ行へ（貪欲、間は 4 列空ける）、要約＝サンプルごとに 1 行
 const spanMemo = new WeakMap<object, [number, number]>()   // 11-27: 行（応答の行のオブジェクト）ごとに 1 回だけ数える（描くたびに 11.7 万列を両端からなめていた）
+const firstMemo = new WeakMap<object, [number, string]>()   // 12-15（linear-scroll）: リードの行の最初の塩基の列（描くたびに 14 万列をなめていた）
 function readSpan(B: BaseState, mi: number): [number, number] { const row = B.rows[mi]; const hit = spanMemo.get(row); if (hit && (hit as any).s === row.seq) return [hit[0], hit[1]]
   const sq = row.seq; let a = 0, b = sq.length - 1; while (a <= b && sq[a] === '.') a++; while (b >= a && sq[b] === '.') b--; const v: [number, number] = [a, b]; (v as any).s = sq; spanMemo.set(row, v); return [a, b] }
 // リードのまとまりの鍵（11-17）: サンプル、ラベル（<db>.rlabel。例: 父由来・母由来）があれば「サンプル · ラベル」
@@ -1465,7 +1477,7 @@ function drawBaseCore() {
     const inOrd = new Set(hapOrder); for (const ms of groupOf.values()) for (const h of ms) inOrd.add(h)
     for (const [hid, ms] of B.rowsOf) if (!inOrd.has(hid)) for (const mi of ms) B.lines.push({ hid, mi }) }
   { const rr = B.rows.map((r, mi) => ({ r, mi })).filter(e => (e.r as any).read); const first = (sq: string) => { for (let i = 0; i < sq.length; i++) if (sq[i] !== '.' && sq[i] !== '-') return i; return 1e9 }
-    const fst = new Map<number, number>(); for (const e of rr) fst.set(e.mi, first(e.r.seq))   // 11-27: 比較のたびに配列をなめていた（窓 11.7 万列・リード 200 本で 0.5 秒）
+    const fst = new Map<number, number>(); for (const e of rr) { const hit = firstMemo.get(e.r); if (hit && hit[1] === e.r.seq) fst.set(e.mi, hit[0]); else { const v = first(e.r.seq); firstMemo.set(e.r, [v, e.r.seq]); fst.set(e.mi, v) } }   // 12-15: 行ごとに 1 回だけ数える   // 11-27: 比較のたびに配列をなめていた（窓 11.7 万列・リード 200 本で 0.5 秒）
     rr.sort((a, b) => (isFocusRead(b.mi) ? 1 : 0) - (isFocusRead(a.mi) ? 1 : 0) || (rkey((a.r as any).read) < rkey((b.r as any).read) ? -1 : rkey((a.r as any).read) > rkey((b.r as any).read) ? 1 : 0) || fst.get(a.mi)! - fst.get(b.mi)!)
     if (($('breads') as HTMLInputElement | null)?.checked !== false && rr.length) B.lines.push(...readLines(B, rr.map(e => e.mi))) }   // リード（10-28）: 株の行の下に、サンプル・開始位置の順。10-29: 展開・詰める・要約
   if (B.sortCi.length) {   // 選んだサイトの塩基で並べ替え（複数なら先のサイトを優先。塩基の順は A, C, G, T, その他, 欠け。木の順を基準に安定）
@@ -1484,15 +1496,21 @@ function drawBaseCore() {
     const gy = BH_A + AHx; if (gOn) add('genes', gy, gy + OGH + 2); add('info', gOn ? gy + OGH + 2 : gy, TOP) }
   const H = rowsBottom() + 20
   surface(W, H)
-  g.fillStyle = '#fafafa'; g.fillRect(0, 0, W, H)
-  const cmp = baseCmpSeq(); const cw = B.cw; const [k0, k1] = baseVisible(Wb)
-  g.fillStyle = '#666'; g.font = '10px system-ui'; g.fillText(`Bases レベル ${B.label} · 行 ${B.lines.length}（通過）· 基準 ${cmp.row != null ? ('参照 ' + B.rows[cmp.row].label) : '多数派'}` + (B.sortCi.length ? ` · 並べ替え: サイト ${B.sortCi.map(ci => (B.cols[ci].nodes || [])[0] || ci).join(', ')}（列見出しのクリックで追加／解除）` : ' · 列見出しのクリック＝そのサイトで並べ替え'), LAB + 2, TOP - CNT - 2)
+  const cmp = baseCmpSeq(); const cw = B.cw
   const baseTf = g.getTransform()   // 11-27（linear-speed）: ホバーの強調だけを描き直すときに同じ変換に戻す
+  // 12-15（linear-scroll）: 背景から行・注釈までを閉包 body にし、横スクロールでは新しく見えた帯だけをこれで描く（baseScrollPaint）。
+  //   vx0..vx1＝描く横の範囲（内容の座標）。全部を描くときは −∞..∞。帯のときは外側を clip で切るので、範囲の外の項目を省いても画素は変わらない
+  //   （項目の範囲は帯より 8 px 広く取る。項目の箱より外へはみ出して描くもの＝挿入・継ぎ目・VEP・機能喪失の枠は、範囲で絞らない）
+  const body = (vx0: number, vx1: number) => {
+  g.fillStyle = '#fafafa'; g.fillRect(0, 0, W, H)
+  let [k0, k1] = baseVisible(Wb); if (vx0 > -Infinity) { const [a, b] = baseItemsIn(vx0 - 8, vx1 + 8); k0 = Math.max(k0, a); k1 = Math.min(k1, b) }
+  const lo0 = Math.max(B.sx, vx0 - 8), hi0 = Math.min(B.sx + Wb, vx1 + 8)   // 見えている範囲（以前の B.sx..B.sx+Wb）と帯の重なり
+  g.fillStyle = '#666'; g.font = '10px system-ui'; const htxt = (`Bases レベル ${B.label} · 行 ${B.lines.length}（通過）· 基準 ${cmp.row != null ? ('参照 ' + B.rows[cmp.row].label) : '多数派'}` + (B.sortCi.length ? ` · 並べ替え: サイト ${B.sortCi.map(ci => (B.cols[ci].nodes || [])[0] || ci).join(', ')}（列見出しのクリックで追加／解除）` : ' · 列見出しのクリック＝そのサイトで並べ替え')); g.fillText(htxt, LAB + 2, TOP - CNT - 2); if (vx0 === -Infinity) baseHdrW = g.measureText(htxt).width
   g.save(); g.beginPath(); g.rect(LAB, 0, W - LAB, H); g.clip(); g.translate(LAB - B.sx, 0)
   // 上段（11-11 に詰めた）: ノードの箱（BH_BOX..+12）、基準の配列（BH_REF..+14）、底の印（BH_MARK..+5）
   // 見出し（11-12）: ノードの箱（区画の濃淡と境目。複数ノードを重ねた群＝濃い、写しの列＝薄い橙、畳んだ群＝灰みの青。名前と bp はホバーで）、
   //   参照／変異の印（上半分 青緑＝参照が通る、下半分 橙＝行間で違う）
-  B.groups.forEach((gr, k) => { if (gr.x1 <= gr.x0 || gr.x1 < B.sx || gr.x0 > B.sx + Wb) return; const w = gr.x1 - gr.x0; const folded = foldOn() && gr.foldable && B.zEff * gr.n > w + 1
+  B.groups.forEach((gr, k) => { if (gr.x1 <= gr.x0 || gr.x1 < lo0 || gr.x0 > hi0) return; const w = gr.x1 - gr.x0; const folded = foldOn() && gr.foldable && B.zEff * gr.n > w + 1
     g.fillStyle = (gr as any).cp ? '#fbe3c4' : gr.nodes.length > 1 ? '#b9c7d1' : folded ? '#d8e0e6' : (k % 2 ? '#e7ecf0' : '#eef2f5'); g.fillRect(gr.x0, BH_BOX, w, BH_BOXH)
     if (w >= 3) { g.fillStyle = '#d3dbe1'; g.fillRect(gr.x0, BH_BOX, 1, BH_BOXH) }
     if (gr.rb) { g.fillStyle = '#0d9488'; g.fillRect(gr.x0, BH_MARK, w, 2) }
@@ -1531,10 +1549,13 @@ function drawBaseCore() {
   // 遺伝子: 見出しのトラック（遺伝子ごとに矢印、CDS の列は濃く）と、行の下の帯（その株の遺伝子: CDS 濃い・エキソン薄い・他は細い線）
   if (gOn) {
     const y0 = BH_A + AH; const xOfCol = (ci: number): [number, number] | null => { const kk = B.colItem[ci]; if (kk < 0) return null; return [B.xs[kk], B.xs[kk + 1]] }
-    const span = (bg: BGene): [number, number] | null => { let lo = Infinity, hi = -Infinity; for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!gCol(bg, ci)) continue; const r = xOfCol(ci); if (!r) continue; if (r[0] < lo) lo = r[0]; if (r[1] > hi) hi = r[1] } return hi > lo ? [lo, hi] : null }
+    const spanC = baseSpanCache(B)   // 12-15: 遺伝子の端（列の配置が同じなら同じ）を描くたびに数え直さない
+    const span = (bg: BGene): [number, number] | null => { const hit = spanC.get(bg); if (hit !== undefined) return hit; let lo = Infinity, hi = -Infinity; for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!gCol(bg, ci)) continue; const r = xOfCol(ci); if (!r) continue; if (r[0] < lo) lo = r[0]; if (r[1] > hi) hi = r[1] } const v: [number, number] | null = hi > lo ? [lo, hi] : null; spanC.set(bg, v); return v }
+    // 12-15: 列ごとの繰り返しは、見える（clip の内側に掛かる）項目の列だけ。以前は遺伝子の全長（MAPT で 13 万列）を毎回なめていた。省いた列は画面の外なので画素は同じ
+    const [hA, hB] = baseItemsIn(Math.max(B.sx - 1, vx0 - 8), Math.min(B.sx + Wb + 5, vx1 + 8)); const [hc0, hc1] = baseItemCols(hA, hB)
     g.fillStyle = '#f3f6f7'; g.fillRect(B.sx, y0, Wb, OGH)
     const seen = new Set<number>()
-    for (const bg of B.genes) { if (seen.has(bg.g.gid)) continue; seen.add(bg.g.gid); const sp = span(bg); if (!sp || sp[1] < B.sx || sp[0] > B.sx + Wb) continue; const col = geneColor(bg.g); const right = bg.g.fwd
+    for (const bg of B.genes) { if (seen.has(bg.g.gid)) continue; seen.add(bg.g.gid); const sp = span(bg); if (!sp || sp[1] < lo0 || sp[0] > hi0) continue; const col = geneColor(bg.g); const right = bg.g.fwd
       g.fillStyle = col; g.globalAlpha = .45; g.fillRect(sp[0], y0 + 3, sp[1] - sp[0], OGH - 6); g.globalAlpha = 1
       // 11-28（linear-speed）: 区画（ノード段ではノード）ごとに列の数だけ同じ矩形を描いていた（v1 の 50 kb 窓で 1 回の描画に 160 万回）。
       //   同じ矩形が続き、矩形の左右の端が装置の画素の境に乗る（どの画素も全部覆う）とき、不透明（CDS、alpha 1）は 2 回目以降を、半透明（エキソン、alpha 0.7）は
@@ -1542,17 +1563,18 @@ function drawBaseCore() {
       //   端が画素の途中にある（ノードの幅が 1.6 px など）ときは、端の画素は一部しか覆わず重ねるたびに少しずつ変わるので、従来どおり全部描く
       const tf = g.getTransform(); const fullPx = (a0: number, b0: number) => { const u = tf.a * a0 + tf.e, v = tf.a * b0 + tf.e; return tf.b === 0 && tf.c === 0 && Number.isInteger(tf.d) && Number.isInteger(tf.f) && Number.isInteger(y0) && Math.abs(u - Math.round(u)) < 1e-9 && Math.abs(v - Math.round(v)) < 1e-9 }
       let lastK = -1, lastKd = 0, run = 0
-      for (let ci = bg.c0; ci <= bg.c1; ci++) { const kd = gKind(bg, ci); if (kd !== 1 && kd !== 2) { lastK = -1; continue } const kk = B.colItem[ci]; const r = xOfCol(ci); if (!r) { lastK = -1; continue }
+      for (let ci = Math.max(bg.c0, hc0); ci <= Math.min(bg.c1, hc1); ci++) { const kd = gKind(bg, ci); if (kd !== 1 && kd !== 2) { lastK = -1; continue } const kk = B.colItem[ci]; const r = xOfCol(ci); if (!r) { lastK = -1; continue }
         if (kk === lastK && kd === lastKd) { run++; if (fullPx(r[0], r[1]) && (kd === 1 || run >= 8)) continue } else { lastK = kk; lastKd = kd; run = 0 }
         g.fillStyle = col; g.globalAlpha = kd === 1 ? 1 : .7; g.fillRect(r[0], y0 + (kd === 1 ? 1 : 4), Math.max(1, r[1] - r[0]), kd === 1 ? OGH - 2 : OGH - 8); g.globalAlpha = 1 }
       const w = sp[1] - sp[0]; if (w >= 10) { g.fillStyle = '#fff'; g.beginPath(); if (right) { g.moveTo(sp[1] - 5, y0 + 2); g.lineTo(sp[1] - 1, y0 + OGH / 2); g.lineTo(sp[1] - 5, y0 + OGH - 2) } else { g.moveTo(sp[0] + 5, y0 + 2); g.lineTo(sp[0] + 1, y0 + OGH / 2); g.lineTo(sp[0] + 5, y0 + OGH - 2) } g.fill() }
       const nm = bg.g.name || bg.g.locus || ''; g.font = '8px system-ui'; const tw = g.measureText(nm).width; if (nm && w >= tw + 12) { g.fillStyle = '#111'; g.fillText(nm, sp[0] + (right ? 3 : 7), y0 + OGH - 3) } }
+    const [rA, rB] = baseItemsIn(lo0, hi0); const [rc0, rc1] = baseItemCols(rA, rB)   // 12-15: 行の遺伝子の帯も見える項目の列だけ（以前は遺伝子の全長 × 行）
     B.lines.forEach((ln, k) => { if (rowTop[k] + rowHgt[k] < curOff - 40 || rowTop[k] > curY1 + 40) return; const gs = B.genesByHid.get(ln.hid); if (!gs || isRead(ln)) return; const y = rowTop[k] + ROW - 4
       // 1 つの区画（畳んだ群・俯瞰の群）に複数の列が入るので、区画ごとに 1 回だけ、区画の中で最も強い種類（CDS > エキソン > イントロン）で描く
       // （10-28: 列ごとに同じ区画を重ね塗りしていたので、変異の無い群＝区画だけ濃く（以前は太く）見えた）
       for (const bg of gs) { const col = geneColor(bg.g); const best = new Map<number, number>()
-        for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!gCol(bg, ci)) continue; const kk = B.colItem[ci]; if (kk < 0) continue; const kd = gKind(bg, ci) || 3; const cur = best.get(kk); if (cur == null || kd < cur) best.set(kk, kd) }
-        for (const [kk, kd] of best) { const x0 = B.xs[kk], x1 = B.xs[kk + 1]; if (x1 < B.sx || x0 > B.sx + Wb) continue
+        for (let ci = Math.max(bg.c0, rc0); ci <= Math.min(bg.c1, rc1); ci++) { if (!gCol(bg, ci)) continue; const kk = B.colItem[ci]; if (kk < 0) continue; const kd = gKind(bg, ci) || 3; const cur = best.get(kk); if (cur == null || kd < cur) best.set(kk, kd) }
+        for (const [kk, kd] of best) { const x0 = B.xs[kk], x1 = B.xs[kk + 1]; if (x1 < lo0 || x0 > hi0) continue
           g.fillStyle = col; g.globalAlpha = kd === 1 ? 1 : kd === 2 ? .55 : .25; g.fillRect(x0, y + (kd === 1 ? 0 : kd === 2 ? .5 : 1), Math.max(1, x1 - x0), kd === 1 ? 3 : kd === 2 ? 2 : 1) } }   // CDS 3 px・エキソン 2 px・イントロン 1 px
       g.globalAlpha = 1
       // 11-28: 機能喪失の目安の枠（Blocks と同じ色・線種）。その遺伝子を持つ行（bg.mi）にだけ
@@ -1586,6 +1608,9 @@ function drawBaseCore() {
         for (let ci = c0; ci <= c1; ci++) { if (A.refPos[ci] >= 0) anyRef = true; if (ib[ci]) inb = 1; if (!v) v = m.get(ci) || null }
         if (!anyRef) return; g.fillStyle = inb ? '#edf5ee' : '#dee2e6'; g.fillRect(x, yy + 1, w, ANN_VAR_H - 2)
         if (v) { const hom = /^1[/|]1$/.test(v.gt); g.fillStyle = hom ? '#c2255c' : '#f08c00'; g.fillRect(x, yy + (v.first ? 0 : 2), Math.max(2, w), v.first ? ANN_VAR_H : ANN_VAR_H - 4) } }) } }
+  }   // body の終わり（clip と translate の save は開いたまま。呼んだ側が restore する）
+  body(-Infinity, Infinity)
+  if (!exportPass && !headPass) baseBodyLast = { B, body, tf: baseTf, W, H, Wb }
   // 11-27（linear-speed）: ホバーの列の強調は、強調の直前の画の写し（hoverSnaps）から描き直せるようにする。以前はホバーの列が変わるたびに
   //   塩基の段を全部描き直していた（全ゲノム v1 の 50 kb 窓で 1 回 1.1 秒。ホイールで縦に動かす間に指が少しでも動くと毎回）
   const hl = () => { if (B.hoverCi != null && B.colItem[B.hoverCi] >= 0) { const kk = B.colItem[B.hoverCi]; g.fillStyle = 'rgba(13,148,136,.10)'; g.fillRect(B.xs[kk], 0, B.xs[kk + 1] - B.xs[kk], H) } }
@@ -1636,9 +1661,12 @@ function drawBaseCore() {
 // 横スクロールバー（本物の DOM。掴んで大きく動かせる）: 内側の幅＝全体の幅＋ラベル欄、scrollLeft ＝ sx
 function baseScrollSync(Wb: number) {
   const el = $('bscroll'); const B = base; const on = !!B && B.fullW > Wb; el.style.display = on ? 'block' : 'none'
-  if (on && B) { el.style.marginLeft = LAB + 'px'; el.style.width = `calc(100% - ${LAB}px)`; (el.firstElementChild as HTMLElement).style.width = (B.fullW + 4) + 'px'; if (Math.abs(el.scrollLeft - B.sx) > 0.5) el.scrollLeft = B.sx }   // 木とラベルの欄には掛けない
+  if (on && B) { el.style.marginLeft = LAB + 'px'; el.style.width = `calc(100% - ${LAB}px)`; (el.firstElementChild as HTMLElement).style.width = (B.fullW + 4) + 'px'; if (Math.abs(el.scrollLeft - B.sx) > 0.5) { el.scrollLeft = B.sx; bscrollSet = el.scrollLeft } }   // 木とラベルの欄には掛けない
 }
-$('bscroll').addEventListener('scroll', () => { const el = $('bscroll'); if (base && Math.abs(el.scrollLeft - base.sx) > 0.5) { base.sx = Math.max(0, Math.min(el.scrollLeft, Math.max(0, base.fullW - bodyPx() + 4))); draw() } })
+// 12-15（linear-scroll）: baseScrollSync が合わせた位置への scroll イベント（非同期に来る）は無視する。描き直しを 1 フレームにまとめたので、
+//   その間に進んだホイールの分を、遅れて来たこのイベントが古い位置へ戻していた（ホイール 10 回のうち 1〜4 回分が消えた）
+let bscrollSet = -1
+$('bscroll').addEventListener('scroll', () => { const el = $('bscroll'); if (Math.abs(el.scrollLeft - bscrollSet) < 0.5) { bscrollSet = -1; return } bscrollSet = -1; if (base && Math.abs(el.scrollLeft - base.sx) > 0.5) { base.sx = baseSnapSx(Math.max(0, Math.min(el.scrollLeft, Math.max(0, base.fullW - bodyPx() + 4)))); baseScrollDraw() } })
 const fmtBpShort = (n: number) => n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e4 ? Math.round(n / 1e3) + 'k' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n)
 // ---- 表示範囲の木（UPGMA）: 段ごとの距離 dist(i, j) を作り、travTree.ts の buildTree で木にする（株が多いと二段＝n√n） ----
 const isBaseCh = (c: string | undefined) => !!c && c !== '-' && c !== '.' && c !== '~' && c !== ' '
@@ -2734,7 +2762,7 @@ function spanLine(hid: number): string | null {
   return `  表示範囲の長さ ${h.len.toLocaleString()} bp（参照 ${refName} ${ref.len.toLocaleString()} bp、差 ${sg}${fmtbp(Math.abs(df))}）${exact}`
 }
 cv.addEventListener('mousemove', e => {
-  if (bDrag && base) { const dx = e.offsetX - bDrag.x; if (Math.abs(dx) > 2) bDrag.moved = true; base.sx = Math.max(0, Math.min(bDrag.sx - dx, Math.max(0, base.fullW - bodyPx() + 4))); draw(); return }
+  if (bDrag && base) { const dx = e.offsetX - bDrag.x; if (Math.abs(dx) > 2) bDrag.moved = true; base.sx = baseSnapSx(Math.max(0, Math.min(bDrag.sx - dx, Math.max(0, base.fullW - bodyPx() + 4)))); baseScrollDraw(); return }
   if (base) { baseHover(e); return }
   lastMoveEv = e
   if (drag) { drag[1] = e.offsetX; og.clearRect(0, winTop, ov.width, winH); og.fillStyle = 'rgba(52,152,219,.2)'; og.fillRect(Math.min(drag[0], drag[1]), winTop, Math.abs(drag[1] - drag[0]), winH); return }
@@ -2875,6 +2903,9 @@ function paintAll() {
 //   （全部を描き直したときと同じ画素。tools/hover_cost.mjs で比べる）。描いた後に範囲・幅・横の位置などが変わったら写しは使わず全部を描く
 type HoverSnap = { B: BaseState; canvas: HTMLCanvasElement; snap: HTMLCanvasElement; tf: DOMMatrix; W: number; H: number; sx: number; curOff: number; curY1: number; head: boolean; hl: () => void; post: (() => void) | null }
 const hoverSnaps: HoverSnap[] = []; const snapPool = new Map<HTMLCanvasElement, HTMLCanvasElement>()
+// 12-15（linear-scroll）: 最後に全部を描いた塩基段の body（drawBaseCore の閉包）と、見出しの文字の幅（横に動かしても位置が変わらないので帯で描き直す）
+let baseBodyLast: { B: BaseState; body: (vx0: number, vx1: number) => void; tf: DOMMatrix; W: number; H: number; Wb: number } | null = null
+let baseHdrW = 0
 function hoverSnapTake(B: BaseState, tf: DOMMatrix, W: number, H: number, hl: () => void) {
   const c = g.canvas as HTMLCanvasElement; if (!c.width || !c.height) return; let s = snapPool.get(c); if (!s) { s = document.createElement('canvas'); snapPool.set(c, s) }
   s.width = c.width; s.height = c.height; s.getContext('2d')!.drawImage(c, 0, 0)
@@ -2896,6 +2927,56 @@ function baseHoverRepaint(): boolean {
     }
   } finally { g = main; curOff = off; curY1 = y1; headPass = hp }
   paintPins(); return true
+}
+// 12-15（linear-scroll）: 塩基・ノードの段の横スクロール。以前は 1 回のホイール・ドラッグごとに全部を描き直していた
+//   （MAPT 全体を 100 株で開いた Nodes で 1 回 0.4 s・fillRect 26 万回。CPU 4 倍で 1.6 s）。
+//   ここでは、ホバー用の写し（強調の直前の画＝hoverSnaps）を横にずらし（同じ canvas への drawImage）、新しく見えた帯・右端の余白・
+//   位置の動かない見出しの文字の帯だけを body で描き足してから、写しから本体を組む（baseHoverRepaint と同じ手順＝強調・ラベル・木・固定の印）。
+//   帯の中は全部を描いたときと同じ手順で描く。ただし Skia の塗りは平行移動に対して厳密には不変でなく（座標の浮動小数点の丸め）、
+//   ずらした所の斜めの縁（挿入の三角など）が色の値で 1〜十数だけ違うことがある（v2 の MAPT で 1 回 40 px ずらすと 360 万画素のうち 54 画素）。
+//   そこで、動かしている間は描き足しで済ませ、止まって 200 ms たったら全部を描き直す（止まった画は全部を描いたものと画素が同じ）。
+//   ずらす量が装置の画素の整数でないとき・半画面より大きいときは全部を描く。ホイールやドラッグは requestAnimationFrame で 1 フレーム 1 回にまとめる
+let baseScrollRaf = 0, baseSettleTimer = 0
+function baseScrollDraw() {
+  if (baseScrollRaf) return
+  baseScrollRaf = requestAnimationFrame(() => { baseScrollRaf = 0; const t0 = performance.now(); let ok = false; try { ok = baseScrollPaint() } catch { ok = false }
+    if (baseSettleTimer) { clearTimeout(baseSettleTimer); baseSettleTimer = 0 }
+    if (!ok) { draw(); return }
+    pmark('lin:draw', t0); const B = base; baseSettleTimer = window.setTimeout(() => { baseSettleTimer = 0; if (base === B && !baseScrollRaf) draw() }, 200) })
+}
+// 横の位置を装置の画素に揃える（ずらして描けるように）
+const baseSnapSx = (sx: number) => { const d = devicePixelRatio; return Math.round(sx * d) / d }
+function baseScrollPaint(): boolean {
+  const B = base, L = baseBodyLast; if (!B || !L || L.B !== B || exportPass || !cv.isConnected || hoverSnaps.length !== 1) return false
+  const S = hoverSnaps[0]; if (S.B !== B || S.canvas !== cv || S.head || !S.post || S.snap.width !== cv.width || S.snap.height !== cv.height) return false
+  const W = cv.parentElement!.clientWidth; if (W !== L.W || W !== S.W || S.curOff !== winTop || S.H !== L.H) return false
+  const dpr = devicePixelRatio; if (S.tf.a !== dpr) return false
+  baseLayout(L.Wb)   // 配置は前と同じ（作り直さない）。sx を端で止める
+  const dx = S.sx - B.sx; const d = dx * dpr; const x0 = LAB * dpr
+  if (Math.abs(d - Math.round(d)) > 1e-6 || Math.abs(dx) > L.Wb / 2 || !Number.isInteger(x0)) return false
+  if (dx !== 0) {
+    const sg = S.snap.getContext('2d')!; const di = Math.round(d), w = S.snap.width - x0, h = S.snap.height
+    sg.save(); sg.setTransform(1, 0, 0, 1, 0, 0); sg.globalAlpha = 1; sg.globalCompositeOperation = 'source-over'   // 画は不透明（背景を塗ってある）
+    if (di < 0) sg.drawImage(S.snap, x0 - di, 0, w + di, h, x0, 0, w + di, h); else sg.drawImage(S.snap, x0, 0, w - di, h, x0 + di, 0, w - di, h)
+    sg.restore()
+    // 描き足す帯（canvas の CSS 座標 [x0, x1) × [y0, y1)）: 新しく見えた所、右端（見える範囲の外の 4 px と、そこへずれ込んだ所）、見出しの文字
+    const yA = winTop, yB = winTop + winH, Wb = L.Wb; const bands: [number, number, number, number][] = []
+    if (dx < 0) bands.push([LAB + Wb + dx - 8, W, yA, yB]); else bands.push([LAB, LAB + dx + 8, yA, yB], [LAB + Wb - 8, W, yA, yB])
+    if (baseHdrW > 0) { const ty = TOP - CNT - 2; bands.push([LAB, Math.min(W, LAB + 2 + baseHdrW + 4), ty - 14, ty + 6]) }
+    if (dx < 0 && [...baseVep.keys()].some(mi => B.rows[mi])) bands.push([LAB, LAB + 120, yA, yB])   // VEP の文字は印より右へはみ出す。印が左端から外れると全部を描いたときは文字ごと出ないので、左端も描き直す
+    const main = g, off = curOff, y1 = curY1
+    try {
+      g = sg
+      for (const [a, b, c, e] of bands) {
+        sg.setTransform(L.tf); sg.save(); sg.beginPath(); sg.rect(a, c, b - a, e - c); sg.clip(); curOff = Math.max(off, c); curY1 = Math.min(y1, e)
+        try { L.body(B.sx + (a - LAB), B.sx + (b - LAB)); sg.restore() } finally { sg.restore() }
+      }
+    } finally { g = main; curOff = off; curY1 = y1; sg.setTransform(1, 0, 0, 1, 0, 0) }
+    S.sx = B.sx
+  }
+  if (!baseHoverRepaint()) return false
+  baseScrollSync(L.Wb); baseEmitVisible(L.Wb)
+  return true
 }
 ;(window as any).__amipaRedraw = () => draw()   // 検証用（ホバーの描き直しと全部の描き直しの画素を比べる）
 // 行の固定（11-13）: 印（ラベル欄の左端の青い縦線）、固定域の画（本体の canvas から写す）、固定域の上の操作を本体へ渡す
@@ -3012,7 +3093,7 @@ cv.addEventListener('wheel', e => {
   if (base && e.offsetX >= LAB) {   // 塩基の段: Ctrl＋ホイール＝拡大縮小、横向きのホイール（横スワイプ・Shift＋ホイール）＝横に動かす、縦のホイール＝ページの縦スクロール（10-30: 他の段と同じに）
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); baseZoomStep(e.deltaY < 0 ? 1 : -1, e.offsetX - LAB); return }
     const d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : (e.shiftKey ? e.deltaY : 0)) * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? bodyPx() : 1)   // 11-28: 行・ページ単位のホイールも画素に直す
-    if (d) { e.preventDefault(); base.sx = Math.max(0, Math.min(base.sx + d, Math.max(0, base.fullW - bodyPx() + 4))); draw() }
+    if (d) { e.preventDefault(); base.sx = baseSnapSx(Math.max(0, Math.min(base.sx + d, Math.max(0, base.fullW - bodyPx() + 4)))); baseScrollDraw() }
     return
   }
   if (true) return; if (!root || e.offsetX < LAB) return; const inRows = ($('mode') as HTMLSelectElement).value === 'rows'; if (!inRows || oy(e) >= TOP) return; /* ホイールの拡大縮小は無効（ドラッグで） */ e.preventDefault(); const x = xOfPx(e.offsetX); const f = e.deltaY > 0 ? 1.25 : 0.8; const n0 = x - (x - view[0]) * f, n1 = x + (view[1] - x) * f; pushHist(); view = [Math.max(0, n0), Math.min(root!.R - 1, n1)]; draw(); scheduleRange() }, { passive: false })
@@ -3499,7 +3580,8 @@ $('wlnote').addEventListener('change', () => { if (!wl || wl.pos < 0) return; wl
   state: () => getState(), rung: () => curRung(), emph: () => emph ? emph.hids.size : 0,   // 11-25 改: 試験用
   // 12-15（linear-collapse-base）: 試験・計測用。株の選択を置き換える（名前の並び）、塩基段に送る株の数・株 × bp・畳みの代表数
   selectHaps: (names: string[]) => selStore.replace(names), hapNames: () => root ? root.haps.map(h => h.hap) : [],
-  baseInfo: () => ({ cells: baseCells(), keep: baseHidSet()?.size ?? null, reps: hapOrder.length, groups: [...groupOf.values()].filter(g => g.length > 1).length, collapsed: collapsedNow(), open: base ? { haps: base.req?.keep?.size ?? null, rows: base.rows.length, cols: base.cols.length } : null, why: rungWhy('node') }),
+  baseInfo: () => ({ cells: baseCells(), keep: baseHidSet()?.size ?? null, reps: hapOrder.length, groups: [...groupOf.values()].filter(g => g.length > 1).length, collapsed: collapsedNow(), open: base ? { haps: base.req?.keep?.size ?? null, rows: base.rows.length, cols: base.cols.length } : null, why: rungWhy('node'), sx: base ? base.sx : null, fullW: base ? base.fullW : null }),
+  baseScrollTo: (sx: number) => { if (base) { base.sx = sx; draw() } return base ? base.sx : null },   // 12-15（linear-scroll）: 試験用。その位置で全部を描き直す（横スクロールの描き足しと比べる）
   rowsShown: () => base ? base.lines.filter(l => !l.pin && l.hid >= 0 && !(base!.rows[l.mi] as any)?.read && !l.cov).length : rowHids.length - nPinRows,
   readMode: () => base?.readMode ?? null,
   covRowClient: () => { if (!base) return null; const k = base.lines.findIndex(l => !!l.cov); if (k < 0 || rowTop[k] == null) return null; const w = $('wrap'); w.scrollTop = Math.max(0, rowTop[k] - TOP - 40); const r = cv.getBoundingClientRect(); return { x: r.left + LAB + 60, y: r.top + rowTop[k] - winTop + rowHgt[k] / 2, k } },   // 11-25: 試験用（要約の行）
