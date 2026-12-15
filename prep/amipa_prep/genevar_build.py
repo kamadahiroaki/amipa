@@ -32,7 +32,8 @@
            ref_aa（参照のタンパク質のアミノ酸数。終止を除く）, cat（株の注釈の転写産物の CAT の属性の要約。無ければ空）
   事象表: ev_gid, ev_ty, ev_pos（参照のアミノ酸位置 1 始まり）, ev_ref, ev_alt（アミノ酸は文字コード。indel は欠失・挿入の塩基数、
            frameshift は ref=挿入−欠失の差（符号つき）・alt=ずれた位置から株の翻訳が止まるまでのコドン数（止まらなければ 0））,
-           ev_tok（株のパスのトークンの添字＝viewer が座標に直す）, ev_fl（1: 判定できる写しの 9 割以上が同じ事象を持つ）
+           ev_tok（株のパスのトークンの添字＝viewer が座標に直す）, ev_fl（1: 判定できる写しの 9 割以上が同じ事象を持つ。12-15: 開始コドンが整列しない開始喪失と
+           CDS の先頭の欠けの位置を stl_cause で置き直したもの 2 継ぎ目・4 上流がパスに無い（その行は状態 3）・8 株が開始コドンのノードを通る）
 """
 import argparse, os, re, sqlite3, sys, time, zlib
 from collections import defaultdict, Counter
@@ -845,6 +846,48 @@ else:
             else: bycopy_own[(extra[0], extra[1])].append(gid)
 log(f"パスを開いた {nopen[0]:,} 回（区間の外を読むためにパス全体を読み直した {nfull[0]:,} 回）")
 log(f"A（写し）: {dict(nal)}、A（注釈自身）: {dict(nao)}、事象 {len(evs):,}")
+# 12-15（lof-cause-fix）: 参照の開始コドンが株の CDS に整列しない開始喪失（alt '-'）は、事象の位置が株の CDS の 5' 端（正常な株も通るノード）だった。
+#   株のパスを上流へ辿って原因の位置に置き直す（stl_cause.py）。同じ位置にあった CDS の先頭の欠け（aa 1 の欠失・フレームシフト）も同じ所へ。
+#   上流が参照に戻らないままパスの端に着いた（遺伝子の途中でパスが始まる。HG01943#1 の TNKS はアセンブリの 54 万 bp の N の直後）なら判定しない（状態 3）
+import stl_cause
+STL_FIX = {}   # gid → (種類, 元のトークン, 新しいトークン)
+STL_FL = {"junction": 2, "pathend": 4, "start": 8}   # 事象の印（ev_fl）のビット: 2 継ぎ目（参照の開始コドンを含む区間を株が飛ばす）・4 上流がパスに無い・8 株は開始コドンのノードを通る
+def stl_fix():
+    tg = defaultdict(list)
+    for k, e in enumerate(evs):
+        if e[1] == STL and e[4] == ord('-'): tg[e[0]].append(k)
+    if not tg: return
+    rd = PathReader(a.distill); rsets = {}; cnt = Counter()
+    for gid in sorted(tg, key=lambda x: G[x][0]):
+        R_gid = src_of.get(gid)
+        if R_gid is None: continue
+        b_ = pieces_idx(gid)[0]
+        rf = refcache.get((R_gid, b_)) if G[gid][2] is not None else refcache.get((R_gid, own_pair_c(gid, b_)[1]))
+        if not rf: continue
+        rk = (R_gid, rf["par"])
+        if rk not in rsets:
+            ix = par_idx(R_gid, rf["par"]) if cstart.get(R_gid) else None
+            rsets[rk] = None if ix is None or not len(ix) else stl_cause.ref_sets(rd, p_off, s_bp, int(C[ix[0], 2]), int(C[ix, 3].min()), int(C[ix, 4].max()), G[R_gid][1])
+        rs_ = rsets[rk]
+        if rs_ is None: continue
+        tk0 = evs[tg[gid][0]][5]
+        kind, tk = stl_cause.locate(rd, p_off, s_bp, G[gid][0], G[gid][1], tk0, rs_[0], rs_[1]); cnt[kind] += 1
+        STL_FIX[gid] = (kind, tk0, tk)
+        if kind == "none": continue
+        for k in ev_idx[gid]:
+            e = evs[k]
+            if e[5] == tk0 and (e[1] == STL or (e[1] in (DEL, FS) and e[2] == 1)): e[5] = tk; e[6] |= STL_FL[kind]
+        row = rows_g.get(gid)
+        if kind == "pathend" and row is not None and row[1] == 2 and row[3] == STL: row[1] = 3; cnt["partial"] += 1
+    rd.close()
+    log(f"開始喪失（開始コドンが整列しない）の原因の位置: {dict(cnt)}")
+ev_idx = defaultdict(list)
+for k_, e_ in enumerate(evs): ev_idx[e_[0]].append(k_)
+stl_fix()
+_part = {g_ for g_, v_ in STL_FIX.items() if v_[0] == "pathend" and rows_g.get(g_) is not None and rows_g[g_][1] == 3}
+if _part:   # 判定しない行は 9 割の数えにも入れない
+    for d_ in (bycopy, bycopy_own):
+        for k_ in list(d_): d_[k_] = [x for x in d_[k_] if x not in _part]
 # 9 割以上の写しが同じ事象 → 参照の側が外れ値（事象に印、機能喪失なら状態 4）
 evarr = np.array(evs, np.int64).reshape(-1, 7) if evs else np.zeros((0, 7), np.int64)
 ev_by_gid = defaultdict(list)
@@ -860,9 +903,9 @@ for R_gid, cps in list(bycopy.items()) + list(bycopy_own.items()):   # 写しは
     if not common: continue
     for x in cps:
         for k in ev_by_gid.get(x, []):
-            if ekey(evs[k]) in common: evarr[k, 6] = 1; ncommon += 1
+            if ekey(evs[k]) in common: evarr[k, 6] |= 1; ncommon += 1
         r_ = rows_g[x]
-        if r_[1] == 2 and any(evs[k][1] == r_[3] and evs[k][2] == r_[2] and evarr[k, 6] for k in ev_by_gid.get(x, [])): r_[1] = 4; nref += 1
+        if r_[1] == 2 and any(evs[k][1] == r_[3] and evs[k][2] == r_[2] and evarr[k, 6] & 1 for k in ev_by_gid.get(x, [])): r_[1] = 4; nref += 1
 log(f"9 割以上の写しが同じ事象 {ncommon:,}、機能喪失だが参照が外れ値 {nref:,}")
 
 # CAT の属性（株の注釈の選んだ転写産物の行。gcol に前もって要約してある）
