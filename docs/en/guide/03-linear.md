@@ -253,13 +253,30 @@ Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 - 選んだ株だけ (selected only): limit the Linear rows to the selected haplotypes. Off by default, so Linear shows all haplotypes. While it is on, the bar button reads Haplotypes: 選んだ株だけ.
 - 選んだ株を上に写す (copy selected haplotypes to the top): put a copy of each selected haplotype's row just below the header (the row also stays in place). Off by default.
 - 参照の株を上に写す (copy reference haplotypes to the top): always copy the reference haplotypes (GRCh38, CHM13 and the haplotype used as the seed of the shared axis) just below the header, whether selected or not. On by default.
-- Find haplotype: search by part of a name. Enter jumps to the next match; Select selects all matches.
 - Load…: load an attribute table (TSV or CSV; first column is the sample or haplotype name). The file is not sent to the server. Its columns then appear under Group by to group rows. Only haplotypes in table shows only haplotypes listed in the table.
 - Group by: Selected first (selected haplotypes first), Emphasized first (haplotypes outlined by the Inspector's Linear で表示), a column of the attribute table, or gene presence.
 - Order: Tree or Name.
 - Collapse similar: merge close branches of the tree and show one representative (`+n` before the name). Useful with many rows. Works only when Order is Tree. At Nodes and Bases only the representatives are read, so the haplotypes × bp limit is reached later.
+- Rows at most: set a number of rows, and the Collapse similar threshold is chosen to stay within it. It is chosen again when the range changes, and dropped when you move the slider.
+- Keep apart: when haplotypes in a collapsed branch differ in the chosen property, show one row per value. The default is the copy number of the highlighted genes. Possible loss of function and the columns of a loaded attribute table can also be chosen.
+- 選んだ株・固定した株は畳まない (never collapse selected and pinned haplotypes): on by default. A branch can still be collapsed when all of its haplotypes are selected.
+- Keep tree: while on, the current tree and its open and collapsed branches are kept when the range or level changes. Use it to view a neighboring region with the grouping of the current one.
+- Reset: undo branches opened or collapsed by hand and haplotypes pulled out of a group.
 
-The tree is a UPGMA tree built from the differences between haplotypes within the current range (not a phylogenetic inference) and is rebuilt when the range changes.
+### Collapse and open branches
+
+- Point at a branch (vertical line) of the tree: its range is shaded and a `−` button appears. Click `−`, or right-click the branch, to collapse it.
+- A collapsed branch is a red triangle. Click the triangle or the `+n` after the name to open one level; hold Shift to open everything below.
+- Branches opened or collapsed by hand take priority over the Collapse similar slider. If the range changes while Keep tree is off, the tree is rebuilt, and the haplotypes you collapsed stay collapsed wherever they still form a branch.
+- At Nodes and Bases, opening a branch reads the missing haplotypes. If that would exceed the limit, the branch stays collapsed and the reason is shown.
+
+### Find a haplotype
+
+Type part of a name in Find haplotype above the row names. With the pointer over Linear, Ctrl+F (⌘F) also goes to this box; press it again in the box for the browser's search. Separate several names with commas or line breaks. If an attribute table is loaded, attribute values such as `AFR` also match.
+
+The list includes haplotypes hidden in collapsed branches or by filters, and shows where each one is. Enter, ↑ and ↓ move through the matches. Choosing a hidden haplotype pulls only that haplotype out into its own row; the rest of its group stays collapsed. Click × after the name to put it back. A collapsed row that contains matches shows their number in yellow, and its triangle turns orange.
+
+The tree is a UPGMA tree built from the differences between haplotypes within the current range (not a phylogenetic inference) and is rebuilt when the range changes (unless Keep tree is on).
 
 ## Link with the graph
 

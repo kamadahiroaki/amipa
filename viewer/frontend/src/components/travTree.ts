@@ -3,7 +3,7 @@
 //   n >  FULL_MAX: 二段（10-15 の Blocks の方式を移植）。最遠点抽出で √n 個の目印 → 各株を最も近い目印の群へ（n√n 回の距離）
 //                  → 群の中は全対で UPGMA → 群どうしは群の中心（距離の和が最小の株）の距離で UPGMA → 継ぐ。遠い株どうしの厳密な比較を省く
 //   木の高さ h は併合の距離そのもの（半分にしない。描画と treeCut がこれを前提にしている）
-export type Clade = { leaves: number[]; size: number; h: number; kids: Clade[]; rep?: number; collapsed?: boolean }
+export type Clade = { leaves: number[]; size: number; h: number; kids: Clade[]; rep?: number; reps?: number[]; collapsed?: boolean }
 export type TreeHow = 'exact' | 'two-level'
 
 const urlNum = (k: string): number | null => { try { const v = new URLSearchParams(location.search).get(k); return v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null } catch { return null } }
