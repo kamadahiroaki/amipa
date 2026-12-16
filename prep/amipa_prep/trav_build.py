@@ -993,9 +993,17 @@ if a.fix_runs and a.fix_runs_max > 0 and seed_bounds is not None:
     blb = np.array([int(np.bincount(lab[k * BIN:(k + 1) * BIN] + 1).argmax()) - 1 for k in range(nbn)])
     cutb = np.flatnonzero((np.abs(np.diff(bmed)) > JUMP) | (np.diff(blb) != 0)) + 1
     st_ = np.concatenate(([0], cutb)) * BIN; en_ = np.minimum(np.concatenate((cutb, [nbn])) * BIN, order.size)
+    # 12-16: 切れ目を区画の境でなく実際に跳ぶ錨の位置まで詰めた連なりも案に加える。区画の境だけだと、前の段で動いた錨の数しだいで格子がずれ、同じ連なりが案に
+    #   出たり出なかったりした（全ゲノム v2 の chrX の NXF2B 付近の 3,000 錨）。境の両側の区画の中で、左は左の中央値・右は右の中央値に近い錨が最も多くなる所を切れ目にする
+    cutx = []
+    for k_ in cutb.tolist():
+        w0, w1 = (k_ - 1) * BIN, min((k_ + 1) * BIN, order.size); r1_ = np.abs(sv[w0:w1] - bmed[k_]) < np.abs(sv[w0:w1] - bmed[k_ - 1])
+        sc_ = np.concatenate(([0], np.cumsum(~r1_))) + np.concatenate((np.cumsum(r1_[::-1])[::-1], [0])); cutx.append(w0 + int(sc_.argmax()) if bmed[k_] != bmed[k_ - 1] else k_ * BIN)
+    cutx = np.unique(np.asarray(cutx, np.int64)); runs_ = list(zip(st_.tolist(), en_.tolist())); seen_ = set(runs_)
+    runs_ += [r_ for r_ in zip([0] + cutx.tolist(), cutx.tolist() + [int(order.size)]) if r_ not in seen_]
     ro = np.argsort(sv, kind="stable"); svs = sv[ro]
     cand = []; cuts = []
-    for s0_, e0_ in zip(st_.tolist(), en_.tolist()):
+    for s0_, e0_ in runs_:
         if e0_ - s0_ < MINSEG: continue
         lb_ = int(np.bincount(lab[s0_:e0_] + 1).argmax()) - 1
         if lb_ < 0: continue
