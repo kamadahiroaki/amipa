@@ -13,7 +13,7 @@ import { insannRange, insannAllele, insannSeq } from '../insann'
 export const travRouter = Router()
 
 // 11-04: 計算は travWorker（travOps.ts）で。メインは要求を渡して返事をそのまま返すだけ
-for (const op of ['root', 'range', 'path', 'atoms', 'chroms', 'nodes', 'cols', 'nleaf', 'reads', 'genes', 'nodeset', 'locate', 'genedensity', 'readname', 'refx', 'refpts', 'pair', 'nodeori', 'interval', 'edgepasses', 'pathpos', 'genelist', 'spanbp', 'cnv', 'cnvat'])
+for (const op of ['root', 'range', 'path', 'atoms', 'chroms', 'nodes', 'cols', 'nleaf', 'reads', 'genes', 'nodeset', 'locate', 'genedensity', 'readname', 'refx', 'refpts', 'pair', 'nodeori', 'interval', 'edgepasses', 'pathpos', 'genelist', 'genefocus', 'spanbp', 'cnv', 'cnvat'])
   travRouter.get('/trav/' + op, (req, res) => sendTrav(res, op, req.query as Record<string, string>))
 // 11-12: 遺伝子検索は索引 <db>.gsearch をメインスレッドで直接引く（worker の列に並ばない）。索引が無い DB だけ従来どおり worker へ
 //   12-16: 範囲の広い当たり（SPLIT_MIN_X 以上）は、合意座標の上で離れた塊に割れていないかを worker で確かめ、割れていれば parts（大きい順）を付け、x0・x1 は一番大きい塊にする

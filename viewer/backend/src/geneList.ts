@@ -37,6 +37,21 @@ function lofOf(g: Inst): { st: 'lof' | 'refdiff' | null; kind?: string } {
 /** 株の集合を base64 のビット列に（hid → ビット） */
 function bits(hids: Iterable<number>, H: number): string { const a = new Uint8Array((H + 7) >> 3); for (const h of hids) if (h >= 0 && h < H) a[h >> 3] |= 1 << (h & 7); return Buffer.from(a).toString('base64') }
 
+/** 選んだ遺伝子の、窓に掛かる写しの位置（12-17）。通過の錨の数で間引かない: SMN1 のように錨の少ない配列に載る遺伝子は、その通過（錨 50 個未満）が行に出ず、/api/trav/genes にも出ない。
+ *  コンティグ上の位置（start・end）も返し、画面は前後の片の間に置く。gids は元の遺伝子の番号（写しは orth が指す） */
+export function travGeneFocus(t: Trav, x0: number, x1: number, gids: number[]): any {
+  x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1)); const G: GeneX | null = t.tx && t.xt ? openGeneX(t.file, genesPathOf(t)) : null
+  if (!G || !gids.length) return { error: 'no .genex', rows: [] }
+  const MAXN = 600_000; const est = genexCount(G, x0, x1, MAXN); if (est > MAXN) return { tooMany: true, n: est, max: MAXN, rows: [] }
+  const has = new Set((G.db.prepare('PRAGMA table_info(g_b)').all() as { name: string }[]).map(c => c.name)); const want = new Set(gids); const oc = has.has('orth') ? 'orth' : 'NULL'
+  const q = G.db.prepare(`SELECT gid, ${oc} AS orth, hid, pid, x0, x1, start, "end" AS e, strand, pseudo, name FROM g_b WHERE bin BETWEEN ? AND ? AND x0 <= ? AND x1 >= ? AND (gid IN (${gids.map(() => '?').join(',')})${has.has('orth') ? ` OR orth IN (${gids.map(() => '?').join(',')})` : ''})`)
+  const rows: any[] = []; const par = has.has('orth') ? [...gids, ...gids] : gids
+  for (let L = 0; L < G.shifts.length; L++) { const s = G.shifts[L], o = G.offsets[L]; checkCancel()
+    for (const r of q.iterate(o + (x0 >> s), o + (x1 >> s), x1, x0, ...par) as IterableIterator<any>) { const P = t.paths[r.pid]
+      rows.push([want.has(r.orth) ? r.orth : r.gid, r.gid, r.hid, r.x0, r.x1, r.start, r.e, (r.strand === '-' ? -1 : 1) * ((P?.orient ?? 1) < 0 ? -1 : 1), P?.path ?? '', P?.excluded ? 1 : 0]) } }
+  return { x0, x1, rows }   // [元の遺伝子, 写し, 株, x0, x1, コンティグ上の始まり, 終わり, 向き（コンティグの主な向きに対して）, パス名, 冗長なコンティグ]
+}
+
 export function travGeneList(t: Trav, x0: number, x1: number, gset = 'annot', minAnchors = 50): any {
   const T0 = Date.now()
   x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1))

@@ -13,7 +13,7 @@ import { travContigPair } from './contigPair'
 import Database from 'better-sqlite3'
 import { isRawObj, rawClose } from './msaNative'
 import { genesPathOf } from './trav'
-import { travGeneList } from './geneList'
+import { travGeneList, travGeneFocus } from './geneList'
 import { cnvOf, cnvWhy, travCnv, travCnvAt, xpassInRange } from './cnv'
 import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travGeneSplit, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange, effFloor, txRowsAny } from './trav'
 
@@ -104,6 +104,7 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
     return travContigPair(t, { tgt: String(q.tgt), par: q.par ? String(q.par) : undefined, wx0: n(q.x0), wx1: n(q.x1), win: q.win === '1', gap: n(q.gap), minrun: n(q.minrun), rchrom: q.rchrom ? String(q.rchrom) : undefined, rs: n(q.rs), re: n(q.re) }) }),
   // 12-11: 表示範囲の遺伝子の一覧（株ごとの写しを遺伝子ごとに束ねた 1 行ずつ。geneList.ts）
   genelist: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withStale(withT(q, t => travGeneList(t, r[0], r[1], q.gset ? String(q.gset) : 'annot', minanch(q))), q) },
+  genefocus: q => { const r = range(q); if (!r) return bad('bad x0/x1'); return withT(q, t => travGeneFocus(t, r[0], r[1], String(q.gids || '').split(',').map(Number).filter(Number.isInteger).slice(0, 12))) },
   genelof: q => withT(q, t => travGeneLof(t, (Array.isArray(q.gids) ? q.gids : []).filter((x: unknown) => Number.isInteger(x)))),
   genedensity: q => withT(q, t => travGeneDensity(t, Number(q.x0) || 0, Number(q.x1) || 1e12, Number(q.nbin) || 300, minanch(q), q.gset ? String(q.gset) : 'annot')),
 }

@@ -6,7 +6,7 @@ Linear lays all haplotypes, one row each, on [the horizontal axis shared by all 
 
 ![The whole of chr22 in hprc-v2.0-mc-grch38 at the Blocks level (similar rows merged with Collapse similar)](../../images/guide/linear-blocks.png)
 
-- Left: tree and row names. `(n)` after a name is the number of [traversals](glossary.md#traversal) in range. A small purple mark after a name means that the current range overlaps a contig of that haplotype that is not shown as a row, because it follows nearly the same path as another contig of the same haplotype. Hover over the mark to see the contig names and positions. Turn on Hidden copies under Tracks to draw those spans as purple dashed lines under the row. Drag the border between the name column and the body to change the column width; double-click it to fit the names in view. The width is saved in the browser.
+- Left: tree and row names. If two or more contigs of a haplotype pass through the range, the number follows the name, as in `2 contigs` (nothing is shown for one). A thin line joining the blocks of a row means that the same contig continues; where there is only the line, the haplotype either lacks the sequence or has sequence with too few markers on the shared axis to draw. A black vertical line is the border between contigs. Point at the name to see contig names and positions. A small purple mark after a name means that the current range overlaps a contig of that haplotype that is not shown as a row, because it follows nearly the same path as another contig of the same haplotype. Hover over the mark to see the contig names and positions. Turn on Hidden copies under Tracks to draw those spans as purple dashed lines under the row. Drag the border between the name column and the body to change the column width; double-click it to fit the names in view. The width is saved in the browser.
 - Top: the scale of the shared axis and the strip of blocks (the overview). The strip's height is the fraction of haplotypes passing; red marks show where some haplotype passes twice or more. The label at the top left of the strip gives the reference position and length of the whole view and the number of blocks; hover over a block for its length and the number of haplotypes passing.
 - Tracks at the right edge chooses the bands drawn under each row (genes, reads, insertion classes and so on).
 - ? at the right end of the bar shows or hides the full legend.
@@ -17,7 +17,7 @@ Linear lays all haplotypes, one row each, on [the horizontal axis shared by all 
 - Drag along the scale (top) to zoom to that range.
 - Double-click a block in the top strip to go to it; double-click elsewhere to see everything.
 - Fit shows everything, Back returns to the previous range and level, Zoom out widens 3× around the center.
-- Type a gene name in the Gene box and press Enter to go to it.
+- Type a gene name in the Gene box and press Enter to go to it. The chosen gene is highlighted in color, and its copy number in each haplotype appears after the row name (`0`: not in the annotation of this haplotype; `外`: outside the range). Separate names with commas, as in `SMN1, SMN2`, to highlight several. ＋強調 in the candidate list adds a gene to the highlight without moving. Only hides the other genes. A gene on sequence with too few markers to be drawn as blocks is placed by its position on the contig.
 - Genes opens a list of the genes in the displayed range; click a row to go to that gene ([Genes and variants](04-genes-variants.md)).
 - From graph marks, as peaks on the overview, where the nodes currently visible in the graph fall on the shared axis. With a single peak it moves there.
 
@@ -81,7 +81,7 @@ At the Blocks and Anchors levels the text ends with the span length (表示範�
 Consensus and Per row in the bar switch how rows are laid out.
 
 - Consensus: all haplotypes lined up on the shared axis, so the same place lines up vertically.
-- Per row: each haplotype in its own order (the order along its contigs). Colored bands ([bands between rows](glossary.md#bands-between-rows)) join the same place in neighboring rows, so rearrangements and inversions appear as crossings.
+- Per row: each haplotype in its own order (the order along its contigs). Colored bands ([bands between rows](glossary.md#bands-between-rows)) join the same place in neighboring rows, so rearrangements and inversions appear as crossings. When both rows have two or more copies of a block, the copies are joined one to one, matching similar order and direction. Between rows with different copy numbers, an extra copy is joined to the most similar one, so a crossing can appear where a copy in the opposite direction is gained.
 
 ![ecoli50 in Per row](../../images/guide/linear-perrow.png)
 
