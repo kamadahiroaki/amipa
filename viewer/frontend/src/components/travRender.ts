@@ -3110,7 +3110,7 @@ $('crumb').addEventListener('click', e => { const r = (e.target as HTMLElement).
 // 遺伝子名の検索（11-12 作り直し）: サーバは索引 <db>.gsearch を引いて 1 遺伝子 1 行で返す（株数・写しの座標の和集合・場所）。
 //   入力中に候補を出し（200 ms 待って問い合わせ、前の問い合わせは取り消す）、問い合わせ中は「検索中」を出す。索引の無い DB は従来の株ごとの結果を名前でまとめる
 type GHit = { gid: number; hid: number; hap: string; name: string; locus: string; product: string; type: string; pseudo: boolean; x0: number; x1: number; start: number; end: number }
-type GGene = { sid?: number; name: string; locus: string; type: string; pseudo: boolean; product: string; nhap: number; ncopy: number; x0: number; x1: number; places: [number, number, number][] | null; match?: string }
+type GGene = { sid?: number; name: string; locus: string; type: string; pseudo: boolean; product: string; nhap: number; ncopy: number; x0: number; x1: number; places: [number, number, number][] | null; parts?: [number, number, number][]; match?: string }
 let gfAC: AbortController | null = null; let gfTimer: ReturnType<typeof setTimeout> | null = null; let gfLast: GGene[] = []
 function gfEsc(t: string) { return t.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' } as Record<string, string>)[c]) }
 async function findGene(q: string, enter: boolean) {
@@ -3133,12 +3133,13 @@ async function findGene(q: string, enter: boolean) {
   if (!genes.length) { box.innerHTML = `<div class="hd">「${gfEsc(q)}」に合う遺伝子が無い（${ms} ms）</div>`; box.style.display = 'block'; return }
   // Enter: 完全一致が 1 つだけ、または候補が 1 つならそこへ移る
   const exact = genes.filter(g => g.match === 'exact' || (g.name || '').toLowerCase() === q.trim().toLowerCase())
-  if (enter && (genes.length === 1 || exact.length === 1)) { goGene(exact.length === 1 ? exact[0] : genes[0]); box.style.display = 'none'; return }
+  if (enter && (genes.length === 1 || exact.length === 1)) { const g = exact.length === 1 ? exact[0] : genes[0]; goGene(g); if (!g.parts) { box.style.display = 'none'; return } }   // 12-16: 範囲が離れた塊に割れる遺伝子は、一番大きい塊へ移り、ほかの塊を選べるように一覧は残す
   const row = (g: GGene, i: number) => {
     const pl = g.places && g.places.length > 1 ? g.places : null; const main = pl ? pl.reduce((a, b) => (b[2] > a[2] ? b : a)) : null
     const where = main ? `${chromLabel(main[0])} ほか ${pl!.length - 1} か所` : chromLabel(g.x0)
     let h = `<div class="it" data-i="${i}">${gfEsc(g.name || g.locus)}${g.pseudo ? '（擬似）' : ''}<span class="k">${g.nhap} 株 · ${gfEsc(g.type || '')} · ${gfEsc(where)}${g.product ? ' · ' + gfEsc(g.product.slice(0, 60)) : ''}${g.match === 'product' ? '（産物名）' : ''}</span></div>`
     if (pl) h += pl.map((p, k) => `<div class="it" data-i="${i}" data-p="${k}" style="padding-left:22px">↳ ${gfEsc(chromLabel(p[0]))}<span class="k">${p[2]} 株 · x ${fmt(p[0])}–${fmt(p[1])}</span></div>`).join('')
+    if (g.parts) h += g.parts.map((p, k) => `<div class="it" data-i="${i}" data-p="${k}" style="padding-left:22px">↳ ${gfEsc(chromLabel(p[0]))}<span class="k">遺伝子の ${Math.round(100 * p[2])}% · x ${fmt(p[0])}–${fmt(p[1])}</span></div>`).join('')
     return h
   }
   box.innerHTML = `<div class="hd">「${gfEsc(q)}」 ${genes.length}${j.truncated ? '+' : ''} 遺伝子 · ${ms} ms${j.index ? '' : '（索引なし）'} · クリックで移動</div>` + genes.slice(0, 80).map(row).join('')
@@ -3149,10 +3150,11 @@ function goGene(g: GGene, place?: number) {
   if (!root) return; if (base) { base = null; $('basegrp').style.display = 'none' }
   // 場所が分かれる遺伝子は、選んだ場所（指定が無ければ株の多い場所）だけを開く（和集合だと染色体をまたいで広すぎる）
   const pl = g.places && g.places.length > 1 ? (place != null ? g.places[place] : g.places.reduce((a, b) => (b[2] > a[2] ? b : a))) : null
-  const x0 = pl ? pl[0] : g.x0, x1 = pl ? pl[1] : g.x1; const pad = Math.max(200, 0.05 * (x1 - x0 + 1))   // 11-28: 前後の余白 20% → 5%（BRCA1 全体を Nodes・Bases で開けるように）
+  const pt = !pl && g.parts ? g.parts[place ?? 0] : null   // 12-16: 合意座標の上で離れた塊に割れる遺伝子（指定が無ければ一番大きい塊）
+  const x0 = pl ? pl[0] : pt ? pt[0] : g.x0, x1 = pl ? pl[1] : pt ? pt[1] : g.x1; const pad = Math.max(200, 0.05 * (x1 - x0 + 1))   // 11-28: 前後の余白 20% → 5%（BRCA1 全体を Nodes・Bases で開けるように）
   pushHist(); view = [Math.max(0, Math.floor(x0 - pad)), Math.min(root.R - 1, Math.ceil(x1 + pad))]; setLocated([x0, x1]); ($('genes') as HTMLInputElement).checked = true; userMoved = true; explicitFit = true; loadRange()
   { const inp = $('gfind') as HTMLInputElement | null; if (inp && (g.name || g.locus)) inp.value = g.name || g.locus }   // 11-28: 途中まで打った文字を選んだ遺伝子の名前で置き換える
-  $('info').textContent = `遺伝子 ${g.name || g.locus}: ${pl ? pl[2] : g.nhap} 株、座標 ${fmt(x0)}–${fmt(x1)}`
+  $('info').textContent = `遺伝子 ${g.name || g.locus}: ${pl ? pl[2] : g.nhap} 株、座標 ${fmt(x0)}–${fmt(x1)}${pt ? `（横軸の ${g.parts!.length} か所に分かれている。ここは遺伝子の ${Math.round(100 * pt[2])}%）` : ''}`
 }
 $('gfind').addEventListener('keydown', e => { if (e.key === 'Enter') { if (gfTimer) { clearTimeout(gfTimer); gfTimer = null } void findGene(($('gfind') as HTMLInputElement).value, true) } if (e.key === 'Escape') { $('gres').style.display = 'none'; gfAC?.abort() } })
 $('gfind').addEventListener('input', () => { if (gfTimer) clearTimeout(gfTimer); const v = ($('gfind') as HTMLInputElement).value; if (v.trim().length < 2) { $('gres').style.display = 'none'; gfAC?.abort(); return } gfTimer = setTimeout(() => { gfTimer = null; void findGene(v, false) }, 200) })

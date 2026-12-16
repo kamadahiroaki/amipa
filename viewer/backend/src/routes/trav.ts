@@ -5,7 +5,7 @@ import { Router } from 'express'
 import fs from 'fs'
 import Database from 'better-sqlite3'
 import { GffStore } from '../gffStore'
-import { sendTrav } from '../travClient'
+import { sendTrav, callTrav } from '../travClient'
 import { annPathOf } from '../travOps'
 import { searchGenes, geneCopies } from '../geneSearch'
 import { insannRange, insannAllele, insannSeq } from '../insann'
@@ -16,9 +16,15 @@ export const travRouter = Router()
 for (const op of ['root', 'range', 'path', 'atoms', 'chroms', 'nodes', 'cols', 'nleaf', 'reads', 'genes', 'nodeset', 'locate', 'genedensity', 'readname', 'refx', 'refpts', 'pair', 'nodeori', 'interval', 'edgepasses', 'pathpos', 'genelist', 'spanbp', 'cnv', 'cnvat'])
   travRouter.get('/trav/' + op, (req, res) => sendTrav(res, op, req.query as Record<string, string>))
 // 11-12: 遺伝子検索は索引 <db>.gsearch をメインスレッドで直接引く（worker の列に並ばない）。索引が無い DB だけ従来どおり worker へ
-travRouter.get('/trav/findgene', (req, res) => {
+//   12-16: 範囲の広い当たり（SPLIT_MIN_X 以上）は、合意座標の上で離れた塊に割れていないかを worker で確かめ、割れていれば parts（大きい順）を付け、x0・x1 は一番大きい塊にする
+const SPLIT_MIN_X = 20_000
+travRouter.get('/trav/findgene', async (req, res) => {
   const q = req.query as Record<string, string>; if (!q.db) { res.status(400).json({ error: 'Missing db' }); return }
-  try { const r = searchGenes(q.db, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60))); if (r) { res.json({ ...r, index: true }); return } }
+  try { const r = searchGenes(q.db, String(q.q || ''), Math.max(1, Math.min(300, Number(q.limit) || 60))); if (r) {
+    const wide = r.genes.filter(g => g.x0 >= 0 && !g.places && g.x1 - g.x0 >= SPLIT_MIN_X).slice(0, 24)
+    if (wide.length) { try { const s = await callTrav('genesplit', { db: q.db, gids: wide.map(g => g.gid).join(',') }); const P = s.status === 200 ? s.json?.parts : null
+      if (P) for (const g of wide) { const p = P[g.gid] as { x0: number; x1: number; frac: number }[] | undefined; if (!p || (p.length === 1 && 4 * (p[0].x1 - p[0].x0) > g.x1 - g.x0)) continue; g.x0 = p[0].x0; g.x1 = p[0].x1; if (p.length > 1) (g as any).parts = p.map(c => [c.x0, c.x1, c.frac]) } } catch (e) { console.log('[genesplit] ' + String(e)) } }
+    res.json({ ...r, index: true }); return } }
   catch (e) { console.log('[gsearch] ' + String(e)) }
   sendTrav(res, 'findgene', q)
 })

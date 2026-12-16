@@ -15,7 +15,7 @@ import { isRawObj, rawClose } from './msaNative'
 import { genesPathOf } from './trav'
 import { travGeneList } from './geneList'
 import { cnvOf, cnvWhy, travCnv, travCnvAt, xpassInRange } from './cnv'
-import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange, effFloor, txRowsAny } from './trav'
+import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travGeneSplit, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange, effFloor, txRowsAny } from './trav'
 
 export interface OpResult { status: number; json: any }
 type Q = Record<string, any>
@@ -67,6 +67,7 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   path: q => withT(q, t => { const pid = Number(q.pid); return { path: t.paths[pid], trav: travOfPath(t, pid), reps: repsOfRange(t, [pid]) } }),
   atoms: q => withT(q, t => { const raw = travAtomStatsRaw(t, minanch(q)); return raw != null ? { __raw: raw } : travAtomStats(t, minanch(q)) }),   // 11-25: 前計算があれば文字列のまま
   pathbp: q => { const it = Array.isArray(q.items) ? (q.items as unknown[]).filter((v): v is [number, number] => Array.isArray(v) && v.length === 2 && v.every(Number.isFinite)) : []; return withT(q, t => ({ items: travPathBp(t, it, Number(q.x0) || 0, Number(q.x1) || 0) })) },
+  genesplit: q => withT(q, t => travGeneSplit(t, String(q.gids || '').split(',').map(Number).filter(Number.isInteger))),   // 12-16: 遺伝子検索の結果で、範囲が離れた塊に割れる遺伝子
   refx: q => { const a = Number(q.start), b = Number(q.end); if (!Number.isFinite(a) || !Number.isFinite(b)) return bad('bad start/end'); return withT(q, t => travRefX(t, { ref: q.ref ? String(q.ref) : undefined, chrom: q.chrom ? String(q.chrom) : undefined, path: q.path ? String(q.path) : undefined, start: a, end: b })) },
   // rel-fixes: 参照の行の (x, bp) の点（Linear の見出しの参照位置）。ids＝.trav の行 id（カンマ区切り）、x0/x1、n＝1 行あたりの点の上限
   refpts: q => { const r = range(q); if (!r) return bad('bad x0/x1'); const ids = String(q.ids || '').split(',').map(Number).filter(Number.isInteger); return withT(q, t => travRefPts(t, ids, r[0], r[1], Math.max(16, Math.min(8192, Number(q.n) || 2048)))) },
