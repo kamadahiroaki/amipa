@@ -498,9 +498,130 @@ def cat_of(d):
     return {f: txt[off[i]:off[i + 1]].decode() for i, f in enumerate(d["c_fid"].tolist())}
 
 
+# ---- format 6 の .genes から gcol を塊ごとに作る（12-16）。build は全行を Python の行に展開するので、全ゲノム v2（17 億行）では 400 GB でも足りない ----
+def _acc_part(job):
+    """注釈ファイル 1 つ（job["a"]）か写しの行（a が None）の feature 側の配列を npz に書く。値・並びは FeatAcc に fid の順に入れたものと同じ"""
+    import featcols, gffstore
+    con = sqlite3.connect(f"file:{job['genes']}?mode=ro", uri=True); i64 = np.int64
+    f0, f1, g0, g1 = job["f0"], job["f1"], job["g0"], job["g1"]
+    fs = featcols.FeatStore(con); want = ("fid", "gid", "pid", "ty", "st", "ph", "parent", "start", "end", "has", "s0", "e0", "so", "eo")
+    parts = []
+    def take(sql, arg):
+        for (z,) in con.execute(sql, arg):
+            R = featcols.decode(fs.zd.decompress(z)); m = (R["fid"] >= f0) & (R["fid"] <= f1)
+            if m.any(): parts.append({k: R[k][m] for k in want})
+    if g1 >= g0:
+        bs = fs.blocks_for(g0, g1)
+        if bs: take("SELECT z FROM fcol WHERE b BETWEEN ? AND ? AND g0 IS NOT NULL ORDER BY b", (bs[0], bs[-1]))
+    if job["nb"]: take("SELECT z FROM fcol WHERE b BETWEEN ? AND ? ORDER BY b", job["nb"])   # gid の無い行（fid の順の塊）
+    R = {k: np.concatenate([p[k] for p in parts]) for k in want} if parts else {k: np.zeros(0, bool if k == "has" else i64) for k in want}
+    del parts
+    o = np.argsort(R["fid"], kind="stable"); R = {k: v[o] for k, v in R.items()}; del o
+    if len(R["fid"]) != job["n"]: raise SystemExit(f"[gcol] 行の数が合わない（注釈ファイル {job['a']}: {len(R['fid']):,} 行、記録は {job['n']:,} 行）")
+    code = {}
+    for col, c, v in con.execute("SELECT col, code, val FROM fdict WHERE col IN ('type', 'phase', 'strand')"): code.setdefault(col, {})[c] = v
+    def table(col, f, none):
+        d = code.get(col, {}); t = np.full(max(d, default=0) + 2, none, i64)   # 末尾（-1）は NULL
+        for c, v in d.items(): t[c] = f(v)
+        return t
+    fid, gid, par = R["fid"], R["gid"], np.where(R["parent"] < 0, -1, R["parent"])
+    ty = table("type", lambda v: TY.get(v, -1), -1)[R["ty"]]
+    val = (ty >= 0) & (gid >= 0); sm = val & (ty == 3); cm = val & (ty == 0); fm = val & (ty <= 2) & R["has"].astype(bool)
+    cds_par = np.unique(par[cm])
+    at = {}; A_ = []; ci = np.zeros(0, i64); pi = np.zeros(0, i64); ids = {}
+    if job["a"] is not None and len(fid):
+        c = np.flatnonzero(cm)
+        if len(c):
+            M = int(max(par.max(), 0)) + 2
+            _, first = np.unique((gid[c] - g0) * M + (par[c] + 1), return_index=True); ci = c[first]   # (gid, 親) の順。fid の順で最初の CDS
+        q = cds_par[cds_par >= 1]
+        if len(q): j = np.minimum(np.searchsorted(fid, q), len(fid) - 1); pi = j[fid[j] == q]
+        need = np.unique(np.concatenate([fid[ci], fid[pi]]))
+        b0, b1 = con.execute("SELECT b0, b1 FROM facc WHERE a = ?", (job["a"],)).fetchone()
+        if len(need) and b0 is not None:
+            for fo, txt, fb in con.execute("SELECT fo, txt, fids FROM gffblk WHERE b BETWEEN ? AND ? ORDER BY b", (b0, b1)):
+                f = featcols.decode_fids(np.frombuffer(fs.zd.decompress(fb), np.int32).astype(i64)); f = np.where(f > 0, f + fo, 0)
+                k = np.minimum(np.searchsorted(need, f), len(need) - 1); hit = np.flatnonzero((need[k] == f) & (f > 0))
+                if not len(hit): continue
+                t = fs.zd.decompress(txt); nl = np.flatnonzero(np.frombuffer(t, np.uint8) == 10)
+                for i in hit.tolist():
+                    ln = t[int(nl[i - 1]) + 1 if i else 0:int(nl[i])].decode("utf-8")
+                    at[int(f[i])] = ln.split("\t", 8)[8] if ln.count("\t") >= 8 else ""
+        ids = dict(con.execute("SELECT fid, id FROM feat_id WHERE fid BETWEEN ? AND ?", (f0, f1)))
+    for i in ci.tolist():
+        x = at.get(int(fid[i])) or ""; ex, pr = tx_rank(x); sk, se, t11 = ann_flags(x, False)
+        A_.append((int(gid[i]), int(par[i]), ex, pr, sk & 1, (sk >> 2) & 1, se, t11))
+    A2 = np.array(A_, i64).reshape(-1, 8)
+    cf = []; ct = []; tf = []; ti = []; ts = []
+    for i in pi.tolist():
+        f = int(fid[i]); x = at.get(f); c = cat_summary(x)
+        if c is not None: cf.append(f); ct.append(c)
+        if ty[i] < 0:
+            fs_ = ids[f] if f in ids else gffstore.id_from_attrs(x)
+            if fs_ or (x and "source_transcript=" in x): tf.append(f); ti.append(fs_ or ""); ts.append(kv(x, "source_transcript") if x else "")
+    c_off, c_txt = _pack(ct); t_ioff, t_itxt = _pack(ti); t_soff, t_stxt = _pack(ts)
+    i32 = np.int32; i8 = np.int8; nz = lambda k: np.where(R[k][fm] == featcols.SO_NULL, 0, R[k][fm])
+    np.savez(job["out"],
+        f_fid=fid[fm], f_gid=gid[fm], f_par=par[fm], f_pid=np.where(R["pid"][fm] < 0, -1, R["pid"][fm]).astype(i32), f_s0=R["s0"][fm], f_e0=R["e0"][fm], f_so=nz("so"), f_eo=nz("eo"),
+        f_start=R["start"][fm], f_end=R["end"][fm], f_ty=ty[fm].astype(i8), f_phase=table("phase", _phase, -1)[R["ph"][fm]].astype(i8), f_strand=table("strand", _strand, 0)[R["st"][fm]].astype(i8),
+        a_gid=A2[:, 0], a_par=A2[:, 1], a_excl=A2[:, 2].astype(i8), a_pr=A2[:, 3].astype(i8), a_pseudo=A2[:, 4].astype(i8),
+        a_partial=A2[:, 5].astype(i8), a_sec=A2[:, 6].astype(i8), a_t11=A2[:, 7].astype(i8), s_gid=gid[sm], s_par=par[sm],
+        t_fid=np.array(tf, i64), t_ioff=t_ioff, t_itxt=t_itxt, t_soff=t_soff, t_stxt=t_stxt, c_fid=np.array(cf, i64), c_off=c_off, c_txt=c_txt, cds_par=cds_par)
+    con.close(); return job["out"]
+
+
+def build_stream(genes, out, tmp, threads=1, log=print):
+    """format 6 の .genes から gcol を注釈ファイルごとに作って out に書く。中身は build と同じ（並びは meta の parts があるぶん genes_build.py の gcol と同じ形）"""
+    import collections, multiprocessing as mp, shutil, tempfile, featcols
+    t0 = time.time(); work = tempfile.mkdtemp(prefix="gcol.", dir=tmp)
+    try:
+        g = sqlite3.connect(f"file:{genes}?mode=ro", uri=True); gcols = {c[1] for c in g.execute("PRAGMA table_info(gene)")}
+        has = {k: k in gcols for k in ("proj", "orth", "gset")}; col = lambda k: f"coalesce({k}, -1)" if has[k] else "-1"
+        G = _fetch(g.execute("SELECT gid, coalesce(pid, -1), CASE strand WHEN '+' THEN 1 WHEN '-' THEN -1 ELSE 0 END, "
+                             f"{col('proj')}, {col('orth')}, coalesce(pseudo, 0), {col('gset')}, coalesce(fid, -1) FROM gene ORDER BY gid"), 8)
+        T = _fetch(g.execute("SELECT gid, s0, e0 FROM gene_tok ORDER BY gid"), 3)
+        qc = g.execute("SELECT 1 FROM sqlite_master WHERE name = 'gene_qc'").fetchone()
+        Q = _fetch(g.execute("SELECT gid, coalesce(unanch, 0) FROM gene_qc ORDER BY gid"), 2) if qc else np.zeros((0, 2), np.int64)
+        gw = GcolWriter(os.path.join(work, "cols")); gw.add(gene_arrays(G[:, :7], T, Q)); del T, Q
+        log(f"[gcol] gene {len(G):,} {time.time() - t0:.1f}s")
+        mf = featcols.FeatStore(g).max_fid(); own = G[:, 3] < 0; og, of = G[own, 0], G[own, 7]; pg = G[~own, 0]
+        n_gene = len(G); max_gid = int(G[-1, 0]) if n_gene else 0; del G
+        # gid の無い行の塊（fid の順）: 塊ごとの fid の範囲 → 注釈ファイルごとに要る塊
+        nb = []; fs = featcols.FeatStore(g)
+        for b, z in g.execute("SELECT b, z FROM fcol WHERE g0 IS NULL ORDER BY b"):
+            f = featcols.decode(fs.zd.decompress(z))["fid"]; nb.append((b, int(f.min()), int(f.max())))
+        jobs = []; last = 0
+        for a, f0, f1 in g.execute("SELECT a, f0, f1 FROM facc WHERE f0 IS NOT NULL ORDER BY f0"):
+            m = (of >= f0) & (of <= f1); gg = og[m]; jobs.append(dict(a=a, f0=f0, f1=f1, g0=int(gg.min()) if len(gg) else 0, g1=int(gg.max()) if len(gg) else -1)); last = f1
+        if mf > last: jobs.append(dict(a=None, f0=last + 1, f1=mf, g0=int(pg.min()) if len(pg) else 0, g1=int(pg.max()) if len(pg) else -1))
+        g.close(); del og, of, own, pg
+        for i, j in enumerate(jobs):
+            u = [b for b, lo, hi in nb if hi >= j["f0"] and lo <= j["f1"]]
+            j.update(genes=genes, n=j["f1"] - j["f0"] + 1, nb=(u[0], u[-1]) if u else None, out=os.path.join(work, f"p{i:05d}.npz"))
+        W = max(1, min(int(threads), len(jobs)))
+        with mp.get_context("spawn").Pool(W) as pool:
+            pend = collections.deque(); i = 0
+            while i < len(jobs) or pend:
+                while i < len(jobs) and len(pend) < W + 2: pend.append((jobs[i], pool.apply_async(_acc_part, (jobs[i],)))); i += 1
+                j, r = pend.popleft(); p = r.get()
+                with np.load(p) as z: part = {k: z[k] for k in z.files if k != "cds_par"}
+                os.remove(p); gw.add(part, gid_range=(j["g0"], j["g1"]))
+        n_feat = int(gw.n["f_fid"])
+        meta = dict(format=FORMAT, has_proj=has["proj"], has_orth=has["orth"], has_gset=has["gset"], max_gid=max_gid, max_fid=mf, n_gene=n_gene, n_feat=n_feat, built=time.strftime("%Y-%m-%d %H:%M"))
+        log(f"[gcol] feature の対象 {n_feat:,}、親の印 {gw.n['a_gid']:,}、CAT の属性 {gw.n['c_fid']:,}（注釈 {len(jobs)} 組、{W} プロセス） {time.time() - t0:.1f}s")
+        gw.close(out, meta)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(); ap.add_argument("genes"); ap.add_argument("out")
+    ap.add_argument("--tmp", default="", help="一時ファイルの置き場（既定は out の隣）"); ap.add_argument("--threads", type=int, default=1)
+    ap.add_argument("--in-memory", action="store_true", help="全部をメモリに読む以前の経路（照合用）")
     A = ap.parse_args()
-    d = build(A.genes); save(d, A.out)
+    import featcols
+    _g = sqlite3.connect(f"file:{A.genes}?mode=ro", uri=True); _v6 = featcols.is_v6(_g); _g.close()
+    if _v6 and not A.in_memory: build_stream(A.genes, A.out, A.tmp or os.path.dirname(os.path.abspath(A.out)), A.threads)
+    else: save(build(A.genes), A.out)
     print(f"→ {A.out}（{os.path.getsize(A.out) / 1e9:.2f} GB）")

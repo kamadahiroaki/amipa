@@ -1709,8 +1709,9 @@ def upgrade_genevar(b: Bundle, a) -> None:
     b.mkdirs(); tmp = Path(getattr(a, "tmp", None) or b.work); th = max(1, int(getattr(a, "threads", 1) or 1))
     env = {**thread_env(1)}; lg = b.logs / "genevar.log"; py = sys.executable
     gcol_p = b.work / "genes.gcol"; made_gcol = not gcol_p.exists(); lof = b.work / "genelof.npz"; var_new = b.work / "genevar.new.npz"
+    if made_gcol: gcol_p = tmp / f"{b.genes.name}.gcol"   # 12-16: 作るときは一時の置き場に（全ゲノム v2 で数十 GB。3 つの工程が繰り返し読む）
     t0 = time.time()
-    cmds = ([[py, str(PKG / "gcol.py"), str(b.genes), str(gcol_p)]] if made_gcol else []) \
+    cmds = ([[py, str(PKG / "gcol.py"), str(b.genes), str(gcol_p), "--tmp", str(tmp), "--threads", str(th)]] if made_gcol else []) \
         + ([[py, str(PKG / "genelof_build.py"), str(b.genes), str(b.distill), str(lof), "--gcol", str(gcol_p), "--threads", str(th)]] if not lof.exists() else []) \
         + [[py, str(PKG / "genevar_build.py"), str(b.genes), str(b.distill), str(var_new), "--gcol", str(gcol_p), "--threads", str(th)],
            [py, str(PKG / "genex_build.py"), str(b.genes), str(b.trav), str(b.genex) + ".tmp", "--lof", str(lof), "--vfx", str(var_new), "--gcol", str(gcol_p), "--tmp", str(tmp), "--threads", str(th)],
