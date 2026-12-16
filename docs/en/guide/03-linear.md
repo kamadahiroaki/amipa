@@ -267,7 +267,7 @@ The tree is a UPGMA tree built from the differences between haplotypes within th
 
 Choose with Link ▾ in the Linear bar.
 
-- Color: color graph nodes on screen by block color if they fall in the Linear range, pale grey otherwise.
+- Color: color graph nodes on screen by block color if they fall in the Linear range, pale grey otherwise. While ribbons are shown, this coloring is off and the graph keeps its usual colors.
 - Follow: move the graph to the Linear range whenever you change it.
 - Filter: draw only the graph nodes that belong to the Linear range. Use it in crowded regions where the display budget is exceeded. The graph shows Filtered to Linear range; press 解除 (clear) there to go back.
 
