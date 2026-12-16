@@ -921,7 +921,12 @@ if a.reorder_blocks and seed_bounds is not None and len(seed_bounds) > 2:
                 j0 = int(np.searchsorted(rsv_s, c_[2], side="left")) - 1
                 while j0 >= 0 and lab3[rx_s[j0]] != c_[4]: j0 -= 1
                 px = int(rx_s[j0]) if j0 >= 0 else -1
-                ok = px >= 0 and not (c_[0] - W5 <= px <= c_[1] + W5)
+                if j0 < 0:
+                    # 12-16: 手前に同じ参照の番号の錨が無い＝参照パスの先端の連なり（全ゲノム v2 の chr2 の先頭 1.2 Mb）。種の順で次に来る錨（同じ番号の 500 個の
+                    #   位置の中央値の近くで最も手前のもの）の直前へ。以前は戻す先が無いものとして動かさず、株の全部が参照の順の隣につながっていても離れたままだった
+                    j1 = int(np.searchsorted(rsv_s, c_[3], side="right")); nx_ = rx_s[j1:j1 + 20000]; nx_ = nx_[lab3[nx_] == c_[4]][:500]
+                    if nx_.size: px = int(nx_[np.abs(nx_ - np.median(nx_)) <= W5].min()) - 1
+                ok = (px >= 0 or (px == -1 and j0 < 0 and nx_.size > 0)) and not (c_[0] - W5 <= px <= c_[1] + W5)
                 c_ += [px, ok]; cid[order[c_[0]:c_[1]]] = i_
             # 株の通過での隣（片の外の直前・直後の強い錨）: いまの場所の両端の近く（5J）なら「いまの隣」、そうでなく種が片の範囲から JUMP 以内なら「参照の順の隣」
             curS = [set() for _ in cands3]; refS = [set() for _ in cands3]; carS = [set() for _ in cands3]
@@ -988,9 +993,17 @@ if a.fix_runs and a.fix_runs_max > 0 and seed_bounds is not None:
     blb = np.array([int(np.bincount(lab[k * BIN:(k + 1) * BIN] + 1).argmax()) - 1 for k in range(nbn)])
     cutb = np.flatnonzero((np.abs(np.diff(bmed)) > JUMP) | (np.diff(blb) != 0)) + 1
     st_ = np.concatenate(([0], cutb)) * BIN; en_ = np.minimum(np.concatenate((cutb, [nbn])) * BIN, order.size)
+    # 12-16: 切れ目を区画の境でなく実際に跳ぶ錨の位置まで詰めた連なりも案に加える。区画の境だけだと、前の段で動いた錨の数しだいで格子がずれ、同じ連なりが案に
+    #   出たり出なかったりした（全ゲノム v2 の chrX の NXF2B 付近の 3,000 錨）。境の両側の区画の中で、左は左の中央値・右は右の中央値に近い錨が最も多くなる所を切れ目にする
+    cutx = []
+    for k_ in cutb.tolist():
+        w0, w1 = (k_ - 1) * BIN, min((k_ + 1) * BIN, order.size); r1_ = np.abs(sv[w0:w1] - bmed[k_]) < np.abs(sv[w0:w1] - bmed[k_ - 1])
+        sc_ = np.concatenate(([0], np.cumsum(~r1_))) + np.concatenate((np.cumsum(r1_[::-1])[::-1], [0])); cutx.append(w0 + int(sc_.argmax()) if bmed[k_] != bmed[k_ - 1] else k_ * BIN)
+    cutx = np.unique(np.asarray(cutx, np.int64)); runs_ = list(zip(st_.tolist(), en_.tolist())); seen_ = set(runs_)
+    runs_ += [r_ for r_ in zip([0] + cutx.tolist(), cutx.tolist() + [int(order.size)]) if r_ not in seen_]
     ro = np.argsort(sv, kind="stable"); svs = sv[ro]
     cand = []; cuts = []
-    for s0_, e0_ in zip(st_.tolist(), en_.tolist()):
+    for s0_, e0_ in runs_:
         if e0_ - s0_ < MINSEG: continue
         lb_ = int(np.bincount(lab[s0_:e0_] + 1).argmax()) - 1
         if lb_ < 0: continue
