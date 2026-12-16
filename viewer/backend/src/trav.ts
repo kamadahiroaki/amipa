@@ -200,7 +200,8 @@ function refxRange(t: Trav, R: RefX, pid: number, a: number, b: number): { x0: n
     const px = (st.raw(true).all(pid, a, b) as [number][]).map(r => r[0]).sort((u, v) => u - v)
     if (px.length >= 2) { const G = Math.max(2000, expect * 0.2); const cl: { x0: number; x1: number; n: number }[] = []
       for (const v of px) { const c = cl[cl.length - 1]; if (c && v - c.x1 <= G) { c.x1 = v; c.n++ } else cl.push({ x0: v, x1: v, n: 1 }) }
-      if (cl.length > 1) { cl.sort((u, v) => v.n - u.n); x0 = cl[0].x0; x1 = cl[0].x1; split = cl.map(c => ({ x0: c.x0, x1: c.x1, frac: Math.round(100 * c.n / px.length) / 100 })) } }
+      if (cl.length > 1) { cl.sort((u, v) => v.n - u.n); x0 = cl[0].x0; x1 = cl[0].x1; split = cl.map(c => ({ x0: c.x0, x1: c.x1, frac: Math.round(100 * c.n / px.length) / 100 })) }
+      else if (cl[0].x1 > cl[0].x0) { x0 = cl[0].x0; x1 = cl[0].x1 } }   // 12-16: 中の点は 1 つの塊で、区間の端の補間の点だけが遠い（v2 の HIC2）
   }
   return { x0, x1, ...(split ? { split } : {}), ...(gapBp > 4 * R.step ? { gap: true, gapBp } : {}) }
 }
@@ -1299,6 +1300,17 @@ export function travNodeOri(t: Trav, name: string): any {
   const per = new Map<number, { ori: number[]; pid: number[]; ti: number[] }>()
   for (const v of list) { let e = per.get(v.hid); if (!e) { e = { ori: [], pid: [], ti: [] }; per.set(v.hid, e) } e.ori.push(v.rev ? -1 : 1); e.pid.push(v.pid); e.ti.push(v.ti) }
   return out('leaf', per, { x, tiles: [t0, t1] })
+}
+
+/** 遺伝子の範囲が合意座標の上で離れた塊に割れるか（12-16）。合意座標の並びが遺伝子の途中で切れている所（v2 の SNTG2: chr2 の先頭 1.2 Mb が別の場所にある）や、
+ *  端の少しのノードだけが遠くにある遺伝子では、gene_x の最小〜最大が無関係な範囲まで含む。遺伝子のパス上の区間の .refx の点を塊に分けて返す（点の割合の多い順。5% 未満は捨てる） */
+export function travGeneSplit(t: Trav, gids: number[]): any {
+  const gdb = genesDbOf(t); const R = refxOf(t); const parts: Record<string, { x0: number; x1: number; frac: number }[]> = {}; if (!gdb || !R) return { parts }
+  const st = gdb.prepare('SELECT pid, start, end FROM gene WHERE gid = ?')
+  for (const gid of gids.slice(0, 24)) { checkCancel(); const g = st.get(gid) as { pid: number; start: number; end: number } | undefined; if (!g || !(g.end > g.start)) continue
+    const r = refxRange(t, R, g.pid, g.start, g.end); if (!r || r.gap) continue
+    const big = r.split ? r.split.filter(c => c.frac >= 0.05) : [{ x0: r.x0, x1: r.x1, frac: 1 }]; if (big.length) parts[gid] = big }
+  return { parts }
 }
 
 // ---- 遺伝子名の検索（Traversals パネルの検索欄）: 名前・locus の前方一致、産物の部分一致。見つかった遺伝子ごとに座標（両端 1,500 トークンの錨の x）----
