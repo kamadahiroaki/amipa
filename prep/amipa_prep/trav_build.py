@@ -921,7 +921,12 @@ if a.reorder_blocks and seed_bounds is not None and len(seed_bounds) > 2:
                 j0 = int(np.searchsorted(rsv_s, c_[2], side="left")) - 1
                 while j0 >= 0 and lab3[rx_s[j0]] != c_[4]: j0 -= 1
                 px = int(rx_s[j0]) if j0 >= 0 else -1
-                ok = px >= 0 and not (c_[0] - W5 <= px <= c_[1] + W5)
+                if j0 < 0:
+                    # 12-16: 手前に同じ参照の番号の錨が無い＝参照パスの先端の連なり（全ゲノム v2 の chr2 の先頭 1.2 Mb）。種の順で次に来る錨（同じ番号の 500 個の
+                    #   位置の中央値の近くで最も手前のもの）の直前へ。以前は戻す先が無いものとして動かさず、株の全部が参照の順の隣につながっていても離れたままだった
+                    j1 = int(np.searchsorted(rsv_s, c_[3], side="right")); nx_ = rx_s[j1:j1 + 20000]; nx_ = nx_[lab3[nx_] == c_[4]][:500]
+                    if nx_.size: px = int(nx_[np.abs(nx_ - np.median(nx_)) <= W5].min()) - 1
+                ok = (px >= 0 or (px == -1 and j0 < 0 and nx_.size > 0)) and not (c_[0] - W5 <= px <= c_[1] + W5)
                 c_ += [px, ok]; cid[order[c_[0]:c_[1]]] = i_
             # 株の通過での隣（片の外の直前・直後の強い錨）: いまの場所の両端の近く（5J）なら「いまの隣」、そうでなく種が片の範囲から JUMP 以内なら「参照の順の隣」
             curS = [set() for _ in cands3]; refS = [set() for _ in cands3]; carS = [set() for _ in cands3]
