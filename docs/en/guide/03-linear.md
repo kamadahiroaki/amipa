@@ -118,9 +118,23 @@ The Inspector for an interval:
 | Section | Contents |
 |---|---|
 | 概要 (overview) | How it was made, haplotype, contig, range, length (with the difference from the reference length when the reference position is a single place), range on the shared axis, position on the reference (the same range of the shared axis on the reference haplotype), genes (this haplotype's annotation). Linear で見る and ドットプロットを見る |
+| 経路 (path) | Draws the order in which the contig traverses the interval as a line on the graph (see [Draw an interval's path on the graph](#draw-an-intervals-path-on-the-graph)) |
 | 配列 (sequence) | The interval's sequence (up to 1 Mb; fetched on opening up to 100 kb, longer ones with 配列を取る). Copy, save FASTA, 外部で調べる ▾ |
 
 The interval is stored in the URL as `focus=i:<path name>:<start>-<end>` (0-based, end excluded).
+
+### Draw an interval's path on the graph
+
+When a haplotype interval is in the Inspector, the graph shows a line that joins the nodes in the order the contig traverses them. A ribbon only colors the nodes a haplotype passes through; the path also shows their order and direction.
+
+- The color runs from light to dark. Where the path only bends, the shade is continuous; where it crosses itself, lines of different shades meet. The shade follows the order within the part that is in view.
+- Arrowheads show the direction, and the numbers along the line are contig coordinates.
+- Where the contig passes the same node twice or more, the line splits into parallel lines.
+- End marks: a filled dot is an end of the interval, an open circle is the end of a contig fragment (the sequence beyond it is not in the graph), and a black bar is the start of the contig.
+- 前後 5 Mb も描く (also draw 5 Mb on each side): draws the same contig on both sides, to see where the interval comes from and where it continues.
+- この経路を残す (keep this path): keeps the path on the graph when you select another interval (up to four). Next to the same range of the reference, the arrowheads of an inversion point the opposite way. × removes it.
+- For a selected haplotype, its ribbon is left out on the nodes where its path is drawn.
+- The path is not drawn when the graph view is too wide; zoom in to see it. Clear グラフに経路を描く (draw the path on the graph) to hide it. The setting is kept in the browser.
 
 ## A contig's dot plot (pairwise correspondence)
 

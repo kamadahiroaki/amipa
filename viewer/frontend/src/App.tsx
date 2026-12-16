@@ -5,7 +5,7 @@ import Inspector, { Section, KV, NodeStrains, NodeReads, CopyBtn } from './compo
 import { EdgeSections, useEdgeInfo } from './components/EdgePanel'
 import ChipsBar from './components/ChipsBar'
 import { SeqBox } from './components/ExtMenu'
-import { IntervalSections, PairPick, IntervalForm, refSpecies as refSpeciesOf } from './components/IntervalPanel'
+import { IntervalSections, RouteSection, type IvFocus, PairPick, IntervalForm, refSpecies as refSpeciesOf } from './components/IntervalPanel'
 import { contigOf } from './pathNames'
 import GraphCanvas, { GraphCanvasHandle, PATH_COLORS, RibbonData , BlockColorMap } from './components/GraphCanvas'
 import Minimap from './components/Minimap'
@@ -264,6 +264,10 @@ function applyGesturesToRibbons(ribs: RibbonData[], gestures: EditGesture[]): Ri
     return { ...rib, nodes, edges }
   })
 }
+
+// 12-16: グラフに描く経路の鍵と、「前後も」のときに足す長さ（コンティグの座標）
+const ROUTE_PAD = 5_000_000
+const ivRouteKey = (f: { path: string; start: number; end: number; pid?: number }, wide: boolean) => `${f.path}|${f.pid ?? ''}|${f.start}|${f.end}|${wide ? 1 : 0}`
 
 export default function App() {
   // 11-25: 選択（selection.ts）。いま調べているもの（focus）と選んだ株（strains）
@@ -862,22 +866,11 @@ export default function App() {
       if (lz && lz[mapLayer] && w) { const W = Math.abs(w.x1 - w.x0); if (W > 0 && (vp.x2 - vp.x1) > 2 * W / lz[mapLayer]) return () => {} } }
     const mx = (vp.x2 - vp.x1) * 0.5, my = (vp.y2 - vp.y1) * 0.5
     const bbox = { x1: vp.x1 - mx, y1: vp.y1 - my, x2: vp.x2 + mx, y2: vp.y2 + my }
-    // 単位がコンティグなら道筋（通る順）も取る（11-10）。矩形はビューポートの 15% 増し（広いと葉が増えて遅い）
-    const rx = (vp.x2 - vp.x1) * 0.15, ry = (vp.y2 - vp.y1) * 0.15
-    const rbox = { x1: vp.x1 - rx, y1: vp.y1 - ry, x2: vp.x2 + rx, y2: vp.y2 + ry }
-    const wantRoute = false   // 11-25: コンティグ単位のリボン（道筋つき）は無くした。区間の道筋は段階 2 で
-    // 道筋はリボンを待たせない（11-10: 道筋の取得が遅いとリボンも出なかった）。リボンを先に出し、道筋は届いたら同じラベルのリボンに足す
     const ac = new AbortController()   // 古くなった取得は取り消す（サーバ側は順番待ちの要求を計算せずに捨てる）
-    const gotRoute = new Map<string, RouteResp>(); let ribsSet = false
-    if (wantRoute) for (const [label] of sels) fetchRoute(selectedDb, mapLayer, label, rbox, ac.signal).then(route => {
-      if (cancelled || !route || !route.runs?.length) return
-      gotRoute.set(label, route)
-      if (ribsSet) setRibbons(prev => prev.map(r => r.label === label ? { ...r, route } : r))
-    }).catch(() => { /* 道筋が無ければリボンのまま */ })
     Promise.all(sels.map(([label, s]) => fetchRibbon(selectedDb, mapLayer, s.gids, ribbonTheta, bbox, ac.signal)
-      .then(resp => ({ label, color: s.color, nodes: resp.nodes, edges: resp.edges, route: gotRoute.get(label) }))))
+      .then(resp => ({ label, color: s.color, nodes: resp.nodes, edges: resp.edges }))))
       // 取得直後に未保存編集を焼き込む＝群追加/解除でもリボンが編集前の初期位置に戻らない。
-      .then(ribs => { if (!cancelled) { ribsSet = true; setRibbons(applyGesturesToRibbons(ribs.map(r => ({ ...r, route: r.route ?? gotRoute.get(r.label) })), pendingEditsRef.current)) } })
+      .then(ribs => { if (!cancelled) setRibbons(applyGesturesToRibbons(ribs, pendingEditsRef.current)) })
       .catch(() => { if (!cancelled) setRibbons([]) })
     return () => { cancelled = true; ac.abort() }
   }, [selectedDb, ribbonSel, ribbonTheta, mapLayer, ribbonLevel])
@@ -897,6 +890,47 @@ export default function App() {
     if (editModeRef.current || ribbonEditedRef.current) return
     return fetchRibbonsRef.current()
   }, [ribbonViewport])
+
+  // 12-16: 株の区間の経路（通る順の一筆書き）をグラフに描く。調べている区間（focus）と「残す」にした区間。リボンとは別の重ね描きで、選んだ株は変えない。
+  //   （11-10 のコンティグ単位の道筋は、11-25 に株の選択をハプロタイプに統一したときに止めていた）
+  const [routeOn, setRouteOnRaw] = useState<boolean>(() => { try { return localStorage.getItem('amipa.routeOn') !== '0' } catch { return true } })
+  const [routeWide, setRouteWideRaw] = useState<boolean>(() => { try { return localStorage.getItem('amipa.routeWide') === '1' } catch { return false } })
+  const setRouteOn = (v: boolean) => { setRouteOnRaw(v); try { localStorage.setItem('amipa.routeOn', v ? '1' : '0') } catch { /* 保存できない環境 */ } }
+  const setRouteWide = (v: boolean) => { setRouteWideRaw(v); try { localStorage.setItem('amipa.routeWide', v ? '1' : '0') } catch { /* 保存できない環境 */ } }
+  const [routePins, setRoutePins] = useState<(IvFocus & { wide: boolean })[]>([])
+  useEffect(() => { setRoutePins([]) }, [selectedDb])
+  const routeReq = useMemo(() => {
+    const out: { key: string; f: IvFocus; wide: boolean; color: number }[] = []; const used = new Set<number>([...selState.strains.values()].map(s => s.color))
+    const add = (f: IvFocus, wide: boolean) => { const key = ivRouteKey(f, wide); if (out.some(o => o.key === key)) return
+      let c = sel.colorOf(f.hap); if (c === undefined || out.some(o => o.color === c)) c = PATH_COLORS.find(x => !used.has(x)) ?? PATH_COLORS[out.length % PATH_COLORS.length]
+      used.add(c); out.push({ key, f, wide, color: c }) }
+    for (const p of routePins) add(p, p.wide)
+    if (routeOn && focus?.kind === 'interval') add(focus, routeWide)
+    return out
+  }, [focus, routeOn, routeWide, routePins, selState.strains])
+  const [routes, setRoutes] = useState<Map<string, RouteResp>>(new Map())
+  useEffect(() => {
+    if (!selectedDb || !routeReq.length) { setRoutes(m => m.size ? new Map() : m); return }
+    const vp = ribbonViewport
+    { const lz = layerZoomRef.current, w = lodMetaRef.current.world   // 層が追いつくまで取らない（リボンと同じ）
+      if (lz && lz[mapLayer] && w) { const W = Math.abs(w.x1 - w.x0); if (W > 0 && (vp.x2 - vp.x1) > 2 * W / lz[mapLayer]) return } }
+    const rx = (vp.x2 - vp.x1) * 0.15, ry = (vp.y2 - vp.y1) * 0.15; const box = { x1: vp.x1 - rx, y1: vp.y1 - ry, x2: vp.x2 + rx, y2: vp.y2 + ry }
+    const ac = new AbortController(); let dead = false
+    setRoutes(m => { const n = new Map([...m].filter(([k]) => routeReq.some(r => r.key === k))); return n.size === m.size ? m : n })
+    for (const r of routeReq) fetchRoute(selectedDb, mapLayer, r.f.path, box, ac.signal, r.wide ? { start: Math.max(0, r.f.start - ROUTE_PAD), end: r.f.end + ROUTE_PAD } : { pid: r.f.pid, start: r.f.start, end: r.f.end })
+      .then(resp => { if (!dead) setRoutes(m => new Map(m).set(r.key, resp)) }).catch(() => { /* 取り消し */ })
+    return () => { dead = true; ac.abort() }
+  }, [selectedDb, routeReq, ribbonViewport, mapLayer])
+  const ribbonsShown = useMemo(() => {
+    const base = ribbonHidden ? EMPTY_RIBBONS : ribbons
+    const rs: RibbonData[] = []; for (const r of routeReq) { const route = routes.get(r.key); if (route?.runs?.length) rs.push({ color: r.color, label: `${r.f.hap} ${intervalLabel(r.f).ctg}:${intervalLabel(r.f).range}`, nodes: [], edges: [], route }) }
+    if (!rs.length) return base
+    // 同じ株のリボンは、経路を描いているノードの上では省く（同じ色の線が 2 本並ぶと紛らわしい）。リボンの数と順は変えない（コピー数の太さが順で引く）
+    const cover = new Map<string, Set<string>>()
+    for (const r of routeReq) { const rt = routes.get(r.key); if (!rt?.runs?.length) continue; const k = strainKey(r.f.hap); let c = cover.get(k); if (!c) cover.set(k, c = new Set()); for (const run of rt.runs) for (const i of run.s) c.add(rt.nodes[i].name) }
+    const base2 = base.map(b => { const c = cover.get(strainKey(b.label ?? '')); if (!c) return b; const ids = new Set(b.nodes.filter(n => c.has(n.name)).map(n => n.id)); return { ...b, nodes: b.nodes.filter(n => !ids.has(n.id)), edges: b.edges.filter(e => !ids.has(e.su) || !ids.has(e.tv)) } })
+    return [...base2, ...rs]
+  }, [ribbons, ribbonHidden, routeReq, routes])
 
   // A-2 CNV 取得: cnvMode!=off かつ選択リボン群があれば、各ユニットの contig レンジで per-node cn を取得。
   // ユニット順=色順(ribbonSel)。bbox はリボンと同じ現ビューポート50%拡張。
@@ -2115,7 +2149,7 @@ export default function App() {
                   {ribbonSel.size > 0 && (
                     <div data-testid="ribbon-arrow-note" style={{ padding: '0 12px 6px', fontSize: 'var(--ui-fs-xs)', color: 'var(--ui-muted)' }}
                       title="株のリボンは、参照と逆向きに通る区間（逆位）だけに、暗い縁と進む向きの矢印を付ける">
-                      矢印＝逆位の区間だけ（参照と逆向き）
+                      リボンの矢印＝逆位の区間だけ（参照と逆向き）
                     </div>
                   )}
                   <div style={{ overflowY: 'auto', flex: 1, padding: '0 4px 8px', borderTop: '1px solid var(--ui-border)' }}>
@@ -2270,7 +2304,7 @@ export default function App() {
                   showRefPos={showRefPos && refposAvail}
                   refContigs={refContigs}
                   selectedPaths={selectedPaths}
-                  ribbons={ribbonHidden ? EMPTY_RIBBONS : ribbons}
+                  ribbons={ribbonsShown}
                   layerZoom={layerZoomEff}
                   zoomWindow={lodMeta.zoomWindow}
                   worldBbox={lodMeta.world}
@@ -2862,7 +2896,10 @@ export default function App() {
                   {selectedDb && <IntervalSections db={selectedDb} f={focus} refHap={refHapDb}
                     getExt={async () => { const h = travApiRef.current; return h ? h.extFor(focus.path, focus.start, focus.end) : null }}
                     onGoLinear={naTrav ? undefined : () => goLinear({ kind: 'path', path: focus.path, start: focus.start, end: focus.end })}
-                    onRoute={naTrav ? undefined : () => { if (trvH === 0) setTrvH(360); setTimeout(() => travApiRef.current?.openRoute(focus.path), trvH === 0 ? 1500 : 0) }} />}
+                    onRoute={naTrav ? undefined : () => { if (trvH === 0) setTrvH(360); setTimeout(() => travApiRef.current?.openRoute(focus.path), trvH === 0 ? 1500 : 0) }}
+                    mid={<RouteSection on={routeOn} setOn={setRouteOn} wide={routeWide} setWide={setRouteWide} resp={routes.get(ivRouteKey(focus, routeWide))} color={routeReq.find(r => r.key === ivRouteKey(focus, routeWide))?.color}
+                    pins={routeReq.filter(r => routePins.some(p => ivRouteKey(p, p.wide) === r.key))} pinned={routePins.some(p => ivRouteKey(p, p.wide) === ivRouteKey(focus, routeWide))}
+                    onPin={() => setRoutePins(ps => [...ps, { ...focus, wide: routeWide }].slice(-4))} onUnpin={k => setRoutePins(ps => ps.filter(p => ivRouteKey(p, p.wide) !== k))} onPick={f => sel.setFocus(f)} />} />}
                   {selectedDb && <CompareSection db={selectedDb} cur={focus} />}
                 </Inspector>) })() : (
               <div style={{ padding: 20, color: 'var(--ui-muted)', fontSize: 'var(--ui-fs-sm)', textAlign: 'center', marginTop: 12, lineHeight: 1.7 }} data-testid="inspector-empty">

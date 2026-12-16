@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { sel, intervalLabel, type Focus } from '../selection'
 import { Section, KV } from './Inspector'
 import { SeqBox, type ExtOpts } from './ExtMenu'
 import { extResults } from './extAnnot'
 import type { IvExt } from './travRender'
+import type { RouteResp } from '../api/client'
 
 // 株の区間（11-25、段階 2。設計 selection-inspector.md §4.5・§5.1・§5.3）。Inspector の区間の中身、グラフの 2 ノードから作る手順、入力で作る欄
 export type IvFocus = Extract<Focus, { kind: 'interval' }>
@@ -17,7 +18,7 @@ const ORIGIN: Record<string, string> = { linear: 'Linear', graph: 'グラフの 
 export const refSpecies = (refHap: string | null) => { const r = (refHap || '').toLowerCase(); return { organism: /grch38|chm13|hg38/.test(r) ? 'Homo sapiens' : /dm6/.test(r) ? 'Drosophila melanogaster' : (refHap || 'Homo sapiens'), ucscDb: /grch38/.test(r) ? 'hg38' : /dm6/.test(r) ? 'dm6' : /chm13/.test(r) ? 'hs1' : null } }
 
 /** 株の区間の 概要 と 配列 の節 */
-export function IntervalSections({ db, f, refHap, getExt, onGoLinear, onRoute }: { db: string; f: IvFocus; refHap: string | null; getExt: () => Promise<IvExt | null>; onGoLinear?: () => void; onRoute?: () => void }) {
+export function IntervalSections({ db, f, refHap, getExt, onGoLinear, onRoute, mid }: { db: string; f: IvFocus; refHap: string | null; getExt: () => Promise<IvExt | null>; onGoLinear?: () => void; onRoute?: () => void; mid?: ReactNode }) {   // mid: 概要と配列の間に置く節（経路）
   const iv = intervalLabel(f)
   const [ref, setRef] = useState<string | null>(null); const [refLen, setRefLen] = useState<number | null>(null); const [genes, setGenes] = useState<string[] | null>(null); const [ext, setExt] = useState<IvExt | null>(null)
   useEffect(() => { let dead = false; setExt(null); void getExt().then(e => { if (!dead) setExt(e) }); return () => { dead = true } }, [f.path, f.start, f.end])   // eslint-disable-line react-hooks/exhaustive-deps
@@ -45,10 +46,32 @@ export function IntervalSections({ db, f, refHap, getExt, onGoLinear, onRoute }:
         {onRoute && <button className="ui-btn ui-btn-sm" onClick={onRoute} title="このコンティグのドットプロットを Linear の右に開く（参照・ほかの株との対応）">ドットプロットを見る</button>}
       </div>
     </Section>
+    {mid}
     <Section id="seq" extra={`${len.toLocaleString()} bp`}>
       <IntervalSeq db={db} f={f} ext={{ name: ext?.name ?? `${f.hap.replace(/#/g, '_')}_${iv.ctg}_${f.start + 1}-${f.end}`, getSeq: ext?.getSeq ?? (async () => ''), organism: ext?.organism ?? sp.organism, ucscDb: ext?.ucscDb !== undefined ? ext.ucscDb : sp.ucscDb, vcf: ext?.vcf, resultKey: ext?.resultKey ?? `iv:${f.path}:${f.start}-${f.end}` }} useExtSeq={!!ext?.getSeq} />
     </Section>
   </>)
+}
+
+/** 12-16: グラフに描く経路（通る順の一筆書き）の節 */
+export function RouteSection({ on, setOn, wide, setWide, resp, color, pins, pinned, onPin, onUnpin, onPick }: { on: boolean; setOn: (v: boolean) => void; wide: boolean; setWide: (v: boolean) => void; resp?: RouteResp; color?: number
+  pins: { key: string; f: IvFocus; wide: boolean; color: number }[]; pinned: boolean; onPin: () => void; onUnpin: (key: string) => void; onPick: (f: IvFocus) => void }) {
+  const hex = (c: number) => '#' + c.toString(16).padStart(6, '0')
+  const note = !on ? '' : !resp ? '読み込み中…' : resp.tooBig ? 'グラフの表示範囲が広すぎる。拡大すると描く' : resp.error ? `描けない: ${resp.error}` : !resp.runs.length ? 'この区間はグラフの表示範囲に無い' : resp.truncated ? '長いので途中まで描いている' : ''
+  return (
+    <Section id="path">
+      <label style={{ display: 'flex', gap: 5, alignItems: 'center' }} title="この区間をコンティグが通る順に結んだ線。薄い色から濃い色へ進む。矢羽根は進む向き、数字はコンティグの座標、同じノードを 2 回通る所は平行な 2 本">
+        <input type="checkbox" data-testid="route-on" checked={on} onChange={e => setOn(e.target.checked)} />グラフに経路を描く{on && color != null && <span style={{ width: 22, height: 5, borderRadius: 2, background: `linear-gradient(90deg, ${hex(color)}44, ${hex(color)})` }} />}</label>
+      {on && (<>
+        <label style={{ display: 'flex', gap: 5, alignItems: 'center' }} title="同じコンティグの前後 5 Mb も描く（この区間がどこから来てどこへ続くか）"><input type="checkbox" data-testid="route-wide" checked={wide} onChange={e => setWide(e.target.checked)} />前後 5 Mb も描く</label>
+        {note && <div data-testid="route-note" style={{ color: 'var(--ui-muted)', fontSize: 11 }}>{note}</div>}
+        {!pinned && <button className="ui-btn ui-btn-sm" data-testid="route-pin" style={{ marginTop: 4 }} onClick={onPin} title="別の区間を選んでも、この経路をグラフに残す（4 本まで）">この経路を残す</button>}
+      </>)}
+      {pins.map(p => <div key={p.key} style={{ display: 'flex', gap: 5, alignItems: 'center', marginTop: 3 }}>
+        <span style={{ width: 10, height: 10, borderRadius: 2, background: hex(p.color), flex: 'none' }} />
+        <button className="ui-menu-item" style={{ minHeight: 18, padding: '0 4px', flex: 1 }} onClick={() => onPick(p.f)}>{p.f.hap} {intervalLabel(p.f).ctg}:{intervalLabel(p.f).range}{p.wide ? '（前後も）' : ''}</button>
+        <button className="ui-btn ui-btn-sm ui-btn-ghost" onClick={() => onUnpin(p.key)} title="この経路を消す">×</button></div>)}
+    </Section>)
 }
 
 function IntervalSeq({ db, f, ext, useExtSeq }: { db: string; f: IvFocus; ext: ExtOpts; useExtSeq: boolean }) {

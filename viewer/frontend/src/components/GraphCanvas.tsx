@@ -32,6 +32,9 @@ export interface RibbonData {
   route?: import('../api/client').RouteResp   // コンティグの道筋（単位がコンティグのとき）。あればリボンの代わりに一筆書きで描く（11-10）
 }
 
+// drawRoute が塗る先（画面では PIXI.Graphics、図の書き出しでは多角形を集めるだけのもの）
+interface RouteInk { beginFill(c: number, a?: number): unknown; endFill(): unknown; drawPolygon(v: number[]): unknown; drawCircle(x: number, y: number, r: number): unknown }
+
 function lerpColor(c1: number, c2: number, t: number): number {
   const r1 = (c1 >> 16) & 0xff, g1 = (c1 >> 8) & 0xff, b1 = c1 & 0xff
   const r2 = (c2 >> 16) & 0xff, g2 = (c2 >> 8) & 0xff, b2 = c2 & 0xff
@@ -553,7 +556,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     const k = blockColors?.filter ? (blockColors.filterSel ? blockSelKey(blockColors.filterSel) : (blockColors.filterRange ? `x${Math.floor(blockColors.filterRange[0])}|${Math.ceil(blockColors.filterRange[1])}` : '')) : ''
     if (k !== subKeyPrevRef.current) { subKeyPrevRef.current = k; recheckRef.current?.() }
     renderRef.current?.(); renderRibbonsRef.current?.() }, [blockColors])
-  useEffect(() => { ribbonsRef.current = ribbons; renderRibbonsRef.current?.(); if (ribbons.some(r => r.route)) renderRef.current?.() }, [ribbons])   // 道筋の目盛りの文字は render が描くので
+  useEffect(() => { const had = !!ribbonsRef.current?.some(r => r.route); ribbonsRef.current = ribbons; renderRibbonsRef.current?.(); if (had || ribbons.some(r => r.route)) renderRef.current?.() }, [ribbons])   // 道筋の目盛りの文字は render が描くので
 
   interface PathCache { nodes: CtgPathNode[]; steps: CtgPathStep[] }
   // Path cache: ctg_name → {nodes, steps}
@@ -894,7 +897,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       {
         const ribs = ribbonsRef.current || []
         const rW = 3 / zoom, rhalf = rW / 2, scale = nodeScl
-        const lay = ribbonLayout(ribs, () => false, zoom, scale); const Z0 = [0, 0] as const; const G = RIB_GAP_PX / zoom   // 11-22: 画面と同じずらし（書き出しは道筋もリボンの形で描く）
+        const isRoute = (ri: number) => !!ribs[ri].route?.runs?.length
+        const lay = ribbonLayout(ribs, isRoute, zoom, scale); const Z0 = [0, 0] as const; const G = RIB_GAP_PX / zoom   // 11-22: 画面と同じずらし
         const seg = (ax: number, ay: number, bx: number, by: number, h: number) => {
           let dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy)
           if (len < rW) {
@@ -909,6 +913,12 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
                   { x: px(bx - qx), y: py(by - qy) }, { x: px(ax - qx), y: py(ay - qy) }]
         }
         ribs.forEach((rib, ri) => {
+          if (isRoute(ri) && rib.route) {   // 12-16: 経路は画面と同じ描き方で、塗りの多角形を受け取って図に置く
+            let fc = '#000000', fo = 1
+            const ink: RouteInk = { beginFill: (c, a = 1) => { fc = hex(c); fo = a }, endFill: () => {},
+              drawPolygon: (v: number[]) => { let on = false; const pts: { x: number; y: number }[] = []; for (let q = 0; q + 1 < v.length; q += 2) { if (inVp(v[q], v[q + 1], rhalf)) on = true; pts.push({ x: px(v[q]), y: py(v[q + 1]) }) } if (on) ribbonMarks.push({ pts, fill: fc, opacity: fo }) },
+              drawCircle: (x, y, r) => { if (!inVp(x, y, r)) return; const pts: { x: number; y: number }[] = []; for (let q = 0; q < 16; q++) pts.push({ x: px(x + r * Math.cos(q * Math.PI / 8)), y: py(y + r * Math.sin(q * Math.PI / 8)) }); ribbonMarks.push({ pts, fill: fc, opacity: fo }) } }
+            const keep = routeLabelsRef.current.slice(); drawRoute(rib.route, rib.color, zoom, 0, 0, scale, name => lay.slotOf(ri, name), lay.normalAt, ink); routeLabelsRef.current = keep; return }
           if (!((rib.nodes && rib.nodes.length) || (rib.edges && rib.edges.length))) return
           const NO = lay.nodeOff[ri]; const oo = (id: number): readonly [number, number] => { const v = NO?.get(id); return v ? [v[0] * G, v[1] * G] : Z0 }
           const ctr = scale !== 1 ? new Map(rib.nodes.map(n => [n.id, n])) : null
@@ -987,9 +997,9 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       }
       {
         const ribItems = (ribbonsRef.current || [])
-          .filter(r => (r.nodes && r.nodes.length) || (r.edges && r.edges.length))
+          .filter(r => (r.nodes && r.nodes.length) || (r.edges && r.edges.length) || r.route?.runs?.length)
           .map(r => ({ color: hex(r.color), stroke: hex(darken(r.color)), label: (r.label ?? 'ribbon').slice(0, 22) }))
-        if (ribItems.length) legendSecs.push({ caption: ribbonsRef.current?.some(r => r.route) ? 'ribbons (arrows = direction)' : 'ribbons (arrows = inversions)', items: ribItems })
+        if (ribItems.length) legendSecs.push({ caption: ribbonsRef.current?.some(r => r.route) ? 'ribbons and paths (path: light to dark = order)' : 'ribbons (arrows = inversions)', items: ribItems })
       }
 
       // 幾何(ノード5点グリフ・エッジ細線＋太さクアッド・図版座標・物理mm)＋レイヤ付き SVG 直列化は
@@ -2349,8 +2359,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
     //   ・後から通る線ほど上に描き、下の線との間に白い縁を空ける（交わる所は「上を越える」形になり、曲がり角と見分けられる）
     //   ・同じノードを 2 回以上通るときは、回ごとにノードの軸と直交する向きへずらして平行に並べる
     //   ・進む向きを矢羽根で、コンティグの本当の端を黒い横棒、断片の端（クリップの切れ目）を白抜きの丸で示す
-    function drawRoute(route: NonNullable<RibbonData['route']>, color: number, zoom: number, originX: number, originY: number, scale: number, slotOf?: (name: string) => RibSlot | null, normalAt?: (x: number, y: number) => [number, number]) {
-      const rl = ribbonLayerRef.current; if (!rl) return
+    function drawRoute(route: NonNullable<RibbonData['route']>, color: number, zoom: number, originX: number, originY: number, scale: number, slotOf?: (name: string) => RibSlot | null, normalAt?: (x: number, y: number) => [number, number], out?: RouteInk) {
+      const rl: RouteInk | null = out ?? ribbonLayerRef.current; if (!rl) return   // out: 図の書き出し用（同じ形を受け取る）
       const px = 1 / zoom
       const Wc = 2.6 * px, CASE = 2.0 * px, GAP = RIB_GAP_PX * px
       const nodes = route.nodes
@@ -2488,6 +2498,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         // 端の印
         const endMark = (p: P, t: P, kind: string) => {
           if (kind === 'ctg') { rl.beginFill(0x111111, 1); const nx = -t[1], ny = t[0]; quad(p[0] - nx * 6 * px, p[1] - ny * 6 * px, p[0] + nx * 6 * px, p[1] + ny * 6 * px, 1.6 * px); rl.endFill() }
+          else if (kind === 'iv') { rl.beginFill(dark, 1); rl.drawCircle(p[0] - originX, p[1] - originY, 3.6 * px); rl.endFill() }   // 12-16: 選んだ区間の端
           else if (kind === 'clip' || kind === 'last') { rl.beginFill(0x555555, 1); rl.drawCircle(p[0] - originX, p[1] - originY, 4.5 * px); rl.endFill(); rl.beginFill(0xffffff, 1); rl.drawCircle(p[0] - originX, p[1] - originY, 2.6 * px); rl.endFill() }
         }
         endMark(ent[0], tan[0], run.k0); endMark(ext[m - 1], tan[m - 1], run.k1)
@@ -2549,7 +2560,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
       const rbByName = new Map<string, number>()   // 参照座標（ref_bp と ref_bp_end の中点）。矢羽根の向き
       if (ribs.some(r => r.nodes.some(n => n.inv))) for (const vn of visibleNodesRef.current) { if (vn.ref_bp != null && Number(vn.ref_bp) >= 0 && !vn.ref_multi) rbByName.set(vn.node_name, (Number(vn.ref_bp) + Number(vn.ref_bp_end ?? vn.ref_bp)) / 2) }
       let chevTotal = 0; const MAX_CHEV = 3000
-      const useRoute = (ri: number) => { const r = ribs[ri].route; return !subF && !!r && !!r.runs && r.runs.length > 0 }
+      const useRoute = (ri: number) => { const r = ribs[ri].route; return !!r && !!r.runs && r.runs.length > 0 && (!subF || !ribs[ri].nodes.length) }
       const lay = ribbonLayoutCached(ribs, useRoute, zoom, scale); const Z0 = [0, 0] as const; const G = RIB_GAP_PX / zoom; const SA: [number, number] = [0, 0], SB: [number, number] = [0, 0]
       ribs.forEach((rib0, ri) => {
         if (useRoute(ri) && rib0.route) { try { drawRoute(rib0.route, rib0.color, zoom, originX, originY, scale, name => lay.slotOf(ri, name), lay.normalAt); return } catch (e) { console.warn('[route] 描けないのでリボンで', e) } }   // 失敗したらリボンで描く
