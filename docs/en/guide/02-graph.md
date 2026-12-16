@@ -48,7 +48,7 @@ Press Paths to show the list of haplotypes on the left. Samples with two or more
 - Selected haplotypes are pinned at the top of the list. All, Invert and Clear select all, invert, and clear. Filter narrows by name.
 - Hide ribbons hides the ribbons but keeps the selection.
 - Selected only draws only the nodes used by the selected haplotypes. This lets you reach deeper layers where the display budget would otherwise be exceeded.
-- Arrows on ribbons mark only stretches traversed opposite to the reference (inversions).
+- Arrows on ribbons mark only stretches traversed opposite to the reference (inversions). To see the order of traversal, use the [path of an interval](03-linear.md#draw-an-intervals-path-on-the-graph).
 - Where several ribbons share a node, they are drawn side by side.
 
 ## Selected haplotypes
