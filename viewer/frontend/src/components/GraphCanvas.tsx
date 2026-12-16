@@ -237,6 +237,7 @@ export interface BlockColorMap {
   filter?: boolean                               // Blocks の窓の範囲にグラフを絞る（範囲外のノードと辺を描かない）
   filterRange?: [number, number]                 // 絞る範囲（窓の合意座標の張り）。葉はノードの合意座標で判定、スーパーノードは原子で判定
   filterSel?: BlockSel                           // 集合の意味での窓（原子の範囲／列範囲）。部分グラフはこれで引く（bp の近似を使わない）
+  noPaint?: boolean                              // 塗りに使わない（絞り込みの情報だけ渡す）。リボンを出している間（12-16）
   dimSet?: Set<string>                           // Traversals の表示範囲: この集合（表示している層の名前）に無いノードを薄灰で描く（隠さない。色は nodeColors で）
 }
 export function blockColorOf(bm: BlockColorMap, contig: number | null | undefined, bp: number | null | undefined,
@@ -885,7 +886,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         // a/b/m を塗り分けていたが、その列は emitter が is_bubble を letter で書き直しただけの
         // 重複で、ハプロタイプの意味は無かった（列ごと廃止）。
         const bmF = blockColorsRef.current      // Blocks パネルの塗り分けは図版出力にも反映
-        const blk: number | null | undefined = bmF ? blockColorOf(bmF, n.ref_contig_id, n.ref_bp, n.ref_bp_end, n.ref_multi) : undefined
+        const blk: number | null | undefined = bmF && !bmF.noPaint ? blockColorOf(bmF, n.ref_contig_id, n.ref_bp, n.ref_bp_end, n.ref_multi) : undefined
         const fill = blk !== undefined ? (blk ?? 0xe9ecef) : annot != null ? annot : 0x228be6
         const line = blk !== undefined ? (blk != null ? darken(blk) : 0xadb5bd) : annot != null ? darken(annot) : 0x1864ab
         return { node_name: n.node_name, xCoord: n.xCoord, yCoord: n.yCoord, radius: n.radius, angle: n.angle,
@@ -1659,7 +1660,7 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
           return true
         })
         // base: 全エッジ 1px(native:true=深層でも消えない。パス多重度 0/低もここで見える)
-        edgeBase(0.55); if (edgeFade >= 1 && !blockColorsRef.current) edgeLayer.lineStyle(1, 0xced4da, 0.55, 0.5, true)   // ブロック色で塗っているときは辺を薄く（ノードの大きさで連続に）
+        edgeBase(0.55); if (edgeFade >= 1 && (!blockColorsRef.current || blockColorsRef.current.noPaint)) edgeLayer.lineStyle(1, 0xced4da, 0.55, 0.5, true)   // ブロック色で塗っているときは辺を薄く（ノードの大きさで連続に）
         for (const e of be) { const [sx, sy, ex, ey] = edgePts(e); edgeLayer.moveTo(sx, sy); edgeLayer.lineTo(ex, ey) }
         edgeLayer.lineStyle(0)
         // 太さ=breadth 線形・上限=一定ノード厚み・塗りクアッド。高 breadth を後に描いて上へ。
@@ -1844,7 +1845,8 @@ const GraphCanvas = forwardRef<GraphCanvasHandle, Props>(function GraphCanvas(
         // まず名前 → ブロック番号（ワーカーの対応表。参照座標の無い葉やスーパーノードも塗れる）、無ければ参照区間の規則
         const bm = blockColorsRef.current
         let blockColor: number | null | undefined = undefined
-        if (bm && bm.dimSet) blockColor = bm.dimSet.has(n.node_name) ? 0x228be6 : null   // Traversals の範囲: 中＝既定色（nodeColors があればそれ）、外＝薄灰
+        if (bm?.noPaint) { /* 普通の色のまま */ }
+        else if (bm && bm.dimSet) blockColor = bm.dimSet.has(n.node_name) ? 0x228be6 : null   // Traversals の範囲: 中＝既定色（nodeColors があればそれ）、外＝薄灰
         else if (bm) {
           const rc = bm.rankColors
           if (rc && bm.atomRank) {

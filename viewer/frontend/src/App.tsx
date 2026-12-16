@@ -1216,7 +1216,7 @@ export default function App() {
     if (v?.hide && v.names.length && v.fitNames && v.fitNames.length) { graphRef.current?.fitSub(); return }   // 絞りモード: 届いた部分グラフ（表示している層の範囲のノード）に寄せる
     const fn = v?.fitNames; if (fn && fn.length && selectedDb) { const my = ++trvRangeReq.current; void fetchBlockBbox(selectedDb, { names: fn.slice(0, 5000) }).then(f => { if (my !== trvRangeReq.current) return; if (!f || f.minx == null || f.maxx == null || f.miny == null || f.maxy == null) return; graphRef.current?.fitBounds(f.minx, f.miny, f.maxx, f.maxy) }) }
   }, [selectedDb])
-  // 11-28（ui-fix）: リボンを出している間は Linear のブロックの色をグラフのノードに塗らない（GraphCanvas の nodeColors で外す）
+  // 11-28（ui-fix）: リボンを出している間は Linear のブロックの色をグラフのノードに塗らない（GraphCanvas の nodeColors で外す。範囲の中・外の塗りは下の trvColorsShown）
   const trvNodeColors = useMemo(() => { const m = new Map<string, number>(); if (trvRange && trvRange.colors) trvRange.names.forEach((n, i) => { const c = trvRange.colors![i]; if (c != null && c >= 0) m.set(n, c) }); return m }, [trvRange])
   useEffect(() => {   // 範囲の葉の名前 → 表示している層の名前（/api/graph/subgraph の名前だけ）。層が変わるたびに引き直す
     const withF = (m: BlockColorMap): BlockColorMap => trvFilter ? { ...m, filter: true, filterSel: { names: trvFilter } } : m
@@ -1229,6 +1229,9 @@ export default function App() {
       .catch(() => { if (live) setTrvColors(withF({ maxSpan: 1, contigs: new Map(), db: selectedDb, dimSet: new Set(trvRange.names) })) })
     return () => { live = false }
   }, [trvRange, trvFilter, selectedDb, mapLayer])
+  // 12-16: リボンを出している間は、Linear との塗りの連動を全部止める（ブロックの色だけでなく、範囲の中を青・外を灰にする塗りも。絞り込みは続ける）
+  const ribbonsOn = ribbonSel.size > 0 && !ribbonHidden
+  const trvColorsShown = useMemo(() => trvColors && ribbonsOn ? { ...trvColors, noPaint: true } : trvColors, [trvColors, ribbonsOn])
   // グラフの塗りや重ね表示を初期値に戻す（Traversals の範囲、ホバー、洪水、重ね着色、辺の太さ、リボン、パス選択）
   const resetGraphView = useCallback(() => {
     setTrvRange(null); setTrvFilter(null); setTrvColors(null); setTrvHov(null)
@@ -2317,8 +2320,8 @@ export default function App() {
                   msaHoverNodes={trvHoverSet}
                   msaHighlight={readHi}
                   msaHoverColor={trvHovColor}
-                  blockColors={trvColors}
-                  nodeColors={trvNodeColors.size && ribbonSel.size === 0 ? new Map([...activeNodeColors, ...trvNodeColors]) : activeNodeColors}
+                  blockColors={trvColorsShown}
+                  nodeColors={trvNodeColors.size && !ribbonsOn ? new Map([...activeNodeColors, ...trvNodeColors]) : activeNodeColors}
                   onViewportChange={(vp, layer, glyphs) => {
                     setMapViewport(vp); setMapLayer(layer); travApiRef.current?.graphMoved?.()   // Traversals: 広い範囲の塗り分けは見えているノードで引き直す
                     if (glyphs !== undefined) setMapGlyphs(glyphs)
