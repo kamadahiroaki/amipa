@@ -373,7 +373,9 @@ const projLane = (g: Gene) => bothSets() && g.gs === 2   // Both の下の段（
 //   行に出せない広い範囲でも、選んだ遺伝子だけは出せる。「Only」で他の遺伝子を隠す
 type GFocus = { sid: number; gid: number; name: string; col: string; copies: Map<number, [number, number][]> }
 let gfoc: GFocus[] = []; let gfocOnly = false
-const GF_COL = ['#d6336c', '#1c7ed6', '#2f9e44', '#e8590c', '#7048e8', '#0c8599']
+// 12-17: 機能喪失の赤・ミスセンスの橙と紛れる色は使わない。遺伝子の本体は塗り替えず（種類と向きの色のまま）、背後の薄い帯・名前・行頭の数だけをこの色にする
+const GF_COL = ['#1864ab', '#6741d9', '#7b5b3a', '#0b7285', '#343a40', '#5c7cfa']
+const gfHalo = (f: GFocus, a: number, b: number, y: number, h: number) => { const al = g.globalAlpha; g.globalAlpha = .2; g.fillStyle = f.col; g.fillRect(Math.max(LAB, a - 3), y, b - Math.max(LAB, a - 3) + 3, h); g.globalAlpha = al }
 const focusOf = (gn: Gene): GFocus | undefined => gfoc.length ? gfoc.find(f => gn.gid === f.gid || (gn.orth != null && gn.orth === f.gid) || (!!gn.name && gn.name === f.name)) : undefined
 async function addFocus(gs: { sid?: number; gid?: number; name: string; locus: string }[], replace: boolean) {
   const d0 = db; const cur = replace ? [] : gfoc.slice()
@@ -383,7 +385,7 @@ async function addFocus(gs: { sid?: number; gid?: number; name: string; locus: s
   if (d0 !== db) return; gfoc = cur; applyGeneSrc(); focusBar(); draw(); void loadFocusRows()
 }
 function focusBar() { const el = $('gfoc'); el.style.display = gfoc.length ? 'inline-flex' : 'none'
-  el.innerHTML = gfoc.map((f, i) => `<span class="tv-gf" style="border-color:${f.col};color:${f.col}" title="${gfEsc(f.name)}: 全体で ${f.copies.size} 株が持つ。行の遺伝子の帯と行頭の数をこの色で示す">${gfEsc(f.name)}<b data-x="${i}" title="強調をやめる">×</b></span>`).join('') + `<label title="選んだ遺伝子だけを出し、他の遺伝子を隠す"><input type="checkbox"${gfocOnly ? ' checked' : ''}> Only</label>` }
+  el.innerHTML = gfoc.map((f, i) => `<span class="tv-gf" style="border-color:${f.col};color:${f.col}" title="${gfEsc(f.name)}: 全体で ${f.copies.size} 株が持つ。行の遺伝子の背後の帯・名前・行頭の数をこの色で示す。遺伝子そのものの色（種類と向き）は変えない">${gfEsc(f.name)}<b data-x="${i}" title="強調をやめる">×</b></span>`).join('') + `<label title="選んだ遺伝子だけを出し、他の遺伝子を隠す"><input type="checkbox"${gfocOnly ? ' checked' : ''}> Only</label>` }
 /** この範囲に入るコピーの数・範囲の外のコピーの数 */
 function focusCount(f: GFocus, hid: number): [number, number] { let a = 0, b = 0
   if (gfRows.length) { const ids = new Set<number>(); for (const r of gfRows) if (r.f === f && r.hid === hid && r.gid > 0) ids.add(r.gid); for (const gn of genesAll) if (gn.hid === hid && focusOf(gn) === f) ids.add(gn.gid); if (!ids.size) for (const r of gfRows) if (r.f === f && r.hid === hid) ids.add(r.gid); return [ids.size, Math.max(0, (f.copies.get(hid)?.length ?? 0) - ids.size)] }   // 参照の遺伝子などで、索引の位置が 1 点に決まらず窓の外に数えられるものがある → 実際に出ているものを数える
@@ -2310,8 +2312,8 @@ function drawCore() {
       g.fillStyle = '#555'; g.font = '9px system-ui'; g.fillText(`遺伝子の密度（${D.hap ? `${D.hap} の注釈だけ${D.stale?.length ? `。${D.stale[0]}` : ''}、` : ''}最大 ${mx >= 10 ? mx.toFixed(0) : mx.toPrecision(2)}/区間${D.src === 'gdens' ? '・1 株あたり' : ''}${D.hasVar ? '、赤＝株で有無・コピー数が違う' : ''}。拡大すると個々の遺伝子）`, LAB + 4, y0 + 9)
     }
     for (const o of ogOrder) { if (o.x1 < v0 || o.x0 > v1) continue; const pa = Math.max(LAB, X(o.x0)), pb = Math.min(W, X(o.x1 + 1)); const w = Math.max(2, pb - pa); const core = o.nhap >= 0.9 * root.H; const nlg = ogTH > OGH ? (ogTH - 1) / OGL : 1; const ly = nlg > 1 ? y0 + 1 + (ogLane.get(o.og) || 0) * OGL : y0, lh = nlg > 1 ? OGL : OGH
-      const fo = gfoc.find(f => f.name === o.name || (o.para || []).includes(f.name)); if (gfoc.length && !fo) g.globalAlpha = 0.3
-      g.fillStyle = fo ? fo.col : o.npseudo * 2 > o.n ? '#9a9a9a' : o.kind === 'rna' ? (core ? '#6c5ce7' : '#b89be0') : (core ? '#0d7c86' : '#8cc3c8'); const right = o.fwd * 2 >= o.n
+      const fo = gfoc.find(f => f.name === o.name || (o.para || []).includes(f.name)); if (fo) gfHalo(fo, pa, pa + w, ly, lh); if (gfoc.length && !fo) g.globalAlpha = 0.3
+      g.fillStyle = o.npseudo * 2 > o.n ? '#9a9a9a' : o.kind === 'rna' ? (core ? '#6c5ce7' : '#b89be0') : (core ? '#0d7c86' : '#8cc3c8'); const right = o.fwd * 2 >= o.n
       g.beginPath(); if (w >= 8) { if (right) { g.moveTo(pa, ly + 2); g.lineTo(pb - 5, ly + 2); g.lineTo(pb, ly + lh / 2); g.lineTo(pb - 5, ly + lh - 2); g.lineTo(pa, ly + lh - 2) } else { g.moveTo(pb, ly + 2); g.lineTo(pa + 5, ly + 2); g.lineTo(pa, ly + lh / 2); g.lineTo(pa + 5, ly + lh - 2); g.lineTo(pb, ly + lh - 2) } g.closePath(); g.fill() } else g.fillRect(pa, ly + 2, w, lh - 4)
       if (o.name) { g.font = '8px system-ui'; const tw = g.measureText(o.name).width; if (w >= tw + 12) { g.fillStyle = '#fff'; g.fillText(o.name, pa + (right ? 3 : 7), ly + lh - 3) } }
       if (o.para && w >= 4) { g.save(); g.setLineDash([2, 2]); g.strokeStyle = '#111'; g.lineWidth = 1; g.strokeRect(pa + .5, ly + 1.5, w - 1, lh - 3); g.restore() }   // 旁系を含む群＝黒の点線枠
@@ -2555,7 +2557,7 @@ function drawCore() {
       for (const p of pcs) for (const gn of (genesByTr.get(p.tr.id) || [])) {
         if (gn.x1 < p.c0 || gn.x0 > p.c1) continue
         const [pa, pb] = pxInPiece(p, Math.max(p.c0, gn.x0), Math.min(p.c1 + 1, gn.x1 + 1), mode); const a = Math.max(LAB, pa), b = Math.min(W, pb); if (b < a) continue
-        const L = lanes.get(gn.gid) || 0; const yy0 = y + 2 + BLK + 1 + ((passK.get(hid) || 1) - 1) * (BLK + 1) + cnH + focusH(hid) + L * GLH; const fo = focusOf(gn); const w = Math.max(fo ? 3 : 1, b - a); const col = fo ? fo.col : geneColor(gn); if (gfoc.length && !fo) g.globalAlpha = 0.35
+        const L = lanes.get(gn.gid) || 0; const yy0 = y + 2 + BLK + 1 + ((passK.get(hid) || 1) - 1) * (BLK + 1) + cnH + focusH(hid) + L * GLH; const fo = focusOf(gn); const w = Math.max(fo ? 3 : 1, b - a); const col = geneColor(gn); if (fo) gfHalo(fo, a, a + w, yy0 - 1, GLH + 1); if (gfoc.length && !fo) g.globalAlpha = 0.35
         const hasEx = gn.ch && gn.ch.some(c => c[0] === 'exon' || c[0] === 'utr')
         if (projLane(gn)) { g.fillStyle = '#9aa0a6'; g.fillRect(LAB - 3, yy0, 2, GLH - 1) }   // 11-20: Both の写しの段の印（行の左端の灰の短い棒）
         if (hasEx) {   // 子がある: イントロン＝細い線、エキソン＝低い箱、UTR＝さらに低く、CDS＝全高
