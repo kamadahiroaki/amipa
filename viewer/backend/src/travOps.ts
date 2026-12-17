@@ -15,7 +15,7 @@ import { isRawObj, rawClose } from './msaNative'
 import { genesPathOf } from './trav'
 import { travGeneList, travGeneFocus } from './geneList'
 import { cnvOf, cnvWhy, travCnv, travCnvAt, xpassInRange } from './cnv'
-import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travChroms, travRefX, travGeneSplit, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange, effFloor, txRowsAny } from './trav'
+import { loadTrav, travRoot, travRange, travOfPath, repsOfRange, travAtomStats, travAtomStatsRaw, nodeNamesForRange, travCols, travGenes, travNodeSet, travLocate, travFindGene, travGeneDensity, travReads, travReadName, travNLeaf, travReadSamples, travGeneLof, travMsa, travReadTally, travChroms, travRefX, travGeneSplit, travRefPts, travPathBp, type Trav, travNodeOri, redundInRange, effFloor, txRowsAny } from './trav'
 
 export interface OpResult { status: number; json: any }
 type Q = Record<string, any>
@@ -98,6 +98,9 @@ export const OPS: Record<string, (q: Q) => OpResult> = {
   msa: q => withT(q, t => { const t0 = Date.now(); const o: any = travMsa(t, q.req || {}, { label: q.label, flank: q.flank != null ? Number(q.flank) : 0, cap: q.cap != null ? Number(q.cap) : null, maxLeaves: q.maxLeaves != null ? Number(q.maxLeaves) : null, maxTokens: q.maxTokens ? Number(q.maxTokens) : undefined, raw: true })
     if (isRawObj(o)) return { __raw: rawClose(o, [['ms', Date.now() - t0]]) }   // Rust 版（msaNative.ts）: JSON のバイト列のまま（worker からメインへもそのまま渡して送る）
     if (o && !o.error) o.ms = Date.now() - t0; return o }),
+  // 12-18（read-strand）: 列ごとの全リードの鎖別の本数
+  readtally: q => { const ncol = Math.floor(Number(q.ncol)); const segs = Array.isArray(q.segs) ? q.segs as unknown[] : []; if (!(ncol >= 1 && ncol <= 2_000_000) || !segs.length || segs.length % 5 || !segs.every(Number.isInteger)) return bad('bad segs/ncol')
+    return withT(q, t => travReadTally(t, segs as number[], ncol, Array.isArray(q.samples) && q.samples.length ? (q.samples as unknown[]).map(String) : null)) },
   readname: q => withT(q, t => travReadName(t, Number(q.a))),
   // 11-23: 2 本の直接の対応（共有ノードの対角線。contigPair.ts）。tgt=path:<コンティグ>|hap:<株>、par=ref|hap:<株>|path:<コンティグ>、x0/x1＝窓、win=1＝コンティグも窓の中だけ
   pair: q => withT(q, t => { if (!q.tgt) return { error: 'tgt が要る' }; const n = (v: any) => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : undefined

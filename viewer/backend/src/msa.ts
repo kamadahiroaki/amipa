@@ -557,6 +557,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   const colsOut = cols.map(pick); const colsig = fnv64hex(JSON.stringify(colsOut).slice(1, -1)); const RO = !!(req.readsOnly && req.reads)
   return { name: label, bp: minA ? minA[0] : null, refname, nrow: rows2.length, nallele: nu, scan: { leaves: leaves.length, contigs: pis.length, tokens: ntokAll },
     ncol: colsOut.length, colsig, ...(RO ? { readsOnly: true, zr: rows2.flatMap((r, z) => (r.rdinfo ? [z] : [])), ha: rows2.filter(r => !r.rdinfo).map(r => r.allele) } : {}),
+    ...(RO ? {} : { rcn: (() => { const s = new Set<string>(); for (const c of colsOut) for (const n of c.nodes as string[]) if ((rc_votes.get(n) ?? 0) > 0) s.add(n); return [...s].map(idn) })() }),   // 12-18: 逆相補で並べたノード（readtally の裏返し）
     cols: RO ? [] : colsOut,
     rows: (RO ? rows2.filter(r => r.rdinfo) : rows2).map(r => ({ pi: r.pi ?? null, samp: r.samp, label: r.label, path: r.path, strand: r.strand, seq: r.seq, isref: r.isref, allele: r.allele, inv: invmaj(r), invc: r.cflip ? ctgInvCols(r) : invcols(r), cinv: !!r.cflip, hseq: r.hseq ?? '', read: r.rdinfo,
       rins: r.rdinfo ? (((r.rins || []).concat(r.rext || [])).length ? (r.rins || []).concat(r.rext || []) : null) : null, seqt: r.seqt !== r.seq ? r.seqt : null, ends: r.ends ?? [false, false], brk: r.brk ?? [] })) }

@@ -221,6 +221,24 @@ print(" ".join(seen[:20]))' 2>/dev/null)
   else echo "  SKIP /trav/reads（リードのサイドカー無し）"; fi
   TBM=$(get "trav/cols?db=$DB&x0=$TX0&x1=$TX1&ncol=400&minanch=50" | "$PY" -c 'import sys,json; j=json.load(sys.stdin); r=[[x["pid"], x["tw0"], x["tw1"] + 1, 1 if x["dir"] >= 0 else -1] for x in j.get("rows", []) if x["tw0"] >= 0]; print(json.dumps({"db": sys.argv[1], "ranges": r, "flank": 0, "cap": 0, "maxLeaves": 3000, "label": "api", "reads": {"max": 10}}) if r else "")' "$DB" 2>/dev/null)
   if [ -n "$TBM" ]; then hit "/bubble_msa/ranges (Traversals の塩基の段)" "bubble_msa/ranges" "" "$TBM"
+    # 12-18: 全リードの鎖別の本数。行（reads.max 大）を数えたものと、9 割以上の列で深さが合うこと
+    RTV=$("$PY" - "$API" "$TBM" <<'P' 2>/dev/null
+import sys,json,base64,struct,urllib.request as u
+A,q=sys.argv[1],json.loads(sys.argv[2])
+def post(p,b): return json.loads(u.urlopen(u.Request(A+"/"+p,json.dumps(b).encode(),{"Content-Type":"application/json"}),timeout=300).read())
+q["reads"]={"max":100000}; m=post("bubble_msa/ranges",q); rd=[r for r in m["rows"] if r.get("read")]
+if not rd: print("SKIP"); raise SystemExit
+rc=set(m["rcn"]); sg=[x for i,c in enumerate(m["cols"]) if c["kind"]=="base" for n,s in zip(c["nodes"],c["so"]) if s>=0 for x in (int(n[1:]),int(int(n[1:]) in rc),i,s,1)]
+t=post("trav/readtally",{"db":q["db"],"ncol":len(m["cols"]),"segs":sg}); U=lambda k: [struct.unpack(f"<{len(b)//2}H",b) for b in (base64.b64decode(x[k]) for x in t["keys"])]
+P=[sum(v) for v in zip(*U("dp"))]; M=[sum(v) for v in zip(*U("dm"))]; ok=n=0
+for i in range(len(m["cols"])):
+    c=[0,0]
+    for r in rd: c[r["strand"]=="-"]+=r["seq"][i] not in ".~"
+    n+=1; ok+=abs(P[i]-c[0])<=2 and abs(M[i]-c[1])<=2
+print("OK" if ok>=.9*n else "NG", f"合う列 {ok}/{n}（反復・窓の端は合わないことがある）")
+P
+)
+    case "$RTV" in OK*) PASS=$((PASS+1)); printf "  OK   %-30s %s\n" "/trav/readtally 鎖別の本数" "${RTV#OK }";; SKIP) echo "  SKIP /trav/readtally（範囲にリードが無い）";; *) FAIL=$((FAIL+1)); FAILED+=("/trav/readtally"); printf "  NG   %-30s %s\n" "/trav/readtally 鎖別の本数" "${RTV:-応答が無い}";; esac
   else FAIL=$((FAIL+1)); FAILED+=("/trav/cols の行"); echo "  NG   /trav/cols の行             狭い窓に通過が無い"; fi
   if [ "$THA" = 1 ]; then
     ACT=$(get "ref_contigs?db=$DB" | "$PY" -c 'import sys,json; j=json.load(sys.stdin); c=(j.get("contigs") or j) if isinstance(j, (dict, list)) else []; c=c[0] if isinstance(c, list) and c else {}; print(c.get("name") or c.get("contig") or "")' 2>/dev/null)

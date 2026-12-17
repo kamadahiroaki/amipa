@@ -783,7 +783,7 @@ export interface MsaRow {
 export interface BubbleMsaResp {
   name?: string; bp?: number | null; refname?: string | null; nrow?: number; nallele?: number
   cols?: MsaCol[]; rows?: MsaRow[]; error?: string
-  ncol?: number; colsig?: string; readsOnly?: boolean; zr?: number[]; ha?: number[]   // 12-15: 列の数と署名（列の JSON の FNV-1a 64）。readsOnly＝リードの行だけ（cols は空）、zr＝全部の並びでのリードの行の位置、ha＝株の行のアレル番号
+  ncol?: number; colsig?: string; readsOnly?: boolean; rcn?: number[]; zr?: number[]; ha?: number[]   // 12-15: 列の数と署名（列の JSON の FNV-1a 64）。readsOnly＝リードの行だけ（cols は空）、zr＝全部の並びでのリードの行の位置、ha＝株の行のアレル番号
 }
 // Traversals の塩基の段: 各行（パス）のトークン範囲で塩基レベル MSA
 // xwin: 窓の合意座標 [x0, x1]（11-12）。あればサーバは通過のトークンを窓のタイルから読む
@@ -794,6 +794,13 @@ export async function fetchBubbleMsaRanges(dbFile: string, ranges: (string | num
     if (!res.ok) return { error: 'request failed (' + res.status + ')' }
     return res.json()
   } catch (e) { return { error: String(e) } }
+}
+// 12-18: 塩基の段の列ごとに、窓を通る全リードの塩基を鎖別に数える（/api/trav/readtally）。segs＝[ノード id, 裏返し, 最初の列, 格納オフセット, 列の数] の並び。
+//   maj＝列ごとの一番多い文字（'-' 欠失、'.' リードなし、'?' 同じノードの写しの列で数えない）、mp・mm＝その＋／−の本数、dp・dm＝深さ（欠失を含む）の＋／−（base64 の u16）、
+//   alt＝ほかの文字 [列, 文字の番号（ACGTN- の順）, ＋, −] の並び。n＝数えたリード、np＝うち＋、of＝窓を通るサンプルの全リード、used＝歩いたリード（上限で間引くと of より少ない）
+export interface ReadTallyKey { sample: string; group?: string; n: number; np: number; of: number; used: number; maj: string; mp: string; mm: string; dp: string; dm: string; alt: number[] }
+export async function fetchReadTally(db: string, ncol: number, segs: number[], samples: string[], signal?: AbortSignal): Promise<{ keys?: ReadTallyKey[]; ms?: number; error?: string }> {
+  try { const res = await fetch('/api/trav/readtally', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ db, ncol, segs, ...(samples.length ? { samples } : {}) }), signal }); if (!res.ok) return { error: String(res.status) }; return await res.json() } catch (e) { return { error: String(e) } }
 }
 // 葉の名前 → グラフが描いている層の祖先の名前（/api/graph/ancestors）
 export async function fetchBlockAncestors(dbFile: string, layer: number, names: string[]): Promise<string[]> {

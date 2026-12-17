@@ -33,6 +33,8 @@ travRouter.get('/trav/genecopies', (req, res) => {
   const r = geneCopies(q.db, Number(q.sid)); if (!r) { res.status(404).json({ error: 'no .gsearch' }); return } res.json(r)
 })
 travRouter.post('/trav/pathbp', (req, res) => { const b = (req.body ?? {}) as Record<string, unknown>; if (!b.db) { res.status(400).json({ error: 'Missing db' }); return } sendTrav(res, 'pathbp', { db: String(b.db), items: b.items as any, x0: String(b.x0 ?? 0), x1: String(b.x1 ?? 0) } as any) })   // 11-16: トークン番号 → コンティグ上の位置
+// 12-18（read-strand）: 塩基の段の列ごとに、窓を通る全リードの塩基を鎖別に数える。body {db, ncol, segs: [ノード id, 裏返し, 最初の列, 格納オフセット, 列の数, …], samples?}
+travRouter.post('/trav/readtally', (req, res) => { const b = (req.body ?? {}) as Record<string, unknown>; if (!b.db) { res.status(400).json({ error: 'Missing db' }); return } sendTrav(res, 'readtally', { db: String(b.db), ncol: b.ncol, segs: b.segs, samples: b.samples } as any) })
 travRouter.post('/trav/edgecoords', (req, res) => { const b = (req.body ?? {}) as Record<string, unknown>; if (!b.db) { res.status(400).json({ error: 'Missing db' }); return } sendTrav(res, 'edgecoords', { db: String(b.db), items: Array.isArray(b.items) ? b.items : [] }) })
 travRouter.get('/seq/path', (req, res) => sendTrav(res, 'seqpath', req.query as Record<string, string>))   // 11-25: 株の区間の配列 {name, seq, len, exact}
 travRouter.post('/trav/locate', (req, res) => { const b = (req.body ?? {}) as Record<string, unknown>; if (!b.db) { res.status(400).json({ error: 'Missing db' }); return } sendTrav(res, 'locate', { db: String(b.db), names: Array.isArray(b.names) ? b.names : [] }) })

@@ -21,6 +21,19 @@ The bar at the Bases level offers more:
 - Number box: reads per sample (default 40).
 - Row names: in Pack, the first line of each sample (or sample and label) shows the name and the number of reads in the range, for example HG002 · 40 reads. Following lines carry no name; a shaded background in the label column marks the group. Summary rows show the name followed by depth; hover for the read count.
 
+## See strands
+
+At the Bases and Nodes levels, the background of a read's row shows its direction.
+
+- Gray background: + strand. The read's 5′→3′ runs left to right on screen.
+- Pale violet background: − strand, running right to left.
+- The colors of mismatches, deletions, and insertions do not depend on the strand. Inversions remain distinct: they have a dark violet line along the top.
+- With Diff only off, every base is colored, so the − strand is marked by a pale violet line along the bottom of the row.
+
+To check whether a variant is supported by both strands, hover the column at the Bases level. On a read row or a Summary row, the tooltip gives the count of each base by strand, for example C 23 (+4/−19), G 9 (+9/−0). These counts cover all reads crossing the range, not only the reads drawn on screen (up to 40 per sample). Where the range holds more than about 60,000 reads across all samples, an even subsample is counted and the tooltip says so. In repeats that one read passes twice, and at the window's edges, only the reads on screen are counted, and the tooltip says that too. The depth and fractions in Summary rows use the same counts.
+
+A ▼ on a Summary row marks a column where the reads supporting a variant come mostly from one strand. It appears when at least 5 reads and at least 20% of the depth support a base (or deletion) that differs from the baseline, at least 90% of them are on one strand, and this is unlikely by chance given the other reads (P < 0.001). A variant seen on only one strand may be a sequencing error.
+
 ## Choose samples
 
 Samples (All samples ▾) under Tracks › Reads chooses which samples to show. Selecting one or more shows only those. When there are 9 or more samples and all are shown, a single combined depth line and mixed, packed reads are shown.

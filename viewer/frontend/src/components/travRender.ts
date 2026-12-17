@@ -26,7 +26,7 @@ const u8 = (b: string) => { const t = atob(b); const n = t.length; const a = new
 
 import { contigOf, sampleOf } from '../pathNames'
 import { segName, segSetDb, onSegNames, segIds } from '../segNames'
-import { fetchBubbleMsaRanges, BubbleMsaResp, MsaCol, MsaRow } from '../api/client'
+import { fetchReadTally, fetchBubbleMsaRanges, BubbleMsaResp, MsaCol, MsaRow } from '../api/client'
 import { renderPair, diffEvents, DIFF_MAX_BP, type PResp, type CRSide } from './contigRouteView'
 import { docsLang } from '../docsLink'
 import { matchHapToKey } from './hapKey'
@@ -290,8 +290,8 @@ const FOLD_W = 28                          // 変異の無い群を畳んだと�
 type BGroup = { g: number; from: number; to: number; nodes: string[]; rb?: number | null; hasEll: boolean; n: number; bp: number; variant: boolean; foldable: boolean; x0: number; x1: number }
 type BItem = { kind: 'col'; ci: number; g: number } | { kind: 'blk'; ci0: number; ci1: number; n: number; g: number; w: number }
 type BaseAnn = { refPos: Int32Array; rep: Int32Array; reps: { s: number; e: number; strand: string; name: string; cls: string; fam: string; div: number }[]; samples: string[]; varAt: Map<string, Map<number, { pos: number; ref: string; alt: string; gt: string; first: boolean }>>; inBench: Map<string, Uint8Array>; contig: string }
-type BaseState = { layKey?: string; layGroups?: BGroup[]; layTxt?: string; layZdis?: boolean; mode?: 'node' | 'base'; nw?: number | null; req?: { ranges: number[][]; label: string; keep?: Set<number> | null; grp0?: Map<number, number[]> | null }; ann?: BaseAnn; M: BubbleMsaResp; cols: MsaCol[]; rows: MsaRow[]; groups: BGroup[]; label: string; z: number | null; sx: number; rowsOf: Map<number, number[]>; hidOfRow: Map<number, number>; rowTree: { key: string; root: Clade; order: number[] } | null; lines: { pin?: boolean; hid: number; mi: number; pack?: number[]; cov?: string; sm?: string }[]; readMode?: string; covCache?: Map<string, { dep: Uint16Array; mis: Uint16Array; del: Uint16Array; top: string[]; n: number }>
-  norm: string[]; brk: { ci: number; n: number }[][]; inv: Set<number>[]; refRow: number | null; major?: string[]; blk: Map<number, { per: number[]; n: number; counts: number[] }>; items: BItem[]; xs: Float64Array; colItem: Int32Array; cw: number; zEff: number; fullW: number; vOnly: boolean; autoVar: boolean; hoverCi: number | null; sortCi: number[]
+type BaseState = { layKey?: string; layGroups?: BGroup[]; layTxt?: string; layZdis?: boolean; mode?: 'node' | 'base'; nw?: number | null; req?: { ranges: number[][]; label: string; keep?: Set<number> | null; grp0?: Map<number, number[]> | null }; ann?: BaseAnn; M: BubbleMsaResp; cols: MsaCol[]; rows: MsaRow[]; groups: BGroup[]; label: string; z: number | null; sx: number; rowsOf: Map<number, number[]>; hidOfRow: Map<number, number>; rowTree: { key: string; root: Clade; order: number[] } | null; lines: { pin?: boolean; hid: number; mi: number; pack?: number[]; cov?: string; sm?: string }[]; readMode?: string; covCache?: Map<string, { bias: number[]; dep: Uint16Array; mis: Uint16Array; del: Uint16Array; top: string[]; n: number }>
+  tally?: TallyKey[]; norm: string[]; brk: { ci: number; n: number }[][]; inv: Set<number>[]; refRow: number | null; major?: string[]; blk: Map<number, { per: number[]; n: number; counts: number[] }>; items: BItem[]; xs: Float64Array; colItem: Int32Array; cw: number; zEff: number; fullW: number; vOnly: boolean; autoVar: boolean; hoverCi: number | null; sortCi: number[]
   byNode: Map<string, number[]>; genes: BGene[]; genesByHid: Map<number, BGene[]>; eff?: EffResult | null; lofr?: Map<number, LofRow>; lofNav?: Map<number, number>; flash?: { mi: number; cols: number[] } | null }   // 塩基の段の遺伝子（列に写したもの）、変異の効果。lofr＝行（mi）ごとの機能喪失の目安と事象の列、lofNav＝印のクリックで次に寄せる事象、flash＝寄せた列の一時的な強調
 // 11-28: 塩基の段の行ごとの機能喪失の目安（Blocks の lofKind と同じ判定）と、事象の原因のノードの列（その行が通る列だけ）
 type LofEv = { e: VEvt; gene: string; node: string | null; cols: number[] }
@@ -1184,10 +1184,12 @@ async function openBase(ranges: number[][], label: string, mode: 'node' | 'base'
   if (d2.error || !d2.cols || !d2.rows) { $('info').textContent = `リードの行: ${d2.error || '応答が空'}`; return }
   const t4 = performance.now()
   const same = snap() === s0; const ciNow = same ? 0 : baseCenterCi()   // 中央の列は捨てる前に（捨てると列の配置が無い）
+  if (!d2.rcn) d2.rcn = d.rcn
   dropBaseHeavy(d2)
   if (same) applyBase(d2, ranges, label, mode, centerCi, keep)   // 間に操作が無い: 以前と同じ引数で
   else { const ci = ciNow; const z = B0.z, nw = B0.nw, sortCi = B0.sortCi; applyBase(d2, ranges, label, B0.mode || 'node', ci, keep); if (base && base !== B0) { base.z = z; base.nw = nw; base.sortCi = sortCi.filter(c => c < base!.cols.length); baseCenterOn(Math.min(ci, base.cols.length - 1)); draw() } }
   try { (window as any).__amipaBaseTimingReads = { fetch: Math.round(t4 - t3), server: (d2 as any).ms ?? null, apply: Math.round(performance.now() - t4), rows: d2.rows?.length ?? 0, cols: d2.cols?.length ?? 0, total: Math.round(performance.now() - tq), merged } } catch { /* */ }
+  if (base && my === loading) void loadTally(base)
 }
 // 12-15（mem）: 新しい応答を反映する直前に、今の段の重い派生物（遺伝子・効果・正規化した配列・列の配置・ホバーの写しなど）を捨てる。
 //   applyBase は新しい段を作り直すので、前の段と新しい段が同時に生きる時間を短くする（開き直し・リード込みの取り直しの最大を下げる）。
@@ -1502,8 +1504,68 @@ function drawReadCov(B: BaseState, sm: string, y: number, h: number, k0: number,
     if (dl) { const fd = dl / (d + dl); g.globalAlpha = fd >= 0.2 ? 1 : 0.35; g.fillStyle = '#222'; g.fillRect(x, y + h - bh - Math.max(1, h * fd * 0.5), w, Math.max(1, h * fd * 0.5)); g.globalAlpha = 1 }
     if (m) { const f = m / d; const col = BASE_COLORS[ch.toUpperCase()] || BASE_COLORS.N; g.globalAlpha = f >= 0.2 ? 1 : 0.35; g.fillStyle = col[1]; g.fillRect(x, y + h - bh, w, Math.max(1, bh * f)); g.globalAlpha = 1
       if (letters && f >= 0.2) { g.fillStyle = col[0]; g.fillText(ch, x + w / 2, y + h / 2 + 1) } } }
+  for (const ci of C.bias) { const kk = B.colItem[ci]; if (kk < k0 || kk > k1) continue; const x = (B.xs[kk] + B.xs[kk + 1]) / 2; g.fillStyle = '#fff'; g.beginPath(); g.moveTo(x - 5.5, y - 4); g.lineTo(x + 5.5, y - 4); g.lineTo(x, y + 3); g.fill(); g.fillStyle = BIAS_COL; g.beginPath(); g.moveTo(x - 4, y - 3.5); g.lineTo(x + 4, y - 3.5); g.lineTo(x, y + 1.5); g.fill() }   // 12-18: 変異の支持が片方の鎖に偏る列
 }
 // リードの行（10-29）: 展開＝1 本 1 行、詰める＝サンプルごとに列の範囲が重ならないリードを同じ行へ（貪欲、間は 4 列空ける）、要約＝サンプルごとに 1 行
+// ---- 鎖別の本数（12-18）: 画面のリード（サンプルごとに 40 本まで）でなく、範囲を通る全リードを数えたもの（サーバの readTally.ts）----
+interface TallyKey { key: string; n: number; np: number; of: number; used: number; maj: string; mp: Uint16Array; mm: Uint16Array; dp: Uint16Array; dm: Uint16Array; alt: number[]; at: Map<number, number>; mis: number[] }
+type SBias = { ch: string; p: number; m: number; rp: number; rm: number }
+const TCH = 'ACGTN-'
+const REV_BG = '#e9e2f7', REV_LINE = '#b7a3de', BIAS_COL = '#5f3dc4'   // 逆鎖のリードの地・線（薄い紫。変異の色より前に出ない濃さ）と、鎖の偏りの印
+let tallyAbort: AbortController | null = null
+function tallySegs(cols: MsaCol[], rcn: number[]): number[] {
+  const rc = new Set(rcn), out: number[] = []; let open = new Map<string, number>()   // ノード → out の中の今の連なりの位置
+  cols.forEach((c, ci) => { const nx = new Map<string, number>(); if (c.kind === 'base' && c.so) c.nodes.forEach((n, j) => { const s = c.so![j]; if (s == null || s < 0) return; const id = Number(n.slice(1)); const fl = rc.has(id) ? 1 : 0; const o = open.get(n)
+    if (o != null && out[o + 2] + out[o + 4] === ci && (fl ? out[o + 3] - out[o + 4] : out[o + 3] + out[o + 4]) === s) { out[o + 4]++; nx.set(n, o) } else { nx.set(n, out.length); out.push(id, fl, ci, s, 1) } })
+    open = nx })
+  return out
+}
+async function loadTally(B: BaseState) {
+  tallyAbort?.abort(); const rcn = B.M.rcn; if (!rcn || !B.rows.some(r => (r as any).read)) return   // 古いサーバ（rcn が無い）では数えない
+  const ac = tallyAbort = new AbortController(); const segs = tallySegs(B.cols, rcn); if (!segs.length) return
+  const r = await fetchReadTally(db, B.cols.length, segs, effReadSel(), ac.signal); if (base !== B || ac.signal.aborted || r.error || !r.keys) return
+  B.tally = r.keys.map(k => { const at = new Map<number, number>(); for (let i = 0; i < k.alt.length; i += 4) if (!at.has(k.alt[i])) at.set(k.alt[i], i); return { key: rkey(k), n: k.n, np: k.np, of: k.of, used: k.used, maj: k.maj, mp: u16(k.mp), mm: u16(k.mm), dp: u16(k.dp), dm: u16(k.dm), alt: k.alt, at, mis: B.rows.flatMap((r, mi) => ((r as any).read && rkey((r as any).read) === rkey(k) ? [mi] : [])) } })
+  B.covCache = undefined; draw()
+}
+// 列 ci の文字ごとの本数 [＋, −]（sm='*' は全部の合計）。画面のリードは全リードの一部なので、画面の本数の方が多い列は、行の置き方と集計の数え方が違う列
+//   （同じリードが同じノードを 2 度通る反復・窓の端のとばし・同じノードの写しの列）。そのサンプルはその列だけ画面のリードで数える（shown＝true）
+interface TallyCol { by: Map<string, [number, number]>; p: number; m: number; shown: boolean }
+function tallyAt(B: BaseState, sm: string, ci: number): TallyCol | null {
+  if (!B.tally) return null; const by = new Map<string, [number, number]>(); let p = 0, m = 0, any = false, shown = false; const one = new Int32Array(12), sh = new Int32Array(12)
+  for (const t of B.tally) { if (sm !== '*' && t.key !== sm) continue; any = true
+    one.fill(0); sh.fill(0); const mj = t.maj[ci]; const add = (a: Int32Array, ch: string, x: number, y: number) => { let k = TCH.indexOf(ch); if (k < 0) k = 4; a[2 * k] += x; a[2 * k + 1] += y }
+    if (mj !== '?' && mj !== '.') { add(one, mj, t.mp[ci], t.mm[ci]); const i0 = t.at.get(ci); if (i0 != null) for (let i = i0; i < t.alt.length && t.alt[i] === ci; i += 4) add(one, TCH[t.alt[i + 1]], t.alt[i + 2], t.alt[i + 3]) }
+    let ns = 0; for (const mi of t.mis) { const r = B.rows[mi]; if (!r) continue; const ch = r.seq[ci]; if (!ch || ch === '.' || ch === '~') continue; ns++; const mn = r.strand === '-'; add(sh, ch.toUpperCase(), mn ? 0 : 1, mn ? 1 : 0) }
+    let bad = mj === '?' && ns > 0; const na = t.dp[ci] + t.dm[ci]
+    // 本数の少ない文字（1 本・深さの 1 割未満）は応答に無いので 2 本まで許す。間引いて数えたときは部分集合と限らないので割合で
+    for (let k = 0; k < 6 && !bad; k++) { const a = one[2 * k] + one[2 * k + 1], b = sh[2 * k] + sh[2 * k + 1]; const slack = Math.max(2, 0.1 * na); if (t.used < t.of ? ns >= 5 && b / ns - (na ? a / na : 0) > 0.5 : b > a + slack) bad = true }
+    const u = bad ? sh : one; if (bad) shown = true
+    for (let k = 0; k < 6; k++) if (u[2 * k] || u[2 * k + 1]) { const e = by.get(TCH[k]); if (e) { e[0] += u[2 * k]; e[1] += u[2 * k + 1] } else by.set(TCH[k], [u[2 * k], u[2 * k + 1]]) }
+    if (bad) { for (let k = 0; k < 6; k++) { p += sh[2 * k]; m += sh[2 * k + 1] } } else { p += t.dp[ci]; m += t.dm[ci] } }
+  return any ? { by, p, m, shown } : null
+}
+// 鎖の偏り: 変異（基準と違う文字）を支持するリードが 5 本以上・深さの 2 割以上で、9 割以上が片方の鎖。かつ偶然では起きにくい（P < 0.001:
+//   ほかのリードが 4 本以上あればフィッシャーの正確検定＝ほかのリードも同じように偏っていれば印を付けない、無ければ両方の鎖が半々のときの二項検定）
+const LF: number[] = [0]; const lfact = (n: number) => { while (LF.length <= n) LF.push(LF[LF.length - 1] + Math.log(LF.length)); return LF[n] }
+function strandP(p: number, m: number, rp: number, rm: number): number {
+  const n = p + m, r = rp + rm
+  if (r < 4) { let s = 0; for (let k = 0; k <= Math.min(p, m); k++) s += Math.exp(lfact(n) - lfact(k) - lfact(n - k) - n * Math.LN2); return Math.min(1, 2 * s) }
+  const P = p + rp, N = n + r; const lp = (a: number) => lfact(P) - lfact(a) - lfact(P - a) + lfact(N - P) - lfact(n - a) - lfact(N - P - n + a) - lfact(N) + lfact(n) + lfact(r)
+  const l0 = lp(p); let s = 0; for (let a = Math.max(0, n - (N - P)); a <= Math.min(n, P); a++) { const l = lp(a); if (l <= l0 + 1e-9) s += Math.exp(l) } return Math.min(1, s)
+}
+function strandBias(t: TallyCol | null, ref: string | null | undefined): SBias | null {
+  if (!t || t.shown || !ref || ref === '.' || ref === '~') return null; let best: SBias | null = null
+  for (const [ch, [p, m]] of t.by) { const n = p + m; if (ch === ref || ch === 'N' || n < 5 || n < 0.2 * (t.p + t.m) || Math.min(p, m) > 0.1 * n) continue
+    if (strandP(p, m, t.p - p, t.m - m) < 0.001 && (!best || n > best.p + best.m)) best = { ch, p, m, rp: t.p - p, rm: t.m - m } }
+  return best
+}
+function tallyLines(B: BaseState, sm: string, ci: number): string[] {
+  const nm = sm === '*' ? '全サンプル' : sm; const t = tallyAt(B, sm, ci); if (!t || !B.tally) return []
+  if (!(t.p + t.m)) return []; const cmp = baseCmpSeq(); const ks = B.tally.filter(k => sm === '*' || k.key === sm); const thin = ks.some(k => k.used < k.of)
+  const L = [`${nm} この列の${t.shown ? '画面のリード（反復や窓の端の列なので、全リードでは数えない）' : thin ? 'リード（間引いて数えた）' : '全リード'} ${fmt(t.p + t.m)} 本（＋${fmt(t.p)}／−${fmt(t.m)}）: ` + [...t.by].sort((a, b) => b[1][0] + b[1][1] - a[1][0] - a[1][1]).map(([ch, [p, m]]) => `${ch === '-' ? '欠失' : ch} ${fmt(p + m)}（＋${fmt(p)}／−${fmt(m)}）`).join('  ')]
+  const b = strandBias(t, cmp.seq ? cmp.seq[ci] : null); if (b) L.push(`  ▼ ${b.ch === '-' ? '欠失' : b.ch} を支持するリードが${b.p > b.m ? '＋' : '−'}の鎖に偏っている`)
+  return L
+}
 const spanMemo = new WeakMap<object, [number, number]>()   // 11-27: 行（応答の行のオブジェクト）ごとに 1 回だけ数える（描くたびに 11.7 万列を両端からなめていた）
 const firstMemo = new WeakMap<object, [number, string]>()   // 12-15（linear-scroll）: リードの行の最初の塩基の列（描くたびに 14 万列をなめていた）
 function readSpan(B: BaseState, mi: number): [number, number] { const row = B.rows[mi]; const hit = spanMemo.get(row); if (hit && (hit as any).s === row.seq) return [hit[0], hit[1]]
@@ -1536,7 +1598,13 @@ function readCov(B: BaseState, sm: string) {
   B.rows.forEach((r, mi) => { const rd = (r as any).read; if (!rd || (sm !== '*' && rkey(rd) !== sm)) return; nr++; const sq = B.norm[mi] || r.seq; const [a, b] = readSpan(B, mi)
     for (let i = a; i <= b; i++) { const ch = sq[i]; if (!ch || ch === '.' || ch === '~') continue; if (ch === '-') { del[i]++; continue } dep[i]++; const ref = cmp.seq ? cmp.seq[i] : null; if (ref && ref !== '-' && ch !== ref) { mis[i]++; if (!cnt[i]) cnt[i] = new Map(); cnt[i].set(ch, (cnt[i].get(ch) || 0) + 1) } } })
   const top = Array.from({ length: n }, (_, i) => { const m = cnt[i]; if (!m) return ''; let best = '', bn = 0; for (const [ch, c] of m) if (c > bn) { bn = c; best = ch } return best })
-  const res = { dep, mis, del, top, n: nr }; B.covCache.set(key, res); return res
+  // 12-18: 全リードの集計が届いていれば、画面のリードでなくそれで描く（写しの列はそのまま）。bias＝鎖の偏りの印を付ける列
+  const bias: number[] = []; let pb = ''
+  if (B.tally) { const ks = B.tally.filter(t => sm === '*' || t.key === sm); if (ks.length) { nr = ks.reduce((s, t) => s + t.n, 0)
+    for (let i = 0; i < n; i++) { const t = tallyAt(B, sm, i); if (!t || !(t.p + t.m)) continue; const dl = t.by.get('-'); del[i] = dl ? dl[0] + dl[1] : 0; dep[i] = t.p + t.m - del[i]; const ref = cmp.seq ? cmp.seq[i] : null; mis[i] = 0; top[i] = ''
+      if (ref && ref !== '-') { let bn = 0; for (const [ch, [p, m]] of t.by) { if (ch === ref || ch === '-') continue; mis[i] += p + m; if (p + m > bn) { bn = p + m; top[i] = ch } } }
+      const b = strandBias(t, ref); if (b && !(b.ch === '-' && i && pb === '-')) bias.push(i); pb = b ? b.ch : '' } } }   // 続く欠失の列は先頭にだけ付ける
+  const res = { dep, mis, del, top, n: nr, bias }; B.covCache.set(key, res); return res
 }
 function readItemSpan(B: BaseState, mi: number, k0: number, k1: number): [number, number] { const [a, b] = readSpan(B, mi); if (b < a) return [1, 0]; return [Math.max(k0, B.colItem[a]), Math.min(k1, B.colItem[b])] }
 // 描画（塩基の段）: 上段＝ノードの箱と基準の配列、行＝通過（木の順、同じ株の ·2 は続けて）、セル＝塩基（基準と同じなら ·）、区画＝アレル色
@@ -1602,16 +1670,17 @@ function drawBaseCore() {
     g.fillStyle = k % 2 ? 'rgba(0,0,0,.03)' : 'rgba(0,0,0,0)'; g.fillRect(B.sx, rowTop[k], Wb, rowHgt[k])
     g.font = `bold ${fpx}px ui-monospace, monospace`; g.textAlign = 'center'; g.textBaseline = 'middle'
     if (ln.cov) { drawReadCov(B, ln.cov, y, h, k0, k1, letters); g.textAlign = 'left'; g.textBaseline = 'alphabetic'; return }
-    for (const mi of (ln.pack || [ln.mi])) { const row = B.rows[mi]; const inv = B.inv[mi]; const nseq = B.norm[mi] || row.seq; const [ka, kb] = ln.pack ? readItemSpan(B, mi, k0, k1) : [k0, k1]; if (kb < ka) continue
-      if (ln.pack) { const xa = B.xs[ka], xb = B.xs[kb + 1]; g.fillStyle = '#a7b4c1'; g.fillRect(xa, y + h / 2 - 0.5, Math.max(1, xb - xa), 1); g.fillStyle = '#16325c'; const [ra, rb] = readSpan(B, mi); if (B.colItem[ra] === ka) g.fillRect(xa, y, 1, h); if (B.colItem[rb] === kb) g.fillRect(xb - 1, y, 1, h) }   // 詰めた行: リードの範囲に細い線と両端の印（中の欠失は線の上の空白、別のリードとの間は線の無い空白）
+    for (const mi of (ln.pack || [ln.mi])) { const row = B.rows[mi]; const inv = B.inv[mi]; const rv = !!(row as any).read && row.strand === '-'; const sameBg = rv ? REV_BG : '#e7ecf0'; const nseq = B.norm[mi] || row.seq; const [ka, kb] = ln.pack ? readItemSpan(B, mi, k0, k1) : [k0, k1]; if (kb < ka) continue
+      if (ln.pack) { const xa = B.xs[ka], xb = B.xs[kb + 1]; g.fillStyle = rv ? REV_LINE : '#a7b4c1'; g.fillRect(xa, y + h / 2 - 0.5, Math.max(1, xb - xa), 1); g.fillStyle = '#16325c'; const [ra, rb] = readSpan(B, mi); if (B.colItem[ra] === ka) g.fillRect(xa, y, 1, h); if (B.colItem[rb] === kb) g.fillRect(xb - 1, y, 1, h) }   // 詰めた行: リードの範囲に細い線と両端の印（中の欠失は線の上の空白、別のリードとの間は線の無い空白）
     for (let kk = ka; kk <= kb; kk++) { const it = B.items[kk]; const x = B.xs[kk], w = B.xs[kk + 1] - B.xs[kk] - (cw >= 8 ? 1 : 0)
-      if (it.kind === 'blk') { const a = baseBlkAllele(it, mi); if (a === -3) { g.fillStyle = '#f4cccc'; g.fillRect(x, y + 1, w, h - 2); continue } if (a < 0) continue; const same = diff && baseBlkCmp(it) === a; g.fillStyle = same ? '#e7ecf0' : SITES_COLORS[Math.min(a, SITES_COLORS.length - 1)]; g.fillRect(x, y + 1, w, h - 2)
+      if (it.kind === 'blk') { const a = baseBlkAllele(it, mi); if (a === -3) { g.fillStyle = '#f4cccc'; g.fillRect(x, y + 1, w, h - 2); continue } if (a < 0) continue; const same = diff && baseBlkCmp(it) === a; g.fillStyle = same ? sameBg : SITES_COLORS[Math.min(a, SITES_COLORS.length - 1)]; g.fillRect(x, y + 1, w, h - 2)
         if (inv.size) for (let i = it.ci0; i <= it.ci1; i++) if (inv.has(i)) { g.fillStyle = '#7c3aed'; g.fillRect(x, y, w, 2); break } continue }
       const ch = nseq[it.ci]; if (ch === '-' || ch === undefined) continue
       if (ch === '.') { g.fillStyle = '#e7ecf0'; g.fillRect(x + Math.max(0, w / 2 - 1), y + h / 2 - 1, Math.min(2, w), 2); continue }
       if (ch === '~') { g.fillStyle = '#d3dbe1'; g.fillRect(x, y + 2, w, h - 4); continue }
-      if (diff && cmp.seq && cmp.seq[it.ci] === ch) { const isInv = inv.has(it.ci); g.fillStyle = isInv ? '#e4dbf7' : '#e7ecf0'; g.fillRect(x, y, w, h); if (letters) { g.fillStyle = isInv ? '#7c3aed' : '#64707c'; g.fillText('·', x + w / 2, y + h / 2 + 1) } if (isInv) { g.fillStyle = '#7c3aed'; g.fillRect(x, y, w, 2) } continue }   // 逆向きに通った同じノード＝一致だが紫の帯で逆位と示す
+      if (diff && cmp.seq && cmp.seq[it.ci] === ch) { const isInv = inv.has(it.ci); g.fillStyle = isInv ? '#e4dbf7' : sameBg; g.fillRect(x, y, w, h); if (letters) { g.fillStyle = isInv ? '#7c3aed' : '#64707c'; g.fillText('·', x + w / 2, y + h / 2 + 1) } if (isInv) { g.fillStyle = '#7c3aed'; g.fillRect(x, y, w, 2) } continue }   // 逆向きに通った同じノード＝一致だが紫の帯で逆位と示す
       const col = BASE_COLORS[ch.toUpperCase()] || BASE_COLORS.N; g.fillStyle = col[1]; g.fillRect(x, y, w, h); if (letters) { g.fillStyle = col[0]; g.fillText(ch, x + w / 2, y + h / 2 + 1) }
+      if (rv && !diff) { g.fillStyle = REV_LINE; g.fillRect(x, y + h - 2, w, 2) }   // 全部の塩基に色を塗る見せ方では地が見えないので、下辺の線で
       if (inv.has(it.ci)) { g.fillStyle = '#7c3aed'; g.fillRect(x, y, w, 2) } }
     { const vm = baseVep.get(mi); if (vm) for (const [ci, t] of vm) { const kk = B.colItem[ci]; if (kk < 0) continue; const x = B.xs[kk]; if (x < B.sx - 2 || x > B.sx + Wb + 2) continue   // 11-24: このブラウザで問い合わせた VEP の結果
       g.fillStyle = '#0b5394'; g.beginPath(); g.moveTo(x - 3, y - 1); g.lineTo(x + 3, y - 1); g.lineTo(x, y + 3); g.fill(); g.font = '8px system-ui'; g.fillText(t, x + 4, y + 6) } }
@@ -2081,6 +2150,9 @@ function updateKey() {
     } else if (curRung() === 'blocks') {
       html = `<span class="kt">Blocks</span>${k(sw('linear-gradient(90deg, hsl(0,70%,46%), hsl(100,70%,46%), hsl(200,70%,46%), hsl(300,70%,46%))'), 'ブロック（同じ色＝同じ場所）')}${inv}${cols ? k(sw('#fff', 'border:1px dashed rgba(192,57,43,.9)'), '欠失') : ''}${k(sw('#fff', 'border:1px dashed #333'), '転座')}${k(sw('rgba(120,160,200,.45)', 'border:none;border-top:2px solid #e67e22'), '位置の定まらない片')}${k(sw('#fff', 'border:1px dotted #9aa0a6'), '置き違い（全株共通）')}${k(sw('linear-gradient(#98a1aa,#98a1aa) center/100% 1px no-repeat', 'border:none'), '線で続く＝同じコンティグ')}${k(sw('#fff', 'border:none;border-left:2px solid #111'), 'コンティグの境')}${k(sw('#fff', 'border:none;border-left:3px double #b45309'), 'コンティグ内の不連続')}${k(sw('repeating-linear-gradient(135deg, hsl(200,70%,46%) 0 3px, rgba(255,255,255,.7) 3px 4px)'), '同じ場所を複数回')}`
     }
+  }
+  else if (root && base && !walkMode && base.rows.some(r => (r as any).read)) {   // 12-18: 塩基の段にリードがあるときだけ
+    html = `<span class="kt">Reads</span>${k(sw('#e7ecf0'), '＋の鎖', 'リードの 5′→3′ が画面の左→右')}${k(sw(REV_BG, `border-bottom:2px solid ${REV_LINE}`), '−の鎖', 'リードの 5′→3′ が画面の右→左。変異・欠失・挿入の色は鎖によらず同じ')}${k(`<span style="color:${BIAS_COL};margin-right:3px">▼</span>`, '変異の支持が片方の鎖に偏る', '要約（Summary）の行に付く印。範囲を通る全リードで、基準と違う塩基を支持するリードが 5 本以上・深さの 2 割以上あり、その 9 割以上が片方の鎖で、偶然では起きにくい（P < 0.001）列。列にカーソルを置くと鎖ごとの本数が出る')}${k(sw('#e4dbf7', 'border-top:2px solid #7c3aed'), '逆位（株・リードの逆向きの区間）')}`
   }
   if (html && insItems.length && showIns() && !base) html += `<span class="kt">Insertions</span>` + INS_LEGEND.map(([l, c]) => k(sw(c), l)).join('') + k(sw('#fff', 'border:1px dashed #111'), '参照だけ')
   // 11-27: 凡例の行は隠せる（右端の ▾、11-29 に左端から移した＝隠したときの「Legend ▸」と同じ側。隠すと細い「Legend ▸」だけ残る）。状態はブラウザに覚える。行の高さが変わるので描き直す（draw → 縦の窓・固定域）
@@ -3493,7 +3565,9 @@ function hoverLine(B: BaseState, ln: BaseState['lines'][number], it: BItem, line
     B.rows.forEach((r, mi) => { const rd = (r as any).read; if (!rd || (ln.cov !== '*' && rkey(rd) !== ln.cov)) return; const ch = (B.norm[mi] || r.seq)[i0]; if (ch && ch !== '.' && ch !== '~') tally.set(ch, (tally.get(ch) || 0) + 1) })
     for (let i = i0; i <= i1; i++) { if (C.dep[i] > d) d = C.dep[i]; if (C.mis[i] > m) m = C.mis[i] }
     let dl = 0; for (let i = i0; i <= i1; i++) if (C.del[i] > dl) dl = C.del[i]
-    lines.push(`${ln.cov === '*' ? '全サンプル' : ln.cov} 要約（${C.n} 本）  深さ ${d}  欠失 ${dl}  基準と違う ${m}${d ? `（${Math.round(100 * m / d)}%）` : ''}${it.kind === 'col' ? '  内訳 ' + [...tally].sort((a, b) => b[1] - a[1]).map(([ch, c]) => `${ch === '-' ? '欠失' : ch}:${c}`).join(' ') : ''}`)
+    const TL = it.kind === 'col' ? tallyLines(B, ln.cov, i0) : []   // 12-18: 全リードの鎖別の本数。あれば画面のリードの内訳の代わりに
+    lines.push(`${ln.cov === '*' ? '全サンプル' : ln.cov} 要約（${C.n} 本）  深さ ${d}  欠失 ${dl}  基準と違う ${m}${d ? `（${Math.round(100 * m / d)}%）` : ''}${it.kind === 'col' && !TL.length ? '  内訳 ' + [...tally].sort((a, b) => b[1] - a[1]).map(([ch, c]) => `${ch === '-' ? '欠失' : ch}:${c}`).join(' ') : ''}`, ...TL)
+    { const bl = it.kind === 'blk' ? C.bias.filter(c => c >= i0 && c <= i1).length : 0; if (bl) lines.push(`▼ 変異を支持するリードが片方の鎖に偏る列 ${bl}（Bases で列ごとの本数を見る）`) }
     { const rs = (B as any).readStat as { n: number; nPack: number; auto: boolean } | undefined   // 11-25: 要約になっている理由と、1 本ずつ見る方法（選択欄の説明と同じ）
       lines.push(rs && rs.auto ? `要約で出している: リード ${rs.n.toLocaleString()} 本を詰めても ${rs.nPack.toLocaleString()} 行で、120 行を超える（Auto の規則）。1 本ずつ見るには、バーの Reads の選択欄で Expand か Pack を選ぶ` : 'バーの Reads の選択欄で Summary を選んでいる。1 本ずつ見るには Expand か Pack') }
     return null }
@@ -3532,6 +3606,7 @@ function baseHover(e: MouseEvent) {
       // 11-22: 1 行目に変異の種類（SNP A>G・欠失・挿入・逆位）。基準は Ref の選択（多数派か参照）
       const kind = ch === '.' ? '範囲の外' : ch === '~' ? '読んでいない' : !rf || rf === '.' || rf === '~' ? `塩基 ${ch === '-' ? '欠失' : ch}` : ch === rf ? '基準と同じ' : ch === '-' ? `欠失（基準 ${rf}）` : rf === '-' ? `挿入 ${ch}` : `SNP ${rf}>${ch}`
       head.push(`${row.label}: ${kind}${isInv ? '・逆位（逆向きに通る）' : ''}`) }
+    { const rd = (row as any).read; if (rd) { head.push(`  リードの向き: ${row.strand === '-' ? '−（右→左。薄い紫の地）' : '＋（左→右）'}`); if (it.kind === 'col') for (const l of tallyLines(B, rkey(rd), it.ci)) head.push('  ' + l) } }
     for (const [ci2, side, isq, lab] of ((row as any).rins || []) as [number, number, string, string?][]) { const x = baseInsX(ci2, side); if (x != null && Math.abs(x - px) <= 4) head.push(lab ? `${lab} ${fmt(isq.length)} bp: ${isq.length > 60 ? isq.slice(0, 60) + '…' : isq}` : `リードだけの挿入 ${fmt(isq.length)} bp: ${isq.length > 60 ? isq.slice(0, 60) + '…' : isq}`) }
     { const cix = it.kind === 'col' ? it.ci : it.ci0; const bk = (B.brk[ln.mi] || []).find(b => Math.abs(b.ci - cix) <= 1); if (bk) head.push('  継ぎ目: 同じコンティグの離れた範囲をここで繋いだ') }
     { const lr = B.lofr?.get(ln.mi); if (lr) { const c0 = it.kind === 'col' ? it.ci : it.ci0, c1 = it.kind === 'col' ? it.ci : it.ci1   // 11-28: 事象の原因のノードの列
