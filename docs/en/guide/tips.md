@@ -32,7 +32,8 @@ Linear:
 | Click an insertion box | inspect that insertion as a haplotype interval (save the sequence, look it up externally) |
 | Shift+drag over a haplotype's row (any level) | inspect that range as a haplotype interval |
 | Click (or right-click) a row name | select or clear that haplotype (same as the selected haplotypes in the top bar) |
-| Click a tree branch | select everything below it |
+| Click a tree branch | collapse it (click the triangle to open) |
+| Right-click a tree branch | menu (select or clear everything below it, and more) |
 | Ctrl+C (⌘C) | copy the hover text |
 | Ctrl+wheel at the Bases level | zoom |
 | Shift+wheel or drag the grid at the Bases level | scroll sideways |

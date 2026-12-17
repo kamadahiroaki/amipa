@@ -42,7 +42,7 @@ To collapse similar haplotypes, set Order to Tree in Haplotypes ▾ and move the
 
 To narrow by selection:
 
-1. Select the haplotypes you want to compare: click row names, click a branch of the tree to take a whole group, or select haplotypes in the Paths panel of the graph (see [Select and order rows](#select-and-order-rows)).
+1. Select the haplotypes you want to compare: click row names, right-click a branch of the tree to take a whole group, or select haplotypes in the Paths panel of the graph (see [Select and order rows](#select-and-order-rows)).
 2. In Haplotypes ▾, turn on 選んだ株だけ (selected only). Linear now shows only the selected haplotypes.
 3. Alternatively, load an attribute table with Load… and turn on Only haplotypes in table to keep, for example, one population.
 4. Open Nodes or Bases again. The grey level names and their hover text show the current limit for the haplotypes left.
@@ -249,7 +249,7 @@ Queries go directly from your browser; the AMIPA server does not relay them. Eac
 
 Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 
-- Click a row name (right-click does the same) to select or clear one haplotype; click a tree branch (vertical line) to select or clear everything below it. This is the same set as the [selected haplotypes](02-graph.md#selected-haplotypes) in the top bar. Clear removes all.
+- Click a row name (right-click does the same) to select or clear one haplotype; right-click a tree branch (vertical line) and use the menu to select or clear everything below it (the menu shows the number of haplotypes). This is the same set as the [selected haplotypes](02-graph.md#selected-haplotypes) in the top bar. Clear removes all.
 - 選んだ株だけ (selected only): limit the Linear rows to the selected haplotypes. Off by default, so Linear shows all haplotypes. While it is on, the bar button reads Haplotypes: 選んだ株だけ.
 - 選んだ株を上に写す (copy selected haplotypes to the top): put a copy of each selected haplotype's row just below the header (the row also stays in place). Off by default.
 - 参照の株を上に写す (copy reference haplotypes to the top): always copy the reference haplotypes (GRCh38, CHM13 and the haplotype used as the seed of the shared axis) just below the header, whether selected or not. On by default.
@@ -265,8 +265,9 @@ Use Haplotypes ▾ in the Linear bar, together with the row names and the tree.
 
 ### Collapse and open branches
 
-- Point at a branch (vertical line) of the tree: its range is shaded and a `−` button appears. Click `−`, or right-click the branch, to collapse it.
-- A collapsed branch is a red triangle. Click the triangle or the `+n` after the name to open one level; hold Shift to open everything below.
+- Point at a branch (vertical line) of the tree: its range is shaded. Click to collapse the branch. Clicking inside the tree never changes the selected haplotypes.
+- A collapsed branch is a red triangle. Click the triangle or the `+n` after the name to open one level; hold Shift to open everything below. Opening a branch right after collapsing it restores the previous state, including branches opened or collapsed inside it.
+- Right-click a branch, a triangle or `+n` for a menu: collapse, open one level, open everything below, select or clear the haplotypes of the branch, or select only those haplotypes.
 - Branches opened or collapsed by hand take priority over the Collapse similar slider. If the range changes while Keep tree is off, the tree is rebuilt, and the haplotypes you collapsed stay collapsed wherever they still form a branch.
 - At Nodes and Bases, opening a branch reads the missing haplotypes. If that would exceed the limit, the branch stays collapsed and the reason is shown.
 

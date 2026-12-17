@@ -82,7 +82,7 @@ With all 464 haplotypes, Linear takes time to fetch and draw the rows, and the s
 
 Narrow to selected haplotypes:
 
-1. Select haplotypes: in the Paths list, by clicking row names in Linear, or by clicking a branch (vertical line) of the UPGMA tree to select all haplotypes under it. Selected haplotypes appear as chips in the top bar.
+1. Select haplotypes: in the Paths list, by clicking row names in Linear, or by right-clicking a branch (vertical line) of the UPGMA tree and choosing to select all haplotypes under it. Selected haplotypes appear as chips in the top bar.
 2. Turn on 選んだ株だけ (selected haplotypes only) in Haplotypes ▾. Linear shows only the rows of the selected haplotypes, and the reads only of their samples. Turn it off to see all haplotypes again.
 
 Narrow or group with a table:
