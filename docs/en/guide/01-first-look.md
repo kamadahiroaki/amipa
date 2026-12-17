@@ -137,7 +137,7 @@ Steps:
 What you see:
 
 - Anchors level: the columns of [anchors](glossary.md#anchor) are cut to the width of the screen, and each column is colored by [allele](glossary.md#allele). The pale background of a row is the majority allele; short marks in orange and other colors are minority alleles.
-- Under each row are the [gene models](glossary.md#gene-model) from that haplotype's own annotation (CAT). Tall boxes are CDS, lines are introns. Green is + along the shared axis, orange is −. The 遺伝子群 (gene groups) strip in the header summarizes the genes in the range.
+- Under each row are the [gene models](glossary.md#gene-model) from that haplotype's own annotation (CAT). Tall boxes are CDS, lines are introns. The color is the type (green: protein-coding); chevrons along the line and the arrow tip show the direction. The 遺伝子群 (gene groups) strip in the header summarizes the genes in the range.
 - A solid red frame marks a gene with predicted loss of function. The ACTN3 of HG03369#2 has a red frame and that of HG03369#1 does not: this sample carries the predicted loss-of-function ACTN3 on one haplotype only.
 - Vertical marks inside a gene are positions of differences; red is stop gain, frameshift or start loss. Hovering shows the counts by kind and the positions.
 

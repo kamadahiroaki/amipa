@@ -10,7 +10,7 @@ When the database has genes, each haplotype's genes are drawn as [gene models](g
 
 ![APOBEC3B. Two haplotypes have red frames](../../images/guide/genes-lof.png)
 
-- Tall boxes are CDS and lines are introns; non-coding exon parts and UTRs are lower boxes. Green is + relative to the direction of the shared axis, orange is −, purple is RNA, grey is a pseudogene.
+- Tall boxes are CDS and lines are introns; non-coding exon parts and UTRs are lower boxes. The color shows the type: green for protein-coding genes, purple for RNA, grey for pseudogenes. Chevrons (`>`, `<`) along the line and the arrow tip show the direction on the screen. Narrow genes are drawn as a single box.
 - The reference shows all isoforms; other haplotypes show one.
 - Header gene groups: dark teal = carried by 90% or more of haplotypes, purple = RNA, grey = pseudogene.
 - A gene group joins genes of the same kind that share nodes. A gene with at least 90% of its length inside another gene (a gene in an intron, such as STH inside MAPT) is kept in a group separate from the outer gene. Groups carried by a single haplotype are collected in the bottom lane.
