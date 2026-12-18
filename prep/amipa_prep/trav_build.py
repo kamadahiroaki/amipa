@@ -25,6 +25,7 @@ ap.add_argument("--consist", type=float, default=0.1, help="順序一貫の選�
 ap.add_argument("--score-gate", type=int, default=1, help="3c・3d の並べ直しは、全株の強い錨の並びの跳び（|Δx| > J）の延べ数が減るときだけ採る（11-26）"); ap.add_argument("--fix-runs", type=int, default=1, help="3e: 参照パス（参照の株のコンティグ）の中の連なりを、種の前後へ移すと株の跳びが減るときだけ移す。最大の回数（0 で無効。11-26）"); ap.add_argument("--fix-runs-max", type=int, default=200); ap.add_argument("--fix-runs-check", type=int, default=30, help="3e で通過の切り出しまで回して採点する案の数の上限（全ゲノムで 1 回 約 2 分）")
 ap.add_argument("--interp-gap", type=int, default=2000, help="補間で錨を置くのは、両隣の強い錨の順位の差がこれ以下のときだけ（0 で制限なし。11-25）")
 ap.add_argument("--workers", type=int, default=0, help="トークンの走査を並べる子プロセスの数（0 = 環境変数 AMIPA_TRAV_WORKERS、無ければ 1）。出力は数に依らず同じ（v2-speed）")
+ap.add_argument("--stray-fix", type=int, default=2, help="3f: 孤立した錨の置き直しの最大回数（0 で無効。12-18）"); ap.add_argument("--allele-cols", type=int, default=1, help="3g: 対立ノードの x を 1 つの列にまとめる（xcol・列ごとの xbp。0 で以前と同じ x ごと。12-18）")
 ap.add_argument("--seg-anchors", default="strong", help="通過の切り出しに使う錨: strong（強い錨だけ）| all（補間で置いた錨も）"); ap.add_argument("--rep-gap", type=int, default=20); ap.add_argument("--rep-gap-bp", type=int, default=500); ap.add_argument("--rep-min-bp", type=int, default=500)
 a = ap.parse_args(); T0 = time.time()
 OVF_BATCH = 5_000_000; ADJ_BATCH = OVF_BATCH   # 隣接の組を足し込む単位（int64 で 40 MB）。11-02: 5,000 万（400 MB）だと混んだ計算ノードで一時配列の確保（np.unique の複製）が遅く、1 回の集計が 13 秒〜245 秒とばらついた
@@ -1090,7 +1091,68 @@ if a.fix_runs and a.fix_runs_max > 0 and seed_bounds is not None:
             order = on_; X[order] = np.arange(order.size); xu = X[U_]; xv = X[V_]; nmv += 1; jtot += d
             log(f"  連なりを移した {nmv}: {nm_} の x {lo:,}–{hi:,}（錨 {hi - lo + 1:,}、種 {c_[5]:,.0f}–{c_[6]:,.0f}）を x {b:,} へ、株の切れ目 {d:+,}（延べ {jtot:,}）・参照パスの替わり目 {dr:+d}")
         log(f"参照パスの中の連なり: 移した {nmv}")
-xbp = np.zeros(R + 1, np.int64); xbp[1:] = np.cumsum(bp[order])
+# ---- 3f. 孤立した錨の置き直し（12-18、枝 axis-allele-cols。trav_cols.py） ----
+#   多数の株で「両隣の強い錨は横軸で隣り合う（差 <= eps）のに、その錨だけが両隣から eps を超えて離れている」錨を、両隣の間へ移す。
+#   v2 の CTRB1/CTRB2 の逆位の境界の 1 bp のノード（GFA 58534172）は、両向きの株とも 58534174 の隣を通るのに x 25,029,697（1,061 手前）に置かれ、
+#   多数派 436 株の通過がそこで割れて、2 本目の通過が 1 本目と重なり、Linear の行で約 16 kb の偽の欠失に見えた。逆位の中の少数派の短絡の辺が閉路を作り、
+#   トポロジカル順の詰まりで置かれた（局所の再現 functions/ctrb/sim_kahn*.py）。順序の作り方は変えず、出来上がった並びの後で直す。採否は他の並べ直しと同じ採点
+import trav_cols as _TCOL
+STRAY_STATS = {"rounds": 0, "moved": 0, "events": 0}
+if a.stray_fix:
+    _cnt1x = lambda x: int(cnt1[order[x]])
+    for _rnd in range(a.stray_fix):
+        def _stray_path(pi):
+            if excl[pi]: return None
+            t = tokb(pi); h = phap[pi]; xv = _sox_k(t, strong, ANYMULTI, MULTI[h], True, X)
+            if xv.size < 3: return None
+            ex_, et_ = _TCOL.stray_events(xv, int(a.eps)); return (ex_, et_) if ex_.size else None
+        _ex, _et = [], []
+        for r_ in pmap(_stray_path, range(NP), ptok_w, "孤立した錨"):
+            if r_ is not None: _ex.append(r_[0]); _et.append(r_[1])
+        _ex = np.concatenate(_ex) if _ex else np.zeros(0, np.int64); _et = np.concatenate(_et) if _et else np.zeros(0, np.int64)
+        sx_, st_, sn_ = _TCOL.stray_targets(_ex, _et, _cnt1x, int(a.eps))
+        log(f"孤立した錨（{_rnd + 1} 回目）: 事象 {_ex.size:,}（錨 {np.unique(_ex).size:,}）→ 置き直す錨 {sx_.size:,}（事象 {int(sn_.sum()):,}）" + (" 例 " + " ".join(f"x{int(x_):,}→{int(t_):,}({int(n_)})" for x_, t_, n_ in list(zip(sx_, st_, sn_))[:8]) if sx_.size else ""))
+        if not sx_.size: break
+        # 採点で採らなければ、ほぼ全株（その錨を 1 回持つ株の 9 割以上）で孤立している錨だけでもう一度（株で場所が本当に分かれる錨を巻き込まない）
+        on_ = None
+        for tier in (0, 1):
+            if tier == 1:
+                k_ = np.array([int(n_) >= 0.9 * _cnt1x(int(x_)) for x_, n_ in zip(sx_, sn_)], bool)
+                if k_.all() or not k_.any(): break
+                sx_, st_, sn_ = sx_[k_], st_[k_], sn_[k_]
+            key = np.arange(R, dtype=np.float64); key[sx_] = st_ + 0.5
+            on_ = _gate(order[np.argsort(key, kind="stable")], [], f"孤立した錨の置き直し {sx_.size:,}" + ("（9 割以上の株で孤立のものだけ）" if tier else ""))
+            if on_ is not None: break
+        if on_ is None: break
+        order = on_; X[order] = np.arange(order.size); STRAY_STATS["rounds"] += 1; STRAY_STATS["moved"] += int(sx_.size); STRAY_STATS["events"] += int(sn_.sum())
+# ---- 3g. 対立の列（12-18、trav_cols.py）: 続く x のうち、1 本のパスが 2 つとも通ることが無く・塩基長が同じで・同じ両脇の錨を持つものを 1 つの列に。
+#   x と dense_of_x の 1 対 1 は変えない。xbp は列ごと（列の幅＝列のノードの塩基長の最大、同じ列の x は同じ累積 bp）。配列 xcol（x → 列）を書く
+bpx = bp[order].astype(np.int64)
+if a.allele_cols and R > 1:
+    _c1 = cnt1[order].astype(np.int64); _nm = (cntm[order] == 0)
+    _pair = (bpx[1:] == bpx[:-1]) & (_c1[1:] + _c1[:-1] <= H) & _nm[1:] & _nm[:-1]
+    candx = np.zeros(R, np.bool_); candx[:-1] |= _pair; candx[1:] |= _pair; del _c1, _nm, _pair
+    lomin = np.full(R, _TCOL.BIG, np.int64); lomax = np.full(R, -1, np.int64); himin = np.full(R, _TCOL.BIG, np.int64); himax = np.full(R, -1, np.int64)
+    seenx = np.zeros(R, np.bool_); covis = np.zeros(R, np.uint8)
+    def _col_path(pi):
+        t = tokb(pi); h = phap[pi]
+        xa = _sox_k(t, hasx, ANYMULTI, MULTI[h], False, X)   # 共訪問: 除外したコンティグも含め、そのパスが通る座標つきノードすべて
+        cx, cb = _TCOL.col_covisit(np.unique(xa), candx, _TCOL.MAXRUN)
+        if excl[pi]: return cx, cb, None
+        xv = _sox_k(t, hasx, ANYMULTI, MULTI[h], True, X)    # 両脇: 除外していないパスの 1 回だけ出るノード
+        return cx, cb, _TCOL.col_occ(xv, candx)
+    for cx, cb, oc in pmap(_col_path, range(NP), ptok_w, "対立の列"):
+        _TCOL.covis_reduce(cx, cb, covis)
+        if oc is not None: _TCOL.occ_reduce(oc[0], oc[1], oc[2], lomin, lomax, himin, himax, seenx)
+    xcol = _TCOL.compute_columns(candx, seenx, bpx, lomin, lomax, himin, himax, covis, _TCOL.MAXRUN)
+    del lomin, lomax, himin, himax, seenx, covis
+    _ncol = int(xcol[-1]) + 1; _sz = np.bincount(xcol)
+    log(f"対立の列: 候補 {int(candx.sum()):,} → 列 {_ncol:,}（x {R:,}、2 個以上の列 {int((_sz >= 2).sum()):,}・まとめた x {int(_sz[_sz >= 2].sum()):,}、大きさの内訳 {dict(zip(*np.unique(_sz[_sz >= 2], return_counts=True))) if (_sz >= 2).any() else {}}）")
+    del candx
+else:
+    xcol = np.arange(R, dtype=np.int64)
+xbp = _TCOL.column_xbp(xcol, bpx) if a.allele_cols else np.concatenate(([0], np.cumsum(bpx))).astype(np.int64)
+log(f"横軸の bp: x ごとの和 {int(bpx.sum()):,} → 列ごと {int(xbp[R]):,}")
 # 1 パス目: 単調性の違反の着地点を数え、その座標を通る株の半分以上が同じ所で跳ぶなら座標軸の「折り目」とする（2 パス目では切らない）
 if a.score_gate and _sc_valid(order) and not os.environ.get("AMIPA_TRAV_SCORE_FULL"):
     # trav-speed（11-27）: 採否の採点で控えたいまの並びの f1 から（下の走査と同じ値）。読み直さない
@@ -1262,9 +1324,9 @@ nz = np.flatnonzero((kind > 0)); cur.executemany("INSERT INTO nodes VALUES (?,?,
 cur.executemany("INSERT INTO trav VALUES (NULL,?,?,?,?,?,?,?,?,?,?,?,?)", trav)
 cur.executemany("INSERT INTO bounds VALUES (?,?,?)", [(int(edges[q]), int(sup[q]) if sup[q] < 10**9 else 0, float(persist[q])) for q in range(edges.size)])
 cur.executemany("INSERT INTO reps VALUES (NULL,?,?,?,?,?)", reps); cur.executemany("INSERT INTO copies VALUES (NULL,?,?,?,?,?,?,?,?,?,?)", copies); cur.executemany("INSERT INTO atoms VALUES (NULL,?,?,?,?,?)", atoms)
-for nm, arr in (("x_of_dense", X.astype(np.int32)), ("dense_of_x", order.astype(np.int32)), ("xbp", xbp), ("cov", cov.astype(np.int32)), ("kind", kind), ("id_map", id_map), ("bp", np.minimum(bp, np.iinfo(np.int32).max).astype(np.int32))):   # bp: dense → ノードの bp（11-04。viewer が distill の s_id/s_bp から毎回作り直していた）
+for nm, arr in (("x_of_dense", X.astype(np.int32)), ("dense_of_x", order.astype(np.int32)), ("xbp", xbp), ("xcol", xcol.astype(np.int32)), ("cov", cov.astype(np.int32)), ("kind", kind), ("id_map", id_map), ("bp", np.minimum(bp, np.iinfo(np.int32).max).astype(np.int32))):   # bp: dense → ノードの bp（11-04。viewer が distill の s_id/s_bp から毎回作り直していた）
     put_array(cur, nm, arr)   # 256 MiB ごとの行に分ける（trav_arrays.py。viewer は 1 値 537 MB までしか読めない）
-meta = dict(version=4, id_identity=bool(id_map.size == N and np.array_equal(id_map, np.arange(1, N + 1))), nfold=int(fold.sum()), N=N, H=H, NP=NP, R=R, params={k_: v_ for k_, v_ in vars(a).items() if k_ != "workers"}, strong=int(strong.sum()), interp=int(consistent.sum()), inconsistent=int((kind == 3).sum()), ntrav=len(trav), nbounds=int(bx.size), nreps=len(reps), ncopies=len(copies), natoms=len(atoms), built=time.strftime("%Y-%m-%d %H:%M"))
+meta = dict(version=4, stray=STRAY_STATS, ncol=int(xcol[-1]) + 1 if R else 0, id_identity=bool(id_map.size == N and np.array_equal(id_map, np.arange(1, N + 1))), nfold=int(fold.sum()), N=N, H=H, NP=NP, R=R, params={k_: v_ for k_, v_ in vars(a).items() if k_ != "workers"}, strong=int(strong.sum()), interp=int(consistent.sum()), inconsistent=int((kind == 3).sum()), ntrav=len(trav), nbounds=int(bx.size), nreps=len(reps), ncopies=len(copies), natoms=len(atoms), built=time.strftime("%Y-%m-%d %H:%M"))
 cur.executemany("INSERT INTO meta VALUES (?,?)", [(k_, json.dumps(v_, ensure_ascii=False)) for k_, v_ in meta.items()]); con.commit(); con.close()
 log(f"→ {a.out} ({os.path.getsize(a.out)/1e6:.0f} MB)")
 _pm = _pm_mem(); log(f"メモリ（GB）: 最大 RSS {_pm.get('VmHWM', 0):.2f}・仮想の最大 {_pm.get('VmPeak', 0):.2f}（走査の並び {NW}）")

@@ -67,6 +67,11 @@ function readArr(X: TravX, name: string, i0: number, n: number): Buffer | null {
   if (b.length) fs.readSync(X.arr.fd, b, 0, b.length, off + a * w)
   return b
 }
+/** 12-18: 座標 [i0, i0+n) の対立の列の番号（xcol）。配列が無い（古い出力）なら null */
+export function xcolAt(X: TravX, i0: number, n: number): Int32Array | null {
+  const b = readArr(X, 'xcol', i0, n); if (!b || !b.length) return null
+  return new Int32Array(b.buffer.slice(b.byteOffset, b.byteOffset + b.length))
+}
 /** 座標 x の累積 bp（範囲外は端に寄せる） */
 export function bpAt(X: TravX, x: number): number | null {
   const len = X.arr?.hdr.xbp?.[2]; if (!len) return null

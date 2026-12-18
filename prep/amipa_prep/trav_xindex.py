@@ -27,6 +27,7 @@
 - xbp (int64, R+1) … 座標 → 累積 bp
 - nleafcum (int64, R+2) … nleafcum[x] ＝ x_fill（錨はその座標、錨でない葉は直前の錨の座標）が x 未満の葉の数。範囲の葉の数は 2 値の差
 - dense_of_x (int32, R) … 座標 → 錨のノード（dense id）
+- xcol (int32, R) … 座標 → 対立の列（単調。同じ列の x は 1 本のパスが 2 つとも通ることが無い同じ長さの対立ノード。12-18。古い .trav には無い）
 - order (int32, N+1) … ノード（dense id）の合意の並び: 錨は x_of_dense、錨でない葉は x_fill（無ければ -1）。塩基の段が列の順と行の向きに使う（以前は全ゲノムの配列を丸ごと作っていた）
 - refbp (int64, N+1), refcid (int32, N+1) … ノード（dense id）の参照座標（参照パスの上の最小の開始位置、0 始まり）と参照コンティグの番号（本体の ref_contigs.contig_id）。
     参照で通らないノードは -1。--db があるときだけ。
@@ -278,6 +279,8 @@ if xo is not None:
     if xf is not None:
         xfa = np.asarray(xf, np.int64); m = min(len(od), len(xfa)); sel = (od[:m] < 0) & (xfa[:m] >= 0); od[:m][sel] = xfa[:m][sel]
     arrs["order"] = od.astype(np.int32)
+xc = get_array(tr, "xcol")   # 12-18: x → 対立の列（trav_build 3g。無い古い .trav なら書かない＝viewer は x ごとの列）
+if xc is not None: arrs["xcol"] = np.asarray(xc, dtype=np.int32)
 dx = get_array(tr, "dense_of_x")
 if dx is not None: arrs["dense_of_x"] = np.asarray(dx, dtype=np.int32)
 if _A.db:   # 参照座標: 本体の ref_contigs の名前のパスに沿って bp を足し上げる（パスの開始 p_start から）

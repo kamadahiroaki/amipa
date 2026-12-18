@@ -12,7 +12,7 @@ import { getDbDir, getDb } from './db'
 import { distillFor } from './routes/bubbleMsa'
 import { openDistill, Distill } from './distill'
 import { checkCancel } from './travCancel'
-import { openTravX, binQuery, bpAt, nleafX, denseSlice, arrByIds, type TravX } from './travx'
+import { openTravX, binQuery, bpAt, nleafX, denseSlice, arrByIds, xcolAt, type TravX } from './travx'
 import { openXTiles, readTiles, rowTokens, forEachRowToken, type XTiles, type RowToks } from './xtiles'
 import { openGeneX, genexCount, genexRows, genexChildren } from './genex'
 import { bubbleMsaRanges } from './msa'
@@ -836,6 +836,27 @@ function xpassEach(t: Trav, x0: number, x1: number): EachFn | null {
       else if (curX >= 0) fn(d, false, curX, -1, bpd); else pend.push(d) }
     return n }
 }
+// 12-18（axis-allele-cols）: 対立の列。横軸はノード 1 個に x を 1 つ与えるので、SNP の対立ノードも別の x になる。prep の trav_build（3g）が、
+//   1 本のパスが 2 つとも通ることが無い・同じ長さ・同じ両脇の続く x を 1 つの列にまとめた番号 xcol を書く（.trav の arrays と .travx.arr）。
+//   colSpans は窓の x ごとに、その列の x の範囲 [lo, hi] を返す（xcol が無い古い出力なら null＝x ごとの列のまま）
+const XCOL_PAD = 8   // 1 列の x の数の上限（prep の trav_cols.MAXRUN）
+let xcolWarned = false
+function xcolSlice(t: Trav, a: number, n: number): Int32Array | null {
+  if (t.tx) { const v = xcolAt(t.tx, a, n); if (v) return v; if (t.tx.arr?.hdr.xcol) return null }
+  const T = t as any
+  if (T.xcolAll === undefined) { const r = arrRow(t.db, 'xcol'); T.xcolAll = r ? new Int32Array(r.blob.buffer.slice(r.blob.byteOffset, r.blob.byteOffset + r.blob.byteLength)) : null
+    if (!T.xcolAll && !xcolWarned) { xcolWarned = true; console.log('[trav] xcol が無い出力（12-18 より前）: 対立の列はまとめない') } }
+  const all: Int32Array | null = T.xcolAll; if (!all) return null
+  return all.subarray(Math.max(0, a), Math.min(all.length, a + n))
+}
+export function colSpans(t: Trav, x0: number, x1: number): { lo: Int32Array; hi: Int32Array; base: number } | null {
+  const a = Math.max(0, x0 - XCOL_PAD), b = Math.min(t.R - 1, x1 + XCOL_PAD); const n = b - a + 1; if (n <= 0) return null
+  const c = xcolSlice(t, a, n); if (!c || c.length !== n) return null
+  const lo = new Int32Array(n), hi = new Int32Array(n); let any = false
+  for (let i = 0; i < n; i++) lo[i] = i > 0 && c[i] === c[i - 1] ? lo[i - 1] : a + i
+  for (let i = n - 1; i >= 0; i--) { hi[i] = i + 1 < n && c[i] === c[i + 1] ? hi[i + 1] : a + i; if (hi[i] !== lo[i]) any = true }
+  return any ? { lo, hi, base: a } : null
+}
 export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAnchors = 50, xp = false): any {
   const T00 = Date.now()
   x0 = Math.max(0, Math.floor(x0)); x1 = Math.min(t.R - 1, Math.floor(x1)); const W = x1 - x0 + 1; if (W <= 0) return { error: 'empty' }
@@ -850,6 +871,7 @@ export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAncho
   const nanch = new Uint16Array(ncol); for (let c = 0; c < ncol; c++) { const a = Math.ceil(c * W / ncol), b = Math.ceil((c + 1) * W / ncol); nanch[c] = Math.min(65535, Math.max(0, b - a)) }
   type RowOut = { id: number; pid: number; hid: number; dir: number; copy: number; rep?: boolean; xp?: number; tw0: number; tw1: number; pres: Uint8Array; cls: Uint8Array; ins: Uint16Array; bpc: Uint32Array; h1: Uint32Array; h2: Uint32Array; has: Uint8Array; frq: Uint8Array }
   const outs: RowOut[] = []
+  const span = colSpans(t, x0, x1)   // 12-18: 対立の列（無ければ null）
   const T0 = Date.now(); const tRead = 0; let tMix = 0, nread = 0
   const leafSeen = new Set<number>(); let nleafW = 0
   for (const r of rows) {
@@ -862,6 +884,10 @@ export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAncho
       h1[c] = Math.imul(h1[c] ^ d, 0x01000193) >>> 0; h2[c] = (Math.imul(h2[c], 0x9E3779B1) + d + 1) >>> 0
       bpcf[c] += bpd
       if (isA) { cnt[c]++; if (tw0 < 0 || ti < tw0) tw0 = ti; if (ti > tw1) tw1 = ti } else insb[c] += bpd
+      // 12-18: 対立の列にまとめた錨は、列の他の x（その行が通らない対立）の区画も同じノードで埋める（以前は 1 列おきに抜けた。v2 CTRB の SNP）
+      if (isA && span) { const i = xa - span.base; const lo = span.lo[i], hi = span.hi[i]
+        if (lo !== hi) for (let y = Math.max(x0, lo); y <= Math.min(x1, hi); y++) { if (y === xa) continue; const c2 = Math.min(ncol - 1, Math.floor((y - x0) * ncol / W)); cnt[c2]++
+          if (c2 !== c) { has[c2] = 1; h1[c2] = Math.imul(h1[c2] ^ d, 0x01000193) >>> 0; h2[c2] = (Math.imul(h2[c2], 0x9E3779B1) + d + 1) >>> 0 } } }
     })
     tMix += Date.now() - tm0
     const bpc = new Uint32Array(ncol); for (let c = 0; c < ncol; c++) { pres[c] = nanch[c] ? Math.min(255, Math.round(255 * cnt[c] / nanch[c])) : 0; ins[c] = Math.min(65535, Math.round(insb[c])); bpc[c] = Math.min(0xffffffff, Math.round(bpcf[c])) }
@@ -877,7 +903,7 @@ export function travCols(t: Trav, x0: number, x1: number, ncol: number, minAncho
     ncls[c] = Math.min(255, ranked.length); nrow[c] = m.size ? ranked.reduce((a, e) => a + e[1], 0) : 0; major[c] = ranked.length ? ranked[0][1] : 0
   }
   const ms = Date.now() - T0; if (ms > 2000) console.log(`[trav/cols] ${rows.length} rows, read ${nread} tok (${tRead} ms), mix ${tMix} ms, total ${ms} ms`)
-  return { x0, x1, ncol, ntok, nread, nleaf: nleafW, ms, msPre: T0 - T00, msRead: tRead, nrows: rows.length, cols: { nanch: b64(nanch), ncls: b64(ncls), nrow: b64(nrow), major: b64(major) },
+  return { x0, x1, ncol, ntok, nread, nleaf: nleafW, xcol: !!span, ms, msPre: T0 - T00, msRead: tRead, nrows: rows.length, cols: { nanch: b64(nanch), ncls: b64(ncls), nrow: b64(nrow), major: b64(major) },
     rows: outs.map(o => ({ id: o.id, pid: o.pid, hid: o.hid, dir: o.dir, copy: o.copy, rep: o.rep, xp: o.xp, tw0: o.tw0, tw1: o.tw1, pres: b64(o.pres), cls: b64(o.cls), ins: b64(o.ins), bpc: b64(o.bpc), frq: b64(o.frq) })) }
 }
 
@@ -1817,6 +1843,8 @@ function orderArray(t: Trav): Float64Array | null {
 }
 export function travMsa(t: Trav, req: any, opt: { label?: string; flank?: number; cap?: number | null; maxLeaves?: number | null; maxTokens?: number; raw?: boolean }): any {
   const xw = Array.isArray(req?.xwin) && req.xwin.length === 2 ? [Math.floor(Number(req.xwin[0])), Math.floor(Number(req.xwin[1]))] : null
+  // 12-18: 窓の端を対立の列の端に揃える（端が 2 つの対立の x の間に落ちると、片方の対立だけが窓に入って列が割れた）
+  if (xw && Number.isFinite(xw[0]) && Number.isFinite(xw[1]) && xw[1] >= xw[0]) { const sp = colSpans(t, xw[0], xw[1]); if (sp) { const i0 = xw[0] - sp.base, i1 = xw[1] - sp.base; if (i0 >= 0 && i0 < sp.lo.length) xw[0] = sp.lo[i0]; if (i1 >= 0 && i1 < sp.hi.length) xw[1] = sp.hi[i1] } }
   if (xw && t.tx && t.xt && (isIdentity(t) || process.env.AMIPA_MSA_TILES_NONIDENT !== '0') && Number.isFinite(xw[0]) && Number.isFinite(xw[1]) && xw[1] >= xw[0]) {
     const o = travMsaX(t, req, opt, xw[0], xw[1]); if (o) return o
   }
