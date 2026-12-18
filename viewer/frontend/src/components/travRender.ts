@@ -2245,7 +2245,7 @@ function cnLine(hid: number, px: number, y: number, rowY: number, rowH: number):
   const x0 = Math.floor(xOfPx(LAB + c)), x1 = Math.ceil(xOfPx(LAB + c + 1)); const k = `${db}|${hid}|${x0}|${x1}`; const got = cnAtMemo.get(k)
   if (got != null) { if (got) out.push(got) } else { cnAtMemo.set(k, ''); void getJson(`/api/trav/cnvat?db=${encodeURIComponent(db)}&hid=${hid}&x0=${x0}&x1=${x1}`, { free: true }).then(r => r.json()).then(j => {
       const cs = (j?.contigs || []) as { path: string; n: number; excl: boolean; c0: number | null; c1: number | null }[]; cnAtMemo.set(k, cs.length ? '  内訳（この区画に掛かる通過）: ' + cs.slice(0, 6).map(q => `${contigOf(q.path) || q.path}${q.c0 != null && q.c1 != null ? ` ${(q.c0 / 1e6).toFixed(2)}–${(q.c1 / 1e6).toFixed(2)} Mb` : ''}${q.n > 1 ? ` ×${q.n}` : ''}${q.excl ? '（除外コンティグ）' : ''}`).join('・') + (cs.length > 6 ? ` ほか ${cs.length - 6}` : '') : '')
-      if (lastMoveEv && cnAtMemo.get(k)) cv.dispatchEvent(new MouseEvent('mousemove', { clientX: lastMoveEv.clientX, clientY: lastMoveEv.clientY, bubbles: true })) }).catch(() => { cnAtMemo.delete(k) }) }
+      if (cvOver && lastMoveEv && cnAtMemo.get(k)) cv.dispatchEvent(new MouseEvent('mousemove', { clientX: lastMoveEv.clientX, clientY: lastMoveEv.clientY, bubbles: true })) }).catch(() => { cnAtMemo.delete(k) }) }
   return out
 }
 // 撮影・検証用: 株の行の位置（canvas の offset 座標）と、列ごとのコピー数（L1 の材料）
@@ -2981,11 +2981,12 @@ function redundTip(hid: number): string {
 //   閉路の無いグラフでは反復の回数の違い（LPA・AMY1 など）が通過の回数に出ず、区間の長さに出る。単位の長さでは割らない（参照の長さを並べる）。
 //   ホバーで初めて引く（範囲ごとに 1 回）。届くまでは「調べている」と出し、届いたら同じ所のツールチップを出し直す
 let spanC: { key: string; d: any | null } | null = null; let lastMoveEv: MouseEvent | null = null
+let cvOver = false   // 12-18: カーソルが Linear の画布の上にあるか。外に出た後に届いた問い合わせの返事でホバーを出し直さない
 function spanLine(hid: number): string | null {
   if (!root) return null
   const x0 = Math.floor(view[0]), x1 = Math.ceil(view[1]); const key = `${x0}-${x1}`
   if (!spanC || spanC.key !== key) { const c = { key, d: null as any }; spanC = c
-    fetchT(`/api/trav/spanbp?db=${encodeURIComponent(db)}&x0=${x0}&x1=${x1}`).then(r => r.ok ? r.json() : { error: String(r.status) }).then(j => { c.d = j; if (spanC === c && lastMoveEv && tip.style.display !== 'none') cv.dispatchEvent(new MouseEvent('mousemove', lastMoveEv)) }).catch(e => { c.d = { error: String(e) } }) }
+    fetchT(`/api/trav/spanbp?db=${encodeURIComponent(db)}&x0=${x0}&x1=${x1}`).then(r => r.ok ? r.json() : { error: String(r.status) }).then(j => { c.d = j; if (spanC === c && cvOver && lastMoveEv && tip.style.display !== 'none') cv.dispatchEvent(new MouseEvent('mousemove', lastMoveEv)) }).catch(e => { c.d = { error: String(e) } }) }
   const d = spanC.d; if (!d) return '  表示範囲の長さ: 調べている…'
   if (d.error || !Array.isArray(d.haps)) return null
   const h = d.haps.find((q: any) => q.hid === hid); if (!h) return null
@@ -2997,6 +2998,7 @@ function spanLine(hid: number): string | null {
   return `  表示範囲の長さ ${h.len.toLocaleString()} bp（参照 ${refName} ${ref.len.toLocaleString()} bp、差 ${sg}${fmtbp(Math.abs(df))}）${exact}`
 }
 cv.addEventListener('mousemove', e => {
+  cvOver = true
   if (bDrag && base) { const dx = e.offsetX - bDrag.x; if (Math.abs(dx) > 2) bDrag.moved = true; base.sx = baseSnapSx(Math.max(0, Math.min(bDrag.sx - dx, Math.max(0, base.fullW - bodyPx() + 4)))); baseScrollDraw(); return }
   if (base) { baseHover(e); return }
   lastMoveEv = e
@@ -3478,7 +3480,14 @@ cv.addEventListener('mousemove', e => {
       else { const b = blocks[blockAt(x)]; if (b && b.x0 <= x && b.x1 >= x) r = [b.x0, b.x1] } } }
   if (r) linkHover(r[0], r[1]); else sendHover(null)
 })
-cv.addEventListener('mouseleave', () => { tip.style.display = 'none'; sendHover(null); if (base && base.hoverCi != null) { base.hoverCi = null; if (!baseHoverRepaint()) draw() } })
+function clearHover() { cvOver = false; tip.style.display = 'none'; sendHover(null); if (base && base.hoverCi != null) { base.hoverCi = null; if (!baseHoverRepaint()) draw() } }
+cv.addEventListener('mouseleave', clearHover)
+// 12-18: 画布の外にカーソルがあるのにホバーが残っていたら消す（mouseleave が来ないとき: 画面の取り込みの道具がマウスを取った、窓の外へ速く出た等）
+const pinCv = $('pin')
+const onWinHoverGuard = (e: PointerEvent) => { if (!cvOver && tip.style.display === 'none' && !lastHoverNodes && !(base && base.hoverCi != null)) return
+  const t = e.target as Node | null; if (t && (t === cv || t === pinCv)) return; clearHover() }
+const onWinHoverOut = (e: MouseEvent) => { if (!e.relatedTarget) clearHover() }
+window.addEventListener('pointermove', onWinHoverGuard, { passive: true }); window.addEventListener('blur', clearHover); document.addEventListener('mouseout', onWinHoverOut)
 $('zout').addEventListener('click', () => { if (base) baseZoomStep(-1, null) }); $('zin').addEventListener('click', () => { if (base) baseZoomStep(1, null) })
 $('zfit').addEventListener('click', () => { if (base) { base.sx = 0; baseSetZoom(null, null) } }); $('zbase').addEventListener('click', () => { if (base) baseSetZoom(BASE_LETTER_Z, null) })
 $('bmode').addEventListener('change', () => { if (base) draw() })
@@ -4036,7 +4045,7 @@ return { focusRead: apiFocusRead, getState, setState, setDb(d: string) { db = d;
     $('info').textContent = `${label}: ${hids.size} 株の行を橙の枠で強調（選んだ株・リボンは変えない。Esc・別のものを調べると外れる。Group by の Emphasized first で先頭に）`
     grpOptSig = ''; draw(); return hids.size }, revealHap(name: string) {   // 11-25: 上部バーのチップ → その株の行へ（写しでなく本来の位置）
     if (!root) return false; const k0 = strainKey(name); const hid = root.haps.findIndex(h => strainKey(h.hap) === k0 || strainKey(h.hap).replace(/#\d+$/, '') === k0); if (hid < 0) return false; if (!goHap(hid)) return false   // 12-17: 畳まれていれば抜き出す
-    $('info').textContent = `${root.haps[hid].hap} の行`; return true }, graphMoved() { if (graphMovedTimer) clearTimeout(graphMovedTimer); graphMovedTimer = setTimeout(() => { graphMovedTimer = null; locAC.abort(); locAC = new AbortController(); const sg = locAC.signal; void refreshOverview(sg); if (rangeMode === 'none' || base || Date.now() - focusNav < 3000) return; if (($('sync') as HTMLInputElement).checked) void rangeByLocate(loading, undefined, sg) }, 500) }, hoverPeak(l: string | null) { ovw.setHoverLetter(l) }, setFilter(on: boolean) { const el = $('gfilter') as HTMLInputElement; if (el.checked !== on) { el.checked = on; loadRange() } }, setNBlocks(n: number) { const el = $('nblk') as HTMLInputElement; if (el.value !== String(n)) { el.value = String(n); el.dispatchEvent(new Event('change')) } }, goPeak(l: string) { const q = lastPeaks.find(p => p.letter === l); if (q) goPeakQ(q) }, resetLinks() { ($('sync') as HTMLInputElement).checked = false; ($('gfilter') as HTMLInputElement).checked = false; cb.onRange?.(null); cb.onFilter?.(null); cb.onVisible?.(null) }, destroy() { unsel(); window.removeEventListener('mousemove', onIvMove); window.removeEventListener('mouseup', onIvUp); window.removeEventListener('mouseup', schedulePins); unfit.forEach(f => f()); wrapRO.disconnect(); loading++; document.removeEventListener('mousedown', onPopDoc); document.removeEventListener('keydown', onCopyKey); document.removeEventListener('keydown', onFindKey); ovw.destroy(); cb.onPeaks?.(null); window.removeEventListener('mouseup', onWinUp); window.removeEventListener('resize', draw); if (opts.page) { window.removeEventListener('error', onWinErr); window.removeEventListener('unhandledrejection', onWinRej) } host.innerHTML = '' } }
+    $('info').textContent = `${root.haps[hid].hap} の行`; return true }, graphMoved() { if (graphMovedTimer) clearTimeout(graphMovedTimer); graphMovedTimer = setTimeout(() => { graphMovedTimer = null; locAC.abort(); locAC = new AbortController(); const sg = locAC.signal; void refreshOverview(sg); if (rangeMode === 'none' || base || Date.now() - focusNav < 3000) return; if (($('sync') as HTMLInputElement).checked) void rangeByLocate(loading, undefined, sg) }, 500) }, hoverPeak(l: string | null) { ovw.setHoverLetter(l) }, setFilter(on: boolean) { const el = $('gfilter') as HTMLInputElement; if (el.checked !== on) { el.checked = on; loadRange() } }, setNBlocks(n: number) { const el = $('nblk') as HTMLInputElement; if (el.value !== String(n)) { el.value = String(n); el.dispatchEvent(new Event('change')) } }, goPeak(l: string) { const q = lastPeaks.find(p => p.letter === l); if (q) goPeakQ(q) }, resetLinks() { ($('sync') as HTMLInputElement).checked = false; ($('gfilter') as HTMLInputElement).checked = false; cb.onRange?.(null); cb.onFilter?.(null); cb.onVisible?.(null) }, destroy() { unsel(); window.removeEventListener('pointermove', onWinHoverGuard); window.removeEventListener('blur', clearHover); document.removeEventListener('mouseout', onWinHoverOut); window.removeEventListener('mousemove', onIvMove); window.removeEventListener('mouseup', onIvUp); window.removeEventListener('mouseup', schedulePins); unfit.forEach(f => f()); wrapRO.disconnect(); loading++; document.removeEventListener('mousedown', onPopDoc); document.removeEventListener('keydown', onCopyKey); document.removeEventListener('keydown', onFindKey); ovw.destroy(); cb.onPeaks?.(null); window.removeEventListener('mouseup', onWinUp); window.removeEventListener('resize', draw); if (opts.page) { window.removeEventListener('error', onWinErr); window.removeEventListener('unhandledrejection', onWinRej) } host.innerHTML = '' } }
 
 }
 
