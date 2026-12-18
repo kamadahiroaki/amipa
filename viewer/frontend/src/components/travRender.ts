@@ -2539,15 +2539,19 @@ function drawCore() {
       for (let j = 1; j < nL; j++) { let t = `${hap.hap} copy ${j + 1}/${nL}`; const room = LAB - TREEW - 10; while (t.length > 6 && g.measureText(t).width > room) t = '…' + t.slice(2); g.fillText(t, TREEW + 8, y + 2 + j * (BLK + 1) + 8) } } }
     const pcs = piecesOf.get(hid) || []
     if (summOn) paintSumm(hid, y, 'under', colBlk)
+    // 12-18: 同じ株の片が横軸で重なるとき（置き違いの錨で通過が 2 本に割れた所など）、片ごとに白で塗ると後の片が先の片の中身を隠し、偽の欠失に見えた（CTRB1/2 で多数派 436 株に 16 kb）。
+    //   錨の列の段は白地を先に全部の片に敷いてから列を塗る。ブロックの段の欠失の白は、同じ段の他の片がその列に錨を持てば描かない
+    const ovl = new Map<Piece, ColRow[]>(); if (cols) { for (const p of pcs) { const o: ColRow[] = []; for (const q of pcs) { if (q === p || laneY(q.tr) !== laneY(p.tr) || q.c1 < p.c0 || q.c0 > p.c1) continue; const cr = cols.byId.get(q.tr.id); if (cr) o.push(cr) } if (o.length) ovl.set(p, o) } }
+    if (useCols && cols) for (const p of pcs) { const px0 = Math.max(LAB, Math.min(p.px0, p.px1)), px1 = Math.min(W, Math.max(p.px0, p.px1)); const w = Math.max(1, px1 - px0); const yy = y + 2 + laneY(p.tr), hh = BLK; const kAll = LN ? 1 : (passK.get(hid) || 1)
+      g.fillStyle = '#fff'; g.fillRect(px0, yy, w, hh + (kAll - 1) * (BLK + 1) - 2); g.fillStyle = `hsla(${hue(p.blk)}, 70%, 46%, 1)`; g.fillRect(px0, yy + hh + (kAll - 1) * (BLK + 1) - 3, w, 3) }
     for (const p of pcs) {
       const px0 = Math.max(LAB, Math.min(p.px0, p.px1)), px1 = Math.min(W, Math.max(p.px0, p.px1)); const w = Math.max(1, px1 - px0); const yy = y + 2 + laneY(p.tr), hh = BLK
       // 片の中は合意の向きに明→暗。画面上で左が合意の先頭なら明→暗、逆（逆位・逆鎖）なら暗→明
       if (useCols && cols) {   // 錨の列の段: 片の中を列のセルで塗り、ブロックの色は下辺 2 px に残す。同じ場所を k 回通る片は各回を小行に（コンティグ上の順）
         const mem = (p.tr.members && p.tr.members.length > 1) ? p.tr.members.slice().sort((a, b) => a.i0 - b.i0) : [p.tr]; const kAll = LN ? 1 : (passK.get(hid) || 1)
-        g.fillStyle = '#fff'; g.fillRect(px0, yy, w, hh + (kAll - 1) * (BLK + 1) - 2); g.fillStyle = `hsla(${hue(p.blk)}, 70%, 46%, 1)`; g.fillRect(px0, yy + hh + (kAll - 1) * (BLK + 1) - 3, w, 3)
         const C2 = cols; mem.forEach((mtr, j) => { const cr = C2.byId.get(mtr.id); const y2 = yy + j * (BLK + 1); if (cr) drawCells(cr, p, px0, px1, y2, hh - 2, mode); if (mem.length > 1 && w > 14) { g.fillStyle = 'rgba(0,0,0,.55)'; g.font = 'bold 8px system-ui'; g.fillText('·' + (j + 1), px0 + 2, y2 + 7) } })
       } else { g.fillStyle = `hsla(${hue(p.blk)}, 70%, 46%, 1)`; g.fillRect(px0, yy, w, hh)   // コピーの薄塗りはやめた（10-27: 小さな断片が重なるだけで通過全体が薄くなり意味が無かった）
-        if (cols) { const cr = cols.byId.get(p.tr.id); if (cr) drawGaps(cr, p, px0, px1, yy, hh, mode) } }   // 欠失（錨の無い連なり）を白い切れ目で
+        if (cols) { const cr = cols.byId.get(p.tr.id); if (cr) drawGaps(cr, p, px0, px1, yy, hh, mode, ovl.get(p)) } }   // 欠失（錨の無い連なり）を白い切れ目で
       if (w >= 3) { g.strokeStyle = 'rgba(0,0,0,.45)'; g.lineWidth = 1; g.strokeRect(px0 + .5, yy + .5, w - 1, hh - 1) }   // ブロック境界の枠
       if (mode === 'rows' && !p.fwd) { g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(px0, yy + hh - 2, w, 2) }   // 各行の並びで読む向きと逆（逆位）は下辺を暗く
       if ((p.tr.k || 1) >= 2 && w >= 4) { g.save(); g.beginPath(); g.rect(px0, yy, w, hh); g.clip(); g.strokeStyle = 'rgba(255,255,255,.55)'; g.lineWidth = 1; for (let xx = px0 - hh; xx < px1; xx += 5) { g.beginPath(); g.moveTo(xx, yy + hh); g.lineTo(xx + hh, yy); g.stroke() } g.restore() }   // 繰り返し通過＝斜線
@@ -2844,11 +2848,11 @@ function pxInPiece(p: Piece, xa: number, xb: number, mode: string): [number, num
   const a = p.fwd ? p.px0 + fa * L : p.px0 + (1 - fb) * L, b = p.fwd ? p.px0 + fb * L : p.px0 + (1 - fa) * L; return [Math.min(a, b), Math.max(a, b)]
 }
 // ブロックの段の切れ目: 錨の列の pres が 0 の列が 20 列以上続く所（＝その株が持たない配列、欠失）を白く抜く。通過は J（2,000 錨）未満の跳びでは切れないので、片の色だけでは欠失が見えない
-function drawGaps(cr: ColRow, p: Piece, px0: number, px1: number, yy: number, hh: number, mode: string) {
+function drawGaps(cr: ColRow, p: Piece, px0: number, px1: number, yy: number, hh: number, mode: string, others?: ColRow[]) {
   const C = cols!; const Wc = C.x1 - C.x0 + 1
   const c0 = Math.max(0, Math.floor((p.c0 - C.x0) * C.ncol / Wc)), c1 = Math.min(C.ncol - 1, Math.floor((p.c1 - C.x0) * C.ncol / Wc))
   let run0 = -1
-  for (let c = c0; c <= c1 + 1; c++) { const zero = c <= c1 && cr.pres[c] === 0 && C.nanch[c] > 0   // 片の中で錨を 1 つも持たない列（cls 255 ＝その列に掛からない、も欠失）
+  for (let c = c0; c <= c1 + 1; c++) { const zero = c <= c1 && cr.pres[c] === 0 && C.nanch[c] > 0 && !(others && others.some(o => o.pres[c] > 0))   // 片の中で錨を 1 つも持たない列（cls 255 ＝その列に掛からない、も欠失）
     if (zero) { if (run0 < 0) run0 = c; continue }
     if (run0 >= 0) { const n = c - run0; if (n >= 20) { const xa = Math.max(p.c0, C.x0 + run0 * Wc / C.ncol), xb = Math.min(p.c1 + 1, C.x0 + c * Wc / C.ncol); const [pa, pb] = pxInPiece(p, xa, xb, mode); const a = Math.max(px0, pa), b = Math.min(px1, pb); if (b > a) { g.fillStyle = '#fff'; g.fillRect(a, yy + 1, b - a, hh - 2); g.strokeStyle = 'rgba(192,57,43,.8)'; g.lineWidth = 1; g.setLineDash([2, 2]); g.strokeRect(a + .5, yy + 1.5, Math.max(1, b - a - 1), hh - 3); g.setLineDash([]) } } run0 = -1 }
   }

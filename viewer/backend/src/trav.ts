@@ -1007,7 +1007,7 @@ export function travGenes(t: Trav, x0: number, x1: number, minAnchors = 50, with
         const toX = (tok: number) => { if (xAt) { const k = Math.max(0, Math.min(xAt.length - 1, tok - g.s0)); if (xAt[k] >= 0) return xAt[k] } return propX(tok) }
         const per = new Map<string, [number, number][]>()
         const chs = (chMap.get(g.gid) ?? []) as { type: string; phase: string; strand: string; parent: number | null; start: number; end: number; s0: number; e0: number; so: number; eo: number }[]
-        for (const c of chs) { const kind = /cds/i.test(c.type) ? 'cds' : /utr/i.test(c.type) ? 'utr' : 'exon'; const a = toX(c.s0), b = toX(c.e0); const lo = Math.round(Math.min(a, b)), hi = Math.round(Math.max(a, b)); if (!per.has(kind)) per.set(kind, []); per.get(kind)!.push([lo, hi]) }
+        for (const c of chs) { const cs0 = Math.max(s0, c.s0), ce0 = Math.min(e0, c.e0); if (ce0 <= cs0) continue;   /* 12-18: 子はこの通過のトークンの範囲で切る（同じコンティグの別の通過にある子が、窓の外の仮の座標で片の端までの太い箱になっていた。CTRB1/2） */ const kind = /cds/i.test(c.type) ? 'cds' : /utr/i.test(c.type) ? 'utr' : 'exon'; const a = toX(cs0), b = toX(ce0); const lo = Math.round(Math.min(a, b)), hi = Math.round(Math.max(a, b)); if (!per.has(kind)) per.set(kind, []); per.get(kind)!.push([lo, hi]) }
         // 塩基の段用: 遺伝子（と CDS の片）のトークンのノード名。窓に当たる分だけ（通過のトークン区間の中）、1 遺伝子 6,000 個まで
         if (withNodes && idmapG && out.length < 5000) {
           const ta = Math.max(s0, g.s0), tb = Math.min(e0, g.e0); const toks = rd(ta, Math.min(tb, ta + 6000)); const names: string[] = []; for (let k = 0; k < toks.length; k++) names.push('n' + idmapG(toks[k]))
@@ -1088,7 +1088,7 @@ function travGenesX(t: Trav, G: ReturnType<typeof openGeneX> & object, x0: numbe
             if (tk < A.ti[k0]) return rev ? xOut1 : xOut0; if (tk > A.ti[k1 - 1]) return rev ? xOut0 : xOut1 } return propX(tk) }
         const chs = genexChildren(g.ch)
         const per = new Map<string, [number, number][]>()
-        for (const c of chs) { const kind = /cds/i.test(c.type) ? 'cds' : /utr/i.test(c.type) ? 'utr' : 'exon'; const a = toX(c.s0), b = toX(c.e0); const lo = Math.round(Math.min(a, b)), hi = Math.round(Math.max(a, b)); if (!per.has(kind)) per.set(kind, []); per.get(kind)!.push([lo, hi]) }
+        for (const c of chs) { const cs0 = Math.max(s0, c.s0), ce0 = Math.min(e0, c.e0); if (ce0 <= cs0) continue;   /* 12-18: 子はこの通過のトークンの範囲で切る（同じコンティグの別の通過にある子が、窓の外の仮の座標で片の端までの太い箱になっていた。CTRB1/2） */ const kind = /cds/i.test(c.type) ? 'cds' : /utr/i.test(c.type) ? 'utr' : 'exon'; const a = toX(cs0), b = toX(ce0); const lo = Math.round(Math.min(a, b)), hi = Math.round(Math.max(a, b)); if (!per.has(kind)) per.set(kind, []); per.get(kind)!.push([lo, hi]) }
         if (withNodes && out.length < 5000) {
           const ta = Math.max(s0, g.s0), tb = Math.min(e0, g.e0), tc = Math.min(tb, ta + 6000); const names: string[] = new Array(tc - ta).fill('')
           for (let k = lb(ta); k < A.n && A.ti[k] < tc; k++) names[A.ti[k] - ta] = 'n' + idf(A.d[k])
