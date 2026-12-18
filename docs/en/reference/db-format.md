@@ -253,7 +253,7 @@ A projection is compared with the same transcript of the source gene. Transcript
 | `copies` / `reps` | Overlaps between traversals of the same contig (duplications), and runs of nodes occurring twice or more within a haplotype (repeats) |
 | `bounds` / `atoms` | Boundaries (supporting haplotype count, persistence) and atoms |
 | `super` | Positions of upper-layer nodes on the shared axis (majority of descendant leaves) |
-| `arrays` | Node → position on the shared axis (`x_of_dense`; `x_fill` for non-anchors), position → node (`dense_of_x`), cumulative bp per coordinate (`xbp`), ... |
+| `arrays` | Node → position on the shared axis (`x_of_dense`; `x_fill` for non-anchors), position → node (`dense_of_x`), position → allele column (`xcol`; consecutive positions of equal length and the same flanks that no path visits together share one column), cumulative bp per coordinate (`xbp`; per column, so positions in one column share a value), ... |
 
 The orientation and order of the shared axis follow the reference path ([How the reference is chosen](../setup/03-your-data.md#how-the-reference-is-chosen)); multiple chromosomes are ordered as in the reference.
 
