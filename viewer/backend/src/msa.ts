@@ -363,7 +363,10 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   //   どの行でも同じノード列（＝長さの並びも同じ）の枝どうしは 1 つの組にして列を分け合う（SNP など同じ長さの置き換えが 1 列に揃う）。
   //   組の順は 通る行の数の多い順 → 最小の行番号 → 組の番号。骨格のノードの相対順は変えない。Rust 版（native/msa_core）と同じ手順
   const keyof = new Map<string, [number, number, number]>(); const krun = new Map<string, number>()
-  const setk = (n: string, v: [number, number, number], run: number) => { if (!keyof.has(n)) { keyof.set(n, v); if (run >= 0) krun.set(n, run) } }
+  // 骨格の後ろ（相 2）の鍵は、そのノードを通る行のうち一番後ろの骨格の後ろに置く（12-18）。以前は最初に通った行の骨格で決まり、
+  //   ある行では骨格 A の直後、別の行では A の後ろの骨格 B の後ろに来るノードが A の直後に置かれて、B を通る行で写しの列に回った（v2 8p23.1 CTSB の 1 bp）
+  const setk = (n: string, v: [number, number, number], run: number) => { const o = keyof.get(n)
+    if (!o || (run >= 0 && o[1] === 2 && v[1] === 2 && v[0] > o[0])) { keyof.set(n, v); if (run >= 0) krun.set(n, run) } }
   const runRows: number[] = [], runSeg: [number, number][] = [], runNodes: string[][] = []
   craw.forEach((r, ci) => {
     const sq: string[] = r.seq

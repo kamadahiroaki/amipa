@@ -520,7 +520,8 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
   let mut keyof: Vec<Option<(i64, i64, i64)>> = vec![None; nn];   // (骨格の位置, 相, bp)
   let mut krun: Vec<u32> = vec![NONE; nn];                         // 鍵を決めた連なりの番号
   let mut run_rows: Vec<usize> = Vec::new(); let mut run_seg: Vec<(i64, i64)> = Vec::new(); let mut run_nodes: Vec<Vec<u32>> = Vec::new();
-  { let mut setk = |n: u32, v: (i64, i64, i64), run: u32| { if keyof[n as usize].is_none() { keyof[n as usize] = Some(v); krun[n as usize] = run } };
+  // 相 2 の鍵は、そのノードを通る行のうち一番後ろの骨格の後ろに置く（12-18。msa.ts の setk と同じ）
+  { let mut setk = |n: u32, v: (i64, i64, i64), run: u32| { let rep = match keyof[n as usize] { None => true, Some(o) => run != NONE && o.1 == 2 && v.1 == 2 && v.0 > o.0 }; if rep { keyof[n as usize] = Some(v); krun[n as usize] = run } };
     for (ci, &ri) in craw.iter().enumerate() {
       let sq = &rows[ri].seq;
       if m.has_order {
@@ -874,9 +875,9 @@ pub fn msa_compute(meta: String, gid: Float64Array, ordv: Float64Array, ors: Uin
 
 /// zstd の 1 フレームを展開する（msaReads.ts の SeekableZstd。fzstd と同じ結果）
 // 列の並べ方の版（12-11）。msaNative.ts の MSA_ALGO と合わない .node（古いビルド）は使わず JS 版で計算する（黙って古い並べ方に戻らないように）
-//   1 = 枝ごとに続けて置く（linear-mapt）。2 = 基準の行を合意の並びに最もよく沿う行に（12-18）。列・行の出力を変えたら両方を上げる
+//   1 = 枝ごとに続けて置く（linear-mapt）。2 = 基準の行を合意の並びに最もよく沿う行に（12-18）。3 = 相 2 の鍵を一番後ろの骨格で（12-18）。列・行の出力を変えたら両方を上げる
 #[napi]
-pub fn algo_version() -> u32 { 2 }
+pub fn algo_version() -> u32 { 3 }
 
 #[napi]
 pub fn zstd_decompress(src: Buffer, cap: u32) -> Result<Buffer> {
