@@ -25,6 +25,12 @@ function cmpPy(a: any, b: any): number {
 }
 function bisectLeft(a: number[], x: number): number { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] < x) lo = m + 1; else hi = m } return lo }
 const signSum = (v: number[]) => { let s = 0; for (let i = 1; i < v.length; i++) s += Math.sign(v[i] - v[i - 1]); return s }
+// 狭義増加の最長部分列（patience。同じ長さのものが複数あれば、各長さの末尾を最後に更新した要素から辿る）。選んだ添字を昇順で返す。Rust 版の lis_idx と同じ手順
+function lisIdx(v: number[]): number[] {
+  const tv: number[] = [], ti: number[] = [], prev: number[] = new Array(v.length)
+  for (let i = 0; i < v.length; i++) { const p = bisectLeft(tv, v[i]); prev[i] = p > 0 ? ti[p - 1] : -1; tv[p] = v[i]; ti[p] = i }
+  const out: number[] = []; let j = tv.length ? ti[tv.length - 1] : -1; while (j >= 0) { out.push(j); j = prev[j] } return out.reverse()
+}
 // numpy.interp（xp は昇順）
 function interp(x: number, xp: number[], fp: number[]): number {
   const n = xp.length; if (x <= xp[0]) return x === xp[0] ? fp[0] : fp[0]; if (x >= xp[n - 1]) return fp[n - 1]
@@ -255,13 +261,26 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   const dcache: ArrayLike<number> | null = C.orderOf ? (() => { const ds: number[] = []; for (const r of runs) for (const t of r.ids as number[]) ds.push(t); const m = C.orderOf!(ds)
     return new Proxy({ length: Number.MAX_SAFE_INTEGER } as any, { get: (o, k) => (k === 'length' ? o.length : (m.get(Number(k)) ?? -1)) }) as ArrayLike<number> })() : C.order
   const dense_of_name = new Map<string, number>()
-  const pre: { r: any; nodes: string[]; ors: number[]; rev: boolean; cflip?: boolean }[] = []
+  const pre: { r: any; nodes: string[]; ors: number[]; rev: boolean; cflip?: boolean; base?: boolean }[] = []
   for (const r of runs) { const nodes = (r.ids as number[]).map(nname); let wp = 0, wm = 0; nodes.forEach((n, i) => { if (r.ors[i]) wp += L(n); else wm += L(n) })
     pre.push({ r, nodes, ors: r.ors, rev: wm > wp }); r.ids.forEach((t: number, i: number) => { if (!dense_of_name.has(nodes[i])) dense_of_name.set(nodes[i], t) }) }
   const disp = (p: { nodes: string[]; rev: boolean }) => (p.rev ? [...p.nodes].reverse() : p.nodes)
   let bi = pre.findIndex(p => p.r.isref); if (bi < 0) bi = 0
   const fixed = new Set<number>()
   if (pre.length) { const refdir = RDIR.get(pre[bi].r.pi); pre.forEach((p, k) => { const d = p.r.pi == null ? undefined : RDIR.get(p.r.pi); if (d == null) return; p.rev = refdir != null ? d !== refdir : d < 0; fixed.add(k) }) }
+  // 基準の行（向きの判定と骨格の順の元）は、合意の並び（Linear の横軸）に最もよく沿う行（12-18）。以前は参照の行で、
+  //   参照が少数派の向きの逆位（v2 CTRB1/2 の 17 kb、464 本中 GRCh38・CHM13 など 28 本）では多数派の 436 本の逆位の区間が写しの列に回り、
+  //   主の列から 1.7 万列が欠け、参照の行に逆位の帯が 23 本並んだ。沿い方 = 行のノード（初出・合意の値あり）の合意の値の最長単調部分列の長さ。
+  //   単調部分列で測るので、合意の値がずれた錨が 1 つあっても行の選び方は変わらない。向き（増加・減少）は行の多数決、同点は参照の行
+  if (pre.length && dcache) {
+    const sp: number[] = [], sm: number[] = []; let vp = 0, vm = 0
+    pre.forEach(p => { if (p.r.rd) { sp.push(-1); sm.push(-1); return } const seen = new Set<string>(); const cs: number[] = []
+      for (const n of disp(p)) { if (seen.has(n)) continue; seen.add(n); const d = dense_of_name.get(n); if (d != null && d >= 0 && d < dcache.length && dcache[d] >= 0) cs.push(Number(dcache[d])) }
+      const a = lisIdx(cs).length, b = lisIdx(cs.map(x => -x)).length; sp.push(a); sm.push(b); if (a > b) vp++; else if (b > a) vm++ })
+    const sc = vm > vp ? sm : sp; let best = bi; for (let k = 0; k < pre.length; k++) if (sc[k] > sc[best]) best = k
+    bi = best
+  }
+  if (pre.length) pre[bi].base = true
   if (pre.length) {
     const bseq = disp(pre[bi]); const bpos = new Map<string, number>(); bseq.forEach((n, k) => { if (!bpos.has(n)) bpos.set(n, k) })
     const ctrend = (seq: string[]) => { if (!dcache) return 0; const cs: number[] = []; for (const n of seq) { const d = dense_of_name.get(n); if (d != null && d >= 0 && d < dcache.length && dcache[d] >= 0) cs.push(dcache[d]) } return cs.length >= 2 ? signSum(cs) : 0 }
@@ -276,7 +295,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   }
   const has_h = pre.some(p => !p.r.rd)
   const rc_votes = new Map<string, number>(); const raw: any[] = []
-  for (const { r, nodes, ors, rev, cflip } of pre) {
+  for (const { r, nodes, ors, rev, cflip, base } of pre) {
     const cells = new Map<string, string>(); const inv: string[] = []; let occ: string[] = [], occ_inv: boolean[] = [], occ_st: string[] = []; const rdo: string[] | undefined = r.rdocc; const vote = !(rdo && has_h)
     nodes.forEach((n, k_) => { const o = ors[k_]; const st_ = rdo ? rdo[k_] : (seqleaf.get(n) ?? '?'); const iv_ = (!o) !== rev; const s = iv_ ? rc(st_) : st_
       occ.push(s); occ_inv.push(iv_); occ_st.push(st_); if (cells.has(n)) return; if (iv_) inv.push(n); if (vote) rc_votes.set(n, (rc_votes.get(n) ?? 0) + (iv_ ? 1 : -1)); cells.set(n, s) })
@@ -287,7 +306,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     let hseq_ = nodes.map((n_, i) => (ors[i] ? (seqleaf.get(n_) ?? 'N') : rc(seqleaf.get(n_) ?? 'N'))).join('')
     if (rdo) hseq_ = rdo.map((st_, i) => (ors[i] ? st_ : rc(st_))).join('').replace(/-/g, '').replace(/\./g, '')
     raw.push({ rdinfo: r.rd ? { aln: r.rd.aln, sample: r.rd.sample, ...(r.rd.group != null ? { group: r.rd.group } : {}), name: r.rd.name, mapq: r.rd.mapq, nins: r.nins ?? 0 } : null, rins: rins_, occ, occ_inv, occ_st, seqn: rev ? [...nodes].reverse() : nodes, hseq: hseq_, pi: r.pi ?? null, samp: r.samp, label: r.label, path: r.path,
-      strand: rev ? '-' : '+', cells, inv, ends: rev ? [ce[1], ce[0]] : [ce[0], ce[1]], nodes: new Set(nodes), seq: rev ? [...nodes].reverse() : nodes, isref: r.isref, brk: brk_, cflip: !!cflip })
+      strand: rev ? '-' : '+', cells, inv, ends: rev ? [ce[1], ce[0]] : [ce[0], ce[1]], nodes: new Set(nodes), seq: rev ? [...nodes].reverse() : nodes, isref: r.isref, isbase: !!base, brk: brk_, cflip: !!cflip })
   }
   const normRow = (r: any) => { const seqn: string[] = r.seq, oi: boolean[] = r.occ_inv, ost: string[] = r.occ_st; const occ: string[] = r.occ = [...r.occ0]
     let i = 0
@@ -304,7 +323,7 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   const present = new Map<string, Set<number>>(); for (const n of alln) present.set(n, new Set()); craw.forEach((r, i) => { for (const n of r.nodes) present.get(n)!.add(i) })
   const colof = dcache ? (() => { const m = new Map<string, number>(); for (const [n, d] of dense_of_name) m.set(n, d >= 0 && d < dcache.length ? Number(dcache[d]) : -1); return m })() : null
   let invNodes: Set<string>; const seg_pos = new Map<string, number>()
-  const baseRow = craw.find(r => r.isref) ?? craw[0]
+  const baseRow = craw.find(r => r.isbase) ?? craw.find(r => r.isref) ?? craw[0]
   if (colof && colof.size) {
     const succ = new Map<string, Set<string>>()
     for (const r of craw) { const sq: string[] = r.seq; for (let i = 0; i + 1 < sq.length; i++) { if (!succ.has(sq[i])) succ.set(sq[i], new Set()); succ.get(sq[i])!.add(sq[i + 1]) } }
@@ -319,7 +338,9 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     const prio = new Map<string, [number, number]>(); for (const n of invNodes) prio.set(n, bposf.has(n) ? [0, bposf.get(n)!] : [1, colof.get(n) ?? 0])
     const outs = new Map<string, Set<string>>(), indeg = new Map<string, number>(); for (const n of invNodes) { outs.set(n, new Set()); indeg.set(n, 0) }
     for (const r of craw) { const sq_ = (r.seq as string[]).filter(n => invNodes.has(n)); for (let i = 0; i + 1 < sq_.length; i++) { const a_ = sq_[i], b_ = sq_[i + 1]; if (a_ !== b_ && !outs.get(a_)!.has(b_)) { outs.get(a_)!.add(b_); indeg.set(b_, indeg.get(b_)! + 1) } } }
-    const bl = [...bposf].map(([n, k]) => [colof.get(n)!, k] as [number, number]).sort((a, b) => cmpPy(a, b))
+    let bl = [...bposf].map(([n, k]) => [colof.get(n)!, k] as [number, number]).sort((a, b) => cmpPy(a, b))
+    // 補間の表は基準の行の位置が合意の値について単調な点だけ（12-18。合意の値のずれた錨 1 つで表が折れ、基準の行に無いノードの順位が飛ばないように）
+    if (bl.length) { const ip = lisIdx(bl.map(x => x[1])), im = lisIdx(bl.map(x => -x[1])); bl = (im.length > ip.length ? im : ip).map(i => bl[i]) }
     if (bl.length) { const xs_ = bl.map(x => x[0]), ys_ = bl.map(x => x[1]); for (const n of invNodes) if (!bposf.has(n)) prio.set(n, [0, interp(colof.get(n)!, xs_, ys_) + 1e-3]) }
     const lt = (x: [[number, number], string], y: [[number, number], string]) => cmpPy([x[0][0], x[0][1], x[1]], [y[0][0], y[0][1], y[1]]) < 0
     const heap = new Heap<[[number, number], string]>(lt); for (const n of invNodes) if (indeg.get(n) === 0) heap.push([prio.get(n)!, n])
@@ -419,13 +440,30 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     const L_ = r.seq.length; r.seq = [...r.seq].reverse(); r.seqn = [...r.seqn].reverse(); r.occ_st = [...r.occ_st].reverse()
     r.occ_inv = [...r.occ_inv].reverse().map((x: boolean) => !x); r.occ0 = [...r.occ0].reverse().map((x: string) => rc(x)); normRow(r)
     r.strand = r.strand === '-' ? '+' : '-'; r.ends = [...r.ends].reverse()
-    r.rins = (r.rins || []).map(([n_, k_, q_, i_]: any[]) => [n_, k_, q_, L_ - 1 - i_])
+    if (r.rins) r.rins = r.rins.map(([n_, k_, q_, i_]: any[]) => [n_, k_, q_, L_ - 1 - i_])
     const fo = new Map<string, number>(); (r.seq as string[]).forEach((n_, q) => { if (!fo.has(n_)) fo.set(n_, q) })
     r.inv = [...fo].filter(([, q]) => r.occ_inv[q]).map(([n_]) => n_)
+  }
+  // 行の中の逆位の区間を主の列に重ねる（12-18）。列の組の番号が隣どうしで減り続ける区間（骨格と逆の順に通る）のうち、塩基の過半が多数派と逆向きのものを、
+  //   その区間だけ裏返して（順を逆に・各出現を相補鎖に）主の列に置き、逆位の帯を付ける（occ_flip）。
+  //   以前はこの区間が写しの列（cp）に回り、行の文字が写しの列に散って逆位の帯と欠けが細かく入れ替わった（v2 CTRB1/2 の 17 kb 逆位の少数派 28 本）。Rust 版の fold_inv と同じ手順
+  const foldInv = (r: any) => {
+    const sq: string[] = r.seq; const n = sq.length; const fl = new Int32Array(n); r.occ_flip = fl   // 裏返した区間の番号（1 から。0 ＝裏返していない）
+    const si: number[] = []; for (let k = 0; k < n; k++) if (gidx.has(sq[k])) si.push(k)
+    const segs: [number, number][] = []; let s = 0
+    while (s < si.length) { let e = s; while (e + 1 < si.length && gidx.get(sq[si[e + 1]])! < gidx.get(sq[si[e]])!) e++
+      if (e > s) { let fb = 0, tb = 0; for (let q = s; q <= e; q++) { const k = si[q]; const l = L(sq[k]); tb += l; if (r.occ_inv[k] !== ((rc_votes.get(sq[k]) ?? 0) > 0)) fb += l } if (2 * fb > tb) segs.push([si[s], si[e]]) }
+      s = e + 1 }
+    if (!segs.length) return
+    const seq2 = [...sq], st2 = [...r.occ_st], oi2 = [...r.occ_inv], o02 = [...r.occ0]
+    segs.forEach(([a, b], z) => { for (let k = a; k <= b; k++) { const m = a + b - k; seq2[k] = sq[m]; st2[k] = r.occ_st[m]; oi2[k] = !r.occ_inv[m]; o02[k] = rc(r.occ0[m]); fl[k] = z + 1 } })
+    r.seq = seq2; r.seqn = [...seq2]; r.occ_st = st2; r.occ_inv = oi2; r.occ0 = o02; normRow(r)
+    r.rins = (r.rins || []).map(([n_, k_, q_, i_]: any[]) => { for (const [a, b] of segs) if (i_ >= a && i_ <= b) return [n_, k_, q_, a + b - i_]; return [n_, k_, q_, i_] })
   }
   const cset = new Set(craw)
   for (const r of [...raw.filter(r => cset.has(r)), ...raw.filter(r => !cset.has(r))]) {
     const mk = cset.has(r)
+    foldInv(r)
     const seqi: number[] = []; (r.seq as string[]).forEach((n_, k_) => { if (gidx.has(n_)) seqi.push(k_) }); const seqr = seqi.map(k_ => r.seq[k_] as string); const gl = seqr.map(n_ => gidx.get(n_)!)
     r.occ_at = new Map<string, number>()
     const tails: number[] = [], tidx: number[] = [], prev = new Array(gl.length).fill(-1)
@@ -540,9 +578,16 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   for (const c of cols) { const key = JSON.stringify(c.nodes); if (lastKey !== key) { gseq++; lastKey = key } c.g = gseq }
   const invcols = (r: any) => { const out_: number[][] = []; let st_: number | null = null
     // 11-27（linear-speed）: 出現ごとの「逆向き」を先に 1 回だけ求める（以前は列ごとに Map を引いた。行 × 列）。値は同じ
-    const O = r._oc as Int32Array; const fq = (k_: number) => r.occ_inv[k_] !== ((rc_votes.get(r.seqn[k_]) ?? 0) > 0); const nO = Math.max(r.occ_inv.length, r.seqn.length); const F = new Uint8Array(nO); for (let k = 0; k < nO; k++) F[k] = fq(k) ? 1 : 0
-    for (let ci = 0; ci < cols.length; ci++) { const k_ = O[ci]; const f_ = k_ >= 0 && (k_ < nO ? F[k_] === 1 : fq(k_)); if (f_ && st_ == null) st_ = ci; if (!f_ && st_ != null) { out_.push([st_, ci - 1]); st_ = null } }
-    if (st_ != null) out_.push([st_, cols.length - 1]); return out_ }
+    // 12-18: 裏返して主の列に重ねた区間（occ_flip）は丸ごと逆位。同じ区間の中の欠け（行に出現の無い列）では帯を切らない
+    const O = r._oc as Int32Array; const FS: Int32Array = r.occ_flip; const fq = (k_: number) => (FS[k_] > 0) || (r.occ_inv[k_] !== ((rc_votes.get(r.seqn[k_]) ?? 0) > 0)); const nO = Math.max(r.occ_inv.length, r.seqn.length); const F = new Uint8Array(nO); for (let k = 0; k < nO; k++) F[k] = fq(k) ? 1 : 0
+    let pend = -1, lseg = 0
+    for (let ci = 0; ci < cols.length; ci++) { const k_ = O[ci]
+      if (k_ < 0) { if (st_ != null) { if (lseg > 0) { if (pend < 0) pend = ci } else { out_.push([st_, ci - 1]); st_ = null } } continue }
+      const f_ = k_ < nO ? F[k_] === 1 : fq(k_); const sg = f_ ? (FS[k_] ?? 0) : 0
+      if (st_ != null && pend >= 0 && !(f_ && sg === lseg)) { out_.push([st_, pend - 1]); st_ = null }
+      pend = -1
+      if (f_) { if (st_ == null) st_ = ci; lseg = sg } else if (st_ != null) { out_.push([st_, ci - 1]); st_ = null } }
+    if (st_ != null) out_.push([st_, (pend >= 0 ? pend : cols.length) - 1]); return out_ }
   // コンティグの主な向きと逆に通る行（cflip）: 行が塩基を持つ列の最初から最後までを 1 本の逆位の帯に
   const ctgInvCols = (r: any) => { let a = -1, b = -1; cols.forEach((_c, ci) => { if (r._oc[ci] >= 0) { if (a < 0) a = ci; b = ci } }); return a >= 0 ? [[a, b]] : [] }
   const invmaj = (r: any) => { const iv = new Set(r.inv); return [...r.cells.keys()].filter((n: string) => iv.has(n) !== ((rc_votes.get(n) ?? 0) > 0)) }

@@ -162,6 +162,18 @@ static NEEDS_ESC: [bool; 256] = { let mut t = [false; 256]; let mut i = 0; while
 fn js_bool(out: &mut String, b: bool) { out.push_str(if b { "true" } else { "false" }) }
 fn bisect_left_i(a: &[i64], x: i64) -> usize { let (mut lo, mut hi) = (0usize, a.len()); while lo < hi { let m = (lo + hi) >> 1; if a[m] < x { lo = m + 1 } else { hi = m } } lo }
 fn bisect_left_u(a: &[usize], x: usize) -> usize { let (mut lo, mut hi) = (0usize, a.len()); while lo < hi { let m = (lo + hi) >> 1; if a[m] < x { lo = m + 1 } else { hi = m } } lo }
+// 狭義増加の最長部分列。選んだ添字を昇順で返す。msa.ts の lisIdx と同じ手順
+fn lis_idx(v: &[f64]) -> Vec<usize> {
+  let mut tv: Vec<f64> = Vec::new(); let mut ti: Vec<usize> = Vec::new(); let mut prev: Vec<i64> = vec![-1; v.len()];
+  for (i, &x) in v.iter().enumerate() {
+    let (mut lo, mut hi) = (0usize, tv.len()); while lo < hi { let m = (lo + hi) >> 1; if tv[m] < x { lo = m + 1 } else { hi = m } }
+    prev[i] = if lo > 0 { ti[lo - 1] as i64 } else { -1 };
+    if lo == tv.len() { tv.push(x); ti.push(i) } else { tv[lo] = x; ti[lo] = i }
+  }
+  let mut out: Vec<usize> = Vec::new(); let mut j: i64 = if tv.is_empty() { -1 } else { ti[tv.len() - 1] as i64 };
+  while j >= 0 { out.push(j as usize); j = prev[j as usize] }
+  out.reverse(); out
+}
 // numpy.interp（xp は昇順）。msa.ts の interp と同じ式
 fn interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
   let n = xp.len(); if x <= xp[0] { return fp[0] } if x >= xp[n - 1] { return fp[n - 1] }
@@ -199,7 +211,7 @@ struct Row {
   rdocc: Option<Vec<u32>>, nins: i64, rins0: Vec<(u32, i64, u32, usize)>,
   // raw
   rev: bool, cflip: bool,
-  occ: Vec<u32>, occ0: Vec<u32>, occ_inv: Vec<bool>, occ_st: Vec<u32>, seq: Vec<u32>, hseq: Vec<u8>,
+  occ: Vec<u32>, occ0: Vec<u32>, occ_inv: Vec<bool>, occ_st: Vec<u32>, seq: Vec<u32>, hseq: Vec<u8>, occ_flip: Vec<u32>,
   cells: Vec<u32>, inv: Vec<u32>, ends: (bool, bool), brk: Vec<(u32, u32, f64)>, minus: bool,
   rins: Vec<(u32, i64, u32, i64)>,
   occ_at: Vec<(Key, usize)>,
@@ -265,7 +277,7 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
     p += r.n;
     if let Some(rd) = &r.rd { for &g in &rd.tg { cx.intern(as_id(g)?); } }
     rows.push(Row { is_read: r.rd.is_some(), label: r.label, samp: r.samp, path: r.path, pi: r.pi, dir: r.dir, isref: r.isref, nodes, ors, brk_in: r.brk, cend: r.cend, rd: r.rd,
-      rdocc: None, nins: 0, rins0: Vec::new(), rev: false, cflip: false, occ: Vec::new(), occ0: Vec::new(), occ_inv: Vec::new(), occ_st: Vec::new(), seq: Vec::new(), hseq: Vec::new(),
+      rdocc: None, nins: 0, rins0: Vec::new(), rev: false, cflip: false, occ: Vec::new(), occ0: Vec::new(), occ_inv: Vec::new(), occ_st: Vec::new(), seq: Vec::new(), hseq: Vec::new(), occ_flip: Vec::new(),
       cells: Vec::new(), inv: Vec::new(), ends: (false, false), brk: Vec::new(), minus: false, rins: Vec::new(), occ_at: Vec::new(), s: Vec::new(), st: None, oc: Vec::new(),
       rins_out: Vec::new(), rext: Vec::new(), allele: 0 });
   }
@@ -361,6 +373,21 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
     let refdir = rows[bi].dir;
     for (k, r) in rows.iter_mut().enumerate() { let d = match r.dir { Some(d) if r.pi.is_some() => d, _ => continue }; r.rev = match refdir { Some(rd) => d != rd, None => d < 0.0 }; fixed[k] = true }
   }
+  // 基準の行 = 合意の並びに最もよく沿う行（12-18）。msa.ts の同じ箇所の注記を参照
+  if nr > 0 && m.has_order {
+    let mut sp: Vec<i64> = Vec::with_capacity(nr); let mut sm: Vec<i64> = Vec::with_capacity(nr); let (mut vp, mut vm) = (0usize, 0usize);
+    let mut seen: Vec<u32> = vec![NONE; nn];
+    for (k, r) in rows.iter().enumerate() {
+      if r.is_read { sp.push(-1); sm.push(-1); continue }
+      let mut cs: Vec<f64> = Vec::new();
+      let mut f = |n: u32| { if seen[n as usize] == k as u32 { return } seen[n as usize] = k as u32; let v = node_ord[n as usize]; if v >= 0.0 { cs.push(v) } };
+      if r.rev { for &n in r.nodes.iter().rev() { f(n) } } else { for &n in r.nodes.iter() { f(n) } }
+      let a = lis_idx(&cs).len() as i64; let neg: Vec<f64> = cs.iter().map(|x| -x).collect(); let b = lis_idx(&neg).len() as i64;
+      sp.push(a); sm.push(b); if a > b { vp += 1 } else if b > a { vm += 1 }
+    }
+    let sc = if vm > vp { &sm } else { &sp }; let mut best = bi; for k in 0..nr { if sc[k] > sc[best] { best = k } }
+    bi = best;
+  }
   if nr > 0 {
     let disp = |r: &Row| -> Vec<u32> { if r.rev { r.nodes.iter().rev().cloned().collect() } else { r.nodes.clone() } };
     let bseq = disp(&rows[bi]);
@@ -426,7 +453,7 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
   let psize: Vec<u32> = (0..alln.len()).map(|i| present.count(i)).collect();
   let pr = |n: u32| present.row(aidx[n as usize] as usize);
   let psz = |n: u32| psize[aidx[n as usize] as usize];
-  let base_row = craw.iter().cloned().find(|&i| rows[i].isref).unwrap_or(if nc > 0 { craw[0] } else { return None });
+  let base_row = if nc > 0 && craw.contains(&bi) { bi } else { craw.iter().cloned().find(|&i| rows[i].isref).unwrap_or(if nc > 0 { craw[0] } else { return None }) };
   let mut is_inv = vec![false; nn]; let mut seg_pos: Vec<i64> = vec![i64::MIN; nn]; let mut ninv = 0usize;
   if m.has_order {
     let colof = |n: u32| node_ord[n as usize];
@@ -455,6 +482,9 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
       for i in 0..sq.len().saturating_sub(1) { let (a, b) = (sq[i], sq[i + 1]); if a != b && oset.insert((a, b)) { outs[a as usize].push(b); indeg[b as usize] += 1 } } }
     let mut bl: Vec<(f64, usize)> = bposf.iter().map(|&(n, k)| (colof(n), k)).collect();
     bl.sort_by(|x, y| { let c = jcmp(x.0, y.0); let c = if c != 0 { c } else { jcmp(x.1 as f64, y.1 as f64) }; c.cmp(&0) });
+    // 補間の表は基準の行の位置が合意の値について単調な点だけ（12-18）
+    if !bl.is_empty() { let ks: Vec<f64> = bl.iter().map(|x| x.1 as f64).collect(); let nk: Vec<f64> = ks.iter().map(|x| -x).collect();
+      let ip = lis_idx(&ks); let im = lis_idx(&nk); let pick = if im.len() > ip.len() { im } else { ip }; bl = pick.iter().map(|&i| bl[i]).collect() }
     if !bl.is_empty() { let xs: Vec<f64> = bl.iter().map(|x| x.0).collect(); let ys: Vec<f64> = bl.iter().map(|x| x.1 as f64).collect();
       for &n in &invn { if !has_b[n as usize] { prio[n as usize] = (0.0, interp(colof(n), &xs, &ys) + 1e-3) } } }
     let names = &cx.name;
@@ -585,6 +615,21 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
   let order_rows: Vec<usize> = (0..nr).filter(|&i| is_c[i]).chain((0..nr).filter(|&i| !is_c[i])).collect();
   for &ri in &order_rows {
     let mk = is_c[ri]; let r = &mut rows[ri];
+    // 行の中の逆位の区間を主の列に重ねる（12-18）。msa.ts の foldInv と同じ手順
+    { let n = r.seq.len(); r.occ_flip = vec![0; n];   // 裏返した区間の番号（1 から。0 ＝裏返していない）
+      let si: Vec<usize> = (0..n).filter(|&k| gidx[r.seq[k] as usize] >= 0).collect();
+      let mut segs: Vec<(usize, usize)> = Vec::new(); let mut s = 0usize;
+      while s < si.len() {
+        let mut e = s; while e + 1 < si.len() && gidx[r.seq[si[e + 1]] as usize] < gidx[r.seq[si[e]] as usize] { e += 1 }
+        if e > s { let (mut fb, mut tb) = (0i64, 0i64); for q in s..=e { let k = si[q]; let nd = r.seq[k]; let l = ln(nd); tb += l; if r.occ_inv[k] != (rc_votes[nd as usize] > 0) { fb += l } } if 2 * fb > tb { segs.push((si[s], si[e])) } }
+        s = e + 1;
+      }
+      if !segs.is_empty() {
+        let (sq, st, oi, o0) = (r.seq.clone(), r.occ_st.clone(), r.occ_inv.clone(), r.occ0.clone());
+        for (z, &(a, b)) in segs.iter().enumerate() { for k in a..=b { let m = a + b - k; r.seq[k] = sq[m]; r.occ_st[k] = st[m]; r.occ_inv[k] = !oi[m]; r.occ0[k] = ar.rc(o0[m]); r.occ_flip[k] = z as u32 + 1 } }
+        norm_row(r, &mut ar);
+        for x in r.rins.iter_mut() { for &(a, b) in &segs { if x.3 >= a as i64 && x.3 <= b as i64 { x.3 = (a + b) as i64 - x.3; break } } }
+      } }
     let seqi: Vec<usize> = (0..r.seq.len()).filter(|&k| gidx[r.seq[k] as usize] >= 0).collect();
     let gl: Vec<i64> = seqi.iter().map(|&k| gidx[r.seq[k] as usize]).collect();
     let mut tails: Vec<i64> = Vec::new(); let mut tidx: Vec<usize> = Vec::new(); let mut prev: Vec<i64> = vec![-1; gl.len()];
@@ -775,11 +820,19 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
     let oc = &r.oc[lo..hi];
     if r.cflip { let a = oc.iter().position(|&k| k >= 0); if let Some(a) = a { let b = oc.iter().rposition(|&k| k >= 0).unwrap(); o.push('['); js_int(o, a as i64); o.push(','); js_int(o, b as i64); o.push(']') } }
     else {
-      let f: Vec<bool> = (0..r.occ_inv.len()).map(|k| r.occ_inv[k] != (rc_votes[r.seq[k] as usize] > 0)).collect();
-      let mut st: Option<usize> = None; let mut z2 = 0;
-      for ci in 0..ncols { let k = oc[ci]; let fl = k >= 0 && f[k as usize];
-        if fl && st.is_none() { st = Some(ci) } if !fl { if let Some(s) = st { if z2 > 0 { o.push(',') } z2 += 1; o.push('['); js_int(o, s as i64); o.push(','); js_int(o, ci as i64 - 1); o.push(']'); st = None } } }
-      if let Some(s) = st { if z2 > 0 { o.push(',') } o.push('['); js_int(o, s as i64); o.push(','); js_int(o, ncols as i64 - 1); o.push(']') }
+      // 12-18: 裏返して主の列に重ねた区間（occ_flip）は丸ごと逆位。同じ区間の中の欠けでは帯を切らない（msa.ts の invcols と同じ）
+      let fsg = |k: usize| -> u32 { r.occ_flip.get(k).cloned().unwrap_or(0) };
+      let f: Vec<bool> = (0..r.occ_inv.len()).map(|k| fsg(k) > 0 || r.occ_inv[k] != (rc_votes[r.seq[k] as usize] > 0)).collect();
+      let mut st: Option<usize> = None; let mut z2 = 0; let mut pend: i64 = -1; let mut lseg: u32 = 0;
+      let emit = |o: &mut String, a: usize, b: i64, z2: &mut i32| { if *z2 > 0 { o.push(',') } *z2 += 1; o.push('['); js_int(o, a as i64); o.push(','); js_int(o, b); o.push(']') };
+      for ci in 0..ncols { let k = oc[ci];
+        if k < 0 { if let Some(s) = st { if lseg > 0 { if pend < 0 { pend = ci as i64 } } else { emit(o, s, ci as i64 - 1, &mut z2); st = None } } continue }
+        let fl = f[k as usize]; let sg = if fl { fsg(k as usize) } else { 0 };
+        if let Some(s) = st { if pend >= 0 && !(fl && sg == lseg) { emit(o, s, pend - 1, &mut z2); st = None } }
+        pend = -1;
+        if fl { if st.is_none() { st = Some(ci) } lseg = sg } else if let Some(s) = st { emit(o, s, ci as i64 - 1, &mut z2); st = None }
+      }
+      if let Some(s) = st { emit(o, s, (if pend >= 0 { pend } else { ncols as i64 }) - 1, &mut z2) }
     }
     o.push_str("],\"cinv\":"); js_bool(o, r.cflip); o.push_str(",\"hseq\":"); js_bytes(o, &r.hseq);
     o.push_str(",\"read\":");
@@ -821,9 +874,9 @@ pub fn msa_compute(meta: String, gid: Float64Array, ordv: Float64Array, ors: Uin
 
 /// zstd の 1 フレームを展開する（msaReads.ts の SeekableZstd。fzstd と同じ結果）
 // 列の並べ方の版（12-11）。msaNative.ts の MSA_ALGO と合わない .node（古いビルド）は使わず JS 版で計算する（黙って古い並べ方に戻らないように）
-//   1 = 枝ごとに続けて置く（linear-mapt）。列・行の出力を変えたら両方を上げる
+//   1 = 枝ごとに続けて置く（linear-mapt）。2 = 基準の行を合意の並びに最もよく沿う行に（12-18）。列・行の出力を変えたら両方を上げる
 #[napi]
-pub fn algo_version() -> u32 { 1 }
+pub fn algo_version() -> u32 { 2 }
 
 #[napi]
 pub fn zstd_decompress(src: Buffer, cap: u32) -> Result<Buffer> {
