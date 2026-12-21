@@ -303,7 +303,8 @@ export function pathPos(t: Trav, q: Record<string, any>): any {
  *  速い道: 両端が同じ通過の行にあれば、範囲のタイル（.xtiles）を 1 回読み、その行のトークンの bp を足す（読みはタイルだけ。全ゲノム v2 の cold で 0.3 秒前後）。
  *  それ以外（行が範囲の中で切れる・タイルが多すぎる）は .refx の点から端ごとに位置を出す（travPathBp。cold では 1 端 数 ms）。
  *  株の行が両端の片方にしか無い、または両端が別のコンティグ → len を出さず why に（コンティグが範囲の途中で切れる）。budget＝遅い道の上限で調べていない。
- *  GET /api/trav/spanbp?db&x0&x1 → { x0, x1, refHid, haps: [{ hid, len?, path?, exact?, why? }], ms } */
+ *  同じコンティグの別の断片（N のギャップで分かれた）の間も測り、gap＝間の穴（グラフに無い N）の bp を付ける（12-21）。
+ *  GET /api/trav/spanbp?db&x0&x1 → { x0, x1, refHid, haps: [{ hid, len?, path?, exact?, gap?, why? }], ms } */
 const SPAN_TILES_MAX = 48
 const SLOW_MAX = 1024, SLOW_MS = 2500
 export function travSpanBp(t: Trav, x0: number, x1: number, slowOnly = false): any {
@@ -318,7 +319,15 @@ export function travSpanBp(t: Trav, x0: number, x1: number, slowOnly = false): a
   type End = { pid: number; ti: number; bp?: number; len?: number; exact?: boolean; row: number }
   const near = (T: ReturnType<typeof rowTokens>, x: number): number => { let best = -1, bd = Infinity; for (let k = 0; k < T.n; k++) if (T.anchor[k]) { const d = Math.abs(T.x[k] - x); if (d < bd) { bd = d; best = k } } return bd <= 64 ? best : -1 }
   const A = new Map<number, End[]>(), B = new Map<number, End[]>(); const push = (m: Map<number, End[]>, hid: number, e: End) => { const a = m.get(hid); if (a) a.push(e); else m.set(hid, [e]) }
-  const lens = new Map<number, { len: number; pid: number; exact: boolean }[]>()   // 速い道で測れた行（hid ごと）
+  const lens = new Map<number, { len: number; pid: number; exact: boolean; gap?: number }[]>()   // 速い道で測れた行（hid ごと）
+  // 12-21: 同じコンティグの別の断片（minigraph-cactus は N のギャップでパスを断片に分ける）でも測る。位置はコンティグの座標（p_start ＋ 断片の中）。
+  //   断片の間の穴（N のギャップ。グラフに無い）の bp を gap に。長さ len は穴を含むコンティグの上の距離
+  const sameCtg = (p: number, q: number) => p === q || (t.paths[p]?.hid === t.paths[q]?.hid && t.paths[p]?.path === t.paths[q]?.path)
+  const holeBp = (pid: number, lo: number, hi: number): number => { const P = t.paths[pid]; const fr: [number, number][] = []
+    for (const q of t.paths) if (q.hid === P.hid && q.path === P.path) { const a = pStartOf(t, q.pid); fr.push([a, a + q.bp]) }
+    fr.sort((u, v) => u[0] - v[0]); let h = 0, end = -Infinity
+    for (const [a, b] of fr) { if (end > -Infinity && a > end) h += Math.max(0, Math.min(a, hi) - Math.max(end, lo)); end = Math.max(end, b) }
+    return h }
   tq = Date.now()
   if (fastOk) {
     const tiles = readTiles(xt, tA, tB); prof.tiles = Date.now() - tq; tq = Date.now()
@@ -335,11 +344,11 @@ export function travSpanBp(t: Trav, x0: number, x1: number, slowOnly = false): a
       for (let q = 0; q < T.n; q++) { const v = T.ti[q]; if (v < r.i0 || v > r.i1) continue; if (v < ti) { pre += T.bp[q]; npre++ } else { suf += T.bp[q]; nsuf++ } }
       if (npre === ti - r.i0) return (r.bp0 ?? 0) + pre; if (nsuf === r.i1 - ti + 1) return (r.bp0 ?? 0) + r.bp - suf; return null }
     const byHidB = new Map<number, TravRow[]>(); for (const r of RB) { if (lens.has(r.hid)) continue; const a = byHidB.get(r.hid); if (a) a.push(r); else byHidB.set(r.hid, [r]) }
-    for (const ra of RA) { if (lens.has(ra.hid)) continue; const bs = (byHidB.get(ra.hid) || []).filter(rb => rb.pid === ra.pid && rb.id !== ra.id); if (!bs.length) continue
-      const TA = rowTokens(xt, tiles, tA, ra.id); const ka = near(TA, x0); if (ka < 0) continue; const pa = posOf(ra, TA, ka); if (pa == null) { prof.gap++; continue }
-      for (const rb of bs) { const TB = rowTokens(xt, tiles, tA, rb.id); const kb = near(TB, x1); if (kb < 0) continue; const pb = posOf(rb, TB, kb); if (pb == null) { prof.gap++; continue }
+    for (const ra of RA) { if (lens.has(ra.hid)) continue; const bs = (byHidB.get(ra.hid) || []).filter(rb => sameCtg(ra.pid, rb.pid) && rb.id !== ra.id); if (!bs.length) continue
+      const TA = rowTokens(xt, tiles, tA, ra.id); const ka = near(TA, x0); if (ka < 0) continue; const pa0 = posOf(ra, TA, ka); if (pa0 == null) { prof.gap++; continue }; const pa = pa0 + pStartOf(t, ra.pid)
+      for (const rb of bs) { const TB = rowTokens(xt, tiles, tA, rb.id); const kb = near(TB, x1); if (kb < 0) continue; const pb0 = posOf(rb, TB, kb); if (pb0 == null) { prof.gap++; continue }; const pb = pb0 + pStartOf(t, rb.pid)
         const len = pb >= pa ? pb + TB.bp[kb] - pa : pa + TA.bp[ka] - pb
-        prof.nfast2 = (prof.nfast2 || 0) + 1; const a = lens.get(ra.hid); const v = { len, pid: ra.pid, exact: true }; if (a) a.push(v); else lens.set(ra.hid, [v]) } }
+        prof.nfast2 = (prof.nfast2 || 0) + 1; const a = lens.get(ra.hid); const v = { len, pid: ra.pid, exact: true, ...(ra.pid !== rb.pid ? { gap: holeBp(ra.pid, Math.min(pa, pb), Math.max(pa, pb)) } : {}) }; if (a) a.push(v); else lens.set(ra.hid, [v]) } }
     prof.fast = Date.now() - tq }
   // 遅い道: 速い道で測れなかった株の、両端の行ごとの位置（端の近くのタイルだけ読む）
   //   両端の両方に行がある株だけ（片方に無ければ測れない）。読みの上限: 端の数 SLOW_MAX まで、時間 SLOW_MS まで（越えた株は why='budget'）
@@ -358,10 +367,11 @@ export function travSpanBp(t: Trav, x0: number, x1: number, slowOnly = false): a
   const refHid = refHidOf(t); const haps: any[] = []
   const touched = new Set<number>([...RA.map(r => r.hid), ...RB.map(r => r.hid)])
   for (let hid = 0; hid < t.haps.length; hid++) { if (!touched.has(hid)) continue
-    const cands: { len: number; pid: number; exact: boolean }[] = [...(lens.get(hid) || [])]
-    if (!cands.length) for (const p of A.get(hid) || []) for (const q of B.get(hid) || []) { if (p.pid !== q.pid) continue
-      cands.push({ len: q.bp! >= p.bp! ? q.bp! + q.len! - p.bp! : p.bp! + p.len! - q.bp!, pid: p.pid, exact: !!(p.exact && q.exact) }) }
-    if (cands.length) { cands.sort((u, v) => u.len - v.len); const c = cands[0]; haps.push({ hid, len: c.len, path: t.paths[c.pid].path, exact: c.exact, ...(cands.length > 1 ? { npair: cands.length } : {}) }); continue }
+    const cands: { len: number; pid: number; exact: boolean; gap?: number }[] = [...(lens.get(hid) || [])]
+    if (!cands.length) for (const p of A.get(hid) || []) for (const q of B.get(hid) || []) { if (!sameCtg(p.pid, q.pid)) continue
+      const pa = p.bp! + pStartOf(t, p.pid), pb = q.bp! + pStartOf(t, q.pid)
+      cands.push({ len: pb >= pa ? pb + q.len! - pa : pa + p.len! - pb, pid: p.pid, exact: !!(p.exact && q.exact), ...(p.pid !== q.pid ? { gap: holeBp(p.pid, Math.min(pa, pb), Math.max(pa, pb)) } : {}) }) }
+    if (cands.length) { cands.sort((u, v) => (u.gap ? 1 : 0) - (v.gap ? 1 : 0) || u.len - v.len); const c = cands[0]; haps.push({ hid, len: c.len, path: t.paths[c.pid].path, exact: c.exact, ...(c.gap ? { gap: c.gap } : {}), ...(cands.length > 1 ? { npair: cands.length } : {}) }); continue }
     const hasA = RA.some(r => r.hid === hid), hasB = RB.some(r => r.hid === hid)
     haps.push({ hid, why: !hasA ? 'left' : !hasB ? 'right' : over && !A.has(hid) || over && !B.has(hid) ? 'budget' : 'split' })   // left＝左端に届かない、right＝右端に届かない、split＝両端が別のコンティグ（または端の錨が見つからない）
   }
