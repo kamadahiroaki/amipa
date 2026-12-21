@@ -42,7 +42,7 @@ import { sel as selStore, strainKey } from '../selection'
 import { mountGeneList, GENE_LIST_CSS } from './geneList'
 import { type InsItem, type InsSource, insColor, insLabel, insTooltip, extResults, useSource, usedSources, sourcesText, alnToVcf, CITE, INS_LEGEND, saveFile } from './extAnnot'
 type VEvt = [number, number, number, number, number, number, (string | null)?]   // [種類, x, 参照のアミノ酸位置, ref, alt, 印, 原因のノード名（nodes=1 のときだけ。範囲外は null）]（genevar_build.py の事象。種類は VEV_NAME の順）
-type Vfx = { a: string; aty: string | null; aaa: number; b: string; baa: number; ref: number; cnt: number[] | null; cat: string | null; pair: number | null; ev?: VEvt[] }
+type Vfx = { a: string; aty: string | null; cut?: string | null; aaa: number; b: string; baa: number; ref: number; cnt: number[] | null; cat: string | null; pair: number | null; ev?: VEvt[] }
 type Gene = { gs?: number; vfx?: Vfx; proj?: number | null; orth?: number | null; frac?: number; gid: number; pid: number; hid: number; tr: number; x0: number; x1: number; s0: number; e0: number; start: number; end: number; strand: string; fwd: boolean; type: string; name: string; locus: string; product: string; pseudo: boolean; anchored: boolean; og: number; ch?: [string, number, number][]; nodes?: { names: string[]; cds: { names: string[]; phase: number; strand: string; so: number; eo: number; first: boolean }[]; exon: string[][]; t0: number; t1: number } }   // ch = 子（'cds'|'exon'|'utr', x0, x1）、nodes = 塩基の段用（ノード名）
 type Pres = { cover: number; n0: number; n1: number; n2: number; part: number; absent: number[]; multi: number[]; partial: number[] }
 type OGroup = { para?: string[] | null; og: number; x0: number; x1: number; n: number; nhap: number; name: string; fwd: number; npseudo: number; kind: string; pres?: Pres }   // 見出しの遺伝子トラック（オルソログ群＝錨の共有で結んだ遺伝子）
@@ -172,15 +172,26 @@ const VB_TEXT: Record<string, string> = { ok: '読み枠は保たれる', exondi
 /** 行の遺伝子の枠: 'solid'＝機能喪失の目安（赤の実線）、'dotted'＝配列では機能喪失だが株自身の注釈は読み枠を保つ（赤の点線）、'refdiff'＝参照の側が外れ値（橙の点線）。
  *  11-21: A は行ごとに自分の CDS（写しの行＝参照を写した CDS、注釈の行＝注釈自身の CDS）、B は注釈の妥当性（写しの行には対の注釈の B）。
  *  注釈の行の点線＝注釈の CDS は参照と比べて機能喪失型の違い（読み枠のずれ・開始の喪失など）を持つが、注釈自身の翻訳は読み枠を保つ */
-function lofKind(gn: Gene): 'solid' | 'dotted' | 'refdiff' | null {
+function lofKind(gn: Gene): LofK | null {
   const v = gn.vfx
-  if (v && v.a === 'nosrc') return null   // 11-21: 別の転写産物どうしの比べ（写した元が参照に無い）は判定しない。枠なし（従来の lof_st にも戻らない）
+  if (v && v.a === 'nosrc') return null
+  if (v && v.a === 'partial' && v.cut) { if (v.cut === 'del') return 'cutdel'; if (v.cut === 'gap' || v.cut === 'end') return 'cutasm' }   // 12-21: 一部が切れた写し   // 11-21: 別の転写産物どうしの比べ（写した元が参照に無い）は判定しない。枠なし（従来の lof_st にも戻らない）
   if (v && (v.a === 'lof' || v.a === 'refdiff' || v.a === 'ok')) {
     if (v.a === 'refdiff') return 'refdiff'
     if (v.a === 'ok') return null
     return v.b === 'ok' || v.b === 'exondiff' ? 'dotted' : 'solid' }
   const lf = lof.get(gn.gid); if (lf && isLof(lf.st)) return 'solid'; if (lf && lf.st === 'refdiff') return 'refdiff'; return null }
-const isBad = (gn: Gene) => { const k = lofKind(gn); return k === 'solid' || k === 'dotted' }
+type LofK = 'solid' | 'dotted' | 'cutdel' | 'cutasm' | 'refdiff'
+const isBad = (gn: Gene) => { const k = lofKind(gn); return k === 'solid' || k === 'dotted' || k === 'cutdel' }   // 12-21: 一部が欠けた写し（コンティグは続く）も機能喪失に数える
+const CUT_TEXT: Record<string, string> = { end: 'コンティグの端で切れている（遺伝子の一部がこのコンティグに無い）', gap: 'アセンブリのギャップ（N の並び）で切れている', del: 'コンティグは続くのに CDS の一部が無い（部分的な欠失の見込み）', unanch: '写しの端を決められない（配列が参照と大きく違う）' }
+/** 12-21: 切れた理由の行と、表示中の株のうち同じ遺伝子が切れている株の数 */
+function cutLines(gn: Gene): string[] { const c = gn.vfx?.cut; if (!c || gn.vfx?.a !== 'partial') return []
+  const src = gn.proj ?? gn.orth ?? gn.gid; const n: Record<string, Set<number>> = { end: new Set(), gap: new Set(), del: new Set(), unanch: new Set() }; const all = new Set<number>()
+  for (const g2 of genesAll) { if ((g2.proj ?? g2.orth ?? g2.gid) !== src) continue; all.add(g2.hid); const k = g2.vfx?.a === 'partial' ? g2.vfx.cut : null; if (k && n[k]) n[k].add(g2.hid) }
+  const out = [`  ✂ ${CUT_TEXT[c] ?? c}`]
+  const parts = (['gap', 'end', 'del', 'unanch'] as const).filter(k => n[k].size).map(k => `${k === 'gap' ? 'ギャップ' : k === 'end' ? 'コンティグの端' : k === 'del' ? '一部の欠け' : '端が決まらない'} ${n[k].size}`)
+  if (all.size) out.push(`    表示中でこの遺伝子を持つ ${all.size} 株のうち: ${parts.join('・')}${c === 'gap' || c === 'end' ? (n[c].size <= Math.max(2, 0.05 * all.size) ? '。少数の株だけなので、構造変異のためにアセンブリが切れた可能性もある（リードの段・コピー数の帯・他の株の同じ場所を見る）' : '。多くの株で切れる（組み立てにくい領域）') : ''}`)
+  return out }
 /** 事象 1 つを p. の表記に（参照のアミノ酸位置） */
 function vevText(e: VEvt): string { const [ty, , pos, r, a] = e; const c = (n: number) => n > 0 ? String.fromCharCode(n) : '?'
   switch (ty) { case 0: return `p.${c(r)}${pos}=`; case 1: return `p.${c(r)}${pos}${c(a)}`; case 2: return `p.${c(r)}${pos}*`; case 3: return `p.*${pos}${c(a)}ext`; case 4: return `p.M1?（${c(a)}）`
@@ -194,6 +205,7 @@ function vfxLines(gn: Gene): string[] { const v = gn.vfx; if (!v) return []; con
     if (show.length) out.push('    ' + show.map(e => vevText(e) + (e[5] & 1 ? '（9 割以上の株が同じ）' : '') + vevWhere(e)).join('  ') + (ev.length > show.length ? `  ほか ${ev.length - show.length}` : '')) }
   if (v.a === 'lof') out.push(`  ★配列では機能喪失: ${v.aty === 'fs' ? 'フレームシフト' : v.aty === 'start_lost' ? '開始喪失' : '終止獲得'}（参照の ${v.aaa} 番目）${v.b === 'ok' || v.b === 'exondiff' ? (gn.proj == null ? '。ただし注釈の CDS は読み枠を保つ（別の indel・エキソンの境界で戻している。点線の枠）' : '。ただし株自身の注釈は読み枠を保つ（点線の枠）') : ''}`)
   else if (v.a === 'refdiff') out.push(`  ☆機能喪失の事象を 9 割以上の株が持つ（参照の側が外れ値の見込み）`)
+  else if (v.a === 'partial' && v.cut) out.push(...cutLines(gn))
   else if (v.a === 'partial') out.push('  （配列の違いは判定しない: 写しが部分的・CDS の端が決まらない・参照が擬似／部分）')
   else if (v.a === 'unaligned') out.push('  （配列の違いは判定しない: 参照と長さが大きく違いアラインメントしない）')
   else if (v.a === 'nosrc') out.push('  （機能喪失は判定しない: この注釈の転写産物の写した元が参照の注釈に無く、参照の選んだ別の転写産物と比べた違い。印は行に出さない）')
@@ -295,7 +307,7 @@ type BaseState = { layKey?: string; layGroups?: BGroup[]; layTxt?: string; layZd
   byNode: Map<string, number[]>; genes: BGene[]; genesByHid: Map<number, BGene[]>; eff?: EffResult | null; lofr?: Map<number, LofRow>; lofNav?: Map<number, number>; flash?: { mi: number; cols: number[] } | null }   // 塩基の段の遺伝子（列に写したもの）、変異の効果。lofr＝行（mi）ごとの機能喪失の目安と事象の列、lofNav＝印のクリックで次に寄せる事象、flash＝寄せた列の一時的な強調
 // 11-28: 塩基の段の行ごとの機能喪失の目安（Blocks の lofKind と同じ判定）と、事象の原因のノードの列（その行が通る列だけ）
 type LofEv = { e: VEvt; gene: string; node: string | null; cols: number[] }
-type LofRow = { kind: 'solid' | 'dotted' | 'refdiff'; genes: BGene[]; evs: LofEv[] }
+type LofRow = { kind: LofK; genes: BGene[]; evs: LofEv[] }
 type BGene = { g: Gene; c0: number; c1: number; k: Uint8Array; mi: number }   // k＝列 c0..c1 だけの 1 バイト（下位 2 ビット＝種類 1 CDS, 2 エキソン, 3 その他の遺伝子内、4＝この遺伝子が持つ列）、mi＝その株の行。
 //   12-15（mem）: 以前は列数ぶんの Uint8Array 2 本（cols・kindOf）を遺伝子 × 行ごとに持ち、v2 の 52.7 kb で 4,640 本・235 MB を確保していた
 const gCol = (bg: BGene, ci: number) => ci >= bg.c0 && ci <= bg.c1 && (bg.k[ci - bg.c0] & 4) !== 0
@@ -670,7 +682,7 @@ async function loadRange() {
     tp = pmark('lin:range-body+json', tp)
     if (!j || j.error || !Array.isArray(j.trav)) { $('info').textContent = `範囲を読めない: ${j?.error ?? '応答が空'}`; $('info').style.color = '#c0392b'; $('busy').style.display = 'none'; return }   // 11-17: エラーの応答で落ちていた（地点の一覧の範囲外の地点など）
     rows = j.trav; copies = j.copies; reps = j.reps || []; dups = j.dups || []; perHap = j.perHap; sel = null
-    xpassRows = cnExp() ? ((j.xpass || []) as Trav[]) : []; void loadCnv()   // 12-14: 除外コンティグの通過（展開するとき）とコピー数の帯
+    xpassRows = cnExp() ? ((j.xpass || []) as Trav[]) : []; cnvP = loadCnv()   // 12-14: 除外コンティグの通過（展開するとき）とコピー数の帯
     redund = new Map(((j.redund || []) as { hid: number; n: number; items: RedundItem[] }[]).map(o => [o.hid, { n: o.n, items: o.items }]))
     summ = null; if (j.sum) { const S = j.sum; const byHid = new Map<number, { a: Uint8Array; f: Uint8Array; au: Uint8Array; fu: Uint8Array; ca: Uint8Array; ra: Uint8Array }>(); for (const h of S.H) byHid.set(h.hid, { a: u8(h.a), f: u8(h.f), au: u8(h.au), fu: u8(h.fu), ca: u8(h.ca), ra: u8(h.ra) }); summ = { pxw: S.pxw, N: S.N, byHid, ntrav: j.ntrav ?? rows.length, ncopies: j.ncopies ?? copies.length, bx: S.bx, bstate: j.bstate ? u8(j.bstate) : null } }
    ; colsScan = j.colsScan || null; colsFail = ''; $('info').style.color = ''   // 11-28: loadTReads は遺伝子・錨の列の要求を出した後に（下）
@@ -724,7 +736,7 @@ async function loadRange() {
       else if (jc.error) { colsFail = `開けません（${jc.error}）`; colsNote = `Anchors: ${colsFail}` }
       else { const rc2: ColRow[] = (jc.rows as any[]).map(r => ({ ...r, pres: u8(r.pres), cls: u8(r.cls), ins: u16(r.ins), frq: r.frq ? u8(r.frq) : new Uint8Array(0), bpc: r.bpc ? u32(r.bpc) : new Uint32Array(0) })); cols = { x0: jc.x0, x1: jc.x1, ncol: jc.ncol, ntok: jc.ntok, nleaf: jc.nleaf, nanch: u16(jc.cols.nanch), ncls: u8(jc.cols.ncls), nrow: u16(jc.cols.nrow), major: u16(jc.cols.major), rows: rc2, byId: new Map(rc2.map(r => [r.id, r])) }; cols.majIns = majInsOf(cols) }
       $('info').textContent = (colsNote ? colsNote : `錨の列 ${fmt(jc.ncol)} 列（トークン ${fmt(jc.nread)}・${fmt(jc.ms)} ms）`) + ' | ' + $('info').textContent
-      if (cols && ($('order') as HTMLSelectElement).value === 'tree') hapOrder = treeOrder()   // 木を錨の列（アレル）で作り直す
+      if (cols && ($('order') as HTMLSelectElement).value === 'tree') { if (cnvP) { await Promise.race([cnvP, new Promise(r => setTimeout(r, 3000))]); if (my !== loading) return } hapOrder = treeOrder() }   // 木を錨の列（アレル）で作り直す（12-21: 欠失の判定に .cnv を待つ）
     }
     updateBase()
     await loadIns(my); if (my !== loading) return; if (insNote) $('info').textContent += ' | ' + insNote
@@ -1283,7 +1295,7 @@ async function loadBaseGenes(B: BaseState) {
 }
 // 11-28: 行（その遺伝子を持つ行 bg.mi）ごとの機能喪失の目安（lofKind。実線 > 点線 > 参照が外れ値）と、事象（同義を除く）の原因のノードの列。
 //   列は B.byNode のうちその行が塩基を持つもの（2 回目の通過の写しの列も入る）。ノード名が無い（遺伝子のトークンが 6,000 を超えた先）・窓に無いノードは cols が空
-const LOF_RANK = { solid: 3, dotted: 2, refdiff: 1 } as const
+const LOF_RANK = { solid: 5, cutdel: 4, dotted: 3, cutasm: 2, refdiff: 1 } as const
 const VEV_LOF = (ty: number) => ty === 2 || ty === 3 || ty === 4 || ty === 7   // 終止獲得・終止喪失・開始喪失・フレームシフト
 function baseLofRows(B: BaseState): Map<number, LofRow> {
   const out = new Map<number, LofRow>()
@@ -1314,7 +1326,7 @@ function baseLofNext(B: BaseState, mi: number): string {
 let baseLofMarks: { x0: number; x1: number; y0: number; y1: number; mi: number }[] = []
 ;(window as any).__amipaLofMarks = () => baseLofMarks.map(m => ({ label: base?.rows[m.mi]?.label, kind: base?.lofr?.get(m.mi)?.kind, evs: (base?.lofr?.get(m.mi)?.evs || []).map(v => [v.gene, vevText(v.e), v.node, v.cols.length]), x: (m.x0 + m.x1) / 2, y: (m.y0 + m.y1) / 2 - winTop }))   // 撮影・検証用（offset 座標）   // 12-15（mem）: 以前は drawBaseCore の中で定義していて、その関数の文脈（const B）ごと、閉じた後の塩基段を持ち続けた（v2 の 52.7 kb で閉じた後も renderer 約 180 MB）
 const baseLofMarkAt = (px: number, py: number) => !base || px >= LAB ? undefined : baseLofMarks.find(m => px >= m.x0 && px <= m.x1 && py >= m.y0 && py <= m.y1)
-const LOF_MARK_TEXT = { solid: '機能喪失の目安（赤の実線の枠）', dotted: '配列では機能喪失・株自身の注釈は読み枠を保つ（赤の点線の枠）', refdiff: '参照の側が外れ値の見込み（橙の点線の枠）' } as const
+const LOF_MARK_TEXT = { solid: '機能喪失の目安（赤の実線の枠）', dotted: '配列では機能喪失・株自身の注釈は読み枠を保つ（赤の点線の枠）', cutdel: '一部が欠けている（赤の長い破線の枠。機能喪失に数える）', cutasm: 'アセンブリで切れている（灰の長い破線の枠。機能喪失に数えない）', refdiff: '参照の側が外れ値の見込み（橙の点線の枠）' } as const
 function baseLofTip(B: BaseState, mi: number): string[] { const r = B.lofr?.get(mi); if (!r) return []; const out: string[] = []
   for (const bg of r.genes) { const k = lofKind(bg.g)!; out.push(`遺伝子 ${bg.g.name || bg.g.locus}: ${LOF_MARK_TEXT[k]}`); for (const l of vfxLines(bg.g)) out.push(l) }
   const ev = r.evs.filter(v => VEV_LOF(v.e[0])); if (ev.length) out.push(`  原因のノード: ${ev.slice(0, 6).map(v => `${vevText(v.e)} → ${v.node ? segName(v.node) : '（範囲外）'}${v.node && !v.cols.length ? '（この窓に無い）' : ''}${vevWhere(v.e)}`).join('  ')}${ev.length > 6 ? `  ほか ${ev.length - 6}` : ''}`)
@@ -1658,7 +1670,7 @@ function drawBaseCore() {
       for (const bg of gs) { if (bg.mi !== ln.mi) continue; const lk = lofKind(bg.g); if (!lk) continue; let lo = Infinity, hi = -Infinity
         for (let ci = bg.c0; ci <= bg.c1; ci++) { if (!gCol(bg, ci)) continue; const kk = B.colItem[ci]; if (kk < 0) continue; if (B.xs[kk] < lo) lo = B.xs[kk]; if (B.xs[kk + 1] > hi) hi = B.xs[kk + 1] }
         if (!(hi > lo) || hi < B.sx || lo > B.sx + Wb) continue; const a = Math.max(lo, B.sx - 4), b = Math.min(hi, B.sx + Wb + 4)
-        g.strokeStyle = lk === 'refdiff' ? '#f39c12' : '#d62728'; g.lineWidth = lk === 'refdiff' ? 1 : 1.2; if (lk !== 'solid') g.setLineDash([2, 2]); g.strokeRect(a + .5, y - 1.5, Math.max(2, b - a - 1), 6); g.setLineDash([]); g.lineWidth = 1 } })
+        g.strokeStyle = lk === 'refdiff' ? '#f39c12' : lk === 'cutasm' ? '#6c757d' : '#d62728'; g.lineWidth = lk === 'refdiff' ? 1 : 1.2; if (lk === 'cutdel' || lk === 'cutasm') g.setLineDash([5, 2]); else if (lk !== 'solid') g.setLineDash([2, 2]); g.strokeRect(a + .5, y - 1.5, Math.max(2, b - a - 1), 6); g.setLineDash([]); g.lineWidth = 1 } })
     // 11-28: 事象の原因のノードの列に印（機能喪失の目安を持つ行だけ）。終止獲得・終止喪失・開始喪失・フレームシフト＝赤、ミスセンス＝橙、読み枠を保つ indel＝青。
     //   9 割以上の株が同じ事象（参照が外れ値）は薄く。ノードの中に変異の効果（Effects）の赤の種類の列があればそこを太い枠で、無ければノードの列の範囲を枠で
     if (B.lofr && B.lofr.size) { const ECOL = (ty: number) => VEV_COLOR[ty] ?? '#c0392b'   // 11-28: Blocks・Anchors と同じ色（終止喪失は紫）
@@ -1713,7 +1725,7 @@ function drawBaseCore() {
   B.lines.forEach((ln, k) => { if (rowTop[k] + rowHgt[k] < curOff - 40 || rowTop[k] > curY1 + 40) return; const y = rowTop[k], small = rowHgt[k] < ROW; const row = B.rows[ln.mi]; const grp = ln.hid >= 0 ? groupOf.get(ln.hid) : undefined; const mk = ln.hid >= 0 ? markOf(root!.haps[ln.hid].hap) : undefined; const rdi = (row as any).read; if (mk) { g.fillStyle = mk; g.beginPath(); g.arc(TREEW + 7, y + 7, 3.5, 0, Math.PI * 2); g.fill() }
     // 11-28: 機能喪失の目安を持つ行は名前の左に「!」の印（実線＝赤の地、点線＝赤の縁、参照が外れ値＝橙の縁）。クリックで原因のノードへ寄せる
     const lr = !ln.cov && !ln.pack && !rdi && ln.hid >= 0 ? B.lofr?.get(ln.mi) : undefined; let lofW = 0
-    if (lr && !small) { const mx = TREEW + (mk ? 13 : 4), cy = y + 7, rc = lr.kind === 'refdiff' ? '#f39c12' : '#d62728'; g.save(); g.beginPath(); g.arc(mx + 5, cy, 5, 0, Math.PI * 2)
+    if (lr && !small) { const mx = TREEW + (mk ? 13 : 4), cy = y + 7, rc = lr.kind === 'refdiff' ? '#f39c12' : lr.kind === 'cutasm' ? '#6c757d' : '#d62728'; g.save(); g.beginPath(); g.arc(mx + 5, cy, 5, 0, Math.PI * 2)
       if (lr.kind === 'solid') { g.fillStyle = rc; g.fill() } else { g.fillStyle = '#fff'; g.fill(); g.strokeStyle = rc; g.lineWidth = 1.5; g.setLineDash([2, 1.5]); g.stroke(); g.setLineDash([]) }
       g.fillStyle = lr.kind === 'solid' ? '#fff' : rc; g.font = 'bold 9px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('!', mx + 5, cy + 0.5); g.restore()
       baseLofMarks.push({ x0: mx - 1, x1: mx + 11, y0: y, y1: y + rowHgt[k], mi: ln.mi }); lofW = 13 }
@@ -1776,6 +1788,17 @@ function baseRowTree(B: BaseState): { root: Clade; order: number[] } | null {
   mapMi(rootC)
   B.rowTree = { key, root: rootC, order: rootC.leaves.slice() }; return B.rowTree
 }
+/** 12-21: 株 hid が横軸 [xa, xb] を「欠失」しているか（樹形図の距離で欠失を 1 つのアレルとして数えるため）。
+ *  .cnv があれば帯と同じ判定（区画の半分以上が欠失。コンティグが届いていない区画は欠失にしない）。無ければ、その株の通過が範囲を覆っているのに錨・塩基が無いこと */
+function delTester(): (hid: number, xa: number, xb: number) => boolean {
+  if ((window as any).__amipaTreeNoDel) return () => false   // 試験用: 以前の距離（欠失を数えない）
+  const D = cnvD
+  if (D && D.key === cnvKey()) return (h, xa, xb) => { if (h < 0 || h >= D.H) return false; const j0 = Math.max(0, Math.floor(xa / D.W) - D.k0), j1 = Math.min(D.nb - 1, Math.floor(xb / D.W) - D.k0); let n = 0, z = 0
+    for (let j = j0; j <= j1; j++) { n++; if (cnOfRec(D.rec[(h * D.nb + j) * 2], D.rec[(h * D.nb + j) * 2 + 1]) === 0) z++ } return z > 0 && 2 * z >= n }
+  const byH = new Map<number, [number, number][]>(); for (const r of rows) { const a = byH.get(r.hid); if (a) a.push([r.x0, r.x1]); else byH.set(r.hid, [[r.x0, r.x1]]) }
+  return (h, xa, xb) => (byH.get(h) || []).some(([a, b]) => a <= xa && b >= xb)
+}
+const DEL_ST = 30000, DEL_CODE = 1 << 22   // 欠失のアレル（錨の列の状態・塩基の符号）。ほかの値と重ならない
 let treeDist: ((i: number, j: number) => number) | null = null, treeIds: number[] = []   // 検証用（__amipaTreeCmp）
 function treeOrder(): number[] {
   treeRoot = null
@@ -1793,15 +1816,19 @@ function treeOrder(): number[] {
   if (base && reclusterOn() && base.req?.keep) { const B = base; const t = ids.filter(h => B.rowsOf.has(h)); if (t.length) { ids = t; cutExpand = B.req!.grp0 ?? null } }
   const n = ids.length
   let dist: (i: number, j: number) => number
-  if (base && reclusterOn()) {   // 塩基の段（11-28: Re-cluster のときだけ。既定は上の段と同じ木＝下の錨の列・ブロックの距離）: 変異のある列（行で塩基が違う列）の塩基の不一致率（ハミング）。株の代表は最初の行。両方が塩基を持つ列だけ数える
+  if (base && reclusterOn()) {   // 塩基の段（11-28: Re-cluster のときだけ。既定は上の段と同じ木＝下の錨の列・ブロックの距離）: 変異のある列（行で塩基が違う列）の塩基の不一致率（ハミング）。株の代表は最初の行。両方が塩基を持つ列だけ数える（12-21: 行の中の欠けは「欠失」のアレルとして数える）
     // 向き（10-27）: 逆向きに通った列（inv）も「塩基が違う」と同じく 1 列として数える（逆位の株どうしがまとまるように）。対象の列＝変異のある列 ∪ どれかの行が逆向きの列
     const B = base; const anyInv = new Uint8Array(B.cols.length); for (const st of B.inv) for (const c of st) anyInv[c] = 1
     const vcols: number[] = []; for (let c = 0; c < B.cols.length; c++) if (B.cols[c].variant || anyInv[c]) vcols.push(c)
     const miOf = (hid: number): number => { const ms = B.rowsOf.get(hid); if (!ms || !ms.length) return -1; let best = ms[0], bf = -1; for (const m of ms) { const f = rowFill(B, m); if (f > bf) { bf = f; best = m } } return best }   // 株の代表は範囲を最も埋める通過（11-17）
     const mis = ids.map(miOf)
     // 11-27（linear-speed）: 値は以前の式（両方が塩基・欠けでない列のうち、文字か向きが違う列の割合）と同じ。行を数の列にして codeDist で（ヒト v2 の 464 株で 10 万対）
-    const V = vcols.length; const codes = mis.map(mi => { if (mi < 0) return null; const a = B.norm[mi] || B.rows[mi].seq, ia = B.inv[mi]; const u = new Int32Array(V)
-      for (let k = 0; k < V; k++) { const c = vcols[k]; const x = a[c]; if (!x || x === '-' || x === '.' || x === '~') continue; u[k] = (x.charCodeAt(0) + 1) | (ia.has(c) ? 1 << 20 : 0) } return u })
+    // 12-21: 行の中の欠け（'-'）は「欠失」のアレルとして数える。行の外（'.'＝コンティグが届いていない）と畳んだ列（'~'）は数えない。
+    //   窓の全体が欠失の中にあって行の無い株は、.cnv（無ければ通過）で欠失なら全列を欠失にする
+    const isDel = delTester(); const V = vcols.length; const codes = ids.map((hid, ii) => { const mi = mis[ii]; const u = new Int32Array(V)
+      if (mi < 0) { if (!isDel(hid, Math.floor(view[0]), Math.ceil(view[1]))) return null; u.fill(DEL_CODE); return u }
+      const a = B.norm[mi] || B.rows[mi].seq, ia = B.inv[mi]
+      for (let k = 0; k < V; k++) { const c = vcols[k]; const x = a[c]; if (!x || x === '.' || x === '~') continue; u[k] = x === '-' ? DEL_CODE : (x.charCodeAt(0) + 1) | (ia.has(c) ? 1 << 20 : 0) } return u })
     dist = codeDist(codes, V, 'both')
   } else if (cols && wantCols()) {   // 錨の列の段: ハプロタイプごとの列のアレル番号（複数の通過は先のもの）。距離＝両方が持つ列のうちアレルが違う列の割合
     // 向き（10-27）: 列の状態＝アレル番号 ＋ 向き（その通過がコンティグの主な向きと逆なら +1000）。同じ株の複数の通過は、その列の錨が多い方を採る
@@ -1810,6 +1837,8 @@ function treeOrder(): number[] {
     const domC = new Map<number, number>(); for (const r of rows) domC.set(r.pid, (domC.get(r.pid) || 0) + r.dir * r.nanch)
     for (const r of C.rows) { const base = r.hid * C.ncol; const invd = ((domC.get(r.pid) ?? r.dir) >= 0 ? 1 : -1) !== (r.dir >= 0 ? 1 : -1)
       for (let c = 0; c < C.ncol; c++) { const k = r.cls[c]; if (k === 255) continue; if (st[base + c] < 0 || r.pres[c] > bestP[base + c]) { st[base + c] = k + (invd ? 1000 : 0); bestP[base + c] = r.pres[c] } } }
+    { const isDel = delTester(); const Wc = C.x1 - C.x0 + 1   // 12-21: 錨の無い列のうち、欠失と判定される所は「欠失」のアレル（以前は両方が持つ列だけ数え、UGT2B17 の欠失株が同じ枝にまとまらなかった）
+      for (const h of ids) { const b0 = h * C.ncol; for (let c = 0; c < C.ncol; c++) if (st[b0 + c] < 0) { const xa = Math.floor(C.x0 + c * Wc / C.ncol), xb = Math.max(xa, Math.floor(C.x0 + (c + 1) * Wc / C.ncol) - 1); if (isDel(h, xa, xb)) st[b0 + c] = DEL_ST } } }
     dist = (i, j) => { let diff = 0, both = 0; const bi = ids[i] * C.ncol, bj = ids[j] * C.ncol; for (let c = 0; c < C.ncol; c++) { const a = st[bi + c], b = st[bj + c]; if (a >= 0 && b >= 0) { both++; if (a !== b) diff++ } } return both ? diff / both : 1 }
   } else {   // ブロックの段: ブロックごとの状態（無し/順/逆/両方）の bp 重み不一致率
     const state = new Uint8Array(H * nb)
@@ -2182,7 +2211,7 @@ function paintSumm(hid: number, y: number, part: 'under' | 'fill' | 'rep' | 'cop
 // 材料は prep の <db>.cnv（/api/trav/cnv。範囲のビンの数が画面の幅以下になる最も細かいレベル）。1 ビンのレコードの読み方は prep/amipa_prep/trav_cnv.py。
 // L3＝コピーを展開（Tracks › Expand copies）: 同じ株の重なる通過（2 回目以降と除外コンティグ）を株の下の段に。段は横軸の始まりの順に詰める（最少の段数＝重なりの深さ）
 type CnvData = { key: string; W: number; k0: number; nb: number; H: number; rec: Uint8Array; lv: number }
-let cnvD: CnvData | null = null; let xpassRows: Trav[] = []; let cnvReq = 0; let cnCapped = 0; let lastLaneOf: Map<Trav, number> | null = null; let lastNLane = new Map<number, number>()
+let cnvD: CnvData | null = null; let cnvP: Promise<void> | null = null; let xpassRows: Trav[] = []; let cnvReq = 0; let cnCapped = 0; let lastLaneOf: Map<Trav, number> | null = null; let lastNLane = new Map<number, number>()
 const CNH = 5, L2H = 20; let CNT = 0
 const CN_LANE_MAX = 8, CN_EXTRA_MAX = 400   // 株あたりの段の上限・全株で足す段の上限
 const cnvOn = () => !!(root as any)?.hasCnv && chkOn('tv_cnband') && !base
@@ -2195,7 +2224,7 @@ const CN_NODATA = 16
 function cnOfRec(b0: number, b1: number): number { const qd = b0 >> 6, u2 = (b0 >> 3) & 7, u3 = b0 & 7, dl = b1 >> 7, qn = (b1 >> 4) & 7, hi = b1 & 15
   if (hi >= 3 && u3 >= 2) return hi; if (hi >= 2 && u2 >= 2) return 2; return qd >= 2 || dl ? 0 : qn >= 4 ? CN_NODATA : 1 }
 async function loadCnv() {
-  if (!root || !(root as any).hasCnv || !chkOn('tv_cnband')) { cnvD = null; return }
+  if (!root || !(root as any).hasCnv) { cnvD = null; return }   // 12-21: 帯を出さないときも取る（樹形図の距離が欠失を数えるのに使う。帯の描画は cnvOn で切る）
   const key = cnvKey(); if (cnvD && cnvD.key === key) return
   const my = ++cnvReq
   try { const r = await getJson(`/api/trav/cnv?db=${encodeURIComponent(db)}&x0=${Math.floor(view[0])}&x1=${Math.ceil(view[1])}&ncol=${Math.floor(bodyPx())}`); const j = await r.json()
@@ -2607,7 +2636,8 @@ function drawCore() {
         g.globalAlpha = 1
         { const lk = lofKind(gn); if (lk === 'solid') { g.strokeStyle = '#d62728'; g.lineWidth = 1.5; g.strokeRect(a + .5, yy0 - .5, Math.max(2, w - 1), GLH); g.lineWidth = 1 }   // 機能喪失の目安＝赤い枠
           else if (lk === 'dotted') { g.strokeStyle = '#d62728'; g.lineWidth = 1.5; g.setLineDash([2, 2]); g.strokeRect(a + .5, yy0 - .5, Math.max(2, w - 1), GLH); g.setLineDash([]); g.lineWidth = 1 }   // 11-20: 配列では機能喪失だが株自身の注釈は読み枠を保つ＝赤の点線
-          else if (lk === 'refdiff') { g.strokeStyle = '#f39c12'; g.lineWidth = 1.2; g.setLineDash([2, 2]); g.strokeRect(a + .5, yy0 - .5, Math.max(2, w - 1), GLH); g.setLineDash([]); g.lineWidth = 1 } }   // 参照と違うが 9 割以上の株が同じ＝橙の点線
+          else if (lk === 'refdiff') { g.strokeStyle = '#f39c12'; g.lineWidth = 1.2; g.setLineDash([2, 2]); g.strokeRect(a + .5, yy0 - .5, Math.max(2, w - 1), GLH); g.setLineDash([]); g.lineWidth = 1 }
+          else if (lk === 'cutdel' || lk === 'cutasm') { g.strokeStyle = lk === 'cutdel' ? '#d62728' : '#6c757d'; g.lineWidth = 1.5; g.setLineDash([5, 2]); g.strokeRect(a + .5, yy0 - .5, Math.max(2, w - 1), GLH); g.setLineDash([]); g.lineWidth = 1 } }   // 12-21: 一部が切れた写し＝長い破線（欠け＝赤、アセンブリ＝灰）   // 参照と違うが 9 割以上の株が同じ＝橙の点線
         // 11-20: 配列の違いの事象の印（ミスセンス＝橙、読み枠を保つ indel＝青、終止獲得・フレームシフト・開始喪失＝赤、終止喪失＝紫、同義＝灰の点（1 コドンが 2 px 以上のときだけ））
         if (gn.vfx?.ev?.length && gn.vfx.a !== 'nosrc') { const pxCodon = 3 * (X(view[1] + 1) - X(view[0])) / Math.max(1, bpOfX(view[1] + 1) - bpOfX(view[0]))
           for (const ev of gn.vfx.ev) { const ex = ev[1]; if (ex < p.c0 || ex > p.c1 + 1) continue; const [qa] = pxInPiece(p, ex, ex + 1, mode); if (qa < a - 1 || qa > b + 1) continue
@@ -3136,7 +3166,8 @@ cv.addEventListener('mousemove', e => {
       : v && v.a ? ''
       : lf && isLof(lf.st) ? `  ★機能喪失の目安: ${LOF_TEXT[lf.st]}` : lf && lf.st === 'refdiff' ? '  ☆参照と違うが 9 割以上の株が同じ' : ''
     lines.push(`  遺伝子 ${gn.name || gn.locus || ('#' + gn.gid)}${gn.pseudo ? '（擬似）' : geneKind(gn) === 'rna' ? '（RNA）' : ''}${lofTxt}${gn.proj != null ? '  ［参照から写した］' : ''}`)
-    if (v && (v.a === 'lof' || v.a === 'refdiff')) for (const l of vfxLines(gn)) lines.push('  ' + l) }   // 機能喪失の候補だけ事象の内訳を添える（varfx）
+    if (v && (v.a === 'lof' || v.a === 'refdiff')) for (const l of vfxLines(gn)) lines.push('  ' + l)   // 機能喪失の候補だけ事象の内訳を添える（varfx）
+    else if (v && v.a === 'partial' && v.cut) for (const l of cutLines(gn)) lines.push('  ' + l) }   // 12-21: 一部が切れた写しは理由と、同じ遺伝子が切れている株の数
   { const sl = spanLine(hid); if (sl) lines.push(sl) }
   { const r0 = hit.find(r => r.pn ?? r.members?.find(m => m.pn)?.pn); if (r0) lines.push('  クリック: この通過を株の区間として右のパネルに') }
   tip.textContent = lines.join('\n')

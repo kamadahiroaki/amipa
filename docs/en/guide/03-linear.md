@@ -277,7 +277,7 @@ Type part of a name in Find haplotype above the row names. With the pointer over
 
 The list includes haplotypes hidden in collapsed branches or by filters, and shows where each one is. Enter, ↑ and ↓ move through the matches. Choosing a hidden haplotype pulls only that haplotype out into its own row; the rest of its group stays collapsed. Click × after the name to put it back. A collapsed row that contains matches shows their number in yellow, and its triangle turns orange.
 
-The tree is a UPGMA tree built from the differences between haplotypes within the current range (not a phylogenetic inference) and is rebuilt when the range changes (unless Keep tree is on).
+The tree is a UPGMA tree built from the differences between haplotypes within the current range (not a phylogenetic inference). At the Anchors and Bases levels a deletion (gray in the copy-number band, or a gap inside a row) counts as a difference, so haplotypes sharing a deletion group together; places the contig does not reach are not counted. The tree is rebuilt when the range changes (unless Keep tree is on).
 
 ## Link with the graph
 
