@@ -746,7 +746,8 @@ def pivot_cap(n, mem_gib, floor=32):
 
 
 def build_balls(A, n, D, coverage=170.0, rfrac=3.0, coveff=42.0, min_nodes=20000,
-                kpct=10.0, seed=0, log_prefix="", mem_gib=8.0):
+                kpct=10.0, seed=0, log_prefix="", mem_gib=8.0, r_ball=None,
+                k_min=200, k_max_frac=0.125, probes=64, min_count=500):
     """**球 pivot** を作る。パラメータはグラフから自動導出する(手調整値の過学習を避ける)。
 
     導出規則(すべて測定量から。chr22/chrY/chr1 で検証済み):
@@ -771,39 +772,50 @@ def build_balls(A, n, D, coverage=170.0, rfrac=3.0, coveff=42.0, min_nodes=20000
         return None
     indptr, indices = A.indptr, A.indices
     R_g = float(D.min(axis=0).max())
-    R_ball = max(1.0, R_g / max(rfrac, 1e-9))
-    cap = max(1000, n // 8)
+    R_ball = max(1.0, R_g / max(rfrac, 1e-9)) if r_ball is None else max(1.0, float(r_ball))
+    cap = max(1000, int(n * k_max_frac))
     order = np.empty(n, np.int32); dist = np.empty(n, np.int32)
     seen = np.full(n, -1, np.int32)
     rng = np.random.default_rng(seed)
-    probes = rng.choice(n, size=min(64, n), replace=False)
+    probes = rng.choice(n, size=min(int(probes), n), replace=False)
     cnts = np.array([_bfs_radius_count(indptr, indices, np.int32(s), R_ball, cap,
                                        order, dist, seen, 1_000_000 + i)
                      for i, s in enumerate(probes)])
-    K = int(np.clip(np.percentile(cnts, kpct), 200, max(500, n // 8)))
+    K = int(np.clip(np.percentile(cnts, kpct), k_min, max(500, int(n * k_max_frac))))
     # 球の個数は**メモリからのみ**縛る。nloc×K = coverage×n なので所要メモリは coverage だけで
     # 決まり、個数そのものの絶対上限(旧: 200,000)はメモリ削減にほぼ寄与しない一方で、
     # **指定した coverage を黙って下回らせていた**(chr22 pivots=400 で 170→112, 800 で 170→57。
     # 同時に交差 202M→281M/295M、グリフ重なり 32.7%→41.5%/46.2% と悪化)。
     want = int(round(coverage * n / K))
-    ncap = max(500, int(mem_gib * (2 ** 30) / max(K * 6, 1)))
-    nloc = int(np.clip(want, 500, ncap))
+    # 1 要素 = ノード番号 4 バイト + 距離。距離は 65,535 ホップまでなら 2 バイト、超える球があれば 4 バイトで持つ
+    # （以前は常に 2 バイトで、半径が 65,535 ホップを超える球は距離が折り返していた。全体の pivot が
+    #   メモリ予算で削られた巨大な成分で起き、遠いノードを中心の近くへ引き寄せて配置を崩した）。
+    bpe = 6 if 2.0 * R_ball < 65535 else 8
+    ncap = max(min_count, int(mem_gib * (2 ** 30) / max(K * bpe, 1))) if mem_gib > 0 else max(want, min_count)
+    nloc = int(np.clip(want, min_count, ncap))
     sub = max(1, int(round(coverage / max(coveff, 1e-9))))
     log(f"{log_prefix}ball: R_g={R_g:,.0f} → R_ball={R_ball:,.0f}hop → K={K:,} (p{kpct:g}; "
         f"med={int(np.median(cnts)):,} p90={int(np.percentile(cnts,90)):,}) "
-        f"nballs={nloc:,} sub=1/{sub} mem={nloc*K*6/2**30:.2f}GiB "
+        f"nballs={nloc:,} sub=1/{sub} mem={nloc*K*bpe/2**30:.2f}GiB "
         f"実効coverage={coverage*min(nloc,n)/max(want,1):.0f}")
     if nloc < want:
         log(f"{log_prefix}WARN: 球の個数がメモリ上限({mem_gib:g}GiB)で {want:,}→{nloc:,} に制限された。"
             f"実効 coverage = {coverage*nloc/max(want,1):.0f} < 指定 {coverage:g}")
     lp = rng.choice(n, size=min(nloc, n), replace=False).astype(np.int32)
-    idxs = []; dsts = []
+    # 要素数の上限は 球の個数 × K。先に確保して詰める（リストに溜めて連結すると、巨大な成分でピークが倍になる）
+    nb_ = lp.size
+    bidx = np.empty(nb_ * K, np.int32); bdist = np.empty(nb_ * K, np.uint16 if bpe == 6 else np.uint32)
+    bstart = np.zeros(nb_ + 1, np.int64); bmax = np.ones(nb_, np.float64); pos = 0
     for si, s in enumerate(lp):
         c = _bfs_ball(indptr, indices, np.int32(s), K, order, dist, seen, si)
-        idxs.append(order[:c].copy()); dsts.append(dist[:c].astype(np.uint16))
-    bstart = np.concatenate([[0], np.cumsum([a.size for a in idxs])]).astype(np.int64)
-    bmax = np.array([float(a.max()) if a.size else 1.0 for a in dsts], np.float64)
-    return (bstart, np.concatenate(idxs), np.concatenate(dsts), lp, bmax, sub)
+        dm = int(dist[:c].max()) if c else 1
+        if dm > 65535 and bdist.dtype == np.uint16:
+            bdist = bdist.astype(np.uint32)
+        bidx[pos:pos + c] = order[:c]; bdist[pos:pos + c] = dist[:c]
+        bmax[si] = float(dm); pos += c; bstart[si + 1] = pos
+    if bdist.dtype == np.uint32 and nb_:
+        log(f"{log_prefix}ball: 距離を 32 ビットで持つ（最大 {bmax.max():,.0f} ホップ。65,535 を超えると 16 ビットでは折り返す）")
+    return (bstart, bidx[:pos], bdist[:pos], lp, bmax, sub)
 
 
 def sgd_layout(n, ei, ej, piv, D, epochs=30, seed=1, eta_min=0.1, engine="numpy",
@@ -892,6 +904,7 @@ def sgd_layout(n, ei, ej, piv, D, epochs=30, seed=1, eta_min=0.1, engine="numpy"
     _diag = np.random.default_rng((seed * 2654435761) & 0xFFFFFFFF)
     _sm = 20000
     _spi = _diag.integers(k, size=_sm); _sj = _diag.integers(n, size=_sm)
+    _brng = np.random.default_rng((seed * 40503 + 17) & 0xFFFFFFFF)   # 球の上の段の抜き出し用
     hit = 0                      # d999 < eps が連続した回数
     rhit = 0                     # stress の改善が閾値未満だった回数
     shist = []                   # 固定サンプル stress の履歴（頭打ち判定用）
@@ -1003,7 +1016,13 @@ def sgd_layout(n, ei, ej, piv, D, epochs=30, seed=1, eta_min=0.1, engine="numpy"
         #      (2026-08-04 実測 2seed: 前=111/116/124 → 後=94/88。グリフ重なり/TV/アレル
         #       重なりは不変なので代償なし。seed ばらつきは 13 なので有意)。
         if ball is not None and not path_only:
-            bstart, bidx, bdist, bsrc, bmax, bsub = ball
+            _bl = ball if isinstance(ball, list) else [ball]
+            for _b in _bl[:0:-1]:                    # 上の段（大きい球）から。専用の乱数（共有の乱数の並びを変えない）
+                bstart, bidx, bdist, bsrc, bmax, bsub = _b
+                nb = bsrc.size
+                sel = _brng.permutation(nb)[:max(1, nb // bsub)]
+                _ball_epoch_numba(X, sel, bstart, bidx, bdist, bsrc, bmax, float(ball_tau), float(eta))
+            bstart, bidx, bdist, bsrc, bmax, bsub = _bl[0]
             nb = bsrc.size
             sel = rng.permutation(nb)[:max(1, nb // bsub)]
             _ball_epoch_numba(X, sel, bstart, bidx, bdist, bsrc, bmax, float(ball_tau), float(eta))
@@ -1110,6 +1129,8 @@ def pivot_mds(D):
 def layout_component(subn, sei, sej, pivots, epochs, seed, engine="numpy", numba_min=0, init="random",
                      ball_coverage=170.0, ball_rfrac=3.0, ball_coveff=42.0, ball_min_nodes=20000,
                      ball_tau=0.3, ball_kpct=10.0, short_h=3, short_cap=64,
+                     ball_mem_gib=8.0, ball_levels=0, ball_level_ratio=4.0, ball_level_coverage=42.0,
+                     ball_k_min=200, ball_k_max_frac=0.125, ball_probes=64, ball_min_count=500,
                      pivot_mem_gib=0.0, pivot_floor=32,
                      repel=3.0, repel_strength=0.15, repel_anneal=1.0, repel_cap=64,
                      converge_eps=0.0, converge_patience=3, converge_min_frac=0.25,
@@ -1260,9 +1281,35 @@ def layout_component(subn, sei, sej, pivots, epochs, seed, engine="numpy", numba
             if path_pairs_eff <= 0: path_pairs_eff = nsteps          # 既定 = 成分内ステップ数（1 epoch に 1 対/ステップ）
             plen = np.diff(p_off).astype(np.float64)
             path_eta_max = float(plen.max()) ** 2 if plen.size else None
-    ball = build_balls(A_loc, subn, D_hop, coverage=ball_coverage, rfrac=ball_rfrac, coveff=ball_coveff,
-                       min_nodes=ball_min_nodes, kpct=ball_kpct, seed=seed,
-                       log_prefix="  ") if (eng == "numba" and not path_only) else None
+    # ---- 球 pivot。全体の pivot がメモリ予算で削られた成分では、球を複数の大きさで持つ ----
+    #   全体の pivot が要求どおり置けた成分（G = P）は 1 段で、半径 R_g/rfrac（以前と同じ）。
+    #   削られた成分（G < P）は、いちばん小さい段を「P 個置けたときの半径の見込み」(R_g·G/P)/rfrac にし、
+    #   そこから ratio 倍ずつ、全体の pivot の間隔 R_g に届くまで段を足す。全体の pivot が解像できない尺度を、
+    #   球が下から上まで埋める。いちばん小さい段だけ被覆 ball_coverage（毎回 1/sub を使う）、上の段は
+    #   被覆 ball_level_coverage を毎回全部使う。メモリ上限 ball_mem_gib（0 = 無制限）は段に要求量の比で配る。
+    ball = None
+    if eng == "numba" and not path_only and ball_coverage > 0 and HAVE_NUMBA and subn >= ball_min_nodes:
+        P_req = min(pivots, subn); G_act = len(piv)
+        _rg = float(D_hop.min(axis=0).max())
+        _rb = max(1.0, _rg * (G_act / max(P_req, 1)) / max(ball_rfrac, 1e-9))
+        radii = [_rb]
+        if ball_levels != 1 and ball_level_ratio > 1:
+            while (len(radii) < ball_levels if ball_levels > 1 else radii[-1] * ball_level_ratio <= _rg):
+                radii.append(radii[-1] * ball_level_ratio)
+        covs = [ball_coverage] + [ball_level_coverage] * (len(radii) - 1)
+        tot = float(sum(covs))
+        if len(radii) > 1:
+            log(f"  ball levels: 全体の pivot {G_act}/{P_req} 個（R_g={_rg:,.0f}）→ 球を {len(radii)} 段: 半径 "
+                + ", ".join(f"{r:,.0f}" for r in radii) + f" hop、被覆 {', '.join(f'{c:g}' for c in covs)}")
+        ball = []
+        for li, (r_, c_) in enumerate(zip(radii, covs)):
+            b_ = build_balls(A_loc, subn, D_hop, coverage=c_, rfrac=ball_rfrac, coveff=(ball_coveff if li == 0 else c_),
+                             min_nodes=ball_min_nodes, kpct=ball_kpct, seed=seed + 7919 * li,
+                             log_prefix=("  " if len(radii) == 1 else f"  level{li} "),
+                             mem_gib=(ball_mem_gib * c_ / tot if ball_mem_gib > 0 else 0.0), r_ball=r_,
+                             k_min=ball_k_min, k_max_frac=ball_k_max_frac, probes=ball_probes, min_count=ball_min_count)
+            if b_ is not None: ball.append(b_)
+        ball = ball if ball else None
     short = build_short(A_loc, subn, short_h, short_cap, log_prefix="  ") if (short_h >= 2 and not path_only) else None
     X = sgd_layout(subn, sei, sej, piv, D, epochs=epochs, seed=seed, engine=eng, x_init=x0, eta_max=(eta_max if (eta_max and eta_max > 0) else None),
                    ball=ball, ball_tau=ball_tau, short=short, A=A,
@@ -1408,6 +1455,19 @@ def main():
                          "K が桁で暴れる(chr1 実測 中央値 575,351 vs p10 12,566)")
     ap.add_argument("--ball-min-nodes", type=int, default=20000,
                     help="この値未満のノード数の成分は球を使わない(global pivot だけで十分に密)")
+    ap.add_argument("--ball-mem-gib", type=float, default=8.0, metavar="G",
+                    help="球の距離の表に使うメモリの上限（成分ごと。既定 8、0 = 無制限）。所要は 被覆×ノード数×6〜8 バイト。"
+                         "上限に掛かると球の個数が削られ、実効の被覆が --ball-coverage を下回る（ログに WARN）")
+    ap.add_argument("--ball-levels", type=int, default=0, metavar="N",
+                    help="球の大きさの段数。0（既定）= 自動: 全体の pivot が要求どおり置けた成分は 1 段、メモリ予算で削られた成分は"
+                         "削られた分の尺度を埋める段数。1 = 常に 1 段。N>1 = 常に N 段")
+    ap.add_argument("--ball-level-ratio", type=float, default=4.0, help="段ごとの球の半径の比（既定 4）")
+    ap.add_argument("--ball-level-coverage", type=float, default=42.0,
+                    help="2 段目以降の球の被覆（1 ノードを覆う球の数。毎 epoch 全部使う。既定 42 = --ball-coveff の既定）")
+    ap.add_argument("--ball-k-min", type=int, default=200, help="球 1 個のノード数 K の下限（既定 200）")
+    ap.add_argument("--ball-k-max-frac", type=float, default=0.125, help="K の上限 = 成分のノード数 × この値（既定 0.125）")
+    ap.add_argument("--ball-probes", type=int, default=64, help="K を測る標本の点数（既定 64）")
+    ap.add_argument("--ball-min-count", type=int, default=500, help="球の個数の下限（既定 500）")
     ap.add_argument("--short", type=int, default=3, metavar="H",
                     help="短距離応力項の hop 上限（既定 3、0 で無効）。応力の項集合には "
                          "hop 2 が丸ごと欠けていた（エッジ=hop1 と pivot 対だけ）ため、"
@@ -1554,6 +1614,9 @@ def main():
                ball_coverage=args.ball_coverage, ball_rfrac=args.ball_rfrac,
                ball_coveff=args.ball_coveff, ball_min_nodes=args.ball_min_nodes,
                ball_tau=args.ball_taper, ball_kpct=args.ball_kpct,
+               ball_mem_gib=args.ball_mem_gib, ball_levels=args.ball_levels, ball_level_ratio=args.ball_level_ratio,
+               ball_level_coverage=args.ball_level_coverage, ball_k_min=args.ball_k_min, ball_k_max_frac=args.ball_k_max_frac,
+               ball_probes=args.ball_probes, ball_min_count=args.ball_min_count,
                short_h=args.short, short_cap=args.short_cap,
                pivot_mem_gib=args.pivot_mem_gib / max(args.jobs, 1),
                pivot_floor=args.pivot_floor,
