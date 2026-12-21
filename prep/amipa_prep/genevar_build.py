@@ -272,6 +272,24 @@ nfull = [0]; nopen = [0]
 #   欠けかどうかは、注釈の CDS の長さが参照の CDS（naa × 3）の 9 割未満か
 #   調べる範囲は写しの CDS のトークン [k0, k1) と、その両側に参照の CDS の幅（5 kb〜300 kb）
 CUT_END, CUT_GAP, CUT_DEL, CUT_UNANCH = 1, 2, 3, 4
+# 12-21: 「パスの端」でも、同じコンティグの別の断片がその先に続くなら、コンティグの中の N のギャップ（minigraph-cactus は N でパスを断片に分ける。
+#   HG01943#1 の TNKS: 長さを見積もった N 540 kb）。断片の並びは p_names.txt（同じ名前）と p_start.npy（コンティグの上の始まり）から
+_fragnb = [None]
+def frag_cont(pid, side):
+    """pid の断片の side 側（-1＝コンティグの前、+1＝後ろ）に同じコンティグの断片があるか"""
+    if _fragnb[0] is None:
+        nb = {}
+        try:
+            names = open(os.path.join(a.distill, "p_names.txt")).read().splitlines(); ps = np.load(os.path.join(a.distill, "p_start.npy"))
+            grp = {}
+            for i, nm in enumerate(names): grp.setdefault(nm, []).append(i)
+            for ids in grp.values():
+                if len(ids) < 2: continue
+                ids.sort(key=lambda i: float(ps[i]))
+                for j, i in enumerate(ids): nb[i] = (j > 0, j < len(ids) - 1)
+        except Exception as e: log(f"断片の並びを読めない（{e}）: パスの端は全部コンティグの端とみなす")
+        _fragnb[0] = nb
+    v = _fragnb[0].get(int(pid)); return bool(v and v[0 if side < 0 else 1])
 import stl_cause as _stlc
 _nn = {}
 def node_n(t):
@@ -293,17 +311,20 @@ def cut_cause(gid, rows, R_gid, rpar, short):
         if len(rx): span = int(C[rx, 8].max() - C[rx, 7].min() + 1)
     span = min(300_000, max(5_000, span))
     toks = [crd().read("p_tok", off + k0, off + k1).astype(np.int64)]
-    end = False
+    end = False; gapc = False
     if not short:   # 長さは足りる（端が決まらないだけの見込み）: 遺伝子の範囲の中の N と、範囲がパスの端に接するかだけ（両側を辿らない。全ゲノムで速く）
         if any(node_n(int(t)) for t in np.unique(toks[0])): return CUT_GAP
+        if (k0 <= 0 and frag_cont(pid, -1)) or (k1 >= n and frag_cont(pid, 1)): return CUT_GAP
         return CUT_END if (k0 <= 0 or k1 >= n) else CUT_UNANCH
     for p0, d in ((k0 - 1, -1), (k1, 1)):
         acc = 0; last = None
         for pos, t in _stlc._walk(crd(), off, n, p0, d, s_bp, span):
             toks.append(t); acc += int(s_bp[t].sum()); last = int(pos[-1])
-        if (p0 < 0 or p0 >= n) or (acc < span and last is not None and (last == 0 or last == n - 1)): end = True
+        if (p0 < 0 or p0 >= n) or (acc < span and last is not None and (last == 0 or last == n - 1)):
+            if frag_cont(pid, d): gapc = True
+            else: end = True
     T = np.unique(np.concatenate(toks)) if toks else np.zeros(0, np.int64)
-    if any(node_n(int(t)) for t in T): return CUT_GAP
+    if any(node_n(int(t)) for t in T) or gapc: return CUT_GAP
     if end: return CUT_END
     return CUT_DEL if short else CUT_UNANCH
 ncut = Counter()
@@ -945,7 +966,9 @@ def stl_fix():
             e = evs[k]
             if e[5] == tk0 and (e[1] == STL or (e[1] in (DEL, FS) and e[2] == 1)): e[5] = tk; e[6] |= STL_FL[kind]
         row = rows_g.get(gid)
-        if kind == "pathend" and row is not None and row[1] == 2 and row[3] == STL: row[1] = 3; row[3] = CUT_END; cnt["partial"] += 1; ncut[CUT_END] += 1
+        if kind == "pathend" and row is not None and row[1] == 2 and row[3] == STL:
+            pid_ = int(G[gid][0]); n_ = int(p_off[pid_ + 1] - p_off[pid_]); cg = frag_cont(pid_, -1 if tk < n_ / 2 else 1)   # 12-21: 先に同じコンティグが続く＝N のギャップ
+            row[1] = 3; row[3] = CUT_GAP if cg else CUT_END; cnt["partial"] += 1; ncut[row[3]] += 1
         elif kind == "junction" and row is not None and row[1] == 2 and row[3] == STL and _junc_n(G[gid][0], tk):   # 12-21: 継ぎ目が N（スキャフォールドのギャップ）＝欠失と言えない
             row[1] = 3; row[3] = CUT_GAP; cnt["partial_gap"] += 1; ncut[CUT_GAP] += 1
     rd.close()
