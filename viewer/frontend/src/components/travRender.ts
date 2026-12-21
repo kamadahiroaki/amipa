@@ -183,12 +183,12 @@ function lofKind(gn: Gene): LofK | null {
   const lf = lof.get(gn.gid); if (lf && isLof(lf.st)) return 'solid'; if (lf && lf.st === 'refdiff') return 'refdiff'; return null }
 type LofK = 'solid' | 'dotted' | 'cutdel' | 'cutasm' | 'refdiff'
 const isBad = (gn: Gene) => { const k = lofKind(gn); return k === 'solid' || k === 'dotted' || k === 'cutdel' }   // 12-21: 一部が欠けた写し（コンティグは続く）も機能喪失に数える
-const CUT_TEXT: Record<string, string> = { end: 'コンティグの端で切れている（遺伝子の一部がこのコンティグに無い）', gap: 'アセンブリのギャップ（N の並び）で切れている', del: 'コンティグは続くのに CDS の一部が無い（部分的な欠失の見込み）', unanch: '写しの端を決められない（配列が参照と大きく違う）' }
+const CUT_TEXT: Record<string, string> = { end: 'コンティグの端で切れている（遺伝子の一部がこのコンティグに無い）', gap: 'アセンブリのギャップ（N の並び）で切れている', del: 'コンティグは続くのに CDS の一部が無い（部分的な欠失の見込み）', unanch: 'CDS の端が決まらない（注釈が部分の印を持つ・配列が参照と大きく違う。長さは足りるので欠けとはみなさない）' }
 /** 12-21: 切れた理由の行と、表示中の株のうち同じ遺伝子が切れている株の数 */
 function cutLines(gn: Gene): string[] { const c = gn.vfx?.cut; if (!c || gn.vfx?.a !== 'partial') return []
   const src = gn.proj ?? gn.orth ?? gn.gid; const n: Record<string, Set<number>> = { end: new Set(), gap: new Set(), del: new Set(), unanch: new Set() }; const all = new Set<number>()
   for (const g2 of genesAll) { if ((g2.proj ?? g2.orth ?? g2.gid) !== src) continue; all.add(g2.hid); const k = g2.vfx?.a === 'partial' ? g2.vfx.cut : null; if (k && n[k]) n[k].add(g2.hid) }
-  const out = [`  ✂ ${CUT_TEXT[c] ?? c}`]
+  const out = [`  ${c === 'unanch' ? '' : '✂ '}${CUT_TEXT[c] ?? c}`]
   const parts = (['gap', 'end', 'del', 'unanch'] as const).filter(k => n[k].size).map(k => `${k === 'gap' ? 'ギャップ' : k === 'end' ? 'コンティグの端' : k === 'del' ? '一部の欠け' : '端が決まらない'} ${n[k].size}`)
   if (all.size) out.push(`    表示中でこの遺伝子を持つ ${all.size} 株のうち: ${parts.join('・')}${c === 'gap' || c === 'end' ? (n[c].size <= Math.max(2, 0.05 * all.size) ? '。少数の株だけなので、構造変異のためにアセンブリが切れた可能性もある（リードの段・コピー数の帯・他の株の同じ場所を見る）' : '。多くの株で切れる（組み立てにくい領域）') : ''}`)
   return out }
