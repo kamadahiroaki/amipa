@@ -6,7 +6,7 @@ import fs from 'fs'
 import path from 'path'
 
 // 列の並べ方の版。Rust 版の algoVersion() と合わないとき（古い .node が残っている）は JS 版で計算する（12-11。以前は古い .node を黙って使い、並べ方が JS 版と食い違った）
-const MSA_ALGO = 3   // 2 = 基準の行を合意の並びに最もよく沿う行に（12-18）、3 = 相 2 の鍵を一番後ろの骨格で（12-18）
+const MSA_ALGO = 4   // 4 = リードの向きを逆位の区間を折り返した後の LIS で決める（12-22）、2 = 基準の行を合意の並びに最もよく沿う行に（12-18）、3 = 相 2 の鍵を一番後ろの骨格で（12-18）
 export interface MsaNative {
   algoVersion?(): number
   msaCompute(meta: string, gid: Float64Array, ordv: Float64Array, ors: Uint8Array): { head: string; tail: Buffer; refNode?: number | null } | null

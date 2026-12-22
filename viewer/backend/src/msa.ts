@@ -436,10 +436,21 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
   const gidx = new Map<string, number>(); groups.forEach((g_, gi_) => { for (const n_ of g_) if (!gidx.has(n_)) gidx.set(n_, gi_) })
   const copies_after = new Map<number, [number, string][]>()
   const lisLen = (v: number[]) => { const t_: number[] = []; for (const x of v) { const k_ = bisectLeft(t_, x); if (k_ === t_.length) t_.push(x); else t_[k_] = x } return t_.length }
+  // 列の組の並び g（d＝多数派と逆向きの出現、w＝bp）を foldInv と同じ規則で折り返した後の LIS の長さ（12-22。リードの向きの選択用）
+  const foldLis = (g: number[], d: boolean[], w: number[]) => { const v = g.slice(); let s = 0
+    while (s < g.length) { let e = s; while (e + 1 < g.length && g[e + 1] < g[e]) e++
+      if (e > s) { let fb = 0, tb = 0; for (let q = s; q <= e; q++) { tb += w[q]; if (d[q]) fb += w[q] } if (2 * fb > tb) for (let q = s; q <= e; q++) v[q] = g[s + e - q] }
+      s = e + 1 }
+    return lisLen(v) }
   if (craw !== raw) for (const r of raw) {
     if (!r.rdinfo) continue
-    const g_ = (r.seq as string[]).filter(n_ => gidx.has(n_)).map(n_ => gidx.get(n_)!)
-    if (lisLen([...g_].reverse()) <= lisLen(g_)) continue
+    // リードの向き（12-22）: 両方の向きで foldInv と同じ折り返し（列の組が減り続ける区間のうち多数派と逆向きの塩基が過半のものを裏返す）をしてみて、
+    //   折り返した後の列の組の LIS が長い向きを選ぶ。以前は折り返す前の全出現の LIS で比べたので、逆位を持つ株のリードで逆位の中が両側より長いと
+    //   逆位の中が昇順になる向きが選ばれ、両側の共通の区間が骨格と逆順のまま残って（折り返しても前後が入れ替わったまま）列に置けずに落ちた
+    //   （v2 CTRB1/2: 参照の並びが少数派。HG004・HG00235 のリードが逆位の端で切れ、全リードの鎖別の本数と合わない列が 15%）
+    const sq_ = r.seq as string[]; const g_: number[] = [], d_: boolean[] = [], w_: number[] = []
+    sq_.forEach((n_, k_) => { const gi = gidx.get(n_); if (gi == null) return; g_.push(gi); d_.push(r.occ_inv[k_] !== ((rc_votes.get(n_) ?? 0) > 0)); w_.push(L(n_)) })
+    if (foldLis([...g_].reverse(), [...d_].reverse().map(x => !x), [...w_].reverse()) <= foldLis(g_, d_, w_)) continue
     const L_ = r.seq.length; r.seq = [...r.seq].reverse(); r.seqn = [...r.seqn].reverse(); r.occ_st = [...r.occ_st].reverse()
     r.occ_inv = [...r.occ_inv].reverse().map((x: boolean) => !x); r.occ0 = [...r.occ0].reverse().map((x: string) => rc(x)); normRow(r)
     r.strand = r.strand === '-' ? '+' : '-'; r.ends = [...r.ends].reverse()
@@ -506,10 +517,24 @@ export function bubbleMsaRanges(C: MsaCtx, req: any, opt: { label?: string; flan
     for (let ci = 0; ci < nC; ci++) { const k = oc[ci]; if (k < 0) { buf[ci] = 45; continue } if (isEll[ci]) { buf[ci] = 126; continue } const s0 = occ[k]; const o = offOf[ci]; buf[ci] = o < s0.length ? s0.charCodeAt(o) : 45 }
     return buf.toString('latin1') }
   const padDots = (sq: string) => { const i0 = firstNon(sq); if (i0 < 0) return '.'.repeat(sq.length); const i1 = lastNon(sq); return '.'.repeat(i0) + sq.slice(i0, i1 + 1) + '.'.repeat(sq.length - i1 - 1) }
+  // 逆位の中で終わるリードの折り返しの継ぎ目（12-22）。foldInv で裏返した区間 [a,b] は、元の並びでは a の手前の出現が b に、b の後ろの出現が a に
+  //   つながっている。リードが逆位の中で終わる（b が最後の出現）と、a の手前（逆位の外）と a（リードが逆位の奥で途切れた所）の間の列は
+  //   リードが読んでいないのに '-'（欠失）で埋まり、全リードの鎖別の本数と合わず（v2 CTRB の逆位を持つ株で深さが 1.6 倍）、欠失にも見えた。
+  //   その列を '.'（掛からない）にする。逆位の中で始まる（a が最初の出現）リードの b と b の後ろの間も同じ。逆位を貫くリードは継ぎ目に隙間が無い
+  const foldGaps = (r: any, oc: Int32Array): [number, number][] => { const fl: Int32Array | undefined = r.occ_flip; if (!r.rdinfo || !fl) return []
+    const n = fl.length; const ed: [number, number][] = []
+    for (let a = 0; a < n;) { if (!fl[a]) { a++; continue } let b = a; while (b + 1 < n && fl[b + 1] === fl[a]) b++
+      if (b === n - 1 && a > 0) ed.push([a - 1, a]); if (a === 0 && b < n - 1) ed.push([b, b + 1]); a = b + 1 }
+    if (!ed.length) return []
+    const lastC = new Map<number, number>(), firstC = new Map<number, number>(); for (let ci = 0; ci < oc.length; ci++) { const k = oc[ci]; if (k < 0) continue; lastC.set(k, ci); if (!firstC.has(k)) firstC.set(k, ci) }
+    const out: [number, number][] = []; for (const [p, q] of ed) { const cl = lastC.get(p), cr = firstC.get(q); if (cl != null && cr != null && cr > cl + 1) out.push([cl + 1, cr - 1]) }
+    return out }
+  const undel = (sq: string, c0: number, c1: number) => sq.slice(0, c0) + sq.slice(c0, c1 + 1).replace(/-/g, '.') + sq.slice(c1 + 1)
   for (const r of raw) {
     const oc = new Int32Array(nC).fill(-1); for (const [k, v] of r.occ_at as Map<string, number>) { const cs = colsOfKey.get(k); if (cs) for (const ci of cs) oc[ci] = v }
     r._ocA = oc; r.seq = padDots(rowStr(r.occ, oc)); const o0: string[] = r.occ0, o1: string[] = r.occ; let same = o0.length === o1.length; for (let q = 0; same && q < o0.length; q++) if (o0[q] !== o1[q]) same = false
     r.seqt = same ? r.seq : padDots(rowStr(r.occ0, oc))   // 11-27: 向きを直していない行は同じ文字列（以前は 2 回作った）
+    for (const [c0, c1] of foldGaps(r, oc)) { r.seq = undel(r.seq, c0, c1); r.seqt = undel(r.seqt, c0, c1) }
   }
   let ocShift = 0
   prof('行の文字列'); if (cols.length) {

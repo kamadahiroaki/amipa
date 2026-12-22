@@ -600,8 +600,16 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
   let lis_len = |v: &mut dyn Iterator<Item = i64>| -> usize { let mut t: Vec<i64> = Vec::new(); for x in v { let k = bisect_left_i(&t, x); if k == t.len() { t.push(x) } else { t[k] = x } } t.len() };
   if has_h { for r in rows.iter_mut() {
     if !r.is_read { continue }
-    let g: Vec<i64> = r.seq.iter().filter(|&&n| gidx[n as usize] >= 0).map(|&n| gidx[n as usize]).collect();
-    if lis_len(&mut g.iter().rev().cloned()) <= lis_len(&mut g.iter().cloned()) { continue }
+    // リードの向き（12-22）: 両方の向きで fold_inv と同じ折り返しをしてみて、折り返した後の LIS が長い向き（msa.ts の foldLis と同じ手順・理由はそちら）
+    let mut g: Vec<i64> = Vec::new(); let mut d: Vec<bool> = Vec::new(); let mut w: Vec<i64> = Vec::new();
+    for (k, &n) in r.seq.iter().enumerate() { let gi = gidx[n as usize]; if gi < 0 { continue } g.push(gi); d.push(r.occ_inv[k] != (rc_votes[n as usize] > 0)); w.push(ln(n)) }
+    let fold_lis = |g: &[i64], d: &[bool], w: &[i64]| -> usize { let mut v = g.to_vec(); let mut s = 0usize;
+      while s < g.len() { let mut e = s; while e + 1 < g.len() && g[e + 1] < g[e] { e += 1 }
+        if e > s { let (mut fb, mut tb) = (0i64, 0i64); for q in s..=e { tb += w[q]; if d[q] { fb += w[q] } } if 2 * fb > tb { for q in s..=e { v[q] = g[s + e - q] } } }
+        s = e + 1 }
+      lis_len(&mut v.into_iter()) };
+    let gr: Vec<i64> = g.iter().rev().cloned().collect(); let dr: Vec<bool> = d.iter().rev().map(|x| !*x).collect(); let wr: Vec<i64> = w.iter().rev().cloned().collect();
+    if fold_lis(&gr, &dr, &wr) <= fold_lis(&g, &d, &w) { continue }
     let l = r.seq.len() as i64; r.seq.reverse(); r.occ_st.reverse(); r.occ_inv.reverse(); for x in r.occ_inv.iter_mut() { *x = !*x }
     r.occ0.reverse(); for x in r.occ0.iter_mut() { *x = ar.rc(*x) } norm_row(r, &mut ar);
     r.minus = !r.minus; r.ends = (r.ends.1, r.ends.0);
@@ -681,6 +689,16 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
       let mut s = row_str(&r.occ, &oc, ar); pad_dots(&mut s);
       let same = r.occ0.len() == r.occ.len() && r.occ0.iter().zip(&r.occ).all(|(&a, &b)| ar.eq(a, b));
       r.st = if same { None } else { let mut t = row_str(&r.occ0, &oc, ar); pad_dots(&mut t); Some(t) };
+      // 逆位の中で終わるリードの折り返しの継ぎ目の列を '-' でなく '.' に（12-22。msa.ts の foldGaps と同じ手順・理由はそちら）
+      if r.is_read && r.occ_flip.iter().any(|&z| z > 0) {
+        let fl = &r.occ_flip; let n = fl.len(); let mut ed: Vec<(i32, i32)> = Vec::new(); let mut a = 0usize;
+        while a < n { if fl[a] == 0 { a += 1; continue } let mut b = a; while b + 1 < n && fl[b + 1] == fl[a] { b += 1 }
+          if b == n - 1 && a > 0 { ed.push(((a - 1) as i32, a as i32)) } if a == 0 && b < n - 1 { ed.push((b as i32, (b + 1) as i32)) } a = b + 1 }
+        for (p, q) in ed {
+          let cl = oc.iter().rposition(|&k| k == p); let cr = oc.iter().position(|&k| k == q);
+          if let (Some(cl), Some(cr)) = (cl, cr) { if cr > cl + 1 { for ci in cl + 1..cr { if s[ci] == b'-' { s[ci] = b'.' } if let Some(t) = r.st.as_mut() { if t[ci] == b'-' { t[ci] = b'.' } } } } }
+        }
+      }
       r.s = s; r.oc = oc;
     }); }
   pf("行の文字列");
@@ -883,7 +901,7 @@ pub fn msa_compute(meta: String, gid: Float64Array, ordv: Float64Array, ors: Uin
 // 列の並べ方の版（12-11）。msaNative.ts の MSA_ALGO と合わない .node（古いビルド）は使わず JS 版で計算する（黙って古い並べ方に戻らないように）
 //   1 = 枝ごとに続けて置く（linear-mapt）。2 = 基準の行を合意の並びに最もよく沿う行に（12-18）。3 = 相 2 の鍵を一番後ろの骨格で（12-18）。列・行の出力を変えたら両方を上げる
 #[napi]
-pub fn algo_version() -> u32 { 3 }
+pub fn algo_version() -> u32 { 4 }
 
 #[napi]
 pub fn zstd_decompress(src: Buffer, cap: u32) -> Result<Buffer> {

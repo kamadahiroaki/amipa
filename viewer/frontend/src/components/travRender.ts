@@ -1687,7 +1687,7 @@ function drawBaseCore() {
     g.fillStyle = k % 2 ? 'rgba(0,0,0,.03)' : 'rgba(0,0,0,0)'; g.fillRect(B.sx, rowTop[k], Wb, rowHgt[k])
     g.font = `bold ${fpx}px ui-monospace, monospace`; g.textAlign = 'center'; g.textBaseline = 'middle'
     if (ln.cov) { drawReadCov(B, ln.cov, y, h, k0, k1, letters); g.textAlign = 'left'; g.textBaseline = 'alphabetic'; return }
-    for (const mi of (ln.pack || [ln.mi])) { const row = B.rows[mi]; const inv = B.inv[mi]; const rv = !!(row as any).read && row.strand === '-'; const sameBg = rv ? REV_BG : '#e7ecf0'; const nseq = B.norm[mi] || row.seq; const [ka, kb] = ln.pack ? readItemSpan(B, mi, k0, k1) : [k0, k1]; if (kb < ka) continue
+    for (const mi of (ln.pack || [ln.mi])) { const row = B.rows[mi]; const inv = B.inv[mi]; const rd_ = !!(row as any).read; const rv = rd_ && row.strand === '-'; const sameBg = rv ? REV_BG : '#e7ecf0'; const nseq = B.norm[mi] || row.seq; const [ka, kb] = ln.pack ? readItemSpan(B, mi, k0, k1) : [k0, k1]; if (kb < ka) continue
       if (ln.pack) { const xa = B.xs[ka], xb = B.xs[kb + 1]; g.fillStyle = rv ? REV_LINE : '#a7b4c1'; g.fillRect(xa, y + h / 2 - 0.5, Math.max(1, xb - xa), 1); g.fillStyle = '#16325c'; const [ra, rb] = readSpan(B, mi); if (B.colItem[ra] === ka) g.fillRect(xa, y, 1, h); if (B.colItem[rb] === kb) g.fillRect(xb - 1, y, 1, h) }   // 詰めた行: リードの範囲に細い線と両端の印（中の欠失は線の上の空白、別のリードとの間は線の無い空白）
     for (let kk = ka; kk <= kb; kk++) { const it = B.items[kk]; const x = B.xs[kk], w = B.xs[kk + 1] - B.xs[kk] - (cw >= 8 ? 1 : 0)
       if (it.kind === 'blk') { const a = baseBlkAllele(it, mi); if (a === -3) { g.fillStyle = '#f4cccc'; g.fillRect(x, y + 1, w, h - 2); continue } if (a < 0) continue; const same = diff && baseBlkCmp(it) === a; g.fillStyle = same ? sameBg : SITES_COLORS[Math.min(a, SITES_COLORS.length - 1)]; g.fillRect(x, y + 1, w, h - 2)
@@ -1695,9 +1695,11 @@ function drawBaseCore() {
       const ch = nseq[it.ci]; if (ch === '-' || ch === undefined) continue
       if (ch === '.') { g.fillStyle = '#e7ecf0'; g.fillRect(x + Math.max(0, w / 2 - 1), y + h / 2 - 1, Math.min(2, w), 2); continue }
       if (ch === '~') { g.fillStyle = '#d3dbe1'; g.fillRect(x, y + 2, w, h - 4); continue }
-      if (diff && cmp.seq && cmp.seq[it.ci] === ch) { const isInv = inv.has(it.ci); g.fillStyle = isInv ? '#e4dbf7' : sameBg; g.fillRect(x, y, w, h); if (letters) { g.fillStyle = isInv ? '#7c3aed' : '#64707c'; g.fillText('·', x + w / 2, y + h / 2 + 1) } if (isInv) { g.fillStyle = '#7c3aed'; g.fillRect(x, y, w, 2) } continue }   // 逆向きに通った同じノード＝一致だが紫の帯で逆位と示す
+      // 12-22: リードの行の逆位の帯の中は、列の向きに対するリードの向きが行の鎖と逆（全リードの鎖別の本数と同じ数え方）。地と下辺の線をその向きで
+      const isInv = inv.has(it.ci), rvc = rd_ ? rv !== isInv : rv
+      if (diff && cmp.seq && cmp.seq[it.ci] === ch) { g.fillStyle = rd_ ? (rvc ? REV_BG : '#e7ecf0') : isInv ? '#e4dbf7' : sameBg; g.fillRect(x, y, w, h); if (letters) { g.fillStyle = isInv ? '#7c3aed' : '#64707c'; g.fillText('·', x + w / 2, y + h / 2 + 1) } if (isInv) { g.fillStyle = '#7c3aed'; g.fillRect(x, y, w, 2) } continue }   // 逆向きに通った同じノード＝一致だが紫の帯で逆位と示す
       const col = BASE_COLORS[ch.toUpperCase()] || BASE_COLORS.N; g.fillStyle = col[1]; g.fillRect(x, y, w, h); if (letters) { g.fillStyle = col[0]; g.fillText(ch, x + w / 2, y + h / 2 + 1) }
-      if (rv && !diff) { g.fillStyle = REV_LINE; g.fillRect(x, y + h - 2, w, 2) }   // 全部の塩基に色を塗る見せ方では地が見えないので、下辺の線で
+      if (rvc && !diff) { g.fillStyle = REV_LINE; g.fillRect(x, y + h - 2, w, 2) }   // 全部の塩基に色を塗る見せ方では地が見えないので、下辺の線で
       if (inv.has(it.ci)) { g.fillStyle = '#7c3aed'; g.fillRect(x, y, w, 2) } }
     { const vm = baseVep.get(mi); if (vm) for (const [ci, t] of vm) { const kk = B.colItem[ci]; if (kk < 0) continue; const x = B.xs[kk]; if (x < B.sx - 2 || x > B.sx + Wb + 2) continue   // 11-24: このブラウザで問い合わせた VEP の結果
       g.fillStyle = '#0b5394'; g.beginPath(); g.moveTo(x - 3, y - 1); g.lineTo(x + 3, y - 1); g.lineTo(x, y + 3); g.fill(); g.font = '8px system-ui'; g.fillText(t, x + 4, y + 6) } }
@@ -2204,7 +2206,7 @@ function updateKey() {
     }
   }
   else if (root && base && !walkMode && base.rows.some(r => (r as any).read)) {   // 12-18: 塩基の段にリードがあるときだけ
-    html = `<span class="kt">Reads</span>${k(sw('#e7ecf0'), '＋の鎖', 'リードの 5′→3′ が画面の左→右')}${k(sw(REV_BG, `border-bottom:2px solid ${REV_LINE}`), '−の鎖', 'リードの 5′→3′ が画面の右→左。変異・欠失・挿入の色は鎖によらず同じ')}${k(`<span style="color:${BIAS_COL};margin-right:3px">▼</span>`, '変異の支持が片方の鎖に偏る', '要約（Summary）の行に付く印。範囲を通る全リードで、基準と違う塩基を支持するリードが 5 本以上・深さの 2 割以上あり、その 9 割以上が片方の鎖で、偶然では起きにくい（P < 0.001）列。列にカーソルを置くと鎖ごとの本数が出る')}${k(sw('#e4dbf7', 'border-top:2px solid #7c3aed'), '逆位（株・リードの逆向きの区間）')}`
+    html = `<span class="kt">Reads</span>${k(sw('#e7ecf0'), '＋の鎖', 'リードの 5′→3′ が画面の左→右')}${k(sw(REV_BG, `border-bottom:2px solid ${REV_LINE}`), '−の鎖', 'リードの 5′→3′ が画面の右→左。逆位の帯（上辺の紫）の中では向きが入れ替わる。変異・欠失・挿入の色は鎖によらず同じ')}${k(`<span style="color:${BIAS_COL};margin-right:3px">▼</span>`, '変異の支持が片方の鎖に偏る', '要約（Summary）の行に付く印。範囲を通る全リードで、基準と違う塩基を支持するリードが 5 本以上・深さの 2 割以上あり、その 9 割以上が片方の鎖で、偶然では起きにくい（P < 0.001）列。列にカーソルを置くと鎖ごとの本数が出る')}${k(sw('#e4dbf7', 'border-top:2px solid #7c3aed'), '逆位（株・リードの逆向きの区間）')}`
   }
   if (html && insItems.length && showIns() && !base) html += `<span class="kt">Insertions</span>` + INS_LEGEND.map(([l, c]) => k(sw(c), l)).join('') + k(sw('#fff', 'border:1px dashed #111'), '参照だけ')
   // 11-27: 凡例の行は隠せる（右端の ▾、11-29 に左端から移した＝隠したときの「Legend ▸」と同じ側。隠すと細い「Legend ▸」だけ残る）。状態はブラウザに覚える。行の高さが変わるので描き直す（draw → 縦の窓・固定域）

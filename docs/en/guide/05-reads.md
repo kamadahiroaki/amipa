@@ -27,6 +27,7 @@ At the Bases and Nodes levels, the background of a read's row shows its directio
 
 - Gray background: + strand. The read's 5′→3′ runs left to right on screen.
 - Pale violet background: − strand, running right to left.
+- Inside an inversion (where the row has a dark violet line along the top), the read runs the other way on screen, so the background color is swapped there.
 - The colors of mismatches, deletions, and insertions do not depend on the strand. Inversions remain distinct: they have a dark violet line along the top.
 - With Diff only off, every base is colored, so the − strand is marked by a pale violet line along the bottom of the row.
 
