@@ -759,6 +759,12 @@ fn compute(m: Meta, gid: &[f64], ordv: &[f64], ors_in: &[u8]) -> Option<Out> {
     o.push_str(",\"zr\":["); let mut first = true; for (z, &i) in ord.iter().enumerate() { if rows[i].is_read { if !first { o.push(',') } first = false; js_int(&mut o, z as i64) } } o.push(']');
     o.push_str(",\"ha\":["); let mut first = true; for &i in ord.iter() { if !rows[i].is_read { if !first { o.push(',') } first = false; js_int(&mut o, rows[i].allele as i64) } } o.push(']');
   }
+  if !m.reads_only {
+    // 12-18: 逆相補で並べたノードの id（列に出る順）。画面が全リードの鎖別の本数（/trav/readtally）を頼むときに使う
+    o.push_str(",\"rcn\":["); let mut seen: FxHashSet<u32> = FxHashSet::default(); let mut first = true;
+    for ci in 0..ncols { let (g, _, _) = &fin[cols[lo + ci].fi as usize]; for &n in g.iter() { if rc_votes[n as usize] > 0 && seen.insert(n) { if !first { o.push(',') } first = false; o.push_str(&cx.name[n as usize][1..]) } } }
+    o.push(']');
+  }
   if m.reads_only { o.push_str(",\"readsOnly\":true,\"cols\":[") } else { o.push_str(",\"cols\":["); o.push_str(&oc) }
   drop(oc);
   let ordw: Vec<usize> = if m.reads_only { ord.iter().cloned().filter(|&i| rows[i].is_read).collect() } else { ord.clone() };

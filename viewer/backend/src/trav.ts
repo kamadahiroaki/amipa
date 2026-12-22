@@ -18,6 +18,7 @@ import { openGeneX, genexCount, genexRows, genexChildren } from './genex'
 import { bubbleMsaRanges } from './msa'
 import { isRawObj } from './msaNative'
 import { readsSourceFor } from './msaReads'
+import { readTally } from './readTally'
 import { openNodeReads, type NodeReadsIdx } from './nodeReads'
 import { GffStore } from './gffStore'
 import { FeatStore } from './featStore'
@@ -1831,6 +1832,16 @@ function travMsaX(t: Trav, req: any, opt: { label?: string; flank?: number; cap?
   else if (o && !o.error && ident) { o.tiles = { hit: nHit, miss: nMiss } }   // 診断（以前から identity の DB だけ付けていたので、それ以外には付けない＝応答は従来の経路と同じ）
   if (nMiss > 20) console.log(`[trav/msa] タイルに無いトークンの読み ${nMiss} 回（${x0}-${x1}）`)
   return o
+}
+// 12-18（read-strand）: 塩基の段の列ごとの、全リードの鎖別の本数（readTally.ts）。segs・ncol は画面が持つ列から
+export function travReadTally(t: Trav, segs: number[], ncol: number, samples: string[] | null): any {
+  const dbPath = path.join(getDbDir(), path.basename(t.dbFile)); const RS = readsSourceFor(dbPath); if (!RS) return { error: 'no .reads sidecar' }
+  const dir = distillFor(dbPath); const dist = t.dist ?? (dir ? openDistill(dir) : null)
+  const seqOf = (ids: number[]) => { const m = isIdentity(t) && dist ? dist.seqByDense(ids) : null; if (m) return m
+    const con = new Database(dbPath, { readonly: true }); const o = new Map<number, string>()
+    try { for (let i = 0; i < ids.length; i += 400) { checkCancel(); const ch = ids.slice(i, i + 400); for (const [lid, s] of con.prepare(`SELECT leaf_id, seq FROM leaf_seq WHERE leaf_id IN (${ch.map(() => '?').join(',')})`).raw().all(...ch) as any[][]) o.set(Number(lid), typeof s === 'string' ? s : Buffer.from(s).toString('latin1')) } } finally { con.close() }
+    return o }
+  return readTally(RS, seqOf, segs, ncol, samples)
 }
 // 合意の並び（python 版の _order_array と同じ）: 錨は x_of_dense、錨でない葉は x_fill
 function orderArray(t: Trav): Float64Array | null {
