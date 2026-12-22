@@ -23,6 +23,8 @@ function lofOf(g: Inst): { st: 'lof' | 'refdiff' | null; kind?: string } {
   let a = '', aty: string | null = null
   if (g.vfx) { a = g.vfx.a || ''; aty = g.vfx.aty || null }
   else if (g.va != null || g.vb != null) { a = VA_ST[(g.va ?? 0) & 15] || ''; const k = g.va != null ? g.va >> 4 : 0; aty = k ? ['syn', 'mis', 'stop_gained', 'stop_lost', 'start_lost', 'ins', 'del', 'fs'][k] ?? null : null }
+  const cut = g.vfx ? g.vfx.cut : a === 'partial' && g.va != null ? ['', 'end', 'gap', 'del', 'unanch'][g.va >> 4] : null
+  if (a === 'partial' && cut === 'del') return { st: 'lof', kind: 'partial_del' }   // 12-21: コンティグは続くのに CDS の一部が無い＝機能喪失に数える（画面の lofKind の cutdel）
   const hasV = !!g.vfx || g.va != null || g.vb != null
   if (hasV && a === 'nosrc') return { st: null }
   if (a === 'lof') return { st: 'lof', kind: aty || 'lof' }

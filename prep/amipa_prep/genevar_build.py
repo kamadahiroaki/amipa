@@ -264,6 +264,77 @@ class PathCtx:
         out = np.where(fwd, out, COMP[out]).astype(np.uint8)
         c0 = int(self.cum[k0]); return UP[out[a_ - c0: b_ - c0 + 1]]
 nfull = [0]; nopen = [0]
+
+# 12-21: 写しの CDS が一部しか無い（片が参照より少ない・端が決まらない）ときの理由。状態 3（判定しない）の行の a_ty に入れる（genex の va の上位 4 ビット）。
+#   1 コンティグの端（遺伝子の範囲か、その先の参照の CDS の幅以内でパスが終わる）・2 アセンブリのギャップ（同じ範囲に N が 10 個以上続くノード）・
+#   3 欠け（コンティグは続くのに CDS の片が足りない＝部分的な欠失）・4 端が決まらない（片の数は足りるが、写しの端を決められない）。
+#   注釈の行（do_Aown）は、注釈が部分の印（cds_start_NF など。CAT はアセンブリの切れ目で欠けた転写産物に付ける）を持つときに同じ理由を調べる。
+#   欠けかどうかは、注釈の CDS の長さが参照の CDS（naa × 3）の 9 割未満か
+#   調べる範囲は写しの CDS のトークン [k0, k1) と、その両側に参照の CDS の幅（5 kb〜300 kb）
+CUT_END, CUT_GAP, CUT_DEL, CUT_UNANCH = 1, 2, 3, 4
+# 12-21: 「パスの端」でも、同じコンティグの別の断片がその先に続くなら、コンティグの中の N のギャップ（minigraph-cactus は N でパスを断片に分ける。
+#   HG01943#1 の TNKS: 長さを見積もった N 540 kb）。断片の並びは p_names.txt（同じ名前）と p_start.npy（コンティグの上の始まり）から
+_fragnb = [None]
+def frag_cont(pid, side):
+    """pid の断片の side 側（-1＝コンティグの前、+1＝後ろ）に同じコンティグの断片があるか"""
+    if _fragnb[0] is None:
+        nb = {}
+        try:
+            names = open(os.path.join(a.distill, "p_names.txt")).read().splitlines(); ps = np.load(os.path.join(a.distill, "p_start.npy"))
+            grp = {}
+            for i, nm in enumerate(names): grp.setdefault(nm, []).append(i)
+            for ids in grp.values():
+                if len(ids) < 2: continue
+                ids.sort(key=lambda i: float(ps[i]))
+                for j, i in enumerate(ids): nb[i] = (j > 0, j < len(ids) - 1)
+        except Exception as e: log(f"断片の並びを読めない（{e}）: パスの端は全部コンティグの端とみなす")
+        _fragnb[0] = nb
+    v = _fragnb[0].get(int(pid)); return bool(v and v[0 if side < 0 else 1])
+import stl_cause as _stlc
+_nn = {}
+def node_n(t):
+    """ノード t の配列に N が 10 個以上続くか（配列の無いノードは N とみなす）"""
+    v = _nn.get(t)
+    if v is None:
+        si = int(inv[t]) if t < len(inv) else -1
+        if si < 0: v = bool(s_bp[t] > 0)
+        else:
+            b = bytes(s_seq[int(s_off[si]):int(s_off[si + 1])]); v = b"NNNNNNNNNN" in b or b"nnnnnnnnnn" in b
+        _nn[t] = v
+    return v
+def cut_cause(gid, rows, R_gid, rpar, short):
+    pid = int(rows[0, 2]); off = int(p_off[pid]); n = int(p_off[pid + 1] - off)
+    k0 = int(rows[:, 3].min()); k1 = int(max(rows[:, 4].max(), rows[:, 3].max() + 1))
+    span = 20000
+    if R_gid is not None and cstart.get(R_gid) is not None:
+        rx = par_idx(R_gid, rpar)
+        if len(rx): span = int(C[rx, 8].max() - C[rx, 7].min() + 1)
+    span = min(300_000, max(5_000, span))
+    toks = [crd().read("p_tok", off + k0, off + k1).astype(np.int64)]
+    end = False; gapc = False
+    if not short:   # 長さは足りる（端が決まらないだけの見込み）: 遺伝子の範囲の中の N と、範囲がパスの端に接するかだけ（両側を辿らない。全ゲノムで速く）
+        if any(node_n(int(t)) for t in np.unique(toks[0])): return CUT_GAP
+        if (k0 <= 0 and frag_cont(pid, -1)) or (k1 >= n and frag_cont(pid, 1)): return CUT_GAP
+        return CUT_END if (k0 <= 0 or k1 >= n) else CUT_UNANCH
+    for p0, d in ((k0 - 1, -1), (k1, 1)):
+        acc = 0; last = None
+        for pos, t in _stlc._walk(crd(), off, n, p0, d, s_bp, span):
+            toks.append(t); acc += int(s_bp[t].sum()); last = int(pos[-1])
+        if (p0 < 0 or p0 >= n) or (acc < span and last is not None and (last == 0 or last == n - 1)):
+            if frag_cont(pid, d): gapc = True
+            else: end = True
+    T = np.unique(np.concatenate(toks)) if toks else np.zeros(0, np.int64)
+    if any(node_n(int(t)) for t in T) or gapc: return CUT_GAP
+    if end: return CUT_END
+    return CUT_DEL if short else CUT_UNANCH
+ncut = Counter()
+_crd = [None]
+def crd():
+    """理由の判定用の読み手（Rust の経路は preader を先に閉じるので別に開く）"""
+    if _crd[0] is None: _crd[0] = PathReader(a.distill)
+    return _crd[0]
+def _own_short(rows, rf):
+    bp = int((rows[:, 8] - rows[:, 7] + 1).sum()); return bp < 0.9 * 3 * max(1, rf["naa"])
 SPAN = {}   # pid → (最小のトークン位置, 最大の終わり)。この組の CDS の片の全部
 if len(C):   # pid ごとの最小・最大を並べ替えで（pid ごとに全行を比べると全ゲノムで パス数 × 片 1,800 万 になって終わらない）
     o_ = np.argsort(C[:, 2], kind="stable"); P_ = C[o_, 2]; S_ = C[o_, 3]; E_ = np.maximum(C[o_, 4], C[o_, 3] + 1)
@@ -557,7 +628,10 @@ def do_A(j, gid):
     if rows is None and cstart.get(R_gid) is None: nal["noncoding"] += 1; return   # 参照も CDS を持たない（RNA の遺伝子など）＝対象外
     if rows is None or rf is None: row[1] = 3; nal["nocds"] += 1; return
     row[7] = rf["naa"]
-    if (rf["skip"] & 1) or unanch.get(gid, 0) > 0 or len(rows) < rf["npiece"]: row[1] = 3; nal["partial"] += 1; return
+    if (rf["skip"] & 1) or unanch.get(gid, 0) > 0 or len(rows) < rf["npiece"]:
+        row[1] = 3; nal["partial"] += 1
+        if not (rf["skip"] & 1): row[3] = cut_cause(gid, rows, R_gid, best, len(rows) < rf["npiece"]); ncut[row[3]] += 1
+        return
     b = build_cds(gid, rows)
     if b is None: row[1] = 3; nal["noseq"] += 1; return
     H, iv, strand, P = b
@@ -665,7 +739,10 @@ def do_Aown(gid):
     if rf is None: row[1] = 3; nao["nocds"] += 1; return
     row[7] = rf["naa"]
     sk = FL.ann(gid, hp, gid in gpseudo)[0]
-    if (rf["skip"] & 1) or (sk & 5): row[1] = 3; nao["partial"] += 1; return
+    if (rf["skip"] & 1) or (sk & 5):
+        row[1] = 3; nao["partial"] += 1
+        if not (rf["skip"] & 1) and not (sk & 1) and (sk & 4): row[3] = cut_cause(gid, rows, R_gid, rf["par"], _own_short(rows, rf)); ncut[row[3]] += 1
+        return
     b = build_cds(gid, rows)
     if b is None: row[1] = 3; nao["noseq"] += 1; return
     H, iv, strand, P = b
@@ -782,7 +859,10 @@ else:
             if ix is None and cstart.get(R_gid) is None: nal["noncoding"] += 1; continue
             if ix is None or rf is None: row[1] = 3; nal["nocds"] += 1; continue
             row[7] = rf["naa"]
-            if (rf["skip"] & 1) or unanch.get(gid, 0) > 0 or len(ix) < rf["npiece"]: row[1] = 3; nal["partial"] += 1; continue
+            if (rf["skip"] & 1) or unanch.get(gid, 0) > 0 or len(ix) < rf["npiece"]:
+                row[1] = 3; nal["partial"] += 1
+                if not (rf["skip"] & 1): row[3] = cut_cause(gid, C[ix], R_gid, best, len(ix) < rf["npiece"]); ncut[row[3]] += 1
+                continue
             k = J.add(2, ix, G[gid][1] == "-", se=rf["sec"], ref=ref_i[(R_gid, best)], ext=rf["ext"], s4=bool(rf["skip"] & 4))
             jobA[gid] = k; steps.append(("A", gid, k, R_gid))
         for gid in B_by.get(pid_, ()):
@@ -813,7 +893,10 @@ else:
             if rf is None: row[1] = 3; nao["nocds"] += 1; continue
             row[7] = rf["naa"]
             sk = FL.ann(gid, hp, gid in gpseudo)[0]
-            if (rf["skip"] & 1) or (sk & 5): row[1] = 3; nao["partial"] += 1; continue
+            if (rf["skip"] & 1) or (sk & 5):
+                row[1] = 3; nao["partial"] += 1
+                if not (rf["skip"] & 1) and not (sk & 1) and (sk & 4): row[3] = cut_cause(gid, C[ix], R_gid, rf["par"], _own_short(C[ix], rf)); ncut[row[3]] += 1
+                continue
             nosrc = how == "元が参照に無い"
             k = J.add(4, ix, G[gid][1] == "-", se=rf["sec"], ref=ref_i[(R_gid, q)], ext=rf["ext"], s4=bool(rf["skip"] & 4), ns=nosrc)
             steps.append(("O", gid, k, (R_gid, rf["par"], nosrc)))
@@ -852,6 +935,11 @@ log(f"A（写し）: {dict(nal)}、A（注釈自身）: {dict(nao)}、事象 {le
 import stl_cause
 STL_FIX = {}   # gid → (種類, 元のトークン, 新しいトークン)
 STL_FL = {"junction": 2, "pathend": 4, "start": 8}   # 事象の印（ev_fl）のビット: 2 継ぎ目（参照の開始コドンを含む区間を株が飛ばす）・4 上流がパスに無い・8 株は開始コドンのノードを通る
+def _junc_n(pid, tk):
+    """継ぎ目のトークン tk とその上流側の隣が N のノードか"""
+    off = int(p_off[pid]); n = int(p_off[pid + 1] - off)
+    t = crd().read("p_tok", off + max(0, tk - 1), off + min(n, tk + 2)).astype(np.int64)
+    return any(node_n(int(x)) for x in t)
 def stl_fix():
     tg = defaultdict(list)
     for k, e in enumerate(evs):
@@ -878,13 +966,32 @@ def stl_fix():
             e = evs[k]
             if e[5] == tk0 and (e[1] == STL or (e[1] in (DEL, FS) and e[2] == 1)): e[5] = tk; e[6] |= STL_FL[kind]
         row = rows_g.get(gid)
-        if kind == "pathend" and row is not None and row[1] == 2 and row[3] == STL: row[1] = 3; cnt["partial"] += 1
+        if kind == "pathend" and row is not None and row[1] == 2 and row[3] == STL:
+            pid_ = int(G[gid][0]); n_ = int(p_off[pid_ + 1] - p_off[pid_]); cg = frag_cont(pid_, -1 if tk < n_ / 2 else 1)   # 12-21: 先に同じコンティグが続く＝N のギャップ
+            row[1] = 3; row[3] = CUT_GAP if cg else CUT_END; cnt["partial"] += 1; ncut[row[3]] += 1
+        elif kind == "junction" and row is not None and row[1] == 2 and row[3] == STL and _junc_n(G[gid][0], tk):   # 12-21: 継ぎ目が N（スキャフォールドのギャップ）＝欠失と言えない
+            row[1] = 3; row[3] = CUT_GAP; cnt["partial_gap"] += 1; ncut[CUT_GAP] += 1
     rd.close()
     log(f"開始喪失（開始コドンが整列しない）の原因の位置: {dict(cnt)}")
+    log(f"一部が切れた写しの理由（1 端・2 ギャップ・3 欠け・4 端が決まらない）: {dict(ncut)}")
 ev_idx = defaultdict(list)
 for k_, e_ in enumerate(evs): ev_idx[e_[0]].append(k_)
 stl_fix()
-_part = {g_ for g_, v_ in STL_FIX.items() if v_[0] == "pathend" and rows_g.get(g_) is not None and rows_g[g_][1] == 3}
+# 12-21: 同じ元の遺伝子の行（写し・注釈）の半分以上（5 本以上）が「欠け」なら、欠失でなく注釈の違い（参照と別の短い転写産物を選んだ。MROH8）とみなして
+#   「端が決まらない」に戻す（9 割の規則と同じ考え。元の遺伝子は同じ組に入るので --part でも数えられる）
+_nd = Counter(); _nt = Counter()
+for g_, r_ in rows_g.items():
+    s_ = src_of.get(g_)
+    if s_ is None or r_[1] == 0: continue
+    _nt[s_] += 1
+    if r_[1] == 3 and r_[3] == CUT_DEL: _nd[s_] += 1
+_nfix = 0
+for g_, r_ in rows_g.items():
+    if r_[1] == 3 and r_[3] == CUT_DEL:
+        s_ = src_of.get(g_)
+        if _nd[s_] >= 5 and _nd[s_] >= 0.5 * _nt[s_]: r_[3] = CUT_UNANCH; _nfix += 1
+log(f"「欠け」のうち同じ遺伝子の半分以上が欠ける（注釈の違い）として戻した {_nfix:,}・残る欠け {sum(1 for r_ in rows_g.values() if r_[1] == 3 and r_[3] == CUT_DEL):,}")
+_part = {g_ for g_, v_ in STL_FIX.items() if v_[0] in ("pathend", "junction") and rows_g.get(g_) is not None and rows_g[g_][1] == 3}
 if _part:   # 判定しない行は 9 割の数えにも入れない
     for d_ in (bycopy, bycopy_own):
         for k_ in list(d_): d_[k_] = [x for x in d_[k_] if x not in _part]

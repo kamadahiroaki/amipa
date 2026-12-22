@@ -23,7 +23,11 @@ When the database has genes, each haplotype's genes are drawn as [gene models](g
 | Red solid | Loss-of-function flag. The sequence difference is expected to cause loss of function, and the haplotype's own annotation is broken or absent |
 | Red dotted | Loss of function by sequence difference, but the haplotype's own annotation keeps the reading frame (the annotation moved an exon boundary) |
 | Orange dotted | Differs from the reference, but most haplotypes share the difference (the reference is likely the minority) |
+| Red long dashes | Part of the CDS is missing although the contig continues: likely a partial deletion. Counted as loss of function |
+| Gray long dashes | Part of the CDS is missing where the contig ends or where there is an assembly gap (a run of N). Not counted as loss of function |
 | None | Not assessed (partial projection, CDS ends that do not match, pseudogene or partial annotation, and so on; hover for the reason) |
+
+Hovering over a long-dashed frame shows the reason and, among the haplotypes shown, how many have the same gene cut by a gap, a contig end or a partial deletion. When only a few haplotypes are cut by a gap or a contig end there, a structural variant may have broken the assembly; compare with the reads, the copy-number band and the other haplotypes.
 
 The loss-of-function flag uses two measures.
 

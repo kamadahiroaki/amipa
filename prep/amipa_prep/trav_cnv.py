@@ -16,6 +16,11 @@
   レベル 0 の欠失と「届いていない」: 株がビンで通る bp（1 回以上）を present とし、ビンにその株の通過（.trav の行・除外コンティグの通過）の
     横軸の範囲が掛かる株を「範囲内」とする（同じコンティグの続く 2 つの通過の間、R·0.001 位置までも。大きな欠失はコンティグが跳ぶので）。範囲内の株の present の中央値を M として、範囲内で present < M/2 なら欠失、範囲外で present < M/2 なら
     届いていない（コンティグの切れ目・アセンブリの穴）。M = 0 のビン（大半の株が通らない少数派の位置ばかり）はどちらにもしない。
+    12-21: ただし参照の株（viewer の refHidOf と同じ決め方）が範囲内で持つビンでは、参照の present の半分以上を持つ株を「持つ株」とし、
+    持つ株が範囲内の株の CARRIER（2 割）以上なら M を持つ株の present の中央値にする（中央値より小さくはしない）。
+    多数派の欠失（GSTM1 は v2 の 66%）も欠失になる。参照が持たない少数派の区画（重複の株だけが通る区画）は従来どおり判定しない
+    （挿入の多型の「無い側」を欠失と呼ばない）。基準を上げたビンで新たに欠失に加わる株は、足りない bp（M − present）が MIN_DEL_BP（500）以上のものだけ
+    （参照が持つ小さな挿入の「無い側」を除く。従来の規則で欠失になる株はそのまま・下限なし）。meta の del_rule に規則（median / ref_carrier0.2_min500）。--no-ref-rule で従来どおり。
   粗いレベルは子の 2 ビンから: qd・qn＝レベル 0 のビンの数での正確な平均、u2・u3・cnhi＝最大。2 回以上の区間は粗いレベルでも消えない
     （ビンの中の最も重複の多い所の割合が残る）。欠失は dl で、ビンの bp の 2^-7 より大きいものだけが残る
     （最大にすると、小さな欠失がどの株にもあるので全景が欠失で埋まる。平均にすると全景では巨大な欠失しか残らない）。
@@ -46,6 +51,8 @@ except Exception:   # numba が無ければ遅いが同じ結果
 CNMAX = 15        # 数える回数の上限（それ以上は 15）
 T = 0.25          # cnhi の閾値（ビンの bp のこの割合以上を k 回以上通る最大の k）
 CHUNK = 256       # lv の 1 行のビンの数
+CARRIER = 0.2    # 12-21: 参照が持つ区画で、持つ株がこの割合以上なら持つ株を基準に欠失を判定する
+MIN_DEL_BP = 500  # 12-21: 基準を上げたビンでは、足りない bp（M − present）がこれ以上のときだけ欠失（小さな挿入多型の「無い側」を除く）
 DLAG = 7          # 欠失を粗いレベルに残すとき、何レベル下のビンで判定するか
 READ = 32 << 20   # トークンを読む単位（個）
 
@@ -121,6 +128,7 @@ def main():
     ap.add_argument("--threads", type=int, default=0, help="株を並べて数えるスレッドの数（0 = 環境変数 AMIPA_CNV_THREADS、無ければ 4）。出力は数に依らず同じ")
     ap.add_argument("--w0", type=int, default=0, help="レベル 0 のビンの幅（横軸の位置の数、0 で自動）")
     ap.add_argument("--gap-frac", type=float, default=0.0002); ap.add_argument("--min-anch", type=int, default=10)
+    ap.add_argument("--no-ref-rule", action="store_true", help="欠失の基準を従来（範囲内の株の中央値）だけにする")
     ap.add_argument("--span-frac", type=float, default=0.001, help="同じコンティグの続く通過の間を範囲内にする長さの上限（R に対する割合）")
     a = ap.parse_args()
     nthr = a.threads or int(os.environ.get("AMIPA_CNV_THREADS", "4") or 4)
@@ -202,17 +210,39 @@ def main():
         dd = np.zeros(nb0 + 1, np.int32); v = np.array(rs, np.int64)
         np.add.at(dd, v[:, 0] // W0, 1); np.add.at(dd, np.minimum(v[:, 1] // W0 + 1, nb0), -1)
         span[h] = np.cumsum(dd[:nb0]) > 0
+    ref = -1   # 参照の株（viewer の refHidOf と同じ: params.seed_ref で始まるパス、無ければ最初のパス）
+    try:
+        import json as _j; pre = str((_j.loads(meta.get("params") or "{}") or {}).get("seed_ref") or "")
+    except Exception: pre = ""
+    if not a.no_ref_rule:
+        r0 = tr.execute("SELECT hid FROM paths WHERE path LIKE ? ORDER BY pid LIMIT 1", (pre + "%",)).fetchone() if pre else None
+        if r0 is None: r0 = tr.execute("SELECT hid FROM paths ORDER BY pid LIMIT 1").fetchone()
+        ref = int(r0[0]) if r0 and r0[0] is not None and 0 <= int(r0[0]) < H else -1
+    log(f"参照の株 {ref}（{pre or '最初のパス'}）")
+    nup = 0
     dcnt = np.zeros((H, nb0), np.uint32); ncnt = np.zeros((H, nb0), np.uint32)
     miss0 = np.zeros((H, nb0), np.float32); Mb0 = np.zeros(nb0, np.float64)   # 欠失のビンの足りない bp（M − P）と M
     for c0 in range(0, nb0, 65536):
         c1 = min(nb0, c0 + 65536); P = pres[:, c0:c1]; S = span[:, c0:c1]
         with np.errstate(all="ignore"):
             M = np.nanmedian(np.where(S, P, np.nan), axis=0)
-        M = np.nan_to_num(M, nan=0.0); low = (M > 0)[None, :] & (P < 0.5 * M[None, :])
+        M = np.nan_to_num(M, nan=0.0); up = np.zeros(M.shape, np.bool_)
+        if ref >= 0:   # 12-21: 参照が持つ区画は、持つ株（参照の present の半分以上）が範囲内の CARRIER 以上なら、持つ株の中央値を M に
+            Pr = P[ref]; car = S & (P >= 0.5 * Pr[None, :]) & (Pr > 0)[None, :]
+            nin = S.sum(0); nc = car.sum(0)
+            use = S[ref] & (Pr > 0) & (nc >= CARRIER * np.maximum(nin, 1)) & (nc > 0)
+            with np.errstate(all="ignore"):
+                Mc = np.nanmedian(np.where(car, P, np.nan), axis=0)
+            Mc = np.nan_to_num(Mc, nan=0.0); up = use & (Mc > M); nup += int(up.sum())
+        low = (M > 0)[None, :] & (P < 0.5 * M[None, :])   # 従来の規則
+        if ref >= 0:   # 上げた基準で新たに加わる分は、足りない bp が MIN_DEL_BP 以上のときだけ
+            low |= up[None, :] & (P < 0.5 * Mc[None, :]) & ((Mc[None, :] - P) >= MIN_DEL_BP)
+            M = np.where(up, Mc, M)
         dl = S & low; nd = (~S) & low
         dcnt[:, c0:c1] = dl; ncnt[:, c0:c1] = nd; Mb0[c0:c1] = M; miss0[:, c0:c1] = np.where(dl, np.maximum(M[None, :] - P, 0), 0)
         rec0[:, c0:c1, 0] |= dl.astype(np.uint8) * (3 << 6); rec0[:, c0:c1, 1] |= nd.astype(np.uint8) * (7 << 4)
     del pres, span
+    log(f"基準を持つ株の中央値に上げたビン {nup:,} / {nb0:,}")
     log(f"欠失・範囲: 欠失のビン {int(dcnt.sum()):,}・届いていないビン {int(ncnt.sum()):,}（株 × ビン {H * nb0:,}）")
     tmp = a.out + ".tmp"
     if os.path.exists(tmp): os.remove(tmp)
@@ -249,7 +279,7 @@ def main():
     xr = sorted((r for rs in xrows for r in rs), key=lambda r: (r[4], r[5], r[0], r[2]))
     db.executemany("INSERT INTO xpass(pid, hid, i0, i1, x0, x1, dir, nanch, bp, c0, c1) VALUES (?,?,?,?,?,?,?,?,?,?,?)", xr)
     db.execute("CREATE INDEX xpass_x ON xpass(x0, x1)"); db.execute("CREATE INDEX xpass_hx ON xpass(hid, x0)")
-    db.executemany("INSERT INTO meta VALUES (?, ?)", [("format", "2"), ("dlag", str(DLAG)), ("W0", str(W0)), ("nlev", str(nlev)), ("B", str(B)), ("H", str(H)), ("R", str(R)),
+    db.executemany("INSERT INTO meta VALUES (?, ?)", [("format", "2"), ("del_rule", "median" if ref < 0 else f"ref_carrier{CARRIER}_min{MIN_DEL_BP}"), ("dlag", str(DLAG)), ("W0", str(W0)), ("nlev", str(nlev)), ("B", str(B)), ("H", str(H)), ("R", str(R)),
                     ("chunk", str(CHUNK)), ("T", str(T)), ("cnmax", str(CNMAX)), ("gap", str(gap)), ("min_anch", str(a.min_anch)),
                     ("trav_size", str(os.path.getsize(a.trav))), ("built", time.strftime("%Y-%m-%d %H:%M:%S"))])
     db.commit(); db.close(); os.replace(tmp, a.out)
