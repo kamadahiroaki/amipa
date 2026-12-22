@@ -1129,7 +1129,7 @@ def pivot_mds(D):
 def layout_component(subn, sei, sej, pivots, epochs, seed, engine="numpy", numba_min=0, init="random",
                      ball_coverage=170.0, ball_rfrac=3.0, ball_coveff=42.0, ball_min_nodes=20000,
                      ball_tau=0.3, ball_kpct=10.0, short_h=3, short_cap=64,
-                     ball_mem_gib=8.0, ball_levels=0, ball_level_ratio=4.0, ball_level_coverage=42.0,
+                     ball_mem_gib=8.0, ball_mem_frac=0.8, ball_levels=0, ball_level_ratio=4.0, ball_level_coverage=42.0,
                      ball_k_min=200, ball_k_max_frac=0.125, ball_probes=64, ball_min_count=500,
                      pivot_mem_gib=0.0, pivot_floor=32,
                      repel=3.0, repel_strength=0.15, repel_anneal=1.0, repel_cap=64,
@@ -1298,6 +1298,12 @@ def layout_component(subn, sei, sej, pivots, epochs, seed, engine="numpy", numba
                 radii.append(radii[-1] * ball_level_ratio)
         covs = [ball_coverage] + [ball_level_coverage] * (len(radii) - 1)
         tot = float(sum(covs))
+        # 全体の pivot がメモリ予算で削られた成分は、球が全体の pivot の代わりを担うので、球の上限を予算の一定割合まで上げる
+        # （8 GiB のままだと、巨大な成分では複数の段に配った被覆がほとんど残らない）。削られていない成分は ball_mem_gib のまま
+        if G_act < P_req and pivot_mem_gib > 0 and ball_mem_gib > 0 and ball_mem_frac * pivot_mem_gib > ball_mem_gib:
+            log(f"  ball: 全体の pivot が削られた成分なので、球のメモリ上限を {ball_mem_gib:g} → {ball_mem_frac * pivot_mem_gib:g} GiB"
+                f"（--pivot-mem-gib {pivot_mem_gib:g} × --ball-mem-frac {ball_mem_frac:g}）")
+            ball_mem_gib = ball_mem_frac * pivot_mem_gib
         if len(radii) > 1:
             log(f"  ball levels: 全体の pivot {G_act}/{P_req} 個（R_g={_rg:,.0f}）→ 球を {len(radii)} 段: 半径 "
                 + ", ".join(f"{r:,.0f}" for r in radii) + f" hop、被覆 {', '.join(f'{c:g}' for c in covs)}")
@@ -1458,6 +1464,9 @@ def main():
     ap.add_argument("--ball-mem-gib", type=float, default=8.0, metavar="G",
                     help="球の距離の表に使うメモリの上限（成分ごと。既定 8、0 = 無制限）。所要は 被覆×ノード数×6〜8 バイト。"
                          "上限に掛かると球の個数が削られ、実効の被覆が --ball-coverage を下回る（ログに WARN）")
+    ap.add_argument("--ball-mem-frac", type=float, default=0.8, metavar="F",
+                    help="全体の pivot が --pivot-mem-gib で削られた成分では、球のメモリ上限を max(--ball-mem-gib, --pivot-mem-gib × F) にする"
+                         "（既定 0.8。0 でこの引き上げをしない）")
     ap.add_argument("--ball-levels", type=int, default=0, metavar="N",
                     help="球の大きさの段数。0（既定）= 自動: 全体の pivot が要求どおり置けた成分は 1 段、メモリ予算で削られた成分は"
                          "削られた分の尺度を埋める段数。1 = 常に 1 段。N>1 = 常に N 段")
@@ -1614,7 +1623,7 @@ def main():
                ball_coverage=args.ball_coverage, ball_rfrac=args.ball_rfrac,
                ball_coveff=args.ball_coveff, ball_min_nodes=args.ball_min_nodes,
                ball_tau=args.ball_taper, ball_kpct=args.ball_kpct,
-               ball_mem_gib=args.ball_mem_gib, ball_levels=args.ball_levels, ball_level_ratio=args.ball_level_ratio,
+               ball_mem_gib=args.ball_mem_gib, ball_mem_frac=args.ball_mem_frac, ball_levels=args.ball_levels, ball_level_ratio=args.ball_level_ratio,
                ball_level_coverage=args.ball_level_coverage, ball_k_min=args.ball_k_min, ball_k_max_frac=args.ball_k_max_frac,
                ball_probes=args.ball_probes, ball_min_count=args.ball_min_count,
                short_h=args.short, short_cap=args.short_cap,
