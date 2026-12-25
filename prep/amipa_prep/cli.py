@@ -677,6 +677,10 @@ def build_stages(b: Bundle, a) -> dict:
           "--init", a.layout_init, "--epochs", str(a.epochs), "--seed", str(a.seed),
           "--min-comp", str(a.min_comp), "--pivots", str(a.pivots),
           "--pivot-mem-gib", str(a.mem_gib), "--threads", str(threads)]
+         # 球（局所の基準点）の指定。既定のままなら渡さない（コマンド行が変わると段の鍵が変わり、既存の出力一式の layout がやり直しになる）
+         + [x for k, f in (("ball_coverage", "--ball-coverage"), ("ball_levels", "--ball-levels"), ("ball_level_ratio", "--ball-level-ratio"),
+                           ("ball_level_coverage", "--ball-level-coverage"), ("ball_mem_gib", "--ball-mem-gib"), ("ball_mem_frac", "--ball-mem-frac"))
+            if getattr(a, k, None) is not None for x in (f, str(getattr(a, k)))]
          + (["--edge-len", a.layout_edge_len, "--edge-len-cap", str(a.layout_edge_len_cap),
              "--edge-len-frame-cap", str(a.layout_edge_len_frame_cap)]
             if a.layout_edge_len != "off" else [])
@@ -2265,7 +2269,13 @@ def add_common(p, need_gfa=False):
     p.add_argument("--min-comp", type=int, default=1000, help="これよりノードの少ない連結成分は、lod と layout で小片としてまとめて扱う（既定 1000）")
     p.add_argument("--epochs", type=int, default=30, help="レイアウトの反復回数（既定 30）")
     p.add_argument("--seed", type=int, default=1, help="レイアウトの乱数の種（既定 1）")
-    p.add_argument("--pivots", type=int, default=400, help="PivotMDS の基準点の数（既定 400）")
+    p.add_argument("--pivots", type=int, default=400, help="レイアウトの基準点の数（成分ごと。既定 400）。--mem-gib に入らない成分では入る数まで減り、減った分は球を複数の大きさにして補う")
+    p.add_argument("--ball-coverage", type=float, default=None, help="球（近くのノードだけを拘束する基準点）の数。1 つのノードを覆う球の平均の数で指定（既定 170、0 で球を使わない）")
+    p.add_argument("--ball-levels", type=int, default=None, help="球の大きさの段数（既定 0 = 自動: 基準点が全部置けた成分は 1 段、減った成分は減った分を埋める段数。1 = 常に 1 段）")
+    p.add_argument("--ball-level-ratio", type=float, default=None, help="段ごとの球の半径の比（既定 4）")
+    p.add_argument("--ball-level-coverage", type=float, default=None, help="2 段目以降の球の数（1 つのノードを覆う数。既定 42）")
+    p.add_argument("--ball-mem-gib", type=float, default=None, help="球に使うメモリの上限 GiB（成分ごと。既定 8、0 で無制限）。上限に掛かると球が減り、ログに実際の数が出る")
+    p.add_argument("--ball-mem-frac", type=float, default=None, help="基準点が --mem-gib で減った成分では、球の上限を --mem-gib のこの割合まで上げる（既定 0.4）")
     p.add_argument("--layout-edge-len", choices=["off", "pathmed", "framemed", "both"], default="off",
                    help="辺の目標の長さの決め方。pathmed=辺の両端の間のパスに沿った距離の中央値（近道の辺で遠い領域が"
                         "重なるのを防ぐ）／framemed=パスが 1 回だけ通るノードの対の間で同じことをする／both=両方。既定 off")

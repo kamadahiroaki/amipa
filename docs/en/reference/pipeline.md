@@ -88,6 +88,10 @@ Step: `layout`
 
 Computes 2D coordinates from the graph's connectivity alone (stochastic gradient descent initialised with PivotMDS). The layout is not forced into the genome's one-dimensional order, so the nesting of bubbles stays visible. This step and bubble decomposition are the only ones that use many cores. Tuning options: [Layout tuning](cli.md#layout-tuning).
 
+Two kinds of pivots shape the layout. Global pivots (`--pivots`, 400 per component) hold the graph distance to every node and set the large-scale shape. Balls hold distances only to nearby nodes and set the fine shape between pivots. The number of balls is given as the average number of balls covering a node (`--ball-coverage`).
+
+The distance table of the global pivots has size "pivots × nodes". In a giant component that does not fit in the memory budget (`--mem-gib`), fewer pivots are placed. Such a component gets balls of several sizes, which cover the scales the missing pivots would have handled. Graphs whose components are single chromosomes normally keep all 400 pivots and one ball size. Graphs where several chromosomes are joined into one component (180 million nodes in the T2T ape graph) are the case this handles.
+
 ## Writing the multi-layer DB
 
 Step: `emit`

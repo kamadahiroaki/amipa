@@ -177,7 +177,13 @@ Normally leave these at their defaults.
 | `--layout-init {pmds,path,random}` | `pmds` | Initial placement: `pmds` is PivotMDS, `path` lays nodes out in 1D by their position in the paths |
 | `--epochs N` | 30 | Layout iterations |
 | `--seed N` | 1 | Random seed |
-| `--pivots N` | 400 | Number of PivotMDS pivots |
+| `--pivots N` | 400 | Number of layout pivots per component. Where a component does not fit in `--mem-gib`, fewer are placed and balls of several sizes fill in |
+| `--ball-coverage K` | 170 | Number of balls (pivots that constrain only nearby nodes), given as the average number of balls covering a node. 0 turns balls off |
+| `--ball-levels N` | 0 | Number of ball sizes. 0 is automatic (one size where all pivots fit; as many as needed to cover the missing pivots otherwise). 1 always uses one size |
+| `--ball-level-ratio X` | 4 | Ratio of ball radii between sizes |
+| `--ball-level-coverage K` | 42 | Number of balls covering a node, for the second size and up |
+| `--ball-mem-gib N` | 8 | Memory limit for balls, per component. 0 means no limit. When the limit applies, fewer balls are made and the log shows the actual number |
+| `--ball-mem-frac F` | 0.4 | Where `--mem-gib` reduced the pivots of a component, the ball limit is raised to this fraction of `--mem-gib` |
 | `--layout-edge-len {off,pathmed,framemed,both}` | `off` | How target edge lengths are set. `pathmed` uses the median distance along the paths between the edge's ends (keeps shortcut edges from overlapping distant regions). `framemed` does the same between pairs of nodes that each path passes only once. `both` combines them |
 | `--layout-edge-len-cap X` | 1000 | Upper bound of `pathmed` target lengths |
 | `--layout-edge-len-frame-cap X` | 100000 | Upper bound of `framemed` / `both` target lengths |

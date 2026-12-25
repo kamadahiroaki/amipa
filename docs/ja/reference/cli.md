@@ -177,7 +177,13 @@ amipa prep rename --out mc-grch38-v1.amipa --name hprc-v1.0-mc-grch38 [--new-out
 | `--layout-init {pmds,path,random}` | `pmds` | 初期配置。`pmds` は PivotMDS、`path` はパスの中の位置で 1 次元に並べる |
 | `--epochs N` | 30 | 配置の反復回数 |
 | `--seed N` | 1 | 乱数の種 |
-| `--pivots N` | 400 | PivotMDS の基準点の数 |
+| `--pivots N` | 400 | レイアウトの基準点の数（成分ごと）。`--mem-gib` に入らない成分では、入る数まで減る。減った分は、球を複数の大きさにして補う |
+| `--ball-coverage K` | 170 | 球（近くのノードだけを拘束する基準点）の数。1 つのノードを覆う球の平均の数で指定する。0 で球を使わない |
+| `--ball-levels N` | 0 | 球の大きさの段数。0 は自動（基準点が全部置けた成分は 1 段、減った成分は減った分を埋める段数）。1 は常に 1 段 |
+| `--ball-level-ratio X` | 4 | 段ごとの球の半径の比 |
+| `--ball-level-coverage K` | 42 | 2 段目以降の球の数（1 つのノードを覆う数） |
+| `--ball-mem-gib N` | 8 | 球に使うメモリの上限（成分ごと）。0 で無制限。上限に掛かると球が減り、実際の数がログに出る |
+| `--ball-mem-frac F` | 0.4 | 基準点が `--mem-gib` で減った成分では、球の上限を `--mem-gib` のこの割合まで上げる |
 | `--layout-edge-len {off,pathmed,framemed,both}` | `off` | 辺の目標の長さの決め方。`pathmed` は辺の両端の間の、パスに沿った距離の中央値にする（近道の辺で遠い領域が重なるのを防ぐ）。`framemed` は一意に通るノードの対の間で同じことをする。`both` は両方 |
 | `--layout-edge-len-cap X` | 1000 | `pathmed` の目標の長さの上限 |
 | `--layout-edge-len-frame-cap X` | 100000 | `framemed`・`both` の目標の長さの上限 |
